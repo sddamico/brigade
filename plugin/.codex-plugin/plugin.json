@@ -29,8 +29,23 @@
     "claude-code"
   ],
   "license": "MIT",
+  "mcpServers": {
+    "brigade": {
+      "args": [
+        "mcp"
+      ],
+      "command": "brigade",
+      "env_vars": [
+        "XDG_CONFIG_HOME",
+        "XDG_STATE_HOME",
+        "BRIGADE_LEASE_SECS",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME"
+      ]
+    }
+  },
   "name": "brigade",
   "repository": "https://github.com/sddamico/brigade",
   "skills": "./skills/",
-  "version": "0.10.0"
+  "version": "0.11.0"
 }

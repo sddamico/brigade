@@ -1,9 +1,12 @@
 pub mod accounts;
 pub mod capacity;
 pub mod custom;
+pub mod events;
 pub mod harness;
 pub mod install;
 pub mod invocation;
+pub mod lock;
+pub mod mcp;
 pub mod process;
 pub mod render;
 pub mod report;

@@ -9,6 +9,19 @@ use std::time::Duration;
 pub const MAX_DEPTH: u32 = 2;
 
 pub const DEPTH_VAR: &str = "BRIGADE_DEPTH";
+const LEASE_VAR: &str = "BRIGADE_LEASE_SECS";
+/// The host an MCP server's CLI runs under, as it named itself.
+pub const MCP_HOST_VAR: &str = "BRIGADE_MCP_HOST";
+
+/// What brigade reads beyond HOME. A host that starts MCP servers with few
+/// variables, as Codex does, is asked to pass these.
+pub const PASSED_VARS: [&str; 5] = [
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    LEASE_VAR,
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+];
 
 /// How long a run survives with nobody waiting on it. Forwarders wait again
 /// within seconds of a wait slice ending, so only a stopped waiter lets it lapse.
@@ -30,6 +43,9 @@ pub struct Settings {
     /// dies with the shell call that started it, and a harness may not reach
     /// its API.
     pub in_codex_sandbox: bool,
+    /// The host whose MCP server started this CLI, which may not have passed
+    /// on the user's whole environment.
+    pub mcp_host: Option<String>,
 }
 
 impl Settings {
@@ -51,10 +67,10 @@ impl Settings {
                 .map_err(|_| format!("{DEPTH_VAR} is `{value}`, not a number"))?,
             None => 0,
         };
-        let lease = match set("BRIGADE_LEASE_SECS") {
+        let lease = match set(LEASE_VAR) {
             Some(value) => value
                 .parse()
-                .map_err(|_| format!("BRIGADE_LEASE_SECS is `{value}`, not a number of seconds"))?,
+                .map_err(|_| format!("{LEASE_VAR} is `{value}`, not a number of seconds"))?,
             None => DEFAULT_LEASE_SECS,
         };
         let claude = set("CLAUDE_CONFIG_DIR")
@@ -76,6 +92,7 @@ impl Settings {
             // sandbox. Not CODEX_SANDBOX_NETWORK_DISABLED: Codex keeps that one for
             // commands the user approved to run outside the sandbox, too.
             in_codex_sandbox: set("CODEX_SANDBOX").as_deref() == Some("seatbelt") || process::in_codex_linux_sandbox(),
+            mcp_host: set(MCP_HOST_VAR),
             home,
         })
     }

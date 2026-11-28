@@ -67,6 +67,7 @@ pub fn plugin_files(roster: &Roster, version: &str, skill_template: &str) -> Res
         ),
         (plugin_path(".codex-plugin/plugin.json"), codex_manifest(version)),
         (plugin_path(".antigravity-plugin/plugin.json"), agy_manifest(version)),
+        (plugin_path(MCP_FILE), mcp_servers()),
         (PathBuf::from(SKILL_FILE), skill(skill_template, &agents)?),
     ];
     for host in &HOSTS {
@@ -228,6 +229,13 @@ fn codex_manifest(version: &str) -> String {
         "license": "MIT",
         "keywords": KEYWORDS,
         "skills": "./skills/",
+        // Codex starts MCP servers with few variables, so it gets the server
+        // inline, naming the ones brigade reads.
+        "mcpServers": { "brigade": {
+            "command": "brigade",
+            "args": ["mcp"],
+            "env_vars": crate::settings::PASSED_VARS,
+        } },
         "interface": {
             "displayName": "Brigade",
             "shortDescription": "Tag in agents that run in their own CLI",
@@ -244,6 +252,14 @@ fn codex_manifest(version: &str) -> String {
     }))
 }
 
+/// Claude Code finds the plugin's MCP servers in this file by its name, and the
+/// agy manifest points at it.
+const MCP_FILE: &str = ".mcp.json";
+
+fn mcp_servers() -> String {
+    pretty(json!({ "mcpServers": { "brigade": { "command": "brigade", "args": ["mcp"] } } }))
+}
+
 fn agy_manifest(version: &str) -> String {
     pretty(json!({
         "name": "brigade",
@@ -255,6 +271,7 @@ fn agy_manifest(version: &str) -> String {
         "repository": REPOSITORY,
         "license": "MIT",
         "keywords": KEYWORDS,
+        "mcpServers": format!("./{MCP_FILE}"),
     }))
 }
 

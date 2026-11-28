@@ -11,6 +11,9 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/accounts.rs`: what brigade remembers per account between runs: limits, reset times and usage, under a lock per account
 - `src/usage.rs`: reads an account's quotas from its harness without spending a run: Claude Code's and agy's `/usage`, and the Codex app server's rate limits
 - `src/capacity.rs`: what each account and route can take now, for `brigade capacity` and `brigade agents`
+- `src/events.rs`: the event log (`events.jsonl` in the state directory): runs append `run_finished` as they end; `reconcile` appends `limit_hit` and `limit_lifted` from the accounts' state
+- `src/mcp.rs`: `brigade mcp`, the MCP server on stdio. Its tools run the CLI itself; it renews the leases of runs it started, and serves the event log as tools and as the MCP Events extension. It speaks 2026-07-28 (`server/discover`) and the `initialize` handshake before it
+- `src/lock.rs`: the file lock the account state and the event log are changed under
 - `src/custom.rs`: custom harnesses from the user roster: their command-line templates, output parsing and checks
 - `src/install.rs`: `brigade install-agents`, which writes forwarders for the user's own agents into each harness's user-level agents directory, marked so it only touches its own files
 - `src/render.rs`: renders everything under `plugin/` (and `.claude-plugin/marketplace.json`) from the roster. A host only gets forwarders for agents from other harnesses; its own family stays on its ordinary subagents

@@ -5,7 +5,8 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const FAKE_CLI: &str = r#"#!/bin/sh
@@ -2166,4 +2167,266 @@ fn a_symlinked_state_dir_still_knows_its_worktrees() {
         stdout(&edit)
     );
     assert_eq!(git_in(&work, &["log", "--format=%s", "-1", &branch]).trim(), "edit");
+}
+
+/// A `brigade mcp` session: requests go to its stdin, and each line it prints
+/// is a response or a notification.
+struct Mcp {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    lines: mpsc::Receiver<serde_json::Value>,
+    unread: Vec<serde_json::Value>,
+    next_id: u64,
+}
+
+impl Mcp {
+    fn start(mut command: Command) -> Mcp {
+        let mut child = command
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (send, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                if send.send(serde_json::from_str(&line).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Mcp {
+            child,
+            stdin,
+            lines,
+            unread: Vec::new(),
+            next_id: 1,
+        }
+    }
+
+    fn send(&mut self, message: serde_json::Value) {
+        writeln!(self.stdin.as_mut().unwrap(), "{message}").unwrap();
+    }
+
+    /// The first unread message `wanted` picks, waiting up to `within`.
+    fn next(&mut self, within: Duration, wanted: impl Fn(&serde_json::Value) -> bool) -> Option<serde_json::Value> {
+        if let Some(at) = self.unread.iter().position(&wanted) {
+            return Some(self.unread.remove(at));
+        }
+        let deadline = Instant::now() + within;
+        while let Ok(message) = self
+            .lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            if wanted(&message) {
+                return Some(message);
+            }
+            self.unread.push(message);
+        }
+        None
+    }
+
+    fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        self.next(Duration::from_secs(70), |m| m["id"] == id)
+            .unwrap_or_else(|| panic!("no reply to {method}"))
+    }
+
+    /// A tool's result, parsed from its text, and whether it's an error.
+    fn call(&mut self, tool: &str, arguments: serde_json::Value) -> (serde_json::Value, bool) {
+        let reply = self.request(
+            "tools/call",
+            serde_json::json!({ "name": tool, "arguments": arguments }),
+        );
+        let text = reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{reply}"));
+        let value = serde_json::from_str(text).unwrap_or_else(|_| serde_json::json!(text));
+        (value, reply["result"]["isError"] == true)
+    }
+
+    fn notification(&mut self, method: &str, within: Duration) -> Option<serde_json::Value> {
+        self.next(within, |m| m["method"] == method)
+    }
+
+    /// Closes the server's stdin, as a host does when its session ends.
+    fn close(&mut self) {
+        self.stdin = None;
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn run_state(sandbox: &Sandbox, run: &str) -> String {
+    let runs: serde_json::Value = serde_json::from_str(&stdout(&sandbox.brigade(&["runs", "--json"]))).unwrap();
+    runs.as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run)
+        .map(|r| r["state"].as_str().unwrap().to_string())
+        .unwrap_or_else(|| panic!("no run {run} in {runs}"))
+}
+
+#[test]
+fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
+    let sandbox = Sandbox::new();
+    let mut server = sandbox.command(&[]);
+    server.env("BRIGADE_LEASE_SECS", "2").env("FAKE_SLEEP", "4");
+    let mut mcp = Mcp::start(server);
+    let discovered = mcp.request(
+        "server/discover",
+        serde_json::json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }),
+    );
+    assert_eq!(
+        discovered["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/events"],
+        serde_json::json!({})
+    );
+
+    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "go" }));
+    assert!(!failed, "{started}");
+    let run = started["run"]["id"].as_str().unwrap().to_string();
+    let cursor = started["cursor"].as_str().unwrap().to_string();
+    // Nobody waits on the run, yet it outlives its 2s lease: the server holds it.
+    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 20 }));
+    let event = &next["events"][0];
+    assert_eq!(event["name"], "run_finished", "{next}");
+    assert_eq!(event["data"]["run"], run.as_str());
+    assert_eq!(event["data"]["state"], "done", "{next}");
+    assert!(event["timestamp"].as_str().unwrap().ends_with('Z'), "{event}");
+    let (reply, _) = mcp.call("wait", serde_json::json!({ "run": run }));
+    assert_eq!(reply["status"], "done");
+    assert_eq!(reply["message"], "codex reply");
+
+    let (later, _) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "task": "go", "cwd": sandbox.work().display().to_string() }),
+    );
+    let later = later["run"]["id"].as_str().unwrap().to_string();
+    std::thread::sleep(Duration::from_millis(500));
+    mcp.close();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while run_state(&sandbox, &later) != "cancelled" && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    assert_eq!(
+        run_state(&sandbox, &later),
+        "cancelled",
+        "a run outlived the session that started it"
+    );
+}
+
+#[test]
+fn limits_come_as_events_when_they_hit_and_when_they_lift() {
+    let sandbox = Sandbox::new();
+    let limited = sandbox
+        .command(&["run", "neon", "go"])
+        .env("FAKE_LIMIT", "agy")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4));
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+
+    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": "0", "timeout": 5 }));
+    let events = next["events"].as_array().unwrap();
+    let names: Vec<&str> = events.iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["run_finished", "limit_hit"], "{next}");
+    assert_eq!(events[0]["data"]["state"], "limited");
+    assert_eq!(
+        events[1]["data"],
+        serde_json::json!({ "account": "agy", "model": "gemini-4-neon", "message": events[1]["data"]["message"] })
+    );
+    let cursor = next["cursor"].as_str().unwrap().to_string();
+
+    assert!(sandbox.brigade(&["capacity", "--clear", "agy"]).status.success());
+    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 10 }));
+    assert_eq!(next["events"][0]["name"], "limit_lifted", "{next}");
+    assert_eq!(
+        next["events"][0]["data"],
+        serde_json::json!({ "account": "agy", "model": "gemini-4-neon" })
+    );
+
+    let polled = mcp.request("events/poll", serde_json::json!({ "name": "limit_hit", "cursor": "0" }));
+    assert_eq!(polled["result"]["events"].as_array().unwrap().len(), 1, "{polled}");
+    assert_eq!(
+        polled["result"]["cursor"], next["cursor"],
+        "the cursor passes the other events too"
+    );
+    let fresh = mcp.request(
+        "events/poll",
+        serde_json::json!({ "name": "limit_hit", "cursor": null }),
+    );
+    assert_eq!(fresh["result"]["events"], serde_json::json!([]));
+    let unknown = mcp.request("events/poll", serde_json::json!({ "name": "nope", "cursor": null }));
+    assert_eq!(unknown["error"]["code"], -32023);
+}
+
+#[test]
+fn an_event_stream_pushes_each_event_until_it_is_cancelled() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    mcp.send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 99,
+        "method": "events/stream",
+        "params": { "name": "run_finished", "cursor": null, "heartbeatMs": 5000 },
+    }));
+    let active = mcp
+        .notification("notifications/events/active", Duration::from_secs(5))
+        .expect("the stream opened");
+    assert_eq!(active["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"], 99);
+
+    let run = run_id(&stdout(&sandbox.brigade(&["run", "sol", "--detach", "go"])));
+    assert!(sandbox.brigade(&["wait", &run]).status.success());
+    let event = mcp
+        .notification("notifications/events/event", Duration::from_secs(10))
+        .expect("the run's end was pushed");
+    assert_eq!(event["params"]["data"]["run"], run.as_str());
+    assert_eq!(event["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"], 99);
+
+    mcp.send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": { "requestId": 99 },
+    }));
+    std::thread::sleep(Duration::from_secs(2));
+    sandbox.brigade(&["run", "sol", "go"]);
+    assert!(
+        mcp.notification("notifications/events/event", Duration::from_secs(3))
+            .is_none(),
+        "a cancelled stream kept pushing"
+    );
+    assert!(
+        mcp.next(Duration::ZERO, |m| m["id"] == 99).is_none(),
+        "a cancelled request got a reply"
+    );
+}
+
+#[test]
+fn a_variable_an_mcp_host_held_back_is_named_as_missing_from_its_environment() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        "[[account]]\nname = \"lab\"\n\n[[account.agent]]\nname = \"lab-codex\"\nharness = \"codex\"\nmodel = \"$LAB_MODEL\"\ndescription = \"Codex on a lab model\"\n",
+    );
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    mcp.request(
+        "initialize",
+        serde_json::json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "codex-mcp-client", "title": "Codex" } }),
+    );
+    let (refused, failed) = mcp.call("run", serde_json::json!({ "agent": "lab-codex", "task": "go" }));
+    assert!(failed);
+    assert_eq!(
+        refused,
+        "`lab-codex` on the lab account needs $LAB_MODEL, which isn't set in the environment Codex gave brigade's MCP server"
+    );
 }

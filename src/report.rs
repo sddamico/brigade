@@ -522,23 +522,11 @@ pub fn runs(runs: &[Run], now: u64) -> String {
             record.id,
             record.agent.name,
             record.agent.account.name,
-            state_name(&run.state),
+            run.state.name(),
             age(now.saturating_sub(record.started_at)),
         ));
     }
     out
-}
-
-pub fn state_name(state: &State) -> &'static str {
-    match state {
-        State::Finished(Outcome::Done { .. }) => "done",
-        State::Finished(Outcome::Failed { .. }) => "failed",
-        State::Finished(Outcome::Limited { .. }) => "limited",
-        State::Finished(Outcome::Cancelled { .. }) => "cancelled",
-        State::Waiting => "waiting",
-        State::Running => "running",
-        State::Lost => "lost",
-    }
 }
 
 fn age(secs: u64) -> String {

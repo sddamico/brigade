@@ -18,6 +18,7 @@ brigade is two pieces:
 
 - A CLI, `brigade`, that runs a task on a roster agent headless (`claude -p`, `codex exec`, `agy -p`) and prints its final reply, plus a session id to continue it with
 - A plugin for all three harnesses. It has a skill that teaches the host agent the roster and how to start agents, and a subagent definition per agent in each harness's own format
+- An MCP server, `brigade mcp`, which the plugin registers with each harness. It offers the CLI's commands as tools, and tells an orchestrator when runs finish and limits change
 
 brigade only stands in for agents that live in another CLI. An agent from the host's own family stays on the host's ordinary subagents: opus in Claude Code is the Agent tool with `model: "opus"`, and sol in Codex is `spawn_agent` with `model: "gpt-6.2-sol"`. Every other agent gets a forwarder, a subagent that hands the task to `brigade run` and returns the reply unchanged. It runs on a small model in Claude Code and Codex, and on the session's own model in agy, whose small tiers draw on a separate Gemini allowance.
 
@@ -178,6 +179,14 @@ brigade runs --state waiting     # runs and their state: waiting, running, done,
 brigade run sol --wait "..."     # wait out sol's limit instead of ending as limited
 brigade run opus --account agy "..."
 ```
+
+## MCP server
+
+`brigade mcp` serves brigade on stdio, and the plugin registers it with Claude Code, Codex and agy. Its tools are `agents`, `capacity`, `run`, `wait`, `cancel`, `runs` and `next_event`, each running the CLI, so they behave as the commands do. `run` returns at once with the run's id; the server renews the run's lease while it's up, so a run lives as long as the session that started it, and is cancelled about 90 seconds after it ends.
+
+brigade keeps an event log in its state directory (`events.jsonl`, pruned after a week): `run_finished` when a run ends, `limit_hit` when an account or model runs out of usage, and `limit_lifted` when it can take runs again. `next_event` waits for the next one after a cursor, which `run` and `next_event` both return, so an orchestrator hears about every run it started without polling. Hosts that speak MCP's Events extension (2026-07-28) can also `events/poll` or `events/stream` them by name.
+
+Codex starts MCP servers with only a few environment variables (`HOME`, `PATH` and the like). The plugin asks it to pass the ones brigade reads (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `BRIGADE_LEASE_SECS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`), but a roster that reads others, like `$MY_MODEL_SERVER`, can't expand them there: write those values into the roster itself.
 
 ## Your own agents
 

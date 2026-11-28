@@ -90,6 +90,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Serve brigade's commands as MCP tools on stdio, with events as runs finish and limits change. Hosts start
+    /// it from the plugin; runs it starts are cancelled about 90s after it exits
+    Mcp,
     /// Give each agent from your own roster a subagent of its own in Claude Code, Codex and agy. Run it again
     /// after changing the roster or upgrading brigade
     InstallAgents,
@@ -175,6 +178,12 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Run(args) => run(&settings, args),
+        Command::Mcp => {
+            let exe = std::env::current_exe().map_err(|e| format!("can't find brigade's own binary: {e}"))?;
+            let cwd = std::env::current_dir().map_err(|e| format!("can't read the current directory: {e}"))?;
+            brigade::mcp::serve(settings, exe, cwd)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Wait { run, timeout, json } => {
             let (_, dir) = RunDir::open(&settings, &run)?;
             let started = Instant::now();
@@ -252,7 +261,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         Command::Runs { state, json, .. } => {
             let runs: Vec<_> = runs::list(&settings)
                 .into_iter()
-                .filter(|run| state.as_deref().is_none_or(|s| report::state_name(&run.state) == s))
+                .filter(|run| state.as_deref().is_none_or(|s| run.state.name() == s))
                 .collect();
             if json {
                 let rows: Vec<_> = runs
@@ -262,7 +271,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                             "id": run.record.id,
                             "agent": run.record.agent.name,
                             "account": run.record.agent.account.name,
-                            "state": report::state_name(&run.state),
+                            "state": run.state.name(),
                             "started_at": run.record.started_at,
                             "cwd": run.record.cwd,
                         })
@@ -362,7 +371,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     let mut routes = routes
         .into_iter()
         .enumerate()
-        .map(|(i, route)| match (i, expanded(route)) {
+        .map(|(i, route)| match (i, expanded(settings, route)) {
             (1.., Err(error)) => Err(format!("{error}; --account {first_account} runs without that route")),
             (_, result) => result,
         })
@@ -398,7 +407,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
             } else {
                 "--no-fallback runs without it"
             };
-            let route = expanded(entry.agent.clone())
+            let route = expanded(settings, entry.agent.clone())
                 .map_err(|error| format!("{error}; it's {}'s fallback, so {skip}", agent.name))?;
             routes.push(route);
         }
@@ -481,10 +490,14 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
 /// The route with its model's variables expanded, so a missing variable is
 /// reported before anything starts and the record names the model the harness
 /// really gets.
-fn expanded(mut agent: Agent) -> Result<Agent, String> {
+fn expanded(settings: &Settings, mut agent: Agent) -> Result<Agent, String> {
     let unset = |UnsetVar(name)| {
+        let place = match &settings.mcp_host {
+            Some(host) => format!(" in the environment {host} gave brigade's MCP server"),
+            None => String::new(),
+        };
         format!(
-            "`{}` on the {} account needs ${name}, which isn't set",
+            "`{}` on the {} account needs ${name}, which isn't set{place}",
             agent.name, agent.account.name
         )
     };

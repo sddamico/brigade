@@ -9,6 +9,7 @@
 //! subagent, or the session it belongs to, stops the waiting and so the work.
 
 use crate::accounts::{self, Limit, Usage};
+use crate::events;
 use crate::harness::{Access, Effort, Harness};
 use crate::invocation::{self, ParseFailure, Request};
 use crate::process::Tree;
@@ -181,6 +182,21 @@ pub enum State {
     Lost,
 }
 
+impl State {
+    /// What `brigade runs` and the event log call it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            State::Finished(Outcome::Done { .. }) => "done",
+            State::Finished(Outcome::Failed { .. }) => "failed",
+            State::Finished(Outcome::Limited { .. }) => "limited",
+            State::Finished(Outcome::Cancelled { .. }) => "cancelled",
+            State::Waiting => "waiting",
+            State::Running => "running",
+            State::Lost => "lost",
+        }
+    }
+}
+
 pub struct RunDir {
     path: PathBuf,
 }
@@ -276,7 +292,22 @@ impl RunDir {
         write_atomic(
             &self.file("result.json"),
             &serde_json::to_vec_pretty(outcome).expect("outcomes serialize"),
-        )
+        )?;
+        // The run's directory is <state>/runs/<id>.
+        if let Ok(record) = self.record()
+            && let Some(state_dir) = self.path.parent().and_then(Path::parent)
+            && let Err(error) = events::run_finished(
+                state_dir,
+                &record.id,
+                &record.agent.name,
+                &record.agent.account.name,
+                State::Finished(outcome.clone()).name(),
+                now(),
+            )
+        {
+            note(&format!("couldn't log the run's outcome as an event: {error}"));
+        }
+        Ok(())
     }
 
     fn outcome(&self) -> Option<Outcome> {
@@ -987,6 +1018,7 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
     for run in list(settings).iter().filter(|run| matches!(run.state, State::Lost)) {
         let _ = run.dir.reap_lost();
     }
+    let _ = events::prune(&settings.state_dir, KEEP_RUNS, now());
     let cutoff = now().saturating_sub(keep.as_secs());
     let (old, kept): (Vec<Run>, Vec<Run>) = list(settings)
         .into_iter()

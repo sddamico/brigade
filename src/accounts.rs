@@ -2,11 +2,11 @@
 //! limited and until when, and how close the harness last said it was to a
 //! limit. Runs on a limited account end or wait without spending a call.
 
+use crate::lock::FileLock;
 use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::fd::AsRawFd;
 use std::path::PathBuf;
 
 /// How long an account whose harness gave no reset time counts as limited
@@ -157,27 +157,10 @@ pub struct Usage {
     pub resets_at: Option<u64>,
 }
 
-/// Holds an account's lock, so only one brigade process at a time reads and
+/// Takes an account's lock, so only one brigade process at a time reads and
 /// changes its state or claims one of its slots.
-pub struct AccountLock {
-    _file: fs::File,
-}
-
-pub fn lock(settings: &Settings, account: &str) -> Result<AccountLock, String> {
-    let dir = accounts_dir(settings);
-    fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    let path = dir.join(format!("{account}.lock"));
-    let file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| format!("can't open {}: {e}", path.display()))?;
-    // SAFETY: flock on a file descriptor this function owns.
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        return Err(format!("can't lock {}", path.display()));
-    }
-    Ok(AccountLock { _file: file })
+pub fn lock(settings: &Settings, account: &str) -> Result<FileLock, String> {
+    crate::lock::lock(&accounts_dir(settings).join(format!("{account}.lock")))
 }
 
 pub fn load(settings: &Settings, account: &str) -> AccountState {
@@ -521,25 +504,30 @@ fn local_zone() -> Option<String> {
 
 /// "2026-11-28 00:43:07", for log lines.
 pub fn local_timestamp(epoch: u64) -> String {
-    let secs = epoch as libc::time_t;
-    // SAFETY: localtime_r and strftime write only into the buffers given.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&secs, &mut tm);
-        let mut buf = [0u8; 64];
-        let len = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), c"%Y-%m-%d %H:%M:%S".as_ptr(), &tm);
-        String::from_utf8_lossy(&buf[..len]).into_owned()
-    }
+    format_time(epoch, c"%Y-%m-%d %H:%M:%S", false)
 }
 
 pub fn local_time(epoch: u64) -> String {
+    format_time(epoch, c"%Y-%m-%d %H:%M %Z", false)
+}
+
+/// ISO 8601 in UTC, as MCP's event timestamps are.
+pub fn utc_timestamp(epoch: u64) -> String {
+    format_time(epoch, c"%Y-%m-%dT%H:%M:%SZ", true)
+}
+
+fn format_time(epoch: u64, format: &std::ffi::CStr, utc: bool) -> String {
     let secs = epoch as libc::time_t;
-    // SAFETY: localtime_r and strftime write only into the buffers given.
+    // SAFETY: localtime_r, gmtime_r and strftime write only into the buffers given.
     unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&secs, &mut tm);
+        if utc {
+            libc::gmtime_r(&secs, &mut tm);
+        } else {
+            libc::localtime_r(&secs, &mut tm);
+        }
         let mut buf = [0u8; 64];
-        let len = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), c"%Y-%m-%d %H:%M %Z".as_ptr(), &tm);
+        let len = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &tm);
         String::from_utf8_lossy(&buf[..len]).into_owned()
     }
 }

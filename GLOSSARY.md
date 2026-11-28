@@ -58,6 +58,10 @@
 
 **Waiting run**: a run brigade has accepted but holds until its account has capacity: for a slot on a full account, or for a limit to reset when the run asked to `--wait`.
 
+**Event**: something an orchestrator may want to act on, kept in brigade's event log: `run_finished` (a run's state), `limit_hit` (an account or model ran out of usage, and until when) and `limit_lifted`. Each has an id one higher than the last, which serves as the cursor for reading what came after it.
+
+**MCP server**: `brigade mcp`, which the plugin registers with each host. It offers brigade's commands as tools, and its events through a blocking `next_event` tool and MCP's Events extension. Runs it starts live as long as it does.
+
 **Team**: several runs of one agent at once, one task each.
 
 **Worktree**: a git worktree brigade makes for a run started with `--worktree`, on branch `brigade/<run id>`, so the members of a write team don't edit the same checkout.
