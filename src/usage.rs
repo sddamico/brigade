@@ -263,10 +263,7 @@ mod tests {
 
     #[test]
     fn reads_claudes_usage_text() {
-        let text = "You are currently using your subscription to power your Claude Code usage\n\n\
-                    Current week (all models): 37% used · resets Dec 2, 2am\n\
-                    Current week (Fable): 23% used · resets Dec 2, 2am\n\n\
-                    Last 24h · 2319 requests · 22 sessions\n  96%  Check which models your subagents use\n";
+        let text = include_str!("../tests/fixtures/claude/usage.stdout");
         let now = accounts::local_epoch_for_tests(2026, 10, 27, 22, 0);
         let quotas = claude_quotas(text, now);
         assert_eq!(quotas.len(), 2);
@@ -282,33 +279,30 @@ mod tests {
 
     #[test]
     fn reads_agys_usage_groups() {
-        let text = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
-            {"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 3.8 Flash, Orchestrator (Neon)",
-             "buckets":[{"window":"weekly","remaining_fraction":0,"reset_time":"2026-12-03T12:42:51Z"},
-                        {"window":"5h","disabled":true,"remaining_fraction":0.64}]},
-            {"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5",
-             "buckets":[{"window":"5h","remaining_fraction":0.93,"reset_time":"2026-11-28T08:41:54Z"}]}]}}}"#;
+        let text = include_str!("../tests/fixtures/agy/usage.stdout");
         let quotas = agy_quotas(text).unwrap();
         assert_eq!(quotas.len(), 2, "the disabled bucket is left out");
         assert_eq!(quotas[0].name, "Gemini Models, weekly");
         assert_eq!(quotas[0].used, 1.0);
-        assert_eq!(quotas[0].resets_at, Some(1_796_301_771));
+        assert_eq!(quotas[0].resets_at, Some(1_900_000_000));
         assert_eq!(
             quotas[0].models,
-            Some(vec!["gemini-4-neon".to_string(), "gemini-3.8-flash".to_string()])
+            Some(vec![
+                "gemini-4-neon".to_string(),
+                "gemini-4-hydrogen".to_string(),
+                "gemini-3.8-flash".to_string(),
+            ])
         );
         assert_eq!(quotas[1].models, Some(vec!["claude-opus-5.5".to_string()]));
     }
 
     #[test]
     fn reads_codexs_rate_limits() {
-        let result = json!({"rateLimitsByLimitId": {"codex": {
-            "normalModelSlug": null,
-            "primary": {"usedPercent": 100, "windowDurationMins": 300, "resetsAt": 1795847191},
-            "secondary": {"usedPercent": 69, "windowDurationMins": 10080, "resetsAt": 1795968029}}}});
-        let quotas = codex_quotas(&result).unwrap();
+        let text = include_str!("../tests/fixtures/codex/usage.stdout");
+        let reply: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        let quotas = codex_quotas(&reply["result"]).unwrap();
         assert_eq!(quotas[0].name, "codex, 5-hour");
-        assert_eq!((quotas[0].used, quotas[0].resets_at), (1.0, Some(1795847191)));
+        assert_eq!((quotas[0].used, quotas[0].resets_at), (1.0, Some(1_900_000_000)));
         assert_eq!(quotas[1].name, "codex, weekly");
         assert_eq!(quotas[1].models, None);
     }

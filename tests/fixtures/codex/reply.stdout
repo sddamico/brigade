@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"codex-thread"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"failed to parse plugin hooks config"}}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"from stream"}}
+{"type":"turn.completed","usage":{}}

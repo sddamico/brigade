@@ -423,17 +423,25 @@ mod tests {
         }
     }
 
-    fn invocation(agent: &Agent, access: Access, resume: Option<&str>) -> Invocation {
-        let req = Request {
+    fn base_request(agent: &Agent) -> Request<'_> {
+        Request {
             agent,
             model: &agent.model,
             effort: Some(Effort::High),
-            access,
+            access: Access::ReadOnly,
             cwd: Path::new("/repo"),
-            resume,
+            resume: None,
             task: "do it",
             last_message_file: Path::new("/runs/r/last-message.txt"),
             worktree: None,
+        }
+    }
+
+    fn invocation(agent: &Agent, access: Access, resume: Option<&str>) -> Invocation {
+        let req = Request {
+            access,
+            resume,
+            ..base_request(agent)
         };
         build(&req, &|_| None).unwrap()
     }
@@ -444,7 +452,7 @@ mod tests {
 
     #[test]
     fn codex_read_only_runs_in_the_read_only_sandbox() {
-        let inv = invocation(&agent(Harness::Codex, "gpt-6.2-sol"), Access::ReadOnly, None);
+        let inv = invocation(&agent(Harness::Codex, "example-model"), Access::ReadOnly, None);
         assert!(has_pair(&inv.args, "-s", "read-only"));
         assert!(!inv.args.iter().any(|a| a.contains("bypass")));
         assert!(has_pair(&inv.args, "-c", "model_reasoning_effort=high"));
@@ -453,7 +461,7 @@ mod tests {
 
     #[test]
     fn codex_write_bypasses_the_sandbox_and_sends_the_task_unchanged() {
-        let inv = invocation(&agent(Harness::Codex, "gpt-6.2-sol"), Access::Write, None);
+        let inv = invocation(&agent(Harness::Codex, "example-model"), Access::Write, None);
         assert!(
             inv.args
                 .contains(&"--dangerously-bypass-approvals-and-sandbox".to_string())
@@ -464,7 +472,7 @@ mod tests {
 
     #[test]
     fn codex_resume_comes_after_exec_flags_and_before_the_stdin_prompt() {
-        let inv = invocation(&agent(Harness::Codex, "gpt-6.2-sol"), Access::Write, Some("thread-1"));
+        let inv = invocation(&agent(Harness::Codex, "example-model"), Access::Write, Some("thread-1"));
         let n = inv.args.len();
         assert_eq!(&inv.args[n - 3..], ["resume", "thread-1", "-"]);
         let resume_at = n - 3;
@@ -476,7 +484,7 @@ mod tests {
 
     #[test]
     fn claude_read_only_removes_the_edit_tools_alongside_agent_args() {
-        let mut a = agent(Harness::Claude, "opus");
+        let mut a = agent(Harness::Claude, "example-model");
         a.args = vec!["--disallowedTools".into(), "WebSearch".into()];
         let inv = invocation(&a, Access::ReadOnly, Some("s-1"));
         assert!(has_pair(&inv.args, "--disallowedTools", CLAUDE_EDIT_TOOLS));
@@ -487,20 +495,20 @@ mod tests {
 
     #[test]
     fn claude_write_keeps_the_edit_tools() {
-        let inv = invocation(&agent(Harness::Claude, "opus"), Access::Write, None);
+        let inv = invocation(&agent(Harness::Claude, "example-model"), Access::Write, None);
         assert!(!inv.args.contains(&"--disallowedTools".to_string()));
     }
 
     #[test]
     fn agy_takes_the_prompt_in_the_print_flag_and_denies_writes_when_read_only() {
-        let inv = invocation(&agent(Harness::Agy, "gemini-4-neon"), Access::ReadOnly, Some("c-1"));
+        let inv = invocation(&agent(Harness::Agy, "example-model"), Access::ReadOnly, Some("c-1"));
         assert_eq!(inv.args[0], format!("--print={READ_ONLY_NOTE}do it"));
         assert!(has_pair(&inv.args, "--settings", AGY_READ_ONLY_SETTINGS));
         assert!(has_pair(&inv.args, "--conversation", "c-1"));
         assert!(has_pair(&inv.args, "--effort", "high"));
         assert!(inv.stdin.is_empty());
 
-        let write = invocation(&agent(Harness::Agy, "gemini-4-neon"), Access::Write, None);
+        let write = invocation(&agent(Harness::Agy, "example-model"), Access::Write, None);
         assert!(!write.args.contains(&"--settings".to_string()));
     }
 
@@ -509,15 +517,9 @@ mod tests {
         let mut a = agent(Harness::Claude, "$LAB_MODEL");
         a.env.insert("ANTHROPIC_BASE_URL".into(), "${LAB_SERVER}/v1".into());
         let req = Request {
-            agent: &a,
-            model: &a.model,
             effort: None,
             access: Access::Write,
-            cwd: Path::new("/repo"),
-            resume: None,
-            task: "t",
-            last_message_file: Path::new("/x"),
-            worktree: None,
+            ..base_request(&a)
         };
         let vars = |name: &str| match name {
             "LAB_MODEL" => Some("local".to_string()),
@@ -541,15 +543,15 @@ mod tests {
 
     #[test]
     fn parses_claude_success_and_error() {
-        let ok = r#"{"type":"result","subtype":"success","is_error":false,"result":"done","session_id":"s-1"}"#;
+        let ok = include_str!("../tests/fixtures/claude/reply.stdout");
         assert_eq!(
             parse(&Harness::Claude, ok, "", None, true),
             Ok(Reply {
-                session: Some("s-1".into()),
-                message: "done".into()
+                session: Some("claude-session".into()),
+                message: "claude reply".into()
             })
         );
-        let err = r#"{"type":"result","subtype":"error_max_turns","is_error":true,"session_id":"s-1"}"#;
+        let err = include_str!("../tests/fixtures/claude/error.stdout");
         assert_eq!(
             parse(&Harness::Claude, err, "", None, true),
             Err(ParseFailure::Reported("Claude Code ended with error_max_turns".into()))
@@ -558,52 +560,40 @@ mod tests {
 
     #[test]
     fn parses_codex_and_ignores_item_errors() {
-        let out = [
-            r#"{"type":"thread.started","thread_id":"t-1"}"#,
-            r#"{"type":"item.completed","item":{"id":"item_0","type":"error","message":"failed to parse plugin hooks config"}}"#,
-            r#"{"type":"turn.started"}"#,
-            r#"{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"from stream"}}"#,
-            r#"{"type":"turn.completed","usage":{}}"#,
-        ]
-        .join("\n");
+        let out = include_str!("../tests/fixtures/codex/reply.stdout");
         assert_eq!(
-            parse(&Harness::Codex, &out, "", Some("from file\n"), true),
+            parse(&Harness::Codex, out, "", Some("from file\n"), true),
             Ok(Reply {
-                session: Some("t-1".into()),
+                session: Some("codex-thread".into()),
                 message: "from file".into()
             })
         );
         assert_eq!(
-            parse(&Harness::Codex, &out, "", None, true).unwrap().message,
+            parse(&Harness::Codex, out, "", None, true).unwrap().message,
             "from stream"
         );
     }
 
     #[test]
     fn codex_without_a_completed_turn_is_a_failure() {
-        let out = [
-            r#"{"type":"thread.started","thread_id":"t-1"}"#,
-            r#"{"type":"turn.failed","error":{"message":"model not found"}}"#,
-        ]
-        .join("\n");
+        let out = include_str!("../tests/fixtures/codex/error.stdout");
         assert_eq!(
-            parse(&Harness::Codex, &out, "", None, true),
+            parse(&Harness::Codex, out, "", None, true),
             Err(ParseFailure::Reported("model not found".into()))
         );
     }
 
     #[test]
     fn parses_agy_success_and_error() {
-        let ok = r#"{"conversation_id":"c-1","status":"SUCCESS","response":"pong\n","num_turns":1}"#;
+        let ok = include_str!("../tests/fixtures/agy/reply.stdout");
         assert_eq!(
             parse(&Harness::Agy, ok, "", None, true),
             Ok(Reply {
-                session: Some("c-1".into()),
-                message: "pong".into()
+                session: Some("agy-conversation".into()),
+                message: "agy reply".into()
             })
         );
-        let err =
-            r#"{"conversation_id":"c-1","status":"ERROR","error":"model not available","finished_reason":"error"}"#;
+        let err = include_str!("../tests/fixtures/agy/error.stdout");
         assert_eq!(
             parse(&Harness::Agy, err, "", None, true),
             Err(ParseFailure::Reported("model not available".into()))
@@ -615,15 +605,10 @@ mod tests {
         for harness in [Harness::Claude, Harness::Codex, Harness::Agy] {
             let a = agent(harness.clone(), "m");
             let req = Request {
-                agent: &a,
                 model: "override-model",
                 effort: None,
                 access: Access::Write,
-                cwd: Path::new("/repo"),
-                resume: None,
-                task: "t",
-                last_message_file: Path::new("/x"),
-                worktree: None,
+                ..base_request(&a)
             };
             let inv = build(&req, &|_| None).unwrap();
             assert!(
@@ -640,7 +625,7 @@ mod tests {
     /// The messages are the ones each CLI printed when it hit a real limit.
     #[test]
     fn usage_limits_are_told_apart_from_other_failures() {
-        let claude = r#"{"type":"result","subtype":"success","is_error":true,"api_error_status":429,"api_error":"rate_limit","result":"You've hit your session limit · resets 1am (America/New_York)","session_id":"s-1"}"#;
+        let claude = include_str!("../tests/fixtures/claude/limited.stdout");
         assert_eq!(
             parse(&Harness::Claude, claude, "", None, true),
             Err(ParseFailure::Limited(
@@ -648,19 +633,15 @@ mod tests {
             ))
         );
 
-        let codex_limit = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2026 7:50 AM.";
-        let codex = [
-            r#"{"type":"thread.started","thread_id":"t-1"}"#.to_string(),
-            serde_json::json!({"type": "turn.failed", "error": {"message": codex_limit}}).to_string(),
-        ]
-        .join("\n");
+        let codex = include_str!("../tests/fixtures/codex/limited.stdout");
+        let codex_limit = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.";
         assert_eq!(
-            parse(&Harness::Codex, &codex, "", None, true),
+            parse(&Harness::Codex, codex, "", None, true),
             Err(ParseFailure::Limited(codex_limit.into()))
         );
 
-        let agy = r#"{"conversation_id":"c-1","status":"ERROR","response":"","error":"Your AI credits balance is too low to continue.","finished_reason":"error"}"#;
-        let agy_stderr = "error: Your AI credits balance is too low to continue.\nAGY_ERROR: {\"short_error\":\"RESOURCE_EXHAUSTED (code 429): Resource has been exhausted (e.g. check quota).\",\"status\":\"RESOURCE_EXHAUSTED\",\"error_code\":429,\"code_kind\":\"http\",\"retryable\":false}\n";
+        let agy = include_str!("../tests/fixtures/agy/limited.stdout");
+        let agy_stderr = include_str!("../tests/fixtures/agy/limited.stderr");
         assert_eq!(
             parse(&Harness::Agy, agy, agy_stderr, None, true),
             Err(ParseFailure::Limited(

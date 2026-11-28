@@ -587,8 +587,35 @@ mod tests {
 
     #[test]
     fn hosts_get_forwarders_only_for_other_harnesses() {
+        let roster = Roster::from_test_toml(
+            r#"
+[[account]]
+name = "claude"
+harness = "claude"
+[[account.agent]]
+name = "claude-test"
+model = "example-model"
+description = "Test agent for Claude Code"
+
+[[account]]
+name = "codex"
+harness = "codex"
+[[account.agent]]
+name = "codex-test"
+model = "example-model"
+description = "Test agent for Codex"
+
+[[account]]
+name = "agy"
+harness = "agy"
+[[account.agent]]
+name = "agy-test"
+model = "example-model"
+description = "Test agent for agy"
+"#,
+        );
         let skill = format!("{ROSTER_START}\n{ROSTER_END}\n");
-        let files = plugin_files(&Roster::built_in(), "0.0.0", &skill).unwrap();
+        let files = plugin_files(&roster, "0.0.0", &skill).unwrap();
         let names_in = |dir: &str| -> Vec<String> {
             let mut names: Vec<String> = files
                 .iter()
@@ -598,18 +625,9 @@ mod tests {
             names.sort();
             names
         };
-        assert_eq!(
-            names_in("plugin/claude/agents"),
-            ["astra", "forward", "hydrogen", "neon", "sol"]
-        );
-        assert_eq!(
-            names_in("plugin/codex/agents"),
-            ["fable", "forward", "hydrogen", "neon", "opus", "sonnet"]
-        );
-        assert_eq!(
-            names_in("plugin/agents"),
-            ["astra", "fable", "forward", "opus", "sol", "sonnet"]
-        );
+        assert_eq!(names_in("plugin/claude/agents"), ["agy-test", "codex-test", "forward"]);
+        assert_eq!(names_in("plugin/codex/agents"), ["agy-test", "claude-test", "forward"]);
+        assert_eq!(names_in("plugin/agents"), ["claude-test", "codex-test", "forward"]);
 
         let manifest = &files
             .iter()
@@ -617,6 +635,15 @@ mod tests {
             .unwrap()
             .1;
         let listed: serde_json::Value = serde_json::from_str(manifest).unwrap();
-        assert_eq!(listed["agents"].as_array().unwrap().len(), 5);
+        let mut agents: Vec<String> = serde_json::from_value(listed["agents"].clone()).unwrap();
+        agents.sort();
+        assert_eq!(
+            agents,
+            [
+                "./claude/agents/agy-test.md",
+                "./claude/agents/codex-test.md",
+                "./claude/agents/forward.md",
+            ]
+        );
     }
 }

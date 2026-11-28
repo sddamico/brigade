@@ -1,0 +1,100 @@
+#!/usr/bin/env sh
+set -e
+
+name=${0##*/}
+log="$FAKE_LOG/$name"
+mkdir -p "$log"
+printf '%s\n' "$$" > "$log/pid"
+printf 'call\n' >> "$log/calls"
+
+fixture() {
+  cat "$FAKE_FIXTURES/$name/$1"
+}
+
+session=
+out=
+previous=
+: > "$log/args"
+for arg in "$@"; do
+  case "$previous" in
+    --resume|resume|--conversation) session=$arg ;;
+    -o) out=$arg ;;
+  esac
+  previous=$arg
+  printf '%s\n--\n' "$arg" >> "$log/args"
+done
+
+case "$name:$1:${2:-}" in
+  codex:app-server:*)
+    head -n 3 > /dev/null
+    fixture usage.stdout
+    exit 0 ;;
+  claude:-p:/usage|agy:--print=/usage:*)
+    fixture usage.stdout
+    exit 0 ;;
+esac
+
+if [ "${FAKE_NEW_SESSION:-}" = 1 ]; then
+  session="new-$name-session"
+fi
+
+pwd > "$log/cwd"
+cat > "$log/stdin"
+printf '%s\n%s\n' "${BRIGADE_DEPTH:-}" "${ANTHROPIC_BASE_URL:-}" > "$log/env"
+if [ -n "${FAKE_DETACHED_CHILD:-}" ]; then
+  python3 -c '
+import os, sys, time
+from pathlib import Path
+
+os.setsid()
+Path(sys.argv[1]).write_text(str(os.getpid()))
+time.sleep(60)
+' "$log/detached-child" &
+fi
+[ -n "${FAKE_SLEEP:-}" ] && sleep "$FAKE_SLEEP"
+[ -n "${FAKE_WRITE:-}" ] && printf 'changed\n' > "$FAKE_WRITE"
+[ -n "${FAKE_BRANCH:-}" ] && git checkout -qb "$FAKE_BRANCH"
+[ -n "${FAKE_ESCAPE:-}" ] && git -C "$FAKE_ESCAPE" checkout -qb escaped
+if [ -n "${FAKE_COMMIT:-}" ]; then
+  printf 'mine\n' > "$FAKE_COMMIT"
+  git add -A
+  git commit -qm "agent's own commit"
+fi
+if [ -n "${FAKE_FAIL:-}" ]; then
+  printf 'fake %s: %s\n' "$name" "$FAKE_FAIL" >&2
+  exit 1
+fi
+
+case_name=${FAKE_CASE:-reply}
+case " ${FAKE_LIMIT:-} " in *" $name "*) case_name=limited ;; esac
+
+if [ "$case_name" = reply ] && [ "$name" = codex ]; then
+  printf 'codex reply\n' > "$out"
+fi
+
+resets_at=
+if [ "$name" = claude ] && [ "$case_name" = limited ]; then
+  resets_at=${FAKE_RESETS_AT:-}
+fi
+if [ -n "$session$resets_at" ]; then
+  python3 -c '
+import json, sys
+
+session, resets_at = sys.argv[1:]
+for line in sys.stdin:
+    event = json.loads(line)
+    if session:
+        for key in ("session_id", "thread_id", "conversation_id"):
+            if key in event:
+                event[key] = session
+    if resets_at and event.get("type") == "rate_limit_event":
+        event["rate_limit_info"]["resetsAt"] = int(resets_at)
+    print(json.dumps(event, ensure_ascii=False))
+' "$session" "$resets_at" < "$FAKE_FIXTURES/$name/$case_name.stdout"
+else
+  fixture "$case_name.stdout"
+fi
+if [ -f "$FAKE_FIXTURES/$name/$case_name.stderr" ]; then
+  fixture "$case_name.stderr" >&2
+fi
+[ "$case_name" = reply ]

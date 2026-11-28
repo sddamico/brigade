@@ -18,6 +18,7 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/install.rs`: `brigade install-agents`, which writes forwarders for the user's own agents into each harness's user-level agents directory, marked so it only touches its own files
 - `src/render.rs`: renders everything under `plugin/` (and `.claude-plugin/marketplace.json`) from the roster. A host only gets forwarders for agents from other harnesses; its own family stays on its ordinary subagents
 - `plugin/skills/brigade/SKILL.md`: hand-written, except the roster table between the markers
+- `tests/fixtures/`: harness stdout and stderr cases shared by the fake CLI and parser tests
 
 ## Open source
 
@@ -27,7 +28,7 @@ brigade is public and meant for anyone's setup. Nothing in the code, plugin text
 
 - After changing `roster.toml`, `src/render.rs`, the skill or the version, run `cargo run --example generate` and commit the result. `cargo test` fails while `plugin/` is stale
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass; CI runs them on Linux and macOS
-- The CLI tests in `tests/cli.rs` run the binary against fake `claude`/`codex`/`agy` scripts. When a harness's flags or output change, update `src/invocation.rs` and those fakes together, and confirm against the real CLI before trusting either
+- The CLI tests in `tests/cli.rs` run the binary against `tests/fixtures/fake-cli.sh`. When a harness's flags or output change, update `src/invocation.rs` and the relevant fixture or fake CLI together, and confirm against the real CLI before trusting either
 
 ## Releasing
 

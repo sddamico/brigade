@@ -262,6 +262,8 @@ description = "Muse Code on its own model"
 
 ## Development
 
+The tests need `git`, `curl`, `sh` and `python3` on `PATH`.
+
 ```sh
 cargo test                      # unit tests, CLI tests against fake harness CLIs, generated-file drift
 cargo run --example generate    # rewrite plugin/ after changing roster.toml, src/render.rs or the skill

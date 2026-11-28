@@ -347,6 +347,11 @@ impl Roster {
         .unwrap_or_else(|e| panic!("the built-in roster is invalid: {e}"))
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_test_toml(text: &str) -> Roster {
+        Roster::build(parse(text, "test roster").unwrap(), None).unwrap()
+    }
+
     /// The built-in roster with the user roster at `user_file` laid over it:
     /// its catalog entries and accounts replace the built-in ones of the same
     /// name and add the rest. A missing user roster is not an error.
@@ -836,6 +841,13 @@ mod tests {
     fn an_agent_offered_by_two_accounts_gets_a_route_through_each_in_account_order() {
         let file = user_roster(
             r#"
+            [[catalog]]
+            name = "opus"
+            description = "A test agent"
+            models = { claude = "example-claude-model", agy = "example-agy-model" }
+            efforts = { agy = ["low", "medium", "high"] }
+            benchmark = { source = "aa", intelligence = 42 }
+
             [[account]]
             name = "agy"
             harness = "agy"
@@ -845,12 +857,12 @@ mod tests {
         let roster = Roster::load(file.path()).unwrap();
         assert_eq!(route_accounts(&roster, "opus"), ["claude", "agy"]);
         let via_agy = &roster.routes("opus")[1].agent;
-        assert_eq!(via_agy.model, "claude-opus-5-5");
-        assert_eq!(via_agy.description, "Claude Opus in Antigravity");
+        assert_eq!(via_agy.model, "example-agy-model");
+        assert_eq!(via_agy.description, "A test agent in Antigravity");
         assert_eq!(via_agy.efforts(), [Effort::Low, Effort::Medium, Effort::High]);
         assert_eq!(
             via_agy.benchmark.as_ref().map(|b| b.intelligence),
-            Some(59.0),
+            Some(42.0),
             "a route carries its agent's figures"
         );
         assert_eq!(roster.names().iter().filter(|n| **n == "opus").count(), 1);
@@ -901,10 +913,6 @@ mod tests {
     fn missing_user_roster_leaves_the_built_ins() {
         let roster = Roster::load(Path::new("/nonexistent/brigade/roster.toml")).unwrap();
         assert_eq!(roster.names(), Roster::built_in().names());
-        assert_eq!(
-            roster.names(),
-            ["fable", "opus", "sonnet", "sol", "astra", "neon", "hydrogen"]
-        );
     }
 
     #[test]
