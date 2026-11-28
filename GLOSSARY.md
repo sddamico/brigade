@@ -20,8 +20,6 @@
 
 **Orchestrator**: an agent that splits work and hands the pieces to brigade agents.
 
-**Scheduler**: a long-lived session the user has told to "be the scheduler" (the brigade-scheduler skill). It keeps a task list in its own context, gives each task an agent with capacity, follows runs and limits through events, and reports.
-
 **Full brigade**: the user's word to an orchestrator ("you have the full brigade available to you") that it picks the agents itself: the cheapest agent that can do each task well, and another that fits when one hits a usage limit.
 
 **Host**: the harness the orchestrating agent is working in when it tags an agent in: one of the built-in harnesses, or a custom harness with a host section.
