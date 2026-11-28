@@ -68,6 +68,8 @@ From inside any of the three harnesses, ask for an agent by name: "spin up a sol
 
 Or leave the choice to the agent you're talking to: tell it "you have the full brigade available to you". It reads `brigade agents`, gives each task the cheapest agent that can do it well, saving the strongest for the hard parts, and moves a task to another agent when one hits its usage limit, telling you about the switch.
 
+For a queue of work, tell a session "be the scheduler". It keeps a task list, starts each task on an agent with capacity (holding tasks that wait on others), follows the runs through brigade's events, moves work off accounts that hit their limits and back when they lift, and reports as tasks finish. It needs brigade's MCP server, which the plugin provides, and its runs end with its session.
+
 From a shell:
 
 ```sh
