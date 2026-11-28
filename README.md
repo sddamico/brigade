@@ -65,10 +65,12 @@ Each agent needs its harness's CLI installed and logged in.
 
 From inside any of the three harnesses, ask for an agent by name: "spin up a sol subagent to review this diff", "have opus check the migration", "use a team of three neon subagents to research these libraries".
 
+Or leave the choice to the agent you're talking to: tell it "you have the full brigade available to you". It reads `brigade agents`, gives each task the cheapest agent that can do it well, saving the strongest for the hard parts, and moves a task to another agent when one hits its usage limit, telling you about the switch.
+
 From a shell:
 
 ```sh
-brigade list
+brigade agents
 brigade run sol "why does the login test flake?"
 brigade run astra --write --effort high <<'EOF'
 Fix the flaky login test in tests/auth_test.rs; the race is in the session fixture.
@@ -134,7 +136,7 @@ best_for = "private work that mustn't leave the machine"
 env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
 ```
 
-An agent more than one account offers has a route through each. `brigade run opus` takes the first route with capacity, in account order: built-in accounts first, a user account that replaces one keeping its place, then the user's others. A route that's limited or full is passed over without spending a call, and a run that hits a limit moves to the next route. `--account <account>` pins a route. `env` and `args` go to the harness's CLI, and `$VAR` and `${VAR}` expand from brigade's environment. Catalog entries of your own (`[[catalog]]`, as in [roster.toml](roster.toml)) add agents any account can opt into. `brigade list` shows every agent, what it's best for, its routes, and how its model scored on a benchmark: by default the Artificial Analysis Intelligence Index score, and the cost and minutes of one of its tasks. Each `benchmark = { source = "aa", ... }` names one of the roster's `[benchmark_sources]`, so your own figures stay labelled as yours.
+An agent more than one account offers has a route through each. `brigade run opus` takes the first route with capacity, in account order: built-in accounts first, a user account that replaces one keeping its place, then the user's others. A route that's limited or full is passed over without spending a call, and a run that hits a limit moves to the next route. `--account <account>` pins a route. `env` and `args` go to the harness's CLI, and `$VAR` and `${VAR}` expand from brigade's environment. Catalog entries of your own (`[[catalog]]`, as in [roster.toml](roster.toml)) add agents any account can opt into. `brigade agents` shows every agent, what it's best for, how its model scored on a benchmark (by default the Artificial Analysis Intelligence Index score, and the cost and minutes of one of its tasks), and its routes: whether each would take a run now, or is full or limited and until when, and the quotas covering it. `--json` gives the same for an orchestrator, and `--refresh` reads the quotas first. Each `benchmark = { source = "aa", ... }` names one of the roster's `[benchmark_sources]`, so your own figures stay labelled as yours.
 
 An account on a server that switches models, like a local one, names its model list with `models_url`. `brigade capacity --refresh` asks it which model is loaded, and the account's agents take that model's `[[served_model]]` entry, so switching models needs no roster edit. That takes a server that lists only the model it has loaded: when it lists several, as a router listing every model it can load does, the agents keep their own description. A failed read forgets what the server served before:
 
@@ -165,7 +167,7 @@ brigade remembers when a route hits a usage limit and until when, so the next ru
 
 The reset time comes from Claude Code's `rate_limit_event`s (it streams them with every run, along with how much of the usage window is gone), from Codex's limit message, or, where the harness gives none, from a backoff: 30 minutes, doubling each time the one run let through to try it is limited again. A run that gets through clears its model's limit and any on the account.
 
-`brigade capacity --refresh` reads each account's quotas from its harness, without spending a run: Claude Code's `/usage`, agy's `/usage` and the Codex app server's rate limits. They count every session on the account, not just brigade's, so usage from your other sessions shows. A used-up quota holds back every model it covers until it resets. brigade reads them only when asked.
+`brigade capacity --refresh` (or `brigade agents --refresh`) reads each account's quotas from its harness, without spending a run: Claude Code's `/usage`, agy's `/usage` and the Codex app server's rate limits. They count every session on the account, not just brigade's, so usage from your other sessions shows. A used-up quota holds back every model it covers until it resets. brigade reads them only when asked, and once a quota resets, forgets what it read about it.
 
 ```sh
 brigade capacity                 # every account and agent: free, full or limited until when

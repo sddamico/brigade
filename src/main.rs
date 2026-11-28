@@ -11,7 +11,6 @@ use brigade::settings::{MAX_DEPTH, Settings};
 use brigade::worktree;
 use clap::{Args, Parser, Subcommand};
 use std::cell::Cell;
-use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -36,9 +35,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// List the roster: the built-in agents plus your own from your roster file
-    /// ($XDG_CONFIG_HOME/brigade/roster.toml, or ~/.config/brigade/roster.toml)
-    List {
+    /// List every agent: what it's best for, how it scored, and whether each of its routes would take a run
+    /// now. The built-in agents plus your own from your roster file ($XDG_CONFIG_HOME/brigade/roster.toml, or
+    /// ~/.config/brigade/roster.toml)
+    Agents {
+        /// Read every account's quotas from its harness first. Free, but takes a few seconds
+        #[arg(long)]
+        refresh: bool,
         /// Print the result as JSON
         #[arg(long)]
         json: bool,
@@ -96,7 +99,7 @@ enum Command {
 
 #[derive(Args)]
 struct RunArgs {
-    /// A roster agent, e.g. sol or neon (see `brigade list`)
+    /// A roster agent, e.g. sol or neon (see `brigade agents`)
     agent: String,
     /// Model to use instead of the agent's own
     #[arg(long)]
@@ -156,34 +159,18 @@ fn main() -> ExitCode {
 fn dispatch(command: Command) -> Result<ExitCode, String> {
     let settings = Settings::from_env(env_var)?;
     match command {
-        Command::List { json } => {
+        Command::Agents { refresh, json } => {
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
-            // What each switching server last said it had loaded (`capacity --refresh`).
-            let serving: BTreeMap<String, Vec<String>> = roster
-                .accounts()
-                .iter()
-                .filter(|account| account.models_url.is_some())
-                .map(|account| (account.name.clone(), accounts::load(&settings, &account.name).serving))
-                .filter(|(_, models)| !models.is_empty())
-                .collect();
+            if refresh {
+                for failure in capacity::refresh(&settings, &roster, runs::now()) {
+                    eprintln!("brigade: {failure}");
+                }
+            }
+            let agents = capacity::agents(&settings, &roster, runs::now(), &env_var);
             if json {
-                let routes: Vec<serde_json::Value> = roster
-                    .entries()
-                    .iter()
-                    .map(|entry| {
-                        let mut route = serde_json::to_value(entry).expect("entries serialize");
-                        if let Some(models) = serving.get(&entry.agent.account.name) {
-                            route["serving"] = serde_json::json!(models);
-                        }
-                        if let Some(model) = report::served_model(&roster, &serving, &entry.agent.name) {
-                            route["served_model"] = serde_json::json!(model);
-                        }
-                        route
-                    })
-                    .collect();
-                println!("{}", serde_json::to_string_pretty(&routes).expect("routes serialize"));
+                println!("{}", serde_json::to_string_pretty(&agents).expect("agents serialize"));
             } else {
-                print!("{}", report::roster(&roster, &serving, &settings.roster_file));
+                print!("{}", report::agents(&agents, &settings.roster_file, runs::now()));
             }
             Ok(ExitCode::SUCCESS)
         }

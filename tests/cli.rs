@@ -254,7 +254,7 @@ fn user_roster_agents_get_their_env_expanded() {
         "#,
     );
 
-    let listed = stdout(&sandbox.brigade(&["list"]));
+    let listed = stdout(&sandbox.brigade(&["agents"]));
     assert!(
         listed.contains("lab-claude\n  local account: Claude Code on a local model (local, effort medium, from "),
         "{listed}"
@@ -1074,7 +1074,7 @@ fn a_custom_harness_with_a_host_section_gets_forwarders_for_every_other_agent() 
 
     let bad = MUSE_ROSTER.replace("\"{model}\"]", "\"{modle}\"]");
     sandbox.user_roster(&bad);
-    let rejected = sandbox.brigade(&["list"]);
+    let rejected = sandbox.brigade(&["agents"]);
     assert!(
         stderr(&rejected).contains("harness `muse` has `{modle}` in args, which takes `{model}`, `{prompt}`, `{cwd}`"),
         "{}",
@@ -1290,6 +1290,16 @@ fn a_full_account_holds_runs_until_a_slot_frees() {
         capacity.contains("codex (sol, astra): full, 1 of 1 runs going, 1 waiting"),
         "{capacity}"
     );
+    let agents = stdout(&sandbox.brigade(&["agents"]));
+    assert!(
+        agents.contains("  codex account: GPT-6.2 Sol in Codex (gpt-6.2-sol, the harness's default effort, from "),
+        "{agents}"
+    );
+    assert!(agents.contains("): full, 1 of 1 runs going\n"), "{agents}");
+    let sol = agent_json(&sandbox, "sol");
+    assert_eq!(sol["free"], false);
+    assert_eq!(sol["routes"][0]["state"], "full");
+    assert_eq!(sol["routes"][0]["running"], 1);
 
     assert!(sandbox.brigade(&["wait", &first]).status.success());
     let done = sandbox.brigade(&["wait", &second]);
@@ -1324,6 +1334,20 @@ fn an_agent_on_two_accounts_runs_on_whichever_has_capacity() {
         args.windows(2).any(|pair| pair == ["--model", "claude-opus-5-5"]),
         "{args:?}"
     );
+
+    let opus = agent_json(&sandbox, "opus");
+    assert_eq!(opus["free"], true, "{opus}");
+    assert_eq!(opus["routes"][0]["account"], "claude");
+    assert_eq!(opus["routes"][0]["state"], "limited");
+    assert!(
+        opus["routes"][0]["limit"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("limit"),
+        "{opus}"
+    );
+    assert_eq!(opus["routes"][1]["account"], "agy");
+    assert_eq!(opus["routes"][1]["state"], "free");
 
     let second = sandbox.brigade(&["run", "opus", "go"]);
     assert!(stdout(&second).starts_with("agy reply\n"), "{}", stdout(&second));
@@ -1407,6 +1431,47 @@ fn refresh_reads_quotas_and_a_used_up_one_holds_runs_back() {
         stderr(&held)
     );
     assert_eq!(calls(&sandbox, "codex"), codex_calls, "the used-up quota spent no call");
+
+    let agents = stdout(&sandbox.brigade(&["agents"]));
+    assert!(
+        agents.contains("(gpt-6.2-sol, the harness's default effort): limited until 2030-03-17"),
+        "{agents}"
+    );
+    assert!(
+        agents.contains(
+            "(opus, the harness's default effort): free; Current week (all models) 37% used (read 0 min ago)\n"
+        ),
+        "only the quotas covering opus: {agents}"
+    );
+    let sol = agent_json(&sandbox, "sol");
+    assert_eq!(sol["routes"][0]["state"], "limited");
+    assert_eq!(sol["routes"][0]["quotas"][0]["name"], "codex, 5-hour");
+
+    // Once a quota resets, what was read before says nothing about now.
+    let state = sandbox.root().join("state/brigade/accounts/codex.json");
+    let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+    for quota in value["quotas"].as_array_mut().unwrap() {
+        if quota["name"] == "codex, 5-hour" {
+            quota["resets_at"] = (brigade::runs::now() - 1).into();
+        }
+    }
+    fs::write(&state, value.to_string()).unwrap();
+    let sol = agent_json(&sandbox, "sol");
+    assert_eq!(sol["routes"][0]["state"], "free", "{sol}");
+    assert!(!sol.to_string().contains("5-hour"), "{sol}");
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(!capacity.contains("5-hour"), "{capacity}");
+}
+
+fn agent_json(sandbox: &Sandbox, name: &str) -> serde_json::Value {
+    let agents: serde_json::Value = serde_json::from_str(&stdout(&sandbox.brigade(&["agents", "--json"]))).unwrap();
+    agents
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {agents}"))
+        .clone()
 }
 
 #[test]
@@ -1439,7 +1504,7 @@ description = "Claude Code on the local model"
         models.display()
     ));
 
-    let before = stdout(&sandbox.brigade(&["list"]));
+    let before = stdout(&sandbox.brigade(&["agents"]));
     assert!(
         before.contains("lab-claude\n  local account:"),
         "nothing known before a refresh: {before}"
@@ -1451,7 +1516,7 @@ description = "Claude Code on the local model"
         "{}",
         stdout(&refreshed)
     );
-    let listed = stdout(&sandbox.brigade(&["list"]));
+    let listed = stdout(&sandbox.brigade(&["agents"]));
     assert!(
         listed.contains("Scores (aa-local) are from the Artificial Analysis, full-precision weights"),
         "{listed}"
@@ -1464,20 +1529,16 @@ description = "Claude Code on the local model"
         listed.contains("(local, the harness's default effort, from "),
         "{listed}"
     );
-    assert!(listed.contains(", serving lab-model-a)"), "{listed}");
-    let json: serde_json::Value = serde_json::from_str(&stdout(&sandbox.brigade(&["list", "--json"]))).unwrap();
-    let local = json
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|r| r["name"] == "lab-claude")
-        .unwrap();
-    assert_eq!(local["served_model"]["benchmark"]["intelligence"], 28.0);
-    assert_eq!(local["served_model"]["benchmark"]["source"]["key"], "aa-local");
+    assert!(listed.contains(", serving lab-model-a): free\n"), "{listed}");
+    let local = agent_json(&sandbox, "lab-claude");
+    assert_eq!(local["served_model"], "lab-model-a");
+    assert_eq!(local["benchmark"]["intelligence"], 28.0);
+    assert_eq!(local["benchmark"]["source"]["key"], "aa-local");
+    assert_eq!(local["routes"][0]["serving"][0], "lab-model-a");
 
     fs::write(&models, r#"{"data":[{"id":"lab-model-b"}]}"#).unwrap();
     sandbox.brigade(&["capacity", "--refresh"]);
-    let switched = stdout(&sandbox.brigade(&["list"]));
+    let switched = stdout(&sandbox.brigade(&["agents"]));
     assert!(
         switched.contains("lab-claude\n"),
         "a model with no entry says nothing: {switched}"
@@ -1487,7 +1548,7 @@ description = "Claude Code on the local model"
     // A server listing several models doesn't say which one runs.
     fs::write(&models, r#"{"data":[{"id":"lab-model-b"},{"id":"lab-model-a"}]}"#).unwrap();
     sandbox.brigade(&["capacity", "--refresh"]);
-    let several = stdout(&sandbox.brigade(&["list"]));
+    let several = stdout(&sandbox.brigade(&["agents"]));
     assert!(several.contains("lab-claude\n"), "{several}");
     assert!(several.contains(", serving lab-model-b, lab-model-a)"), "{several}");
 
@@ -1501,7 +1562,7 @@ description = "Claude Code on the local model"
         "{}",
         stderr(&failed)
     );
-    let forgotten = stdout(&sandbox.brigade(&["list"]));
+    let forgotten = stdout(&sandbox.brigade(&["agents"]));
     assert!(forgotten.contains("lab-claude\n"), "{forgotten}");
     assert!(!forgotten.contains("serving"), "{forgotten}");
 }
@@ -1575,7 +1636,7 @@ fn rosters_that_cant_work_are_refused() {
         ),
     ] {
         sandbox.user_roster(roster);
-        let listed = sandbox.brigade(&["list"]);
+        let listed = sandbox.brigade(&["agents"]);
         assert!(!listed.status.success(), "{roster}");
         assert!(stderr(&listed).contains(problem), "{}", stderr(&listed));
     }

@@ -77,6 +77,16 @@ fn comparable(name: &str) -> String {
 }
 
 impl AccountState {
+    /// The quotas as last read, less any that have reset since: their use then
+    /// says nothing about now.
+    pub fn current_quotas(&self, now: u64) -> Vec<Quota> {
+        self.quotas
+            .iter()
+            .filter(|q| q.resets_at.is_none_or(|resets| resets > now))
+            .cloned()
+            .collect()
+    }
+
     /// The limit that keeps a run on `model` from starting now, if any, and its
     /// model when it's on the model alone.
     pub fn limit_on(&self, model: &str, now: u64) -> Option<(Limit, Option<String>)> {

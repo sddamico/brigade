@@ -2,13 +2,12 @@
 //! footer carries everything the orchestrating agent needs to continue a run.
 
 use crate::accounts::{Limit, local_time};
-use crate::capacity::AccountCapacity;
+use crate::capacity::{AccountCapacity, AgentView, Availability, RouteView};
 use crate::harness::{Access, Effort};
-use crate::roster::{Benchmark, BenchmarkSource, Entry, Roster, ServedModel, Source};
+use crate::roster::{Benchmark, BenchmarkSource, Source};
 use crate::runs::{Outcome, Run, RunRecord, State};
 use crate::worktree::{WorktreeReport, WorktreeState};
 use serde_json::json;
-use std::collections::BTreeMap;
 use std::path::Path;
 
 /// A detached run's wait slice. It stays under the 2 minute default timeout of
@@ -336,23 +335,13 @@ pub fn state_json(record: &RunRecord, state: &State, logs: &Path, worktree: Opti
     serde_json::to_string_pretty(&value).expect("json values serialize") + "\n"
 }
 
-/// One line per agent, then one per route: the account, harness and model it
-/// runs on there.
 /// One line per agent (what it's best for, its score, its fallback), then one
-/// per route. An agent on an account that reports which model it serves takes
-/// that model's description, since it runs whatever is loaded. `serving` is the
-/// model each such account last reported.
-pub fn roster(roster: &Roster, serving: &BTreeMap<String, Vec<String>>, user_file: &Path) -> String {
-    let agents: Vec<(&Entry, Option<&ServedModel>)> = roster
-        .agents()
-        .into_iter()
-        .map(|entry| (entry, served_model(roster, serving, &entry.agent.name)))
-        .collect();
+/// per route: the account, harness and model it runs on there, and whether it
+/// would take a run now.
+pub fn agents(agents: &[AgentView], user_file: &Path, now: u64) -> String {
     let mut sources: Vec<&BenchmarkSource> = Vec::new();
-    for (entry, served) in &agents {
-        if let Some(benchmark) = benchmark_of(entry, *served)
-            && !sources.iter().any(|s| s.key == benchmark.source.key)
-        {
+    for benchmark in agents.iter().filter_map(|a| a.benchmark.as_ref()) {
+        if !sources.iter().any(|s| s.key == benchmark.source.key) {
             sources.push(&benchmark.source);
         }
     }
@@ -366,15 +355,14 @@ pub fn roster(roster: &Roster, serving: &BTreeMap<String, Vec<String>>, user_fil
     if !sources.is_empty() {
         out.push('\n');
     }
-    for (entry, served) in agents {
-        let agent = &entry.agent;
-        let best_for = served
-            .and_then(|m| m.best_for.as_deref())
-            .or(agent.best_for.as_deref())
+    for agent in agents {
+        let best_for = agent
+            .best_for
+            .as_deref()
             .map(|b| format!(" Best for {b}."))
             .unwrap_or_default();
-        let score = benchmark_of(entry, served).map(score).unwrap_or_default();
-        let fallback = match &entry.fallback {
+        let score = agent.benchmark.as_ref().map(score).unwrap_or_default();
+        let fallback = match &agent.fallback {
             Some(fallback) => format!(" Falls back to {fallback} on a usage limit."),
             None => String::new(),
         };
@@ -384,51 +372,50 @@ pub fn roster(roster: &Roster, serving: &BTreeMap<String, Vec<String>>, user_fil
         } else {
             out.push_str(&format!("{}:{said}\n", agent.name));
         }
-        for route in roster.routes(&agent.name) {
-            let source = match route.source {
-                Source::BuiltIn => String::new(),
-                Source::User => format!(", from {}", user_file.display()),
-            };
-            let agent = &route.agent;
-            let serves = serving
-                .get(&agent.account.name)
-                .map(|ids| format!(", serving {}", ids.join(", ")))
-                .unwrap_or_default();
-            out.push_str(&format!(
-                "  {} account: {} ({}, {}{source}{serves})\n",
-                agent.account.name,
-                agent.description,
-                agent.model,
-                effort_label(agent.effort),
-            ));
+        for route in &agent.routes {
+            out.push_str(&format!("  {}\n", route_line(route, user_file, now)));
         }
     }
     out
 }
 
-/// The roster's entry for the model an agent's server reports, if it has one.
-pub fn served_model<'a>(
-    roster: &'a Roster,
-    serving: &BTreeMap<String, Vec<String>>,
-    agent: &str,
-) -> Option<&'a ServedModel> {
-    roster
-        .routes(agent)
-        .iter()
-        .filter_map(|route| serving.get(&route.agent.account.name))
-        // A server listing several models may list every one it can load, so
-        // the list doesn't say which one runs.
-        .find_map(|ids| match ids.as_slice() {
-            [id] => roster.served_model(id),
-            _ => None,
-        })
-}
-
-fn benchmark_of<'a>(entry: &'a Entry, served: Option<&'a ServedModel>) -> Option<&'a Benchmark> {
-    match served {
-        Some(model) => model.benchmark.as_ref(),
-        None => entry.agent.benchmark.as_ref(),
-    }
+fn route_line(route: &RouteView, user_file: &Path, now: u64) -> String {
+    let source = match route.source {
+        Source::BuiltIn => String::new(),
+        Source::User => format!(", from {}", user_file.display()),
+    };
+    let serves = match route.serving.as_slice() {
+        [] => String::new(),
+        ids => format!(", serving {}", ids.join(", ")),
+    };
+    let state = match &route.availability {
+        Availability::Free => "free".to_string(),
+        Availability::Full => "full".to_string(),
+        Availability::Limited { limit } => format!("{}: {}", limited_until(limit), limit.message),
+    };
+    let slots = match route.max_runs {
+        Some(max) => format!(", {} of {max} runs going", route.running),
+        None => String::new(),
+    };
+    let quotas = match route.quotas_read_at {
+        Some(read_at) if !route.quotas.is_empty() => {
+            let used: Vec<String> = route
+                .quotas
+                .iter()
+                .map(|q| format!("{} {:.0}% used", q.name, q.used * 100.0))
+                .collect();
+            let age = now.saturating_sub(read_at) / 60;
+            format!("; {} (read {age} min ago)", used.join(", "))
+        }
+        _ => String::new(),
+    };
+    format!(
+        "{} account: {} ({}, {}{source}{serves}): {state}{slots}{quotas}",
+        route.account,
+        route.description,
+        route.model,
+        effort_label(route.effort),
+    )
 }
 
 fn score(benchmark: &Benchmark) -> String {

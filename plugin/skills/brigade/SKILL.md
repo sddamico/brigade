@@ -1,11 +1,11 @@
 ---
 name: brigade
-description: Tag in a named agent from the brigade roster (opus, fable, sonnet, sol, astra, neon, hydrogen, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of neon subagents"), or asks which agents brigade has.
+description: Tag in a named agent from the brigade roster (opus, fable, sonnet, sol, astra, neon, hydrogen, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of neon subagents"), asks which agents brigade has, or tells you "you have the full brigade available to you", which leaves choosing the agents to you.
 ---
 
 # brigade
 
-A brigade agent is a named worker that runs in one harness's CLI on one model. You hand it a task and get back its reply. `brigade list` prints the whole roster, including agents the user added in `~/.config/brigade/roster.toml`.
+A brigade agent is a named worker that runs in one harness's CLI on one model. You hand it a task and get back its reply. `brigade agents` prints the whole roster, including agents the user added in `~/.config/brigade/roster.toml`: what each agent is best for, how it scored on a benchmark, and whether it would take a run now.
 
 <!-- roster: generated from roster.toml -->
 | Agent | Runs in | Model | Effort | What it is |
@@ -26,6 +26,16 @@ The agent knows only what you put in the task. Write it for a colleague who hasn
 Write the task for the agent itself, not for the forwarder that carries it: no "via brigade", "ask sol to" or "return the [brigade] lines". The forwarder hands the task over as written and returns the `[brigade]` lines anyway, and an agent asked to run brigade starts a second run of itself.
 
 Runs are read-only unless the task has to change files. Ask for a write run only then. Name a model or effort only when the user did: without one an agent runs on its roster model, at the harness's default effort.
+
+## The full brigade
+
+"You have the full brigade available to you", or words like it, means the user leaves choosing agents to you: split the work and give each piece to whichever agent fits, without waiting to be told which.
+
+1. Run `brigade agents --refresh --json` once at the start, and `brigade agents --json` before each later round of runs. Each agent has `best_for`, a `benchmark` (an intelligence score out of 100, and where known the cost and minutes of one benchmark task) and its `routes`. A route's `state` is `free`, `full` (its account is running all the runs it takes, so a run waits for a slot) or `limited`, with `limit.until` (or `limit.retry_at` when the reset time isn't known). Its `quotas` say how much of each usage window is used
+2. Give each task the cheapest agent that can do it well. Save the highest scorers for work that needs them: hard debugging, design, ambiguous problems. Well-scoped edits, searches, summaries and high-volume work go to cheaper agents, or to agents on the user's own hardware, which spend no account's usage. Between two that fit, pick the one whose quotas have more room
+3. Start each agent as the next section says for your harness. Start independent tasks in the same turn, and follow the Teams rules for worktrees and team size
+4. When a run hits a usage limit, give its task to another free agent that fits it, and tell the user about the switch. Wait for a limited agent only when no other fits
+5. Check each reply before building on it, and tell the user which agent did what
 
 ## Starting one, by harness
 
@@ -85,13 +95,13 @@ Stopping a forwarder stops its run: a run that nobody has waited on for 90 secon
 
 Pass the error on as brigade gave it.
 
-A run that ends with `[brigade] <agent> hit a usage limit in <harness>` (exit code 4 from the shell) ran out of usage. brigade remembers the limit: the next run on that model, or on the whole account when the limit covers it, ends at once with `<agent> didn't run: ... is still limited`, without spending a call, until the reset time on the `... is limited until ...` line. Don't retry it, and don't swap in a different agent either. Tell the user which agent hit its limit and when it resets, and let them choose what to do. On a team, report what the other members finished.
+A run that ends with `[brigade] <agent> hit a usage limit in <harness>` (exit code 4 from the shell) ran out of usage. brigade remembers the limit: the next run on that model, or on the whole account when the limit covers it, ends at once with `<agent> didn't run: ... is still limited`, without spending a call, until the reset time on the `... is limited until ...` line. Don't retry it, and unless the user gave you the full brigade, don't swap in a different agent either: tell the user which agent hit its limit and when it resets, and let them choose what to do. On a team, report what the other members finished.
 
 An agent more than one account offers (opus on both the Claude subscription and agy, say) has a route through each, and brigade runs it on the first with capacity: a route that's limited or full is passed over without spending a call, and the reply says which account ran it (`<agent> hit a usage limit on the <account> account, so <agent> ran on the <other> account instead`). "Use the agy account" in the request pins a route (`--account agy`).
 
-`brigade capacity` shows every account and agent: free, full (at its `max_runs`), or limited and until when, plus how much of Claude's usage window is gone; `brigade capacity --refresh` first reads every account's quotas from its harness, free, counting usage from every session on the account. `--wait` on a run holds it until a route frees up instead of ending as limited; a run whose routes are only full always waits for a slot. `brigade runs` lists runs and their state.
+`brigade capacity` shows every account and agent: free, full (at its `max_runs`), or limited and until when, plus how much of Claude's usage window is gone; `brigade capacity --refresh` (or `brigade agents --refresh`) first reads every account's quotas from its harness, free, counting usage from every session on the account. `--wait` on a run holds it until a route frees up instead of ending as limited; a run whose routes are only full always waits for a slot. `brigade runs` lists runs and their state.
 
-The user can choose a fallback ahead of time: for every run of an agent in the `[fallbacks]` table of their roster (`brigade list` shows them), or for one request ("fall back to opus if sol hits its limit"), which goes into the forwarder's prompt in those words, or `--fallback <agent>` from the shell. "Don't fall back" turns it off for a request. A limited run then hands the same task to the fallback, and its `[brigade]` lines start with `<agent> hit a usage limit in <harness>, so <fallback> ran instead`. Tell the user about the switch. Its `continue it with` line names the fallback, so follow-ups go to the fallback. A resumed session never falls back, since only its own harness can continue it.
+The user can choose a fallback ahead of time: for every run of an agent in the `[fallbacks]` table of their roster (`brigade agents` shows them), or for one request ("fall back to opus if sol hits its limit"), which goes into the forwarder's prompt in those words, or `--fallback <agent>` from the shell. "Don't fall back" turns it off for a request. A limited run then hands the same task to the fallback, and its `[brigade]` lines start with `<agent> hit a usage limit in <harness>, so <fallback> ran instead`. Tell the user about the switch. Its `continue it with` line names the fallback, so follow-ups go to the fallback. A resumed session never falls back, since only its own harness can continue it.
 
 ## Following up
 
