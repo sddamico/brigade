@@ -5,9 +5,8 @@ use crate::accounts::{Availability, Cleared, Limit, local_time};
 use crate::capacity::{AccountCapacity, AgentCapacity, AgentView, RouteView};
 use crate::harness::{Access, Effort};
 use crate::roster::{Benchmark, BenchmarkSource, Source};
-use crate::runs::{Outcome, Run, RunRecord, State};
+use crate::runs::{Outcome, Run, RunRecord};
 use crate::worktree::{WorktreeReport, WorktreeState};
-use serde_json::json;
 use std::path::Path;
 
 /// A detached run's wait slice. It stays under the 2 minute default timeout of
@@ -15,12 +14,12 @@ use std::path::Path;
 pub const WAIT_SLICE_SECS: u64 = 100;
 
 pub fn done(record: &RunRecord, session: Option<&str>, message: &str, worktree: Option<&WorktreeReport>) -> String {
-    let agent = &record.agent;
+    let route = &record.route;
     let mut out = format!(
         "{message}\n\n{}[brigade] {} ran in {} ({}, {}, {}) as run {}\n",
         fell_back(record),
-        agent.name,
-        agent.harness,
+        route.agent,
+        route.harness,
         record.model,
         effort_label(record.effort),
         record.access.as_str(),
@@ -29,10 +28,10 @@ pub fn done(record: &RunRecord, session: Option<&str>, message: &str, worktree: 
     if let Some(session) = session {
         // A resumed session keeps whatever this run chose over the roster.
         let mut choices = String::new();
-        if record.model != agent.model {
+        if record.model != route.model {
             choices.push_str(&format!(" --model {}", shell_quote(&record.model)));
         }
-        if let Some(effort) = record.effort.filter(|_| record.effort != agent.effort) {
+        if let Some(effort) = record.effort.filter(|_| record.effort != route.effort) {
             choices.push_str(&format!(" --effort {effort}"));
         }
         if record.access == Access::Write {
@@ -40,8 +39,8 @@ pub fn done(record: &RunRecord, session: Option<&str>, message: &str, worktree: 
         }
         out.push_str(&format!(
             "[brigade] continue it with: brigade run {} --account {} --resume {} --cwd {}{choices}\n",
-            shell_quote(&agent.name),
-            shell_quote(&agent.account.name),
+            shell_quote(&route.agent),
+            shell_quote(&route.account),
             shell_quote(session),
             shell_quote(&record.cwd.to_string_lossy()),
         ));
@@ -54,7 +53,7 @@ pub fn failed(record: &RunRecord, error: &str, logs: &Path, worktree: Option<&Wo
     format!(
         "{}[brigade] {} failed: {error}\n{}{}[brigade] logs: {}\n",
         fell_back(record),
-        record.agent.name,
+        record.route.agent,
         harness_session(record),
         worktree_lines(record, worktree),
         logs.display()
@@ -64,7 +63,7 @@ pub fn failed(record: &RunRecord, error: &str, logs: &Path, worktree: Option<&Wo
 /// The session a run that didn't finish left behind, so it can be resumed or
 /// deleted.
 fn harness_session(record: &RunRecord) -> String {
-    let product = record.agent.harness.product();
+    let product = record.route.harness.product();
     match (&record.harness_session, &record.resume) {
         (Some(session), Some(asked)) if session != asked => {
             format!("[brigade] its {product} session is {session}, a new one, not {asked} as asked\n")
@@ -113,9 +112,9 @@ pub fn limited(record: &RunRecord, outcome: &Outcome, logs: &Path, worktree: Opt
         unreachable!("only limited outcomes are reported as limited")
     };
     let (agent, harness, account) = (
-        &record.agent.name,
-        record.agent.harness.product(),
-        &record.agent.account.name,
+        &record.route.agent,
+        record.route.harness.product(),
+        &record.route.account,
     );
     let limited = match model {
         Some(model) => format!("{model} on the {account} account"),
@@ -165,7 +164,7 @@ fn fell_back(record: &RunRecord) -> String {
     for (i, from) in hops.iter().enumerate() {
         let (agent, account) = match hops.get(i + 1) {
             Some(next) => (&next.agent, &next.account),
-            None => (&record.agent.name, &record.agent.account.name),
+            None => (&record.route.agent, &record.route.account),
         };
         let to = format!("{agent} ran on the {account} account instead");
         out.push_str(&if from.limited {
@@ -264,8 +263,8 @@ pub fn started(record: &RunRecord) -> String {
     };
     format!(
         "[brigade] started run {id} ({} in {}{place}). Wait for it with: brigade wait {id} --timeout {WAIT_SLICE_SECS}\n",
-        record.agent.name,
-        record.agent.harness,
+        record.route.agent,
+        record.route.harness,
         id = record.id,
     )
 }
@@ -286,7 +285,7 @@ pub fn still_waiting(record: &RunRecord, why: &str, waited: u64) -> String {
         "[brigade] run {id} is still waiting for the {account} account, {why}, after {waited}s. Wait again with: \
          brigade wait {id} --timeout {WAIT_SLICE_SECS}\n",
         id = record.id,
-        account = record.agent.account.name,
+        account = record.route.account,
     )
 }
 
@@ -297,48 +296,6 @@ pub fn lost(record: &RunRecord, logs: &Path) -> String {
         worktree_lines(record, None),
         logs.display(),
     )
-}
-
-pub fn state_json(record: &RunRecord, state: &State, logs: &Path, worktree: Option<&WorktreeReport>) -> String {
-    let mut value = match state {
-        State::Finished(Outcome::Done { session, message }) => {
-            json!({ "run": record, "status": "done", "session": session, "message": message })
-        }
-        State::Finished(Outcome::Failed { error }) => {
-            json!({ "run": record, "status": "failed", "error": error, "logs": logs })
-        }
-        State::Finished(Outcome::Limited {
-            error,
-            ran,
-            until,
-            retry_at,
-            model,
-            probe,
-        }) => json!({
-            "run": record,
-            "status": "limited",
-            "error": error,
-            "ran": ran,
-            "until": until,
-            "retry_at": retry_at,
-            "model": model,
-            "probe": probe,
-            "logs": logs,
-        }),
-        State::Finished(Outcome::Cancelled { reason }) => {
-            json!({ "run": record, "status": "cancelled", "reason": reason, "logs": logs })
-        }
-        State::Waiting => json!({ "run": record, "status": "waiting" }),
-        State::Running => json!({ "run": record, "status": "running" }),
-        State::Lost => json!({ "run": record, "status": "lost", "logs": logs }),
-    };
-    if let Some(report) = worktree {
-        value["worktree"] = json!(report.worktree);
-        if let Some(change) = &report.checkout_changed {
-            value["checkout_changed"] = json!(change);
-        }
-    }
-    serde_json::to_string_pretty(&value).expect("json values serialize") + "\n"
 }
 
 /// One line per agent (what it's best for, its score, its fallback), then one
@@ -568,9 +525,9 @@ pub fn runs(runs: &[Run], now: u64) -> String {
         out.push_str(&format!(
             "{}  {}  {}  {}  {}\n",
             record.id,
-            record.agent.name,
-            record.agent.account.name,
-            run.state.name(),
+            record.route.agent,
+            record.route.account,
+            run.state.status(),
             age(now.saturating_sub(record.started_at)),
         ));
     }

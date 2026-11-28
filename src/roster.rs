@@ -18,27 +18,20 @@ pub const FORWARD: &str = "forward";
 
 /// One route: an agent as one account offers it, which is everything a run
 /// needs to start it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
     pub name: String,
     pub harness: Harness,
     pub model: String,
     /// None leaves the effort to the harness's own default.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     /// The efforts this model takes, where it takes fewer than its harness.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub efforts: Vec<Effort>,
     pub description: String,
     /// What the agent is best at, for whoever picks agents for tasks.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub best_for: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub benchmark: Option<Benchmark>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub args: Vec<String>,
     pub account: Account,
 }
@@ -70,26 +63,24 @@ impl Agent {
 
 /// How an agent's model scored on a benchmark, for comparing agents when
 /// picking one for a task.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Benchmark {
     pub source: BenchmarkSource,
     /// Its score on the source's index, out of 100.
     pub intelligence: f64,
     /// What one of the index's tasks cost, in US dollars, through the source's
     /// providers; unset for a model run on the user's own hardware.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_per_task: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes_per_task: Option<f64>,
     /// The effort the figures were measured at.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
 }
 
 /// Where benchmark figures come from, and when they were read.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct BenchmarkSource {
     /// What the roster calls it, e.g. `aa`.
     pub key: String,
@@ -113,12 +104,10 @@ pub struct ServedModel {
 }
 
 /// The credentials a route's runs draw on, and so share usage limits with.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Account {
     pub name: String,
     /// How many runs the account serves at once; no cap when unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<u32>,
 }
 
@@ -144,13 +133,11 @@ pub enum Source {
     User,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct Entry {
-    #[serde(flatten)]
     pub agent: Agent,
     pub source: Source,
     /// The agent a run switches to when every route of this one is limited.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
 }
 

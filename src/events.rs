@@ -8,7 +8,9 @@
 use crate::accounts;
 use crate::invocation::expand;
 use crate::roster::Roster;
+use crate::run_status::RunStatus;
 use crate::settings::Settings;
+use serde::de::value::StrDeserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -34,7 +36,7 @@ pub enum Kind {
         run: String,
         agent: String,
         account: String,
-        state: String,
+        state: RunStatus,
     },
     /// A usage limit took effect: on one model, or with no model on the whole
     /// account.
@@ -55,14 +57,28 @@ pub enum Kind {
     },
 }
 
-pub const NAMES: [&str; 3] = ["run_finished", "limit_hit", "limit_lifted"];
+/// What each kind of event is called in the log and over MCP.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EventName {
+    RunFinished,
+    LimitHit,
+    LimitLifted,
+}
+
+impl EventName {
+    /// The event called `name`, as an MCP client names it.
+    pub fn parse(name: &str) -> Option<EventName> {
+        EventName::deserialize(StrDeserializer::<serde::de::value::Error>::new(name)).ok()
+    }
+}
 
 impl Kind {
-    pub fn name(&self) -> &'static str {
+    pub fn name(&self) -> EventName {
         match self {
-            Kind::RunFinished { .. } => NAMES[0],
-            Kind::LimitHit { .. } => NAMES[1],
-            Kind::LimitLifted { .. } => NAMES[2],
+            Kind::RunFinished { .. } => EventName::RunFinished,
+            Kind::LimitHit { .. } => EventName::LimitHit,
+            Kind::LimitLifted { .. } => EventName::LimitLifted,
         }
     }
 
@@ -143,7 +159,7 @@ pub fn run_finished(
     run: &str,
     agent: &str,
     account: &str,
-    state: &str,
+    state: RunStatus,
     now: u64,
 ) -> Result<(), String> {
     let _lock = lock(state_dir)?;
@@ -151,7 +167,7 @@ pub fn run_finished(
         run: run.to_string(),
         agent: agent.to_string(),
         account: account.to_string(),
-        state: state.to_string(),
+        state,
     };
     append(state_dir, &all(state_dir), vec![kind], now)
 }
@@ -272,7 +288,7 @@ mod tests {
         None
     }
 
-    fn limit_events(settings: &Settings) -> Vec<&'static str> {
+    fn limit_events(settings: &Settings) -> Vec<EventName> {
         all(&settings.state_dir)
             .iter()
             .filter(|e| matches!(e.kind, Kind::LimitHit { .. } | Kind::LimitLifted { .. }))
@@ -301,7 +317,7 @@ mod tests {
         reconcile(&settings, &roster, 1_000, &no_vars, &going).unwrap();
         // Once the backoff runs out, one run may try the limit.
         reconcile(&settings, &roster, limit.retry_at, &no_vars, &going).unwrap();
-        assert_eq!(limit_events(&settings), ["limit_hit", "limit_lifted"]);
+        assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitLifted]);
 
         let mut state = accounts::load(&settings, "agy");
         state.claim_probe("gemini-4-neon", "neon-1", limit.retry_at);
@@ -310,7 +326,7 @@ mod tests {
         reconcile(&settings, &roster, limit.retry_at + 600, &no_vars, &going).unwrap();
         assert_eq!(
             limit_events(&settings),
-            ["limit_hit", "limit_lifted", "limit_hit"],
+            [EventName::LimitHit, EventName::LimitLifted, EventName::LimitHit],
             "the probe holds other runs, so the limit is in effect until it ends"
         );
     }
@@ -332,17 +348,20 @@ mod tests {
         )
         .unwrap();
         reconcile(&settings, &roster, ran_out + 120, &no_vars, &going).unwrap();
-        let limits: Vec<(&'static str, Option<String>)> = all(&settings.state_dir)
+        let limits: Vec<(EventName, Option<String>)> = all(&settings.state_dir)
             .into_iter()
             .filter_map(|e| match e.kind {
-                Kind::LimitHit { model, .. } => Some(("limit_hit", model)),
-                Kind::LimitLifted { model, .. } => Some(("limit_lifted", model)),
+                Kind::LimitHit { model, .. } => Some((EventName::LimitHit, model)),
+                Kind::LimitLifted { model, .. } => Some((EventName::LimitLifted, model)),
                 Kind::RunFinished { .. } => None,
             })
             .collect();
         assert_eq!(
             limits,
-            [("limit_hit", Some("gemini-4-neon".to_string())), ("limit_hit", None)],
+            [
+                (EventName::LimitHit, Some("gemini-4-neon".to_string())),
+                (EventName::LimitHit, None)
+            ],
             "the model's probe is still going"
         );
     }
@@ -354,9 +373,9 @@ mod tests {
         let roster = Roster::built_in();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, ran_out + 60, &no_vars, &going).unwrap();
-        assert_eq!(limit_events(&settings), ["limit_hit"]);
+        assert_eq!(limit_events(&settings), [EventName::LimitHit]);
         reconcile(&settings, &roster, ran_out + 120, &no_vars, &ended).unwrap();
-        assert_eq!(limit_events(&settings), ["limit_hit", "limit_lifted"]);
+        assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitLifted]);
     }
 
     fn finished(run: &str) -> Kind {
@@ -364,7 +383,29 @@ mod tests {
             run: run.into(),
             agent: "sol".into(),
             account: "codex".into(),
-            state: "done".into(),
+            state: RunStatus::Done,
+        }
+    }
+
+    #[test]
+    fn every_event_is_logged_under_its_event_name() {
+        let kinds = [
+            finished("a"),
+            Kind::LimitHit {
+                account: "agy".into(),
+                model: None,
+                until: None,
+                message: "credits too low".into(),
+            },
+            Kind::LimitLifted {
+                account: "agy".into(),
+                model: None,
+            },
+        ];
+        for kind in kinds {
+            let logged = serde_json::to_value(&kind).unwrap();
+            assert_eq!(logged["name"], serde_json::to_value(kind.name()).unwrap());
+            assert_eq!(EventName::parse(logged["name"].as_str().unwrap()), Some(kind.name()));
         }
     }
 
@@ -372,22 +413,22 @@ mod tests {
     fn pruning_keeps_the_newest_event_so_ids_keep_counting_up() {
         let dir = tempfile::tempdir().unwrap();
         let week = Duration::from_secs(7 * 24 * 60 * 60);
-        run_finished(dir.path(), "a", "sol", "codex", "done", 1_000).unwrap();
-        run_finished(dir.path(), "b", "sol", "codex", "done", 2_000).unwrap();
+        run_finished(dir.path(), "a", "sol", "codex", RunStatus::Done, 1_000).unwrap();
+        run_finished(dir.path(), "b", "sol", "codex", RunStatus::Done, 2_000).unwrap();
         prune(dir.path(), week, 2_000 + week.as_secs() + 1).unwrap();
         let kept = all(dir.path());
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].kind, finished("b"));
 
-        run_finished(dir.path(), "c", "sol", "codex", "done", 3_000).unwrap();
+        run_finished(dir.path(), "c", "sol", "codex", RunStatus::Done, 3_000).unwrap();
         assert_eq!(latest(dir.path()), 3);
     }
 
     #[test]
     fn a_run_is_reported_finished_once() {
         let dir = tempfile::tempdir().unwrap();
-        run_finished(dir.path(), "a", "sol", "codex", "done", 1_000).unwrap();
-        run_finished(dir.path(), "a", "sol", "codex", "failed", 1_001).unwrap();
+        run_finished(dir.path(), "a", "sol", "codex", RunStatus::Done, 1_000).unwrap();
+        run_finished(dir.path(), "a", "sol", "codex", RunStatus::Failed, 1_001).unwrap();
         assert_eq!(all(dir.path()).len(), 1);
     }
 }

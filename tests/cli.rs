@@ -3,6 +3,7 @@
 
 use brigade::roster::Roster;
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -2205,6 +2206,323 @@ fn cancel_json_on_a_finished_run_says_it_had_finished() {
     let value: serde_json::Value = serde_json::from_slice(&cancelled.stdout).unwrap();
     assert_eq!(value["already_finished"], true);
     assert_eq!(value["status"], "done");
+}
+
+/// sol falls back to an agent whose env and args, and its account's, hold
+/// literal secrets.
+const SECRET_ROSTER: &str = r#"
+[[account]]
+name = "local"
+args = ["--account-flag", "account-arg-secret"]
+
+[[account.agent]]
+name = "local-claude"
+harness = "claude"
+model = "example-model-30b"
+description = "Claude Code on a model server"
+env = { ANTHROPIC_BASE_URL = "http://example.invalid:8000", ANTHROPIC_AUTH_TOKEN = "env-secret" }
+args = ["--agent-flag", "agent-arg-secret"]
+
+[fallbacks]
+sol = "local-claude"
+"#;
+
+fn carries_no_secret(what: &str, text: &str) {
+    for secret in ["env-secret", "account-arg-secret", "agent-arg-secret"] {
+        assert!(!text.contains(secret), "{what} carries {secret}: {text}");
+    }
+}
+
+fn json_of(output: &Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("not JSON ({e}): {}{}", stdout(output), stderr(output)))
+}
+
+#[test]
+fn no_run_output_carries_a_routes_env_or_args() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(SECRET_ROSTER);
+
+    let fell_back = sandbox
+        .command(&["run", "sol", "--json", "go"])
+        .env("FAKE_LIMIT", "codex")
+        .output()
+        .unwrap();
+    assert!(fell_back.status.success(), "{}", stderr(&fell_back));
+    let view = json_of(&fell_back);
+    assert_eq!(view["status"], "done", "{view}");
+    assert_eq!(view["run"]["agent"], "local-claude", "it took the fallback: {view}");
+    assert_eq!(view["run"]["fell_back_from"][0]["agent"], "sol", "{view}");
+    carries_no_secret("run --json on the fallback", &stdout(&fell_back));
+    let finished = view["run"]["id"].as_str().unwrap().to_string();
+
+    let waited = sandbox.brigade(&["wait", &finished, "--json"]);
+    assert!(waited.status.success(), "{}", stderr(&waited));
+    let view = json_of(&waited);
+    assert_eq!(
+        (&view["run"]["id"], &view["status"]),
+        (&finished.as_str().into(), &"done".into())
+    );
+    carries_no_secret("wait --json", &stdout(&waited));
+
+    let cancelled = sandbox.brigade(&["cancel", &finished, "--json"]);
+    assert!(cancelled.status.success(), "{}", stderr(&cancelled));
+    let view = json_of(&cancelled);
+    assert_eq!(view["run"]["id"], finished.as_str(), "{view}");
+    assert_eq!(
+        (&view["status"], &view["already_finished"]),
+        (&"done".into(), &true.into())
+    );
+    carries_no_secret("cancel --json on a finished run", &stdout(&cancelled));
+
+    // A run going on sol still has its fallback among its routes.
+    let detached = sandbox
+        .command(&["run", "--detach", "--json", "sol", "go"])
+        .env("FAKE_SLEEP", "5")
+        .output()
+        .unwrap();
+    assert!(detached.status.success(), "{}", stderr(&detached));
+    let view = json_of(&detached);
+    assert_eq!(
+        (&view["run"]["agent"], &view["status"]),
+        (&"sol".into(), &"running".into())
+    );
+    carries_no_secret("run --detach --json", &stdout(&detached));
+    let going = view["run"]["id"].as_str().unwrap().to_string();
+
+    let waited = sandbox.brigade(&["wait", &going, "--json", "--timeout", "0"]);
+    assert_eq!(waited.status.code(), Some(3), "{}", stderr(&waited));
+    let view = json_of(&waited);
+    assert_eq!(view["run"]["id"], going.as_str(), "{view}");
+    assert!(
+        ["running", "waiting"].contains(&view["status"].as_str().unwrap()),
+        "{view}"
+    );
+    carries_no_secret("wait --json on a run going", &stdout(&waited));
+
+    let cancelled = sandbox.brigade(&["cancel", &going, "--json"]);
+    assert!(cancelled.status.success(), "{}", stderr(&cancelled));
+    let view = json_of(&cancelled);
+    assert_eq!(view["run"]["id"], going.as_str(), "{view}");
+    assert_eq!(
+        (&view["status"], &view["already_finished"]),
+        (&"cancelled".into(), &false.into())
+    );
+    carries_no_secret("cancel --json", &stdout(&cancelled));
+
+    let listed = sandbox.brigade(&["runs", "--json"]);
+    assert!(listed.status.success(), "{}", stderr(&listed));
+    let rows = json_of(&listed);
+    let ids: BTreeSet<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, BTreeSet::from([finished.as_str(), going.as_str()]));
+    carries_no_secret("runs --json", &stdout(&listed));
+}
+
+#[test]
+fn no_mcp_result_or_event_carries_a_routes_env_or_args() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(SECRET_ROSTER);
+    let mut server = sandbox.command(&[]);
+    server.env("FAKE_LIMIT", "codex").env("FAKE_SLEEP", "3");
+    let mut mcp = Mcp::start(server);
+
+    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "go" }));
+    assert!(!failed, "{started}");
+    assert_eq!(
+        (&started["run"]["agent"], &started["status"]),
+        (&"sol".into(), &"running".into())
+    );
+    carries_no_secret("the run tool", &started.to_string());
+    let fell_back = started["run"]["id"].as_str().unwrap().to_string();
+    let cursor = started["cursor"].as_str().unwrap().to_string();
+
+    let (reply, failed) = mcp.call("wait", serde_json::json!({ "run": fell_back, "timeout": 30 }));
+    assert!(!failed, "{reply}");
+    assert_eq!(
+        (&reply["run"]["id"], &reply["status"]),
+        (&fell_back.as_str().into(), &"done".into())
+    );
+    assert_eq!(reply["run"]["agent"], "local-claude", "it took the fallback: {reply}");
+    carries_no_secret("the wait tool", &reply.to_string());
+
+    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "go" }));
+    assert!(!failed, "{started}");
+    let stopped = started["run"]["id"].as_str().unwrap().to_string();
+    let (cancelled, failed) = mcp.call("cancel", serde_json::json!({ "run": stopped }));
+    assert!(!failed, "{cancelled}");
+    assert_eq!(cancelled["run"]["id"], stopped.as_str(), "{cancelled}");
+    assert_eq!(
+        (&cancelled["status"], &cancelled["already_finished"]),
+        (&"cancelled".into(), &false.into())
+    );
+    carries_no_secret("the cancel tool", &cancelled.to_string());
+
+    let (rows, failed) = mcp.call("runs", serde_json::json!({}));
+    assert!(!failed, "{rows}");
+    let ids: BTreeSet<&str> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, BTreeSet::from([fell_back.as_str(), stopped.as_str()]));
+    carries_no_secret("the runs tool", &rows.to_string());
+
+    let mut cursor = cursor;
+    let mut finished = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while finished.len() < 2 && Instant::now() < deadline {
+        let (next, failed) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 10 }));
+        assert!(!failed, "{next}");
+        for event in next["events"].as_array().unwrap() {
+            if event["name"] == "run_finished" {
+                carries_no_secret("a run_finished event", &event.to_string());
+                finished.push((event["data"]["run"].clone(), event["data"]["state"].clone()));
+            }
+        }
+        cursor = next["cursor"].as_str().unwrap().to_string();
+    }
+    assert_eq!(
+        finished,
+        [
+            (fell_back.as_str().into(), "done".into()),
+            (stopped.as_str().into(), "cancelled".into())
+        ]
+    );
+}
+
+fn keys(value: &serde_json::Value) -> BTreeSet<&str> {
+    value
+        .as_object()
+        .unwrap_or_else(|| panic!("not an object: {value}"))
+        .keys()
+        .map(String::as_str)
+        .collect()
+}
+
+#[test]
+fn a_run_view_has_exactly_its_documented_fields() {
+    let documented = BTreeSet::from([
+        "id",
+        "agent",
+        "account",
+        "harness",
+        "model",
+        "effort",
+        "access",
+        "cwd",
+        "worktree",
+        "started_at",
+        "fell_back_from",
+        "waited",
+        "harness_session",
+    ]);
+    let sandbox = Sandbox::new();
+    let started = sandbox.brigade(&["run", "--detach", "--json", "sol", "--effort", "high", "go"]);
+    assert!(started.status.success(), "{}", stderr(&started));
+    let started: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert_eq!(keys(&started), BTreeSet::from(["run", "status", "logs"]));
+    assert_eq!(
+        keys(&started["run"]),
+        BTreeSet::from([
+            "id",
+            "agent",
+            "account",
+            "harness",
+            "model",
+            "effort",
+            "access",
+            "cwd",
+            "started_at"
+        ])
+    );
+
+    // A run in a worktree that moved to another route has the rest.
+    sandbox.repo();
+    sandbox.user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\n");
+    let moved = sandbox
+        .command(&["run", "opus", "--write", "--worktree", "--json", "build"])
+        .env("FAKE_LIMIT", "claude")
+        .output()
+        .unwrap();
+    assert!(moved.status.success(), "{}", stderr(&moved));
+    let moved: serde_json::Value = serde_json::from_slice(&moved.stdout).unwrap();
+    let run = keys(&moved["run"]);
+    assert!(run.is_subset(&documented), "{run:?}");
+    assert_eq!(keys(&moved["run"]["worktree"]), BTreeSet::from(["path", "branch"]));
+    assert_eq!(
+        keys(&moved["run"]["fell_back_from"][0]),
+        BTreeSet::from(["agent", "account", "harness", "error", "limited"])
+    );
+    assert_eq!(moved["run"]["fell_back_from"][0]["harness"], "claude");
+    assert_eq!(
+        keys(&moved),
+        BTreeSet::from(["run", "status", "session", "message", "logs", "worktree"])
+    );
+}
+
+#[test]
+fn a_limited_runs_view_has_the_fields_its_result_file_has() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command(&["run", "neon", "--json", "go"])
+        .env("FAKE_LIMIT", "agy")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+    let mut view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let run_dir = sandbox.run_dir(view["run"]["id"].as_str().unwrap());
+    let result: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(run_dir.join("result.json")).unwrap()).unwrap();
+    assert!(result["retry_at"].is_u64(), "{result}");
+    assert!(result.get("until").is_none(), "agy gave no reset time: {result}");
+
+    let view = view.as_object_mut().unwrap();
+    view.remove("run");
+    assert_eq!(view.remove("logs"), Some(run_dir.to_str().unwrap().into()));
+    assert_eq!(serde_json::Value::Object(view.clone()), result);
+}
+
+#[test]
+fn a_reply_without_a_session_leaves_the_session_out() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+        [[harness]]
+        name = "plain"
+        program = "muse-code"
+        args = ["--model", "{model}"]
+
+        [harness.output]
+        format = "text"
+
+        [[account]]
+        name = "plain"
+        harness = "plain"
+
+        [[account.agent]]
+        name = "plain"
+        model = "plain-1"
+        description = "A CLI that prints only its reply"
+        "#,
+    );
+    let output = sandbox.brigade(&["run", "plain", "--json", "go"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let mut view = json_of(&output);
+    assert_eq!(view["status"], "done", "{view}");
+    let result_file = sandbox.run_dir(view["run"]["id"].as_str().unwrap()).join("result.json");
+    let result: serde_json::Value = serde_json::from_str(&fs::read_to_string(result_file).unwrap()).unwrap();
+    assert_eq!(keys(&result), BTreeSet::from(["status", "message"]));
+
+    let view = view.as_object_mut().unwrap();
+    view.remove("run");
+    view.remove("logs");
+    assert_eq!(serde_json::Value::Object(view.clone()), result);
 }
 
 /// A finished worktree run that changed nothing, and its worktree.

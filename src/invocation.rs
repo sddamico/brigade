@@ -4,9 +4,9 @@
 use crate::accounts::Usage;
 use crate::custom::{self, Parsed};
 use crate::harness::{Access, Effort, Harness};
-use crate::roster::Agent;
 use crate::worktree::Worktree;
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Prepended to read-only tasks. Claude Code and agy keep their shell on a
@@ -17,10 +17,15 @@ pub const READ_ONLY_NOTE: &str =
 const CLAUDE_EDIT_TOOLS: &str = "Edit,Write,NotebookEdit";
 const AGY_READ_ONLY_SETTINGS: &str = r#"{"permissions":{"deny":["write_file(*)","edit_file(*)"]}}"#;
 
+/// What a command line is made from: the route's harness, model, env and
+/// args, and the run's choices.
 pub struct Request<'a> {
-    pub agent: &'a Agent,
-    /// The agent's model unless the call overrides it, before $VAR expansion.
+    pub harness: &'a Harness,
+    /// The route's model unless the call overrides it, before $VAR expansion.
     pub model: &'a str,
+    /// The route's env and args, before $VAR expansion.
+    pub env: &'a BTreeMap<String, String>,
+    pub args: &'a [String],
     /// None leaves the effort to the harness's own default.
     pub effort: Option<Effort>,
     pub access: Access,
@@ -51,14 +56,9 @@ pub struct Reply {
 }
 
 pub fn build(req: &Request, var: &dyn Fn(&str) -> Option<String>) -> Result<Invocation, UnsetVar> {
-    let agent = req.agent;
     let model = expand(req.model, var)?;
-    let extra = agent
-        .args
-        .iter()
-        .map(|a| expand(a, var))
-        .collect::<Result<Vec<_>, _>>()?;
-    let env = agent
+    let extra = req.args.iter().map(|a| expand(a, var)).collect::<Result<Vec<_>, _>>()?;
+    let env = req
         .env
         .iter()
         .map(|(k, v)| Ok((k.clone(), expand(v, var)?)))
@@ -73,7 +73,7 @@ pub fn build(req: &Request, var: &dyn Fn(&str) -> Option<String>) -> Result<Invo
     let mut args = Vec::new();
     let mut stdin = String::new();
     let effort = req.effort.map(|e| e.as_str());
-    match &agent.harness {
+    match req.harness {
         Harness::Custom(custom) => {
             let cwd = req.cwd.to_string_lossy();
             let call = custom::Args {
@@ -157,7 +157,7 @@ pub fn build(req: &Request, var: &dyn Fn(&str) -> Option<String>) -> Result<Invo
         }
     }
     Ok(Invocation {
-        program: agent.harness.program().to_string(),
+        program: req.harness.program().to_string(),
         args,
         env,
         cwd: req.cwd.to_path_buf(),
@@ -404,29 +404,29 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
-    fn agent(harness: Harness, model: &str) -> Agent {
-        Agent {
-            account: crate::roster::Account {
-                name: harness.name().to_string(),
-                max_runs: None,
-            },
-            name: "a".into(),
+    /// The parts of a request a route gives.
+    struct Route {
+        harness: Harness,
+        model: String,
+        env: BTreeMap<String, String>,
+        args: Vec<String>,
+    }
+
+    fn route(harness: Harness, model: &str) -> Route {
+        Route {
             harness,
             model: model.into(),
-            effort: None,
-            efforts: Vec::new(),
-            best_for: None,
-            benchmark: None,
-            description: String::new(),
             env: BTreeMap::new(),
             args: Vec::new(),
         }
     }
 
-    fn base_request(agent: &Agent) -> Request<'_> {
+    fn base_request(route: &Route) -> Request<'_> {
         Request {
-            agent,
-            model: &agent.model,
+            harness: &route.harness,
+            model: &route.model,
+            env: &route.env,
+            args: &route.args,
             effort: Some(Effort::High),
             access: Access::ReadOnly,
             cwd: Path::new("/repo"),
@@ -437,11 +437,11 @@ mod tests {
         }
     }
 
-    fn invocation(agent: &Agent, access: Access, resume: Option<&str>) -> Invocation {
+    fn invocation(route: &Route, access: Access, resume: Option<&str>) -> Invocation {
         let req = Request {
             access,
             resume,
-            ..base_request(agent)
+            ..base_request(route)
         };
         build(&req, &|_| None).unwrap()
     }
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn codex_read_only_runs_in_the_read_only_sandbox() {
-        let inv = invocation(&agent(Harness::Codex, "example-model"), Access::ReadOnly, None);
+        let inv = invocation(&route(Harness::Codex, "example-model"), Access::ReadOnly, None);
         assert!(has_pair(&inv.args, "-s", "read-only"));
         assert!(!inv.args.iter().any(|a| a.contains("bypass")));
         assert!(has_pair(&inv.args, "-c", "model_reasoning_effort=high"));
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn codex_write_bypasses_the_sandbox_and_sends_the_task_unchanged() {
-        let inv = invocation(&agent(Harness::Codex, "example-model"), Access::Write, None);
+        let inv = invocation(&route(Harness::Codex, "example-model"), Access::Write, None);
         assert!(
             inv.args
                 .contains(&"--dangerously-bypass-approvals-and-sandbox".to_string())
@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn codex_resume_comes_after_exec_flags_and_before_the_stdin_prompt() {
-        let inv = invocation(&agent(Harness::Codex, "example-model"), Access::Write, Some("thread-1"));
+        let inv = invocation(&route(Harness::Codex, "example-model"), Access::Write, Some("thread-1"));
         let n = inv.args.len();
         assert_eq!(&inv.args[n - 3..], ["resume", "thread-1", "-"]);
         let resume_at = n - 3;
@@ -484,7 +484,7 @@ mod tests {
 
     #[test]
     fn claude_read_only_removes_the_edit_tools_alongside_agent_args() {
-        let mut a = agent(Harness::Claude, "example-model");
+        let mut a = route(Harness::Claude, "example-model");
         a.args = vec!["--disallowedTools".into(), "WebSearch".into()];
         let inv = invocation(&a, Access::ReadOnly, Some("s-1"));
         assert!(has_pair(&inv.args, "--disallowedTools", CLAUDE_EDIT_TOOLS));
@@ -495,26 +495,26 @@ mod tests {
 
     #[test]
     fn claude_write_keeps_the_edit_tools() {
-        let inv = invocation(&agent(Harness::Claude, "example-model"), Access::Write, None);
+        let inv = invocation(&route(Harness::Claude, "example-model"), Access::Write, None);
         assert!(!inv.args.contains(&"--disallowedTools".to_string()));
     }
 
     #[test]
     fn agy_takes_the_prompt_in_the_print_flag_and_denies_writes_when_read_only() {
-        let inv = invocation(&agent(Harness::Agy, "example-model"), Access::ReadOnly, Some("c-1"));
+        let inv = invocation(&route(Harness::Agy, "example-model"), Access::ReadOnly, Some("c-1"));
         assert_eq!(inv.args[0], format!("--print={READ_ONLY_NOTE}do it"));
         assert!(has_pair(&inv.args, "--settings", AGY_READ_ONLY_SETTINGS));
         assert!(has_pair(&inv.args, "--conversation", "c-1"));
         assert!(has_pair(&inv.args, "--effort", "high"));
         assert!(inv.stdin.is_empty());
 
-        let write = invocation(&agent(Harness::Agy, "example-model"), Access::Write, None);
+        let write = invocation(&route(Harness::Agy, "example-model"), Access::Write, None);
         assert!(!write.args.contains(&"--settings".to_string()));
     }
 
     #[test]
     fn agent_model_env_and_args_expand_variables() {
-        let mut a = agent(Harness::Claude, "$LAB_MODEL");
+        let mut a = route(Harness::Claude, "$LAB_MODEL");
         a.env.insert("ANTHROPIC_BASE_URL".into(), "${LAB_SERVER}/v1".into());
         let req = Request {
             effort: None,
@@ -603,7 +603,7 @@ mod tests {
     #[test]
     fn without_an_effort_no_harness_gets_an_effort_flag() {
         for harness in [Harness::Claude, Harness::Codex, Harness::Agy] {
-            let a = agent(harness.clone(), "m");
+            let a = route(harness.clone(), "m");
             let req = Request {
                 model: "override-model",
                 effort: None,

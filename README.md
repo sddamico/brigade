@@ -94,7 +94,7 @@ Each reply ends with `[brigade]` lines naming the run, and for a session the com
 
 Every run belongs to whoever waits on it. `brigade wait` and a foreground `brigade run` renew the run's lease while they wait; a run nobody has waited on for 90 seconds is cancelled, along with everything its harness started. So stopping a forwarder subagent, or the session it was in, stops the agent it started. Ctrl-C, SIGTERM or closing the terminal on a foreground run, and `brigade cancel <run id>`, stop one at once. If brigade's own worker process dies, the next `brigade wait` stops what the harness left running and reports the run as failed.
 
-A run's directory under `$XDG_STATE_HOME/brigade/runs` (`~/.local/state/brigade/runs`) holds its task and the harness's whole output, readable only by you. Finished runs are deleted after a week; `brigade runs --prune` deletes them all now.
+A run's directory under `$XDG_STATE_HOME/brigade/runs` (`~/.local/state/brigade/runs`) holds its task and the harness's whole output, readable only by you. Finished runs are deleted after a week; `brigade runs --prune` deletes them all now. A run another brigade version started can't be waited on or cancelled after an upgrade, and is deleted once its worker has exited.
 
 A write run in a worktree commits its changes with the task's first line as the subject. A read-only run never commits, even inside a worktree. A run that changed nothing keeps its worktree, so its session can be continued there, until the run is deleted.
 
@@ -179,7 +179,7 @@ brigade capacity                 # every account and agent: free, full, limited 
 brigade capacity --refresh       # read every account's quotas first (a few seconds)
 brigade capacity --json
 brigade capacity --clear agy     # forget limits and used-up quotas you know are over, like topped-up credits
-brigade runs --state waiting     # runs and their state: waiting, running, done, failed, limited, cancelled
+brigade runs --state waiting     # runs and their state: waiting, running, done, failed, limited, cancelled, lost
 brigade run sol --wait "..."     # wait out sol's limit instead of ending as limited
 brigade run opus --account agy "..."
 ```

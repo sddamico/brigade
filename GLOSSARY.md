@@ -30,6 +30,8 @@
 
 **Run**: one task handed to one agent through the brigade CLI. Each run has an id (`<agent>-<hex>`, naming the agent asked for, which stays the id after a fallback) and a private directory under `~/.local/state/brigade/runs/` holding the request, the harness's logs (one set per route it tried) and the outcome. Finished runs are deleted after a week.
 
+**Run state**: where a run stands: waiting, running, lost (its worker died without recording an outcome), or finished as done, failed, limited or cancelled. A run's `--json` output calls it `status`; `brigade runs` and the `run_finished` event call it `state`.
+
 **Read-only run**: the default. The harness's file-edit tools are removed and the task says not to change files; Codex also sandboxes its shell read-only.
 
 **Write run**: a run started with `--write`, in which the agent may change files.

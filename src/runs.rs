@@ -13,11 +13,13 @@ use crate::events;
 use crate::harness::{Access, Effort, Harness};
 use crate::invocation::{self, ParseFailure, Request};
 use crate::process::Tree;
-use crate::roster::Agent;
+use crate::roster;
+use crate::run_status::RunStatus;
 use crate::settings::{DEPTH_VAR, Settings};
 use crate::worktree::{self, Worktree, WorktreeReport};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -56,10 +58,18 @@ const ACCOUNT_WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
 /// How long a harness gets to exit after SIGTERM before it is killed.
 const TERM_GRACE: Duration = Duration::from_secs(5);
 
+/// The format of run.json. A run another version wrote is dropped, not read,
+/// so this goes up whenever the record changes.
+pub const RUN_RECORD_VERSION: u32 = 1;
+
+/// A run as run.json keeps it. It's brigade's own: what a run prints is a
+/// `views::RunView`, which leaves out the routes' env and args.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunRecord {
+    pub version: u32,
     pub id: String,
-    pub agent: Agent,
+    /// The route the run is on: the first it was given, or the one it moved to.
+    pub route: StoredRoute,
     /// The model the run uses: the agent's, unless the call chose another.
     pub model: String,
     /// None leaves the effort to the harness's own default.
@@ -74,14 +84,14 @@ pub struct RunRecord {
     /// The depth the worker runs at, one more than whoever started it.
     pub depth: u32,
     pub started_at: u64,
-    /// Where the task goes when `agent` can't take it: the agent's other
+    /// Where the task goes when `route` can't take it: the agent's other
     /// routes, then its fallback's, in order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub next: Vec<Agent>,
+    pub next: Vec<StoredRoute>,
     /// The effort the call asked for, which carries over to a route that takes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_effort: Option<Effort>,
-    /// Each route or agent the run left behind, in order; `agent` is where it went.
+    /// Each route or agent the run left behind, in order; `route` is where it went.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fell_back_from: Vec<FellBack>,
     /// How long the run waited for capacity before it ran, and what for.
@@ -96,7 +106,53 @@ pub struct RunRecord {
     pub wait: bool,
 }
 
-/// The agent a run started on before a usage limit made it switch.
+/// A route as a run keeps it: what the worker needs to start the harness and
+/// to take a slot on the account.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredRoute {
+    pub agent: String,
+    pub account: String,
+    /// How many runs the account serves at once; no cap when unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_runs: Option<u32>,
+    pub harness: Harness,
+    /// With its variables expanded when the run started.
+    pub model: String,
+    /// The roster's effort for the route; None leaves it to the harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    /// The efforts the route takes: its model's in its harness.
+    pub efforts: Vec<Effort>,
+    /// As the roster writes them; the worker expands their variables.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+}
+
+impl StoredRoute {
+    pub fn supports(&self, effort: Effort) -> bool {
+        self.efforts.contains(&effort)
+    }
+}
+
+impl From<&roster::Agent> for StoredRoute {
+    fn from(agent: &roster::Agent) -> StoredRoute {
+        StoredRoute {
+            agent: agent.name.clone(),
+            account: agent.account.name.clone(),
+            max_runs: agent.account.max_runs,
+            harness: agent.harness.clone(),
+            model: agent.model.clone(),
+            effort: agent.effort,
+            efforts: agent.efforts().to_vec(),
+            env: agent.env.clone(),
+            args: agent.args.clone(),
+        }
+    }
+}
+
+/// The route a run left before a usage limit or a full account made it switch.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FellBack {
     pub agent: String,
@@ -128,16 +184,16 @@ impl RunRecord {
         let to = self.next.pop().expect("switching to a route the run has");
         self.next = rest;
         self.fell_back_from.push(FellBack {
-            agent: self.agent.name.clone(),
-            account: self.agent.account.name.clone(),
-            harness: self.agent.harness.clone(),
+            agent: self.route.agent.clone(),
+            account: self.route.account.clone(),
+            harness: self.route.harness.clone(),
             error: skip.error,
             limited: skip.limited,
         });
         // A model chosen on the call belongs to the first route's harness.
         self.model = to.model.clone();
         self.effort = self.asked_effort.filter(|e| to.supports(*e)).or(to.effort);
-        self.agent = to;
+        self.route = to;
         self
     }
 }
@@ -146,6 +202,9 @@ impl RunRecord {
 #[serde(tag = "status", rename_all = "lowercase")]
 pub enum Outcome {
     Done {
+        /// None for a harness that reports no session, such as a custom
+        /// harness with text output.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
         message: String,
     },
@@ -177,6 +236,17 @@ pub enum Outcome {
     },
 }
 
+impl Outcome {
+    pub fn status(&self) -> RunStatus {
+        match self {
+            Outcome::Done { .. } => RunStatus::Done,
+            Outcome::Failed { .. } => RunStatus::Failed,
+            Outcome::Limited { .. } => RunStatus::Limited,
+            Outcome::Cancelled { .. } => RunStatus::Cancelled,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum State {
     Finished(Outcome),
@@ -188,16 +258,38 @@ pub enum State {
 }
 
 impl State {
-    /// What `brigade runs` and the event log call it.
-    pub fn name(&self) -> &'static str {
+    pub fn status(&self) -> RunStatus {
         match self {
-            State::Finished(Outcome::Done { .. }) => "done",
-            State::Finished(Outcome::Failed { .. }) => "failed",
-            State::Finished(Outcome::Limited { .. }) => "limited",
-            State::Finished(Outcome::Cancelled { .. }) => "cancelled",
-            State::Waiting => "waiting",
-            State::Running => "running",
-            State::Lost => "lost",
+            State::Finished(outcome) => outcome.status(),
+            State::Waiting => RunStatus::Waiting,
+            State::Running => RunStatus::Running,
+            State::Lost => RunStatus::Lost,
+        }
+    }
+}
+
+/// Why a run's record can't be read.
+#[derive(Debug, PartialEq)]
+pub enum OpenError {
+    NoSuchRun {
+        run: String,
+    },
+    /// Another brigade version wrote its run.json.
+    OtherVersion {
+        run: String,
+    },
+    Unreadable {
+        run: String,
+        error: String,
+    },
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OpenError::NoSuchRun { run } => write!(f, "there's no run `{run}`"),
+            OpenError::OtherVersion { run } => write!(f, "run {run} was written by another brigade version"),
+            OpenError::Unreadable { run, error } => write!(f, "can't read run {run}: {error}"),
         }
     }
 }
@@ -225,18 +317,37 @@ impl RunDir {
         }
     }
 
-    pub fn open(settings: &Settings, id: &str) -> Result<(RunRecord, RunDir), String> {
+    pub fn open(settings: &Settings, id: &str) -> Result<(RunRecord, RunDir), OpenError> {
         let dir = RunDir {
             path: settings.runs_dir().join(id),
         };
-        let record = dir.record().map_err(|_| format!("there's no run `{id}`"))?;
+        let record = dir.record()?;
         Ok((record, dir))
     }
 
-    /// The run as it stands, which names the fallback agent once it has switched.
-    pub fn record(&self) -> Result<RunRecord, String> {
-        let text = fs::read_to_string(self.file("run.json")).map_err(|e| format!("can't read run.json: {e}"))?;
-        serde_json::from_str(&text).map_err(|e| format!("bad run.json: {e}"))
+    /// The run as it stands, which names the fallback's route once it has switched.
+    pub fn record(&self) -> Result<RunRecord, OpenError> {
+        let run = || self.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let unreadable = |error: &dyn fmt::Display| OpenError::Unreadable {
+            run: run(),
+            error: error.to_string(),
+        };
+        let text = match fs::read_to_string(self.file("run.json")) {
+            Ok(text) => text,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Err(OpenError::NoSuchRun { run: run() }),
+            Err(e) => return Err(unreadable(&e)),
+        };
+        #[derive(Deserialize)]
+        struct Versioned {
+            version: Option<u32>,
+        }
+        match serde_json::from_str::<Versioned>(&text)
+            .map_err(|e| unreadable(&e))?
+            .version
+        {
+            Some(RUN_RECORD_VERSION) => serde_json::from_str(&text).map_err(|e| unreadable(&e)),
+            _ => Err(OpenError::OtherVersion { run: run() }),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -304,9 +415,9 @@ impl RunDir {
             && let Err(error) = events::run_finished(
                 state_dir,
                 &record.id,
-                &record.agent.name,
-                &record.agent.account.name,
-                State::Finished(outcome.clone()).name(),
+                &record.route.agent,
+                &record.route.account,
+                outcome.status(),
                 now(),
             )
         {
@@ -591,11 +702,11 @@ fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Durat
             return Slot::Ended(Outcome::Cancelled { reason });
         }
         if Instant::now() >= next_look {
-            let routes = std::iter::once((&record.agent, record.model.as_str()))
-                .chain(record.next.iter().map(|agent| (agent, agent.model.as_str())));
+            let routes = std::iter::once((&record.route, record.model.as_str()))
+                .chain(record.next.iter().map(|route| (route, route.model.as_str())));
             let (mut skip, mut first_limit, mut any_full) = (None, None, false);
-            for (index, (agent, model)) in routes.enumerate() {
-                let (limit, model, probe) = match claim(settings, agent, model, &record.id, dir, now()) {
+            for (index, (route, model)) in routes.enumerate() {
+                let (limit, model, probe) = match claim(settings, route, model, &record.id, dir, now()) {
                     Ok(Availability::Free) => {
                         let waited = waiting_for.map(|why| Waited {
                             secs: started.elapsed().as_secs(),
@@ -608,10 +719,7 @@ fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Durat
                     Ok(Availability::Full) => {
                         if index == 0 {
                             skip = Some(Skip {
-                                error: format!(
-                                    "the {} account was running as many runs as it takes",
-                                    agent.account.name
-                                ),
+                                error: format!("the {} account was running as many runs as it takes", route.account),
                                 limited: false,
                             });
                         }
@@ -650,22 +758,22 @@ fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Durat
 /// and becomes the probe of any backoff on the route that ran out.
 fn claim(
     settings: &Settings,
-    agent: &Agent,
+    route: &StoredRoute,
     model: &str,
     run: &str,
     dir: &RunDir,
     now: u64,
 ) -> Result<Availability, String> {
-    let account = &agent.account;
-    let _lock = accounts::lock(settings, &account.name)?;
-    let mut state = accounts::load(settings, &account.name);
-    let running = || counts(settings).get(&account.name).map_or(0, |c| c.running);
-    let availability = state.availability(model, Some(run), &running, account.max_runs, now, &|id| {
+    let account = &route.account;
+    let _lock = accounts::lock(settings, account)?;
+    let mut state = accounts::load(settings, account);
+    let running = || counts(settings).get(account).map_or(0, |c| c.running);
+    let availability = state.availability(model, Some(run), &running, route.max_runs, now, &|id| {
         is_going(settings, id)
     });
     if availability == Availability::Free {
         if state.claim_probe(model, run, now) {
-            accounts::save(settings, &account.name, &state)?;
+            accounts::save(settings, account, &state)?;
         }
         fs::remove_file(dir.file("waiting")).map_err(|e| format!("can't take a slot: {e}"))?;
     }
@@ -683,7 +791,7 @@ pub struct Counts {
 pub fn counts(settings: &Settings) -> BTreeMap<String, Counts> {
     let mut counts: BTreeMap<String, Counts> = BTreeMap::new();
     for run in list(settings) {
-        let count = counts.entry(run.record.agent.account.name.clone()).or_default();
+        let count = counts.entry(run.record.route.account.clone()).or_default();
         match run.state {
             State::Running => count.running += 1,
             State::Waiting => count.waiting += 1,
@@ -715,15 +823,11 @@ pub struct Run {
     pub state: State,
 }
 
-/// Every run brigade has a directory for, oldest first.
+/// Every run brigade can read, oldest first.
 pub fn list(settings: &Settings) -> Vec<Run> {
-    let Ok(entries) = fs::read_dir(settings.runs_dir()) else {
-        return Vec::new();
-    };
-    let mut runs: Vec<Run> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let dir = RunDir { path: entry.path() };
+    let mut runs: Vec<Run> = dirs(settings)
+        .into_iter()
+        .filter_map(|dir| {
             let record = dir.record().ok()?;
             let state = dir.state();
             Some(Run { record, dir, state })
@@ -731,6 +835,13 @@ pub fn list(settings: &Settings) -> Vec<Run> {
         .collect();
     runs.sort_by_key(|run| run.record.started_at);
     runs
+}
+
+fn dirs(settings: &Settings) -> Vec<RunDir> {
+    let Ok(entries) = fs::read_dir(settings.runs_dir()) else {
+        return Vec::new();
+    };
+    entries.flatten().map(|entry| RunDir { path: entry.path() }).collect()
 }
 
 /// Runs the harness once, and returns the outcome and the session the harness
@@ -747,11 +858,11 @@ fn run_harness(
     // A run probes a limit for one attempt. Getting through or hitting the
     // same limit again already settled it; however else the attempt ended,
     // even on another limit, the next run may try it.
-    if let Err(error) = accounts::release_probe(settings, &record.agent.account.name, &record.id) {
+    if let Err(error) = accounts::release_probe(settings, &record.route.account, &record.id) {
         note(&format!("couldn't let go of the limits the run was probing: {error}"));
     }
     let stdout = fs::read_to_string(dir.file("stdout.log")).unwrap_or_default();
-    (outcome, invocation::session(&record.agent.harness, &stdout))
+    (outcome, invocation::session(&record.route.harness, &stdout))
 }
 
 fn run_harness_once(
@@ -764,8 +875,10 @@ fn run_harness_once(
 ) -> Outcome {
     let last_message_file = dir.file("last-message.txt");
     let request = Request {
-        agent: &record.agent,
+        harness: &record.route.harness,
         model: &record.model,
+        env: &record.route.env,
+        args: &record.route.args,
         effort: record.effort,
         access: record.access,
         cwd: &record.cwd,
@@ -778,7 +891,7 @@ fn run_harness_once(
         Ok(invocation) => invocation,
         Err(invocation::UnsetVar(name)) => {
             return Outcome::Failed {
-                error: format!("`{}` needs ${name}, which isn't set", record.agent.name),
+                error: format!("`{}` needs ${name}, which isn't set", record.route.agent),
             };
         }
     };
@@ -892,9 +1005,9 @@ fn run_harness_once(
     let stdout = fs::read_to_string(&stdout_path).unwrap_or_default();
     let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
     let last_message = fs::read_to_string(&last_message_file).ok();
-    let usage = invocation::usage(&record.agent.harness, &stdout);
+    let usage = invocation::usage(&record.route.harness, &stdout);
     let outcome = match invocation::parse(
-        &record.agent.harness,
+        &record.route.harness,
         &stdout,
         &stderr,
         last_message.as_deref(),
@@ -905,7 +1018,7 @@ fn run_harness_once(
                 error: format!(
                     "{} didn't continue session {asked}; it started session {got} instead, so the earlier \
                      conversation isn't in it",
-                    record.agent.harness.product()
+                    record.route.harness.product()
                 ),
             },
             _ => Outcome::Done {
@@ -942,7 +1055,7 @@ fn run_harness_once(
 /// Records what the run showed about its account, and fills a limited
 /// outcome in with when the account frees up.
 fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage: Option<Usage>) -> Outcome {
-    let account = &record.agent.account.name;
+    let account = &record.route.account;
     let now = now();
     let rejected = usage.as_ref().filter(|u| u.status == "rejected");
     let rejected_until = rejected.and_then(|u| u.resets_at);
@@ -954,7 +1067,7 @@ fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage
         .is_some_and(|w| ACCOUNT_WINDOWS.contains(&w));
     // A ChatGPT plan's usage limit covers every model on it, unless Codex says
     // which model it's for.
-    let codex_plan = record.agent.harness == Harness::Codex
+    let codex_plan = record.route.harness == Harness::Codex
         && matches!(&outcome, Outcome::Limited { error, .. } if !error.contains("usage limit for"));
     let account_wide = claude_window || codex_plan;
     let model = (!account_wide).then_some(record.model.as_str());
@@ -990,7 +1103,7 @@ fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage
 /// Claude Code's limit message names its reset ("resets 1am
 /// (America/New_York)") even when no rate-limit event came with a time.
 fn claude_reset_in(record: &RunRecord, error: &str, now: u64) -> Option<u64> {
-    if record.agent.harness != Harness::Claude {
+    if record.route.harness != Harness::Claude {
         return None;
     }
     let (_, when) = error.rsplit_once("resets ")?;
@@ -1004,8 +1117,8 @@ fn commit_message(record: &RunRecord, task: &str) -> String {
         "{}\n\nbrigade run {}: {} on the {} account\n",
         subject(task),
         record.id,
-        record.agent.name,
-        record.agent.account.name
+        record.route.agent,
+        record.route.account
     )
 }
 
@@ -1045,7 +1158,8 @@ fn subject(task: &str) -> String {
     }
 }
 
-/// Deletes finished runs started longer ago than `keep`, and returns how many.
+/// Deletes finished runs started longer ago than `keep`, and runs whose record
+/// it can't read once their worker is gone, and returns how many.
 /// A run's worktree goes with it if it's still clean at its starting commit:
 /// it was only kept so the run's session could be continued there. A worktree
 /// is kept while a run that stays uses it, or while `starting_in`, the cwd of
@@ -1066,7 +1180,8 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
         .filter_map(|run| run.record.worktree.as_ref())
         .map(|worktree| worktree.path.as_path())
         .collect();
-    old.into_iter()
+    let pruned = old
+        .into_iter()
         .filter(|run| {
             if let Some(worktree) = run
                 .record
@@ -1080,7 +1195,21 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
             }
             fs::remove_dir_all(run.dir.path()).is_ok()
         })
-        .count()
+        .count();
+    // brigade can't wait on, cancel or count a run another version wrote. A
+    // directory with no record yet is a run being started, so it stays.
+    let unreadable = dirs(settings)
+        .into_iter()
+        .filter(|dir| {
+            matches!(
+                dir.record(),
+                Err(OpenError::OtherVersion { .. } | OpenError::Unreadable { .. })
+            )
+        })
+        .filter(|dir| !dir.pid("pid").is_some_and(is_alive))
+        .filter(|dir| fs::remove_dir_all(dir.path()).is_ok())
+        .count();
+    pruned + unreadable
 }
 
 /// SIGTERM to everything the harness started, then SIGKILL to whatever is left.
@@ -1155,13 +1284,14 @@ mod tests {
         .unwrap()
     }
 
-    /// A run brigade accepted for `agent`, waiting for a slot.
-    fn waiting_run(settings: &Settings, agent: &Agent) -> (String, RunDir) {
-        let (id, dir) = RunDir::allocate(settings, &agent.name).unwrap();
+    /// A run brigade accepted for `route`, waiting for a slot.
+    fn waiting_run(settings: &Settings, route: &StoredRoute) -> (String, RunDir) {
+        let (id, dir) = RunDir::allocate(settings, &route.agent).unwrap();
         let record = RunRecord {
+            version: RUN_RECORD_VERSION,
             id: id.clone(),
-            agent: agent.clone(),
-            model: agent.model.clone(),
+            route: route.clone(),
+            model: route.model.clone(),
             effort: None,
             access: Access::ReadOnly,
             cwd: PathBuf::from("/"),
@@ -1180,16 +1310,16 @@ mod tests {
         (id, dir)
     }
 
-    fn neon() -> Agent {
-        Roster::built_in().get("neon").unwrap().agent.clone()
+    fn neon() -> StoredRoute {
+        StoredRoute::from(&Roster::built_in().get("neon").unwrap().agent)
     }
 
-    /// Records a backoff limit on the agent's model, and returns when it runs out.
-    fn backoff(settings: &Settings, agent: &Agent) -> u64 {
+    /// Records a backoff limit on the route's model, and returns when it runs out.
+    fn backoff(settings: &Settings, route: &StoredRoute) -> u64 {
         accounts::record_limit(
             settings,
-            &agent.account.name,
-            Some(&agent.model),
+            &route.account,
+            Some(&route.model),
             "credits too low",
             None,
             1_000,
@@ -1212,7 +1342,7 @@ mod tests {
             Ok(Availability::Free)
         );
         assert_eq!(first_dir.state(), State::Running);
-        let state = accounts::load(&settings, &neon.account.name);
+        let state = accounts::load(&settings, &neon.account);
         assert_eq!(state.models[&neon.model].probe.as_deref(), Some(first.as_str()));
 
         match claim(&settings, &neon, &neon.model, &second, &second_dir, ran_out) {
@@ -1227,7 +1357,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = settings(dir.path());
         let mut neon = neon();
-        neon.account.max_runs = Some(1);
+        neon.max_runs = Some(1);
         let ran_out = backoff(&settings, &neon);
         let (_, going) = waiting_run(&settings, &neon);
         fs::remove_file(going.file("waiting")).unwrap();
@@ -1237,8 +1367,88 @@ mod tests {
             claim(&settings, &neon, &neon.model, &run, &run_dir, ran_out),
             Ok(Availability::Full)
         );
-        let state = accounts::load(&settings, &neon.account.name);
+        let state = accounts::load(&settings, &neon.account);
         assert_eq!(state.models[&neon.model].probe, None);
+    }
+
+    #[test]
+    fn every_outcome_is_tagged_with_its_run_status() {
+        let outcomes = [
+            Outcome::Done {
+                session: None,
+                message: "done".into(),
+            },
+            Outcome::Failed { error: "no".into() },
+            Outcome::Limited {
+                error: "credits too low".into(),
+                ran: true,
+                until: None,
+                retry_at: None,
+                model: None,
+                probe: None,
+            },
+            Outcome::Cancelled {
+                reason: "interrupted".into(),
+            },
+        ];
+        for outcome in &outcomes {
+            let written = serde_json::to_value(outcome).unwrap();
+            assert_eq!(written["status"], serde_json::to_value(outcome.status()).unwrap());
+        }
+        let statuses: Vec<RunStatus> = outcomes.iter().map(Outcome::status).collect();
+        assert_eq!(statuses, RunStatus::FINISHED);
+    }
+
+    #[test]
+    fn a_record_from_another_version_is_reported_as_that_not_as_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(dir.path());
+        let (id, run_dir) = waiting_run(&settings, &neon());
+        assert!(RunDir::open(&settings, &id).is_ok());
+
+        let mut record: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(run_dir.file("run.json")).unwrap()).unwrap();
+        record["version"] = (RUN_RECORD_VERSION + 1).into();
+        fs::write(run_dir.file("run.json"), record.to_string()).unwrap();
+        assert_eq!(
+            RunDir::open(&settings, &id).err(),
+            Some(OpenError::OtherVersion { run: id.clone() })
+        );
+        // Records from before the version field have none.
+        record.as_object_mut().unwrap().remove("version");
+        fs::write(run_dir.file("run.json"), record.to_string()).unwrap();
+        assert_eq!(
+            RunDir::open(&settings, &id).err(),
+            Some(OpenError::OtherVersion { run: id.clone() })
+        );
+        assert_eq!(
+            RunDir::open(&settings, "neon-000000").err(),
+            Some(OpenError::NoSuchRun {
+                run: "neon-000000".into()
+            })
+        );
+    }
+
+    #[test]
+    fn prune_drops_an_unreadable_run_once_its_worker_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(dir.path());
+        let mut gone = Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        let other_version = |worker: u32| {
+            let (_, run_dir) = waiting_run(&settings, &neon());
+            fs::write(run_dir.file("run.json"), r#"{"id": "neon-1", "agent": {}}"#).unwrap();
+            run_dir.write_pid("pid", worker).unwrap();
+            run_dir
+        };
+        let finished = other_version(gone.id());
+        let going = other_version(std::process::id());
+        let (_, starting) = RunDir::allocate(&settings, "neon").unwrap();
+
+        assert_eq!(prune(&settings, KEEP_RUNS, None), 1);
+        assert!(!finished.path().exists());
+        assert!(going.path().exists(), "its worker is still running");
+        assert!(starting.path().exists(), "a run being started has no record yet");
     }
 
     #[test]

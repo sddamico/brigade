@@ -6,7 +6,9 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 
 - `roster.toml`: the built-in roster, embedded into the binary
 - `src/invocation.rs`: per-harness command lines and output parsing; the rules every harness quirk lives in
-- `src/runs.rs`: run directories, the worker, the lease, waiting and cancelling
+- `src/runs.rs`: run directories, the worker, the lease, waiting and cancelling. run.json is its own `RunRecord`, with each route stored as a `StoredRoute` (env and args unexpanded) and a `version`; a record another version wrote is dropped, not migrated
+- `src/run_status.rs`: `RunStatus`, the states a run can be in, as `runs --state`, the views and the event log name them
+- `src/views.rs`: what `--json` and the MCP tools print about runs (`RunView`, `CancelView`, `RunRow`). Output goes through these, never through run.json's record, so a route's env and args never reach stdout
 - `src/process.rs`: a harness's whole process tree, for cancelling (including commands it started in sessions of their own), and a waiter's lineage, for noticing its caller is gone
 - `src/accounts.rs`: what brigade remembers per account between runs: limits, reset times and usage, under a lock per account. It owns the one rule for what holds a run back (`AccountState::availability`: free, full, limited or probing), which claiming a slot, `capacity`, `agents`, the event log and `wait` all use
 - `src/usage.rs`: reads an account's quotas from its harness without spending a run: Claude Code's and agy's `/usage`, and the Codex app server's rate limits

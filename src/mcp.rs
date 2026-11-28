@@ -6,10 +6,12 @@
 //! for what happens to runs and limits) and the `initialize` handshake of the
 //! revisions before it.
 
-use crate::events::{self, Event, NAMES};
+use crate::events::{self, Event, EventName};
 use crate::roster::Roster;
+use crate::run_status::RunStatus;
 use crate::runs::{self, RunDir, State};
 use crate::settings::{MCP_HOST_VAR, Settings};
+use clap::ValueEnum;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 use std::io::{self, BufRead, Write};
@@ -485,19 +487,19 @@ fn parse_cursor(cursor: &str) -> Result<u64, Failure> {
         .map_err(|_| Failure::invalid(format!("`{cursor}` isn't a cursor brigade gave")))
 }
 
-fn event_name(params: &Value) -> Result<&str, Failure> {
+fn event_name(params: &Value) -> Result<EventName, Failure> {
     let name = params["name"].as_str().unwrap_or_default();
-    if !NAMES.contains(&name) {
+    let Some(event) = EventName::parse(name) else {
         return Err(Failure {
             code: -32023,
             message: format!("brigade has no event {name}"),
             data: Some(json!({ "kind": "event" })),
         });
-    }
+    };
     if !params["arguments"].is_null() && !params["arguments"].as_object().is_some_and(|a| a.is_empty()) {
         return Err(Failure::invalid(format!("{name} takes no arguments")));
     }
-    Ok(name)
+    Ok(event)
 }
 
 fn max_age(params: &Value) -> Option<Duration> {
@@ -506,7 +508,7 @@ fn max_age(params: &Value) -> Option<Duration> {
 
 /// The events named `name` after `cursor`, and whether any after it are gone:
 /// pruned from the log, or older than `max_age`.
-fn matching(log: &[Event], name: &str, cursor: u64, max_age: Option<Duration>) -> (Vec<Event>, bool) {
+fn matching(log: &[Event], name: EventName, cursor: u64, max_age: Option<Duration>) -> (Vec<Event>, bool) {
     let pruned = log.first().is_some_and(|first| first.id > cursor + 1);
     let oldest = max_age.map(|age| runs::now().saturating_sub(age.as_secs()));
     let mut too_old = false;
@@ -618,7 +620,7 @@ fn tools() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "state": { "type": "string", "enum": ["waiting", "running", "done", "failed", "limited", "cancelled", "lost"] },
+                    "state": { "type": "string", "enum": RunStatus::value_variants() },
                 },
             },
             "annotations": { "readOnlyHint": true },
@@ -658,7 +660,7 @@ fn event_types() -> Value {
                     "run": { "type": "string" },
                     "agent": { "type": "string" },
                     "account": { "type": "string" },
-                    "state": { "type": "string", "enum": ["done", "failed", "limited", "cancelled"] },
+                    "state": { "type": "string", "enum": RunStatus::FINISHED },
                 },
             },
         },

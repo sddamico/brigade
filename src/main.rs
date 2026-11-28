@@ -6,10 +6,13 @@ use brigade::invocation::{UnsetVar, expand};
 use brigade::process::Lineage;
 use brigade::report;
 use brigade::roster::{Agent, Roster};
-use brigade::runs::{self, Outcome, RunDir, RunRecord, State};
+use brigade::run_status::RunStatus;
+use brigade::runs::{self, Outcome, RUN_RECORD_VERSION, RunDir, RunRecord, State, StoredRoute};
 use brigade::settings::{MAX_DEPTH, Settings};
+use brigade::views::{CancelView, RunRow, RunView};
 use brigade::worktree;
 use clap::{Args, Parser, Subcommand};
+use serde::Serialize;
 use std::cell::Cell;
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
@@ -81,8 +84,8 @@ enum Command {
     /// List runs, oldest first
     Runs {
         /// Only runs in this state
-        #[arg(long, value_parser = ["waiting", "running", "done", "failed", "limited", "cancelled", "lost"])]
-        state: Option<String>,
+        #[arg(long, value_enum)]
+        state: Option<RunStatus>,
         /// Delete every finished run's directory. Finished runs older than a week are deleted anyway
         #[arg(long, conflicts_with = "state")]
         prune: bool,
@@ -171,7 +174,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             }
             let agents = capacity::agents(&settings, &roster, runs::now(), &env_var);
             if json {
-                println!("{}", serde_json::to_string_pretty(&agents).expect("agents serialize"));
+                print_json(&agents);
             } else {
                 print!("{}", report::agents(&agents, &settings.roster_file, runs::now()));
             }
@@ -185,37 +188,36 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Wait { run, timeout, json } => {
-            let (_, dir) = RunDir::open(&settings, &run)?;
+            let (_, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
             let started = Instant::now();
             let state = dir.wait(timeout.map(Duration::from_secs), &orphan_check());
             print_state(&settings, &dir, &state, json, started.elapsed().as_secs())
         }
         Command::Cancel { run, json } => {
-            let (_, dir) = RunDir::open(&settings, &run)?;
+            let (_, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
             let state = dir.state();
-            if let State::Finished(_) = state {
+            let already_finished = matches!(state, State::Finished(_));
+            let state = if already_finished {
                 if !json {
                     eprintln!("[brigade] run {run} had already finished, so there was nothing to cancel");
-                    return print_state(&settings, &dir, &state, json, 0);
                 }
-                let record = dir.record()?;
-                let mut value: serde_json::Value = serde_json::from_str(&report::state_json(
-                    &record,
-                    &state,
-                    dir.path(),
-                    dir.worktree_report().as_ref(),
-                ))
-                .expect("state json parses");
-                value["already_finished"] = true.into();
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&value).expect("json values serialize")
-                );
-                return Ok(exit_code(&state));
-            }
-            let state = dir.cancel("cancelled with brigade cancel")?;
-            let _ = print_state(&settings, &dir, &state, json, 0)?;
-            Ok(ExitCode::SUCCESS)
+                state
+            } else {
+                dir.cancel("cancelled with brigade cancel")?
+            };
+            let code = if json {
+                let record = dir.record().map_err(|e| e.to_string())?;
+                let report = dir.worktree_report();
+                print_json(&CancelView {
+                    run: RunView::new(&record, &state, dir.path(), report.as_ref()),
+                    already_finished,
+                });
+                exit_code(&state)
+            } else {
+                print_state(&settings, &dir, &state, false, 0)?
+            };
+            // A run this cancel stopped ended as the caller wanted.
+            Ok(if already_finished { code } else { ExitCode::SUCCESS })
         }
         Command::Capacity { clear, refresh, json } => {
             if let Some(account) = clear {
@@ -237,10 +239,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             }
             let accounts = capacity::capacity(&settings, &roster, runs::now(), &env_var);
             if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&accounts).expect("capacity serializes")
-                );
+                print_json(&accounts);
             } else {
                 print!("{}", report::capacity(&accounts, runs::now()));
             }
@@ -254,23 +253,10 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         Command::Runs { state, json, .. } => {
             let runs: Vec<_> = runs::list(&settings)
                 .into_iter()
-                .filter(|run| state.as_deref().is_none_or(|s| run.state.name() == s))
+                .filter(|run| state.is_none_or(|s| run.state.status() == s))
                 .collect();
             if json {
-                let rows: Vec<_> = runs
-                    .iter()
-                    .map(|run| {
-                        serde_json::json!({
-                            "id": run.record.id,
-                            "agent": run.record.agent.name,
-                            "account": run.record.agent.account.name,
-                            "state": run.state.name(),
-                            "started_at": run.record.started_at,
-                            "cwd": run.record.cwd,
-                        })
-                    })
-                    .collect();
-                println!("{}", serde_json::to_string_pretty(&rows).expect("runs serialize"));
+                print_json(&runs.iter().map(RunRow::new).collect::<Vec<_>>());
             } else {
                 print!("{}", report::runs(&runs, runs::now()));
             }
@@ -294,7 +280,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Exec { run } => {
-            let (record, dir) = RunDir::open(&settings, &run)?;
+            let (record, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
             if !matches!(dir.state(), State::Finished(_)) {
                 runs::execute(&settings, record, &dir, settings.lease, &env_var);
             }
@@ -328,7 +314,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         )
     })?;
     let fallback_name = first.fallback.clone();
-    let mut routes: Vec<Agent> = routes.iter().map(|e| e.agent.clone()).collect();
+    let mut routes: Vec<&Agent> = routes.iter().map(|e| &e.agent).collect();
     if let Some(account) = &args.account {
         routes.retain(|agent| &agent.account.name == account);
         if routes.is_empty() {
@@ -348,9 +334,9 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         routes.truncate(1);
     }
     if let Some(effort) = args.effort {
-        let takers: Vec<Agent> = routes.iter().filter(|a| a.supports(effort)).cloned().collect();
+        let takers: Vec<&Agent> = routes.iter().copied().filter(|a| a.supports(effort)).collect();
         if takers.is_empty() {
-            let agent = &routes[0];
+            let agent = routes[0];
             return Err(format!(
                 "{} runs in {}, which takes {}",
                 agent.name,
@@ -364,17 +350,17 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     let mut routes = routes
         .into_iter()
         .enumerate()
-        .map(|(i, route)| match (i, expanded(settings, route)) {
+        .map(|(i, route)| match (i, stored(settings, route)) {
             (1.., Err(error)) => Err(format!("{error}; --account {first_account} runs without that route")),
             (_, result) => result,
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let agent = routes.remove(0);
-    let effort = args.effort.or(agent.effort);
-    if args.resume.is_some() && !agent.harness.can_resume() {
+    let route = routes.remove(0);
+    let effort = args.effort.or(route.effort);
+    if args.resume.is_some() && !route.harness.can_resume() {
         return Err(format!(
             "{} runs in {}, which can't continue a session: its harness has no resume_args",
-            agent.name, agent.harness
+            route.agent, route.harness
         ));
     }
     // A resumed session lives in its own harness, where no other agent can pick it up.
@@ -384,7 +370,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         (None, true) => None,
     };
     if let Some(name) = &fallback {
-        if name == &agent.name {
+        if name == &route.agent {
             return Err(format!("{name} can't fall back to itself"));
         }
         let fallback_routes = roster.routes(name);
@@ -400,9 +386,9 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
             } else {
                 "--no-fallback runs without it"
             };
-            let route = expanded(settings, entry.agent.clone())
-                .map_err(|error| format!("{error}; it's {}'s fallback, so {skip}", agent.name))?;
-            routes.push(route);
+            let fallback = stored(settings, &entry.agent)
+                .map_err(|error| format!("{error}; it's {}'s fallback, so {skip}", route.agent))?;
+            routes.push(fallback);
         }
     }
     let task = read_task(&args.task)?;
@@ -419,7 +405,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     }
     runs::prune(settings, runs::KEEP_RUNS, Some(&cwd));
 
-    let (id, dir) = RunDir::allocate(settings, &agent.name)?;
+    let (id, dir) = RunDir::allocate(settings, &route.agent)?;
     let (worktree, cwd) = if args.worktree {
         match worktree::create(settings, &cwd, &id) {
             Ok((worktree, run_cwd)) => (Some(worktree), run_cwd),
@@ -432,10 +418,11 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         (worktree::existing(settings, &cwd), cwd)
     };
     let record = RunRecord {
+        version: RUN_RECORD_VERSION,
         id,
         cwd,
-        model: args.model.unwrap_or_else(|| agent.model.clone()),
-        agent,
+        model: args.model.unwrap_or_else(|| route.model.clone()),
+        route,
         effort,
         access: if args.write { Access::Write } else { Access::ReadOnly },
         worktree,
@@ -454,7 +441,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     if args.detach {
         runs::spawn_worker(&record, &dir)?;
         if args.json {
-            print!("{}", report::state_json(&record, &State::Running, dir.path(), None));
+            print_json(&RunView::new(&record, &State::Running, dir.path(), None));
         } else {
             print!("{}", report::started(&record));
         }
@@ -480,10 +467,10 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     })
 }
 
-/// The route with its model's variables expanded, so a missing variable is
-/// reported before anything starts and the record names the model the harness
-/// really gets.
-fn expanded(settings: &Settings, mut agent: Agent) -> Result<Agent, String> {
+/// The route as the run keeps it, with its model's variables expanded, so a
+/// missing variable is reported before anything starts and the record names
+/// the model the harness really gets.
+fn stored(settings: &Settings, agent: &Agent) -> Result<StoredRoute, String> {
     let unset = |UnsetVar(name)| {
         let place = match &settings.mcp_host {
             Some(host) => format!(" in the environment {host} gave brigade's MCP server"),
@@ -497,23 +484,25 @@ fn expanded(settings: &Settings, mut agent: Agent) -> Result<Agent, String> {
     for value in agent.env.values().chain(&agent.args) {
         expand(value, &env_var).map_err(unset)?;
     }
-    agent.model = expand(&agent.model, &env_var).map_err(unset)?;
-    Ok(agent)
+    Ok(StoredRoute {
+        model: expand(&agent.model, &env_var).map_err(unset)?,
+        ..StoredRoute::from(agent)
+    })
 }
 
 /// What a waiting run waits for, as `brigade wait` explains it.
 fn waiting_for(settings: &Settings, record: &RunRecord) -> String {
-    let account = &record.agent.account;
-    let running = || runs::counts(settings).get(&account.name).map_or(0, |c| c.running);
-    let availability = accounts::load(settings, &account.name).availability(
+    let route = &record.route;
+    let running = || runs::counts(settings).get(&route.account).map_or(0, |c| c.running);
+    let availability = accounts::load(settings, &route.account).availability(
         &record.model,
         Some(&record.id),
         &running,
-        account.max_runs,
+        route.max_runs,
         runs::now(),
         &|id| runs::is_going(settings, id),
     );
-    match (availability, account.max_runs) {
+    match (availability, route.max_runs) {
         (Availability::Limited { limit, .. }, _) => match limit.until {
             Some(until) => format!("which is limited until {}", accounts::local_time(until)),
             None => format!(
@@ -571,68 +560,40 @@ fn trap_interrupt() {
     }
 }
 
-/// Reads the run afresh, since a run that fell back now names its fallback agent.
+/// Reads the run afresh, since a run that fell back now names its fallback's route.
 fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, waited: u64) -> Result<ExitCode, String> {
-    let record = &dir.record()?;
+    let record = &dir.record().map_err(|e| e.to_string())?;
+    let worktree = dir.worktree_report();
+    let worktree = worktree.as_ref();
     if json {
-        print!(
-            "{}",
-            report::state_json(record, state, dir.path(), dir.worktree_report().as_ref())
-        );
+        print_json(&RunView::new(record, state, dir.path(), worktree));
+        return Ok(exit_code(state));
     }
     match state {
         State::Finished(Outcome::Done { session, message }) => {
-            if !json {
-                print!(
-                    "{}",
-                    report::done(record, session.as_deref(), message, dir.worktree_report().as_ref())
-                );
-            }
+            print!("{}", report::done(record, session.as_deref(), message, worktree));
         }
         State::Finished(Outcome::Failed { error }) => {
-            if !json {
-                eprint!(
-                    "{}",
-                    report::failed(record, error, dir.path(), dir.worktree_report().as_ref())
-                );
-            }
+            eprint!("{}", report::failed(record, error, dir.path(), worktree));
         }
         State::Finished(outcome @ Outcome::Limited { .. }) => {
-            if !json {
-                eprint!(
-                    "{}",
-                    report::limited(record, outcome, dir.path(), dir.worktree_report().as_ref())
-                );
-            }
+            eprint!("{}", report::limited(record, outcome, dir.path(), worktree));
         }
         State::Finished(Outcome::Cancelled { reason }) => {
-            if !json {
-                eprint!(
-                    "{}",
-                    report::cancelled(record, reason, dir.path(), dir.worktree_report().as_ref())
-                );
-            }
+            eprint!("{}", report::cancelled(record, reason, dir.path(), worktree));
         }
-        State::Running => {
-            if !json {
-                print!("{}", report::still_running(record, waited));
-            }
-        }
-        State::Waiting => {
-            if !json {
-                print!(
-                    "{}",
-                    report::still_waiting(record, &waiting_for(settings, record), waited)
-                );
-            }
-        }
-        State::Lost => {
-            if !json {
-                eprint!("{}", report::lost(record, dir.path()));
-            }
-        }
+        State::Running => print!("{}", report::still_running(record, waited)),
+        State::Waiting => print!(
+            "{}",
+            report::still_waiting(record, &waiting_for(settings, record), waited)
+        ),
+        State::Lost => eprint!("{}", report::lost(record, dir.path())),
     }
     Ok(exit_code(state))
+}
+
+fn print_json(value: &impl Serialize) {
+    println!("{}", serde_json::to_string_pretty(value).expect("views serialize"));
 }
 
 fn exit_code(state: &State) -> ExitCode {
