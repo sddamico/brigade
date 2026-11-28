@@ -6,10 +6,11 @@
 //! `limit_lifted` by comparing the accounts' state with what the log last said.
 
 use crate::accounts;
-use crate::invocation::expand;
+use crate::lock::write_atomic;
 use crate::roster::Roster;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
+use crate::vars::expand;
 use serde::de::value::StrDeserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -257,10 +258,7 @@ pub fn prune(state_dir: &Path, keep: Duration, now: u64) -> Result<(), String> {
         text.push_str(&serde_json::to_string(event).expect("events serialize"));
         text.push('\n');
     }
-    let path = log_file(state_dir);
-    let staged = path.with_extension("jsonl.tmp");
-    fs::write(&staged, text).map_err(|e| format!("can't write {}: {e}", staged.display()))?;
-    fs::rename(&staged, &path).map_err(|e| format!("can't replace {}: {e}", path.display()))
+    write_atomic(&log_file(state_dir), text.as_bytes())
 }
 
 #[cfg(test)]

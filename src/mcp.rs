@@ -11,6 +11,7 @@ use crate::roster::Roster;
 use crate::run_status::RunStatus;
 use crate::runs::{self, RunDir, State};
 use crate::settings::{MCP_HOST_VAR, Settings};
+use crate::time::{now, utc_timestamp};
 use clap::ValueEnum;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
@@ -340,7 +341,7 @@ impl Server {
         if let Ok(roster) = Roster::load(&self.settings.roster_file) {
             let var = |name: &str| std::env::var(name).ok();
             let alive = |id: &str| runs::is_going(&self.settings, id);
-            let _ = events::reconcile(&self.settings, &roster, runs::now(), &var, &alive);
+            let _ = events::reconcile(&self.settings, &roster, now(), &var, &alive);
         }
     }
 
@@ -510,7 +511,7 @@ fn max_age(params: &Value) -> Option<Duration> {
 /// pruned from the log, or older than `max_age`.
 fn matching(log: &[Event], name: EventName, cursor: u64, max_age: Option<Duration>) -> (Vec<Event>, bool) {
     let pruned = log.first().is_some_and(|first| first.id > cursor + 1);
-    let oldest = max_age.map(|age| runs::now().saturating_sub(age.as_secs()));
+    let oldest = max_age.map(|age| now().saturating_sub(age.as_secs()));
     let mut too_old = false;
     let found = log
         .iter()
@@ -529,7 +530,7 @@ fn occurrence(event: &Event) -> Value {
     json!({
         "eventId": event.id.to_string(),
         "name": event.kind.name(),
-        "timestamp": crate::accounts::utc_timestamp(event.at),
+        "timestamp": utc_timestamp(event.at),
         "data": event.kind.data(),
     })
 }

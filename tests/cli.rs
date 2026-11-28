@@ -1249,7 +1249,7 @@ fn claude_reports_usage_and_the_reset_in_its_stream() {
 #[test]
 fn wait_holds_a_run_until_its_accounts_limit_resets() {
     let sandbox = Sandbox::new();
-    let reset = brigade::runs::now() + 4;
+    let reset = brigade::time::now() + 4;
     let limited = sandbox
         .command(&["run", "opus", "go"])
         .env("FAKE_LIMIT", "claude")
@@ -1406,7 +1406,7 @@ fn when_a_backoff_runs_out_one_run_tries_the_limit_and_the_rest_wait() {
     // Wind the backoff back so it has run out.
     let state = sandbox.root().join("state/brigade/accounts/agy.json");
     let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
-    value["models"][model]["retry_at"] = (brigade::runs::now() - 1).into();
+    value["models"][model]["retry_at"] = (brigade::time::now() - 1).into();
     fs::write(&state, value.to_string()).unwrap();
 
     let waiting: Vec<String> = (0..3)
@@ -1425,7 +1425,7 @@ fn when_a_backoff_runs_out_one_run_tries_the_limit_and_the_rest_wait() {
             let account: serde_json::Value = serde_json::from_str(&account).unwrap();
             account["models"][model]["retry_at"]
                 .as_u64()
-                .is_some_and(|retry_at| retry_at > brigade::runs::now())
+                .is_some_and(|retry_at| retry_at > brigade::time::now())
                 && run_rows(&sandbox).iter().all(|run| run["state"] != "running")
         }),
         "the probe never recorded its failed retry"
@@ -1456,7 +1456,7 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
     // Wind the backoff back so it has run out.
     let state = sandbox.root().join("state/brigade/accounts/agy.json");
     let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
-    value["models"][model]["retry_at"] = (brigade::runs::now() - 1).into();
+    value["models"][model]["retry_at"] = (brigade::time::now() - 1).into();
     fs::write(&state, value.to_string()).unwrap();
 
     let probe = detach_with(&sandbox, &["neon", "go"], &[("FAKE_SLEEP", "30")]).id;
@@ -1543,7 +1543,7 @@ fn a_probe_that_hits_a_model_limit_lets_the_next_run_try_the_account_limit() {
     // An account-wide limit whose backoff has run out, so the next run probes it.
     let state = sandbox.root().join("state/brigade/accounts/agy.json");
     fs::create_dir_all(state.parent().unwrap()).unwrap();
-    let now = brigade::runs::now();
+    let now = brigade::time::now();
     let limit = serde_json::json!({
         "limit": { "since": now - 3600, "retry_at": now - 1, "backoff_secs": 1800, "message": "credits too low" }
     });
@@ -1628,7 +1628,7 @@ models = { agy = "gemini-4-neon" }
     let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
     for quota in value["quotas"].as_array_mut().unwrap() {
         if quota["name"] == "codex, 5-hour" {
-            quota["resets_at"] = (brigade::runs::now() - 1).into();
+            quota["resets_at"] = (brigade::time::now() - 1).into();
         }
     }
     fs::write(&state, value.to_string()).unwrap();

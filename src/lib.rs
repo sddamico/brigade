@@ -1,6 +1,8 @@
+pub mod access;
 pub mod accounts;
 pub mod capacity;
 pub mod custom;
+pub mod effort;
 pub mod events;
 pub mod harness;
 pub mod install;
@@ -14,6 +16,9 @@ pub mod roster;
 pub mod run_status;
 pub mod runs;
 pub mod settings;
+pub mod time;
 pub mod usage;
+pub mod vars;
 pub mod views;
+pub mod worker;
 pub mod worktree;

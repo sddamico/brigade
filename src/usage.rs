@@ -4,8 +4,9 @@
 
 use crate::accounts::{self, Quota};
 use crate::harness::Harness;
-use crate::invocation::expand;
 use crate::roster::AccountDef;
+use crate::time::utc_epoch;
+use crate::vars::expand;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -171,10 +172,7 @@ fn agy_quotas(text: &str) -> Result<Vec<Quota>, String> {
                 name: format!("{name}, {}", bucket["window"].as_str().unwrap_or("window")),
                 used: 1.0 - remaining,
                 // A window with no reset comes with the epoch itself.
-                resets_at: bucket["reset_time"]
-                    .as_str()
-                    .and_then(accounts::utc_epoch)
-                    .filter(|&at| at > 0),
+                resets_at: bucket["reset_time"].as_str().and_then(utc_epoch).filter(|&at| at > 0),
                 models: (!models.is_empty()).then(|| models.clone()),
             });
         }
@@ -260,20 +258,18 @@ fn codex_quotas(result: &Value) -> Result<Vec<Quota>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::{local_epoch_for_tests, local_time};
 
     #[test]
     fn reads_claudes_usage_text() {
         let text = include_str!("../tests/fixtures/claude/usage.stdout");
-        let now = accounts::local_epoch_for_tests(2026, 10, 27, 22, 0);
+        let now = local_epoch_for_tests(2026, 10, 27, 22, 0);
         let quotas = claude_quotas(text, now);
         assert_eq!(quotas.len(), 2);
         assert_eq!(quotas[0].name, "Current week (all models)");
         assert_eq!(quotas[0].models, None);
         assert!((quotas[0].used - 0.37).abs() < 1e-9);
-        assert_eq!(
-            accounts::local_time(quotas[0].resets_at.unwrap())[..16],
-            *"2026-12-02 02:00"
-        );
+        assert_eq!(local_time(quotas[0].resets_at.unwrap())[..16], *"2026-12-02 02:00");
         assert_eq!(quotas[1].models, Some(vec!["fable".to_string()]));
     }
 

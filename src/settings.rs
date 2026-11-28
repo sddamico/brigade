@@ -1,6 +1,6 @@
 use crate::harness::Harness;
-use crate::invocation::{UnsetVar, expand};
 use crate::process;
+use crate::vars::{UnsetVar, expand};
 use std::path::PathBuf;
 use std::time::Duration;
 

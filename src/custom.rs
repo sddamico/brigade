@@ -2,7 +2,8 @@
 //! its reply, as templates instead of code, so a CLI brigade doesn't know can
 //! join without a release.
 
-use crate::harness::{Access, Effort};
+use crate::access::Access;
+use crate::effort::Effort;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

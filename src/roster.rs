@@ -4,7 +4,8 @@
 //! run takes the first route with capacity, in account order.
 
 use crate::custom::CustomHarness;
-use crate::harness::{BUILT_IN_NAMES, Effort, Harness};
+use crate::effort::Effort;
+use crate::harness::{BUILT_IN_NAMES, Harness};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;

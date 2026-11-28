@@ -1,11 +1,13 @@
 //! What brigade prints. Forwarder agents hand this output back verbatim, so the
 //! footer carries everything the orchestrating agent needs to continue a run.
 
-use crate::accounts::{Availability, Cleared, Limit, local_time};
+use crate::access::Access;
+use crate::accounts::{Availability, Cleared, Limit};
 use crate::capacity::{AccountCapacity, AgentCapacity, AgentView, RouteView};
-use crate::harness::{Access, Effort};
+use crate::effort::Effort;
 use crate::roster::{Benchmark, BenchmarkSource, Source};
 use crate::runs::{Outcome, Run, RunRecord};
+use crate::time::local_time;
 use crate::worktree::{WorktreeReport, WorktreeState};
 use std::path::Path;
 

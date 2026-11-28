@@ -25,3 +25,11 @@ pub fn lock(path: &Path) -> Result<FileLock, String> {
     }
     Ok(FileLock { _file: file })
 }
+
+pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    fs::write(&tmp, contents)
+        .and_then(|()| fs::rename(&tmp, path))
+        .map_err(|e| format!("can't write {}: {e}", path.display()))
+}

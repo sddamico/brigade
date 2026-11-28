@@ -2,12 +2,12 @@
 //! `brigade agents` and the orchestrators that read them.
 
 use crate::accounts::{self, AccountState, Availability, Limit, Quota, Usage};
-use crate::harness::Effort;
-use crate::invocation::expand;
+use crate::effort::Effort;
 use crate::roster::{Benchmark, Entry, Roster, ServedModel, Source};
 use crate::runs::{self, Counts};
 use crate::settings::Settings;
 use crate::usage;
+use crate::vars::expand;
 use serde::Serialize;
 use std::collections::BTreeMap;
 

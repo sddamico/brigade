@@ -183,6 +183,51 @@ pub fn checkout_change(worktree: &Worktree) -> Option<String> {
     }
 }
 
+/// The task's first line as the subject, so the branch's log says what each
+/// run did.
+pub(crate) fn commit_message(task: &str, run: &str, agent: &str, account: &str) -> String {
+    format!(
+        "{}\n\nbrigade run {run}: {agent} on the {account} account\n",
+        subject(task)
+    )
+}
+
+/// The task's first line of words (not a code fence or a rule), cut at a word
+/// to fit 72 characters.
+fn subject(task: &str) -> String {
+    // A fence's character and length: "```" or "~~~", three or more.
+    let fence = |l: &str| {
+        let l = l.trim_start();
+        let mark = l.chars().next().filter(|c| *c == '`' || *c == '~')?;
+        let len = l.chars().take_while(|c| *c == mark).count();
+        (len >= 3).then_some((mark, len))
+    };
+    let words = |l: &&str| fence(l).is_none() && l.chars().any(char::is_alphanumeric);
+    // A block closes only on a fence of its own character, at least as long.
+    let mut open: Option<(char, usize)> = None;
+    let prose = task.lines().find(|l| {
+        match (open, fence(l)) {
+            (None, Some(opening)) => open = Some(opening),
+            (Some((mark, len)), Some((m, n))) if m == mark && n >= len => open = None,
+            _ => {}
+        }
+        open.is_none() && words(l)
+    });
+    // A task that is all code takes its first line of code.
+    let line = prose.or_else(|| task.lines().find(words)).unwrap_or("").trim();
+    if line.chars().count() <= 72 {
+        line.to_string()
+    } else {
+        let cut: String = line.chars().take(71).collect();
+        let whole_word = line.chars().nth(71) == Some(' ');
+        let cut = match cut.rsplit_once(' ') {
+            Some((head, _)) if !whole_word => head,
+            _ => cut.as_str(),
+        };
+        format!("{}…", cut.trim_end())
+    }
+}
+
 /// Commits whatever a finished write run left uncommitted, on the worktree's
 /// branch. An agent that committed its work itself has nothing left to commit,
 /// but its commits still count as the run's changes.
@@ -305,5 +350,30 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
             command.join(" "),
             String::from_utf8_lossy(&output.stderr).trim()
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_commit_subject_is_the_tasks_first_line_of_words_cut_at_a_word() {
+        assert_eq!(subject("\n\n  Fix the parser\nmore"), "Fix the parser");
+        assert_eq!(subject("```\nfn main() {}\n```"), "fn main() {}");
+        assert_eq!(subject("```diff\n- old\n+ new\n```\napply this"), "apply this");
+        assert_eq!(
+            subject("  ~~~rust\n  fn main() {}\n  ~~~\nAdd a main function"),
+            "Add a main function"
+        );
+        assert_eq!(subject("~~~\ncode only\n~~~"), "code only");
+        assert_eq!(subject("~~~md\n```\ninside\n~~~\nProse after"), "Prose after");
+        assert_eq!(subject("````\n```\nnested\n````\nAfter"), "After");
+        let words = format!("{} yyyy zzzz more", "x".repeat(66));
+        assert_eq!(subject(&words), format!("{} yyyy…", "x".repeat(66)));
+        let split = format!("{} yyyyyy zzzz", "x".repeat(66));
+        assert_eq!(subject(&split), format!("{}…", "x".repeat(66)));
+        assert_eq!(subject(&"x".repeat(100)), format!("{}…", "x".repeat(71)));
+        assert_eq!(subject(&"x".repeat(72)), "x".repeat(72));
     }
 }

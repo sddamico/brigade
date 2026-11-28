@@ -2,7 +2,8 @@
 //! contract with orchestrators, apart from run.json, so a route's env and args
 //! (which may hold credentials) and the worker's bookkeeping stay out of them.
 
-use crate::harness::{Access, Effort};
+use crate::access::Access;
+use crate::effort::Effort;
 use crate::run_status::RunStatus;
 use crate::runs::{FellBack, Outcome, Run, RunRecord, State, Waited};
 use crate::worktree::{WorktreeReport, WorktreeState};

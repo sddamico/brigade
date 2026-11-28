@@ -1,9 +1,12 @@
 //! How a run becomes a command line for its harness's CLI, and how that CLI's
 //! output becomes a reply.
 
+use crate::access::Access;
 use crate::accounts::Usage;
 use crate::custom::{self, Parsed};
-use crate::harness::{Access, Effort, Harness};
+use crate::effort::Effort;
+use crate::harness::Harness;
+use crate::vars::{UnsetVar, expand};
 use crate::worktree::Worktree;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -45,9 +48,6 @@ pub struct Invocation {
     pub cwd: PathBuf,
     pub stdin: String,
 }
-
-#[derive(Debug, PartialEq)]
-pub struct UnsetVar(pub String);
 
 #[derive(Debug, PartialEq)]
 pub struct Reply {
@@ -303,10 +303,6 @@ pub fn parse(
     }
 }
 
-/// The harness's latest word on its account's usage. Only Claude Code reports
-/// it with every run, in its stream's `rate_limit_event`.
-/// The session the harness reported, whether or not the run succeeded, so a
-/// failed or limited run's conversation can still be found.
 /// How agy's error message says a usage limit was hit when no AGY_ERROR line
 /// came with it.
 const AGY_LIMIT_SIGNS: [&str; 3] = [
@@ -315,6 +311,8 @@ const AGY_LIMIT_SIGNS: [&str; 3] = [
     "exhausted your quota",
 ];
 
+/// The session the harness reported, whether or not the run succeeded, so a
+/// failed or limited run's conversation can still be found.
 pub fn session(harness: &Harness, stdout: &str) -> Option<String> {
     match harness {
         Harness::Custom(custom) => custom::session(custom, stdout),
@@ -328,6 +326,8 @@ pub fn session(harness: &Harness, stdout: &str) -> Option<String> {
     }
 }
 
+/// The harness's latest word on its account's usage. Only Claude Code reports
+/// it with every run, in its stream's `rate_limit_event`.
 pub fn usage(harness: &Harness, stdout: &str) -> Option<Usage> {
     if *harness != Harness::Claude {
         return None;
@@ -362,37 +362,6 @@ fn agy_error(stderr: &str) -> Option<Value> {
         .rev()
         .find_map(|line| line.strip_prefix("AGY_ERROR: "))
         .and_then(|json| serde_json::from_str(json).ok())
-}
-
-/// Expands `$NAME` and `${NAME}` from `var`. A lone `$` is kept as is.
-pub fn expand(value: &str, var: &dyn Fn(&str) -> Option<String>) -> Result<String, UnsetVar> {
-    let mut out = String::new();
-    let mut rest = value;
-    while let Some(i) = rest.find('$') {
-        out.push_str(&rest[..i]);
-        let after = &rest[i + 1..];
-        let (name, tail) = match after.strip_prefix('{') {
-            Some(braced) => match braced.find('}') {
-                Some(end) => (&braced[..end], &braced[end + 1..]),
-                None => ("", after),
-            },
-            None => {
-                let end = after
-                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                    .unwrap_or(after.len());
-                (&after[..end], &after[end..])
-            }
-        };
-        if name.is_empty() {
-            out.push('$');
-            rest = after;
-            continue;
-        }
-        out.push_str(&var(name).ok_or_else(|| UnsetVar(name.to_string()))?);
-        rest = tail;
-    }
-    out.push_str(rest);
-    Ok(out)
 }
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -534,11 +503,6 @@ mod tests {
         );
 
         assert_eq!(build(&req, &|_| None), Err(UnsetVar("LAB_MODEL".into())));
-    }
-
-    #[test]
-    fn expand_keeps_a_lone_dollar() {
-        assert_eq!(expand("cost $ 5 ${", &|_| None).unwrap(), "cost $ 5 ${");
     }
 
     #[test]

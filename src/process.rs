@@ -7,8 +7,11 @@
 //! the moment the harness exits. So the process tree is listed before any
 //! signal goes out, and every process and process group in it is signalled.
 
+use crate::time::{local_timestamp, now};
 use std::collections::{BTreeSet, HashMap};
-use std::process::Command;
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
 pub struct Tree {
@@ -112,6 +115,65 @@ impl Tree {
                 libc::kill(pid, signal);
             }
         }
+    }
+}
+
+/// SIGTERM to everything the harness started, then SIGKILL to whatever is left.
+pub fn stop(child: &mut Child, grace: Duration) {
+    let pid = child.id() as i32;
+    let mut tree = Tree::of(pid);
+    tree.signal(libc::SIGTERM);
+    let deadline = Instant::now() + grace;
+    let mut exited = false;
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            exited = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let reason = if exited {
+        "it stopped on SIGTERM"
+    } else {
+        "it was still running after SIGTERM, so it got SIGKILL"
+    };
+    eprintln!("{} {reason}", local_timestamp(now()));
+    // Whatever the harness started while it was shutting down.
+    tree.merge(Tree::of(pid));
+    tree.signal(libc::SIGKILL);
+    let _ = child.wait();
+}
+
+pub fn is_alive(pid: i32) -> bool {
+    // SAFETY: signal 0 only checks that the process exists.
+    let result = unsafe { libc::kill(pid, 0) };
+    result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// The latest trapped signal in this process.
+static SIGNAL: AtomicI32 = AtomicI32::new(0);
+
+extern "C" fn on_signal(signal: libc::c_int) {
+    SIGNAL.store(signal, Ordering::SeqCst);
+}
+
+pub struct SignalTrap;
+
+impl SignalTrap {
+    pub fn install(signals: &[i32]) -> Self {
+        let handler: extern "C" fn(libc::c_int) = on_signal;
+        // SAFETY: the handler only stores to an atomic.
+        unsafe {
+            for &signal in signals {
+                libc::signal(signal, handler as libc::sighandler_t);
+            }
+        }
+        Self
+    }
+
+    pub fn signal(&self) -> Option<i32> {
+        let signal = SIGNAL.load(Ordering::SeqCst);
+        (signal != 0).then_some(signal)
     }
 }
 

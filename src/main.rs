@@ -1,32 +1,31 @@
+use brigade::access::Access;
 use brigade::accounts::{self, Availability};
 use brigade::capacity;
-use brigade::harness::{Access, Effort};
+use brigade::effort::Effort;
+use brigade::events;
 use brigade::install::{self, Change};
-use brigade::invocation::{UnsetVar, expand};
-use brigade::process::Lineage;
+use brigade::process::{Lineage, SignalTrap};
 use brigade::report;
 use brigade::roster::{Agent, Roster};
 use brigade::run_status::RunStatus;
 use brigade::runs::{self, Outcome, RUN_RECORD_VERSION, RunDir, RunRecord, State, StoredRoute};
 use brigade::settings::{MAX_DEPTH, Settings};
+use brigade::time::{local_time, now};
+use brigade::vars::{UnsetVar, expand};
 use brigade::views::{CancelView, RunRow, RunView};
-use brigade::worktree;
+use brigade::{worker, worktree};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use std::cell::Cell;
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 const STILL_RUNNING: u8 = 3;
 const LIMITED: u8 = 4;
 
 const ORPHAN_CHECK_EVERY: Duration = Duration::from_secs(2);
-
-/// The signal that told a foreground run to stop, or 0.
-static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
 
 /// Tag in named agents (sol, neon, opus...) that run in their own CLI.
 #[derive(Parser)]
@@ -168,15 +167,15 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         Command::Agents { refresh, json } => {
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
             if refresh {
-                for failure in capacity::refresh(&settings, &roster, runs::now()) {
+                for failure in capacity::refresh(&settings, &roster, now()) {
                     eprintln!("brigade: {failure}");
                 }
             }
-            let agents = capacity::agents(&settings, &roster, runs::now(), &env_var);
+            let agents = capacity::agents(&settings, &roster, now(), &env_var);
             if json {
                 print_json(&agents);
             } else {
-                print!("{}", report::agents(&agents, &settings.roster_file, runs::now()));
+                print!("{}", report::agents(&agents, &settings.roster_file, now()));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -227,26 +226,27 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 if !known {
                     return Err(format!("there's no {account} account"));
                 }
-                let cleared = accounts::clear(&settings, &account, runs::now())?;
+                let cleared = accounts::clear(&settings, &account, now())?;
                 println!("{}", report::cleared(&account, &cleared));
                 return Ok(ExitCode::SUCCESS);
             }
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
             if refresh {
-                for failure in capacity::refresh(&settings, &roster, runs::now()) {
+                for failure in capacity::refresh(&settings, &roster, now()) {
                     eprintln!("brigade: {failure}");
                 }
             }
-            let accounts = capacity::capacity(&settings, &roster, runs::now(), &env_var);
+            let accounts = capacity::capacity(&settings, &roster, now(), &env_var);
             if json {
                 print_json(&accounts);
             } else {
-                print!("{}", report::capacity(&accounts, runs::now()));
+                print!("{}", report::capacity(&accounts, now()));
             }
             Ok(ExitCode::SUCCESS)
         }
         Command::Runs { prune: true, .. } => {
             let pruned = runs::prune(&settings, Duration::ZERO, None);
+            let _ = events::prune(&settings.state_dir, runs::KEEP_RUNS, now());
             println!("deleted {pruned} finished run(s)");
             Ok(ExitCode::SUCCESS)
         }
@@ -258,7 +258,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             if json {
                 print_json(&runs.iter().map(RunRow::new).collect::<Vec<_>>());
             } else {
-                print!("{}", report::runs(&runs, runs::now()));
+                print!("{}", report::runs(&runs, now()));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -282,7 +282,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         Command::Exec { run } => {
             let (record, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
             if !matches!(dir.state(), State::Finished(_)) {
-                runs::execute(&settings, record, &dir, settings.lease, &env_var);
+                worker::execute(&settings, record, &dir, settings.lease, &env_var);
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -404,6 +404,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         return Err(format!("can't use {} as the cwd: it isn't a directory", cwd.display()));
     }
     runs::prune(settings, runs::KEEP_RUNS, Some(&cwd));
+    let _ = events::prune(&settings.state_dir, runs::KEEP_RUNS, now());
 
     let (id, dir) = RunDir::allocate(settings, &route.agent)?;
     let (worktree, cwd) = if args.worktree {
@@ -428,7 +429,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         worktree,
         resume: args.resume,
         depth: settings.depth + 1,
-        started_at: runs::now(),
+        started_at: now(),
         next: routes,
         asked_effort: args.effort,
         fell_back_from: Vec::new(),
@@ -448,22 +449,26 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         return Ok(ExitCode::SUCCESS);
     }
 
-    trap_interrupt();
+    // The worker sits in a session of its own, so the foreground run passes
+    // these signals on by cancelling it.
+    let signals = SignalTrap::install(&[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
     let mut worker = runs::spawn_worker(&record, &dir)?;
     // Reaped here so a worker that dies shows up as gone rather than as a zombie.
     std::thread::spawn(move || worker.wait());
     let orphaned = orphan_check();
     let started = Instant::now();
-    let signal = || INTERRUPTED.load(Ordering::SeqCst);
-    let state = match dir.wait(None, &|| signal() != 0 || orphaned()) {
-        State::Running | State::Waiting if signal() != 0 => dir.cancel(&interrupted_by(signal()))?,
+    let state = match dir.wait(None, &|| signals.signal().is_some() || orphaned()) {
+        state @ (State::Running | State::Waiting) => match signals.signal() {
+            Some(signal) => dir.cancel(&interrupted_by(signal))?,
+            None => state,
+        },
         state => state,
     };
     let code = print_state(settings, &dir, &state, args.json, started.elapsed().as_secs())?;
     // A shell's own convention: 128 plus the signal's number.
-    Ok(match signal() {
-        0 => code,
-        signal => ExitCode::from(128 + signal as u8),
+    Ok(match signals.signal() {
+        None => code,
+        Some(signal) => ExitCode::from(128 + signal as u8),
     })
 }
 
@@ -499,15 +504,15 @@ fn waiting_for(settings: &Settings, record: &RunRecord) -> String {
         Some(&record.id),
         &running,
         route.max_runs,
-        runs::now(),
+        now(),
         &|id| runs::is_going(settings, id),
     );
     match (availability, route.max_runs) {
         (Availability::Limited { limit, .. }, _) => match limit.until {
-            Some(until) => format!("which is limited until {}", accounts::local_time(until)),
+            Some(until) => format!("which is limited until {}", local_time(until)),
             None => format!(
                 "which is limited, and brigade tries it again after {}",
-                accounts::local_time(limit.retry_at)
+                local_time(limit.retry_at)
             ),
         },
         (Availability::Probing { probe, .. }, _) => format!("which is limited while run {probe} tries it"),
@@ -534,29 +539,12 @@ fn orphan_check() -> impl Fn() -> bool {
     }
 }
 
-extern "C" fn on_interrupt(signal: libc::c_int) {
-    INTERRUPTED.store(signal, Ordering::SeqCst);
-}
-
 fn interrupted_by(signal: i32) -> String {
     match signal {
         libc::SIGINT => "interrupted".to_string(),
         libc::SIGHUP => "its terminal closed (SIGHUP)".to_string(),
         libc::SIGTERM => "brigade was told to stop (SIGTERM)".to_string(),
         other => format!("brigade got signal {other}"),
-    }
-}
-
-/// Ctrl-C, SIGTERM or a closed terminal cancels a foreground run. The worker
-/// sits in a session of its own, out of reach of those signals, so brigade
-/// passes them on.
-fn trap_interrupt() {
-    let handler: extern "C" fn(libc::c_int) = on_interrupt;
-    // SAFETY: the handler only stores to an atomic.
-    unsafe {
-        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
-            libc::signal(signal, handler as libc::sighandler_t);
-        }
     }
 }
 

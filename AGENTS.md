@@ -5,17 +5,21 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 ## Layout
 
 - `roster.toml`: the built-in roster, embedded into the binary
-- `src/invocation.rs`: per-harness command lines and output parsing; the rules every harness quirk lives in
-- `src/runs.rs`: run directories, the worker, the lease, waiting and cancelling. run.json is its own `RunRecord`, with each route stored as a `StoredRoute` (env and args unexpanded) and a `version`; a record another version wrote is dropped, not migrated
+- `src/invocation.rs` builds harness command lines and parses replies
+- `src/vars.rs` expands environment variables in templates and reports unset variables
+- `src/access.rs` and `src/effort.rs` define the access modes and effort levels shared by the built-in and custom harnesses
+- `src/time.rs` reads the clock and converts between epoch seconds and local or UTC times
+- `src/runs.rs` manages run directories, leases, waiting, cancellation and worker startup. run.json stores a versioned `RunRecord` with unexpanded env and args in each `StoredRoute`. Brigade drops records from other versions
+- `src/worker.rs` claims account slots, switches routes and supervises harness attempts
 - `src/run_status.rs`: `RunStatus`, the states a run can be in, as `runs --state`, the views and the event log name them
 - `src/views.rs`: what `--json` and the MCP tools print about runs (`RunView`, `CancelView`, `RunRow`). Output goes through these, never through run.json's record, so a route's env and args never reach stdout
-- `src/process.rs`: a harness's whole process tree, for cancelling (including commands it started in sessions of their own), and a waiter's lineage, for noticing its caller is gone
-- `src/accounts.rs`: what brigade remembers per account between runs: limits, reset times and usage, under a lock per account. It owns the one rule for what holds a run back (`AccountState::availability`: free, full, limited or probing), which claiming a slot, `capacity`, `agents`, the event log and `wait` all use
+- `src/process.rs` traps signals, stops harness process trees and tracks waiter lineage so orphaned waiters stop renewing leases
+- `src/accounts.rs` stores limits, reset times and usage under a lock per account. `AccountState::availability` is the shared rule for whether an account can take a run
 - `src/usage.rs`: reads an account's quotas from its harness without spending a run: Claude Code's and agy's `/usage`, and the Codex app server's rate limits
 - `src/capacity.rs`: what each account and route can take now, for `brigade capacity` and `brigade agents`
 - `src/events.rs`: the event log (`events.jsonl` in the state directory): runs append `run_finished` as they end; `reconcile` appends `limit_hit` and `limit_lifted` from the accounts' state
 - `src/mcp.rs`: `brigade mcp`, the MCP server on stdio. Its tools run the CLI itself; it renews the leases of runs it started, and serves the event log as tools and as the MCP Events extension. It speaks 2026-07-28 (`server/discover`) and the `initialize` handshake before it
-- `src/lock.rs`: the file lock the account state and the event log are changed under
+- `src/lock.rs` provides file locks and atomic writes for state files
 - `src/custom.rs`: custom harnesses from the user roster: their command-line templates, output parsing and checks
 - `src/install.rs`: `brigade install-agents`, which writes forwarders for the user's own agents into each harness's user-level agents directory, marked so it only touches its own files
 - `src/render.rs`: renders everything under `plugin/` (and `.claude-plugin/marketplace.json`) from the roster. A host only gets forwarders for agents from other harnesses; its own family stays on its ordinary subagents
