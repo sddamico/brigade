@@ -1,5 +1,5 @@
 use crate::custom::CustomHarness;
-use crate::effort::Effort;
+use crate::effort::{Effort, Efforts};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -54,29 +54,14 @@ impl Harness {
 
     /// The effort levels the harness's CLI accepts. agy's Gemini 4 families only
     /// come in low through xhigh tiers.
-    pub fn efforts(&self) -> &[Effort] {
+    pub fn efforts(&self) -> Efforts<'_> {
         use Effort::*;
-        match self {
+        Efforts(match self {
             Harness::Claude => &[Low, Medium, High, Xhigh, Max],
             Harness::Codex => &[Low, Medium, High, Xhigh, Max, Ultra],
             Harness::Agy => &[Low, Medium, High, Xhigh],
             Harness::Custom(custom) => &custom.efforts,
-        }
-    }
-
-    pub fn supports(&self, effort: Effort) -> bool {
-        self.efforts().contains(&effort)
-    }
-
-    /// The efforts it takes, as error messages name them.
-    pub fn effort_levels(&self) -> String {
-        match self.efforts() {
-            [] => "no effort levels".to_string(),
-            levels => {
-                let names: Vec<&str> = levels.iter().map(|e| e.as_str()).collect();
-                format!("effort {}", names.join(", "))
-            }
-        }
+        })
     }
 
     /// A custom harness declared without `resume_args` can't continue a session.

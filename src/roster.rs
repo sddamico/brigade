@@ -4,7 +4,7 @@
 //! run takes the first route with capacity, in account order.
 
 use crate::custom::CustomHarness;
-use crate::effort::Effort;
+use crate::effort::{Effort, Efforts};
 use crate::harness::{BUILT_IN_NAMES, Harness};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -38,26 +38,11 @@ pub struct Agent {
 }
 
 impl Agent {
-    pub fn efforts(&self) -> &[Effort] {
+    pub fn efforts(&self) -> Efforts<'_> {
         if self.efforts.is_empty() {
             self.harness.efforts()
         } else {
-            &self.efforts
-        }
-    }
-
-    pub fn supports(&self, effort: Effort) -> bool {
-        self.efforts().contains(&effort)
-    }
-
-    /// The efforts it takes, as error messages name them.
-    pub fn effort_levels(&self) -> String {
-        match self.efforts() {
-            [] => "no effort levels".to_string(),
-            levels => {
-                let names: Vec<&str> = levels.iter().map(|e| e.as_str()).collect();
-                format!("effort {}", names.join(", "))
-            }
+            Efforts(&self.efforts)
         }
     }
 }
@@ -484,12 +469,8 @@ impl Roster {
             })?;
             for (name, efforts) in &entry.efforts {
                 let harness = harness_named(name).expect("checked above");
-                if let Some(effort) = efforts.iter().find(|e| !harness.supports(**e)) {
-                    return Err(invalid(format!(
-                        "takes effort `{effort}` in {name}, which takes {}",
-                        harness.effort_levels()
-                    )));
-                }
+                check_efforts(efforts, &harness)
+                    .map_err(|effort| invalid(unsupported_harness_effort(effort, &harness)))?;
             }
         }
 
@@ -585,6 +566,8 @@ impl Roster {
                 if !names.insert(own.name.clone()) {
                     return Err(invalid(format!("is offered twice by account `{}`", account.name)));
                 }
+                check_efforts(&own.efforts, &harness)
+                    .map_err(|effort| invalid(unsupported_harness_effort(effort, &harness)))?;
                 let mut env = account.env.clone();
                 env.extend(own.env.clone());
                 let agent = Agent {
@@ -604,8 +587,8 @@ impl Roster {
                     args: account.args.iter().chain(&own.args).cloned().collect(),
                     account: reference.clone(),
                 };
-                if let Some(effort) = own.effort.filter(|e| !agent.supports(*e)) {
-                    return Err(invalid(unsupported_effort(&agent, effort)));
+                if let Some(effort) = own.effort.filter(|e| !agent.efforts().supports(*e)) {
+                    return Err(invalid(format!("has effort `{effort}`, but takes {}", agent.efforts())));
                 }
                 entries.push(Entry {
                     agent,
@@ -782,8 +765,21 @@ fn check_agent_name(name: &str, origin: &str) -> Result<(), RosterError> {
     Ok(())
 }
 
-pub fn unsupported_effort(agent: &Agent, effort: Effort) -> String {
-    format!("has effort `{effort}`, but takes {}", agent.effort_levels())
+fn check_efforts(listed: &[Effort], harness: &Harness) -> Result<(), Effort> {
+    let supported = harness.efforts();
+    for &effort in listed {
+        if !supported.supports(effort) {
+            return Err(effort);
+        }
+    }
+    Ok(())
+}
+
+fn unsupported_harness_effort(effort: Effort, harness: &Harness) -> String {
+    format!(
+        "takes effort `{effort}` in {harness}, which takes {}",
+        harness.efforts()
+    )
 }
 
 fn is_valid_name(name: &str) -> bool {
@@ -847,7 +843,10 @@ mod tests {
         let via_agy = &roster.routes("opus")[1].agent;
         assert_eq!(via_agy.model, "example-agy-model");
         assert_eq!(via_agy.description, "A test agent in Antigravity");
-        assert_eq!(via_agy.efforts(), [Effort::Low, Effort::Medium, Effort::High]);
+        assert_eq!(
+            via_agy.efforts().as_slice(),
+            [Effort::Low, Effort::Medium, Effort::High]
+        );
         assert_eq!(
             via_agy.benchmark.as_ref().map(|b| b.intelligence),
             Some(42.0),
@@ -935,6 +934,50 @@ mod tests {
             let error = Roster::load(file.path()).unwrap_err().to_string();
             assert!(error.contains(problem), "{error}");
         }
+    }
+
+    #[test]
+    fn a_catalog_agents_efforts_must_be_ones_its_harness_takes() {
+        let file = user_roster(
+            r#"
+            [[catalog]]
+            name = "example"
+            description = "A test agent"
+            models = { claude = "example-model-30b" }
+            efforts = { claude = ["ultra"] }
+            "#,
+        );
+        let error = Roster::load(file.path()).unwrap_err().to_string();
+        assert!(
+            error.ends_with(
+                "agent `example` takes effort `ultra` in claude, which takes effort low, medium, high, xhigh, max"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn an_own_agents_efforts_must_be_ones_its_harness_takes() {
+        let file = user_roster(
+            r#"
+            [[account]]
+            name = "local"
+
+            [[account.agent]]
+            name = "example"
+            harness = "claude"
+            model = "example-model-30b"
+            efforts = ["ultra"]
+            description = "A test agent"
+            "#,
+        );
+        let error = Roster::load(file.path()).unwrap_err().to_string();
+        assert!(
+            error.ends_with(
+                "agent `example` takes effort `ultra` in claude, which takes effort low, medium, high, xhigh, max"
+            ),
+            "{error}"
+        );
     }
 
     #[test]

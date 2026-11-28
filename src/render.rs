@@ -364,7 +364,7 @@ fn forward_description(host: &Harness, agents: &[&Agent]) -> String {
 fn forwarder_body(agent: Option<&Agent>, host: &Harness, agents: &[&Agent], shell_tool: &str) -> String {
     let (intro, name, effort) = match agent {
         Some(agent) => {
-            let levels: Vec<&str> = agent.efforts().iter().map(|e| e.as_str()).collect();
+            let levels: Vec<&str> = agent.efforts().as_slice().iter().map(|e| e.as_str()).collect();
             (
                 format!(
                     "You hand one task to the brigade agent `{}`, which runs in {}, and pass back its reply.",

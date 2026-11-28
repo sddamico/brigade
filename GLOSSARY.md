@@ -16,6 +16,8 @@
 
 **Harness**: a CLI an agent runs in: Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`), or a custom harness.
 
+**Effort**: a reasoning level a harness accepts. An agent can narrow the harness's levels with `efforts` in the roster. A configured `effort` or a run's `--effort` must be one of the agent's available levels.
+
 **Custom harness**: a harness the user declares in a `[[harness]]` table of their roster: its command line as templates, and where its output keeps the reply, session and errors. Agents run in it like a built-in one. A `[harness.host]` section, with an agents directory and a forwarder template, lets it host brigade agents too.
 
 **Orchestrator**: an agent that splits work and hands the pieces to brigade agents.

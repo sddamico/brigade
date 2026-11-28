@@ -9,7 +9,7 @@
 //! subagent, or the session it belongs to, stops the waiting and so the work.
 
 use crate::access::Access;
-use crate::effort::Effort;
+use crate::effort::{Effort, Efforts};
 use crate::events;
 use crate::harness::Harness;
 use crate::lock::write_atomic;
@@ -115,7 +115,7 @@ pub struct StoredRoute {
 
 impl StoredRoute {
     pub fn supports(&self, effort: Effort) -> bool {
-        self.efforts.contains(&effort)
+        Efforts(&self.efforts).supports(effort)
     }
 }
 
@@ -128,7 +128,7 @@ impl From<&roster::Agent> for StoredRoute {
             harness: agent.harness.clone(),
             model: agent.model.clone(),
             effort: agent.effort,
-            efforts: agent.efforts().to_vec(),
+            efforts: agent.efforts().as_slice().to_vec(),
             env: agent.env.clone(),
             args: agent.args.clone(),
         }

@@ -228,7 +228,7 @@ fn route(
         account: agent.account.name.clone(),
         harness: agent.harness.name().to_string(),
         effort: agent.effort,
-        efforts: agent.efforts().to_vec(),
+        efforts: agent.efforts().as_slice().to_vec(),
         description: agent.description.clone(),
         source: entry.source,
         availability: state.availability(&model, None, &|| running, agent.account.max_runs, now, &|id| {

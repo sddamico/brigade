@@ -334,14 +334,18 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         routes.truncate(1);
     }
     if let Some(effort) = args.effort {
-        let takers: Vec<&Agent> = routes.iter().copied().filter(|a| a.supports(effort)).collect();
+        let takers: Vec<&Agent> = routes
+            .iter()
+            .copied()
+            .filter(|a| a.efforts().supports(effort))
+            .collect();
         if takers.is_empty() {
             let agent = routes[0];
             return Err(format!(
                 "{} runs in {}, which takes {}",
                 agent.name,
                 agent.harness,
-                agent.effort_levels()
+                agent.efforts()
             ));
         }
         routes = takers;
