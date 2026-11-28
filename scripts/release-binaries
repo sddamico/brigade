@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
 # Builds brigade for every release target on this machine and attaches the
 # archives to the GitHub release of the tag HEAD carries, creating the release
-# if it doesn't exist yet. Run it after pushing the tag. Needs the tools in
-# mise.toml (zig and cargo-zigbuild, which link every target from one machine)
-# and an authenticated gh.
+# if it doesn't exist yet. Run it after pushing the tag and waiting for CI to
+# pass on the tagged commit. Needs the tools in mise.toml and an authenticated gh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 targets=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin)
 
 tag=$(git describe --exact-match --tags HEAD) || { echo "HEAD has no tag" >&2; exit 1; }
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+for tool in zig cargo-zigbuild gh; do
+  if ! command -v "$tool" >/dev/null; then
+    echo "missing required tool: $tool" >&2
+    exit 1
+  fi
+done
+
+package_id=$(cargo pkgid --locked)
+version=${package_id##*#}
+version=${version##*@}
 if [ "$tag" != "v$version" ]; then
   echo "HEAD is tagged $tag, but Cargo.toml says $version" >&2
   exit 1
@@ -20,7 +28,14 @@ if [ -n "$(git status --porcelain)" ]; then
   exit 1
 fi
 
-rustup target add "${targets[@]}"
+commit=$(git rev-parse HEAD)
+conclusion=$(gh run list --commit "$commit" --workflow CI --status success --limit 1 \
+  --json conclusion --jq '.[0].conclusion // ""')
+if [ "$conclusion" != success ]; then
+  echo "CI has no successful run for tagged commit $commit ($tag)" >&2
+  exit 1
+fi
+
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 for target in "${targets[@]}"; do
