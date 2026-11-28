@@ -1,4 +1,4 @@
-use brigade::accounts;
+use brigade::accounts::{self, Availability};
 use brigade::capacity;
 use brigade::harness::{Access, Effort};
 use brigade::install::{self, Change};
@@ -225,15 +225,8 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 if !known {
                     return Err(format!("there's no {account} account"));
                 }
-                let had = accounts::clear(&settings, &account)?;
-                println!(
-                    "{}",
-                    if had {
-                        format!("forgot the limit on the {account} account")
-                    } else {
-                        format!("the {account} account had no limit to forget")
-                    }
-                );
+                let cleared = accounts::clear(&settings, &account, runs::now())?;
+                println!("{}", report::cleared(&account, &cleared));
                 return Ok(ExitCode::SUCCESS);
             }
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
@@ -511,18 +504,26 @@ fn expanded(settings: &Settings, mut agent: Agent) -> Result<Agent, String> {
 /// What a waiting run waits for, as `brigade wait` explains it.
 fn waiting_for(settings: &Settings, record: &RunRecord) -> String {
     let account = &record.agent.account;
-    match accounts::load(settings, &account.name).limit_on(&record.model, runs::now()) {
-        Some((limit, _)) => match limit.until {
+    let running = || runs::counts(settings).get(&account.name).map_or(0, |c| c.running);
+    let availability = accounts::load(settings, &account.name).availability(
+        &record.model,
+        Some(&record.id),
+        &running,
+        account.max_runs,
+        runs::now(),
+        &|id| runs::is_going(settings, id),
+    );
+    match (availability, account.max_runs) {
+        (Availability::Limited { limit, .. }, _) => match limit.until {
             Some(until) => format!("which is limited until {}", accounts::local_time(until)),
             None => format!(
                 "which is limited, and brigade tries it again after {}",
                 accounts::local_time(limit.retry_at)
             ),
         },
-        _ => match account.max_runs {
-            Some(max) => format!("which is already running as many as it takes ({max})"),
-            None => "for a slot".to_string(),
-        },
+        (Availability::Probing { probe, .. }, _) => format!("which is limited while run {probe} tries it"),
+        (Availability::Full, Some(max)) => format!("which is already running as many as it takes ({max})"),
+        (Availability::Free | Availability::Full, _) => "for a slot".to_string(),
     }
 }
 

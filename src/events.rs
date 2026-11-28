@@ -157,12 +157,15 @@ pub fn run_finished(
 }
 
 /// Appends a `limit_hit` for each limit in effect that the log doesn't have,
-/// and a `limit_lifted` for each the log has that's no longer in effect.
+/// and a `limit_lifted` for each the log has that's no longer in effect. A
+/// limit a run is probing is in effect: `alive` says whether a probe run is
+/// still going.
 pub fn reconcile(
     settings: &Settings,
     roster: &Roster,
     now: u64,
     var: &dyn Fn(&str) -> Option<String>,
+    alive: &dyn Fn(&str) -> bool,
 ) -> Result<(), String> {
     let _lock = lock(&settings.state_dir)?;
     let log = all(&settings.state_dir);
@@ -174,7 +177,7 @@ pub fn reconcile(
             Kind::RunFinished { .. } => None,
         };
     }
-    let current = limits(settings, roster, now, var);
+    let current = limits(settings, roster, now, var, alive);
     let mut kinds = Vec::new();
     for ((account, model), limit) in &current {
         if logged.get(&(account.clone(), model.clone())) != Some(&true) {
@@ -201,6 +204,7 @@ fn limits(
     roster: &Roster,
     now: u64,
     var: &dyn Fn(&str) -> Option<String>,
+    alive: &dyn Fn(&str) -> bool,
 ) -> BTreeMap<LimitKey, accounts::Limit> {
     let mut models: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for entry in roster.entries() {
@@ -214,11 +218,8 @@ fn limits(
     let mut limits = BTreeMap::new();
     for (account, routes) in models {
         let state = accounts::load(settings, &account);
-        let used: Vec<String> = state.models.keys().cloned().collect();
-        for model in std::iter::once(String::new()).chain(routes).chain(used) {
-            if let Some((limit, scope)) = state.limit_on(&model, now) {
-                limits.entry((account.clone(), scope)).or_insert(limit);
-            }
+        for (model, limit) in state.in_effect(routes.iter().map(String::as_str), now, alive) {
+            limits.entry((account.clone(), model)).or_insert(limit);
         }
     }
     limits
@@ -249,6 +250,114 @@ pub fn prune(state_dir: &Path, keep: Duration, now: u64) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn settings(dir: &Path) -> Settings {
+        Settings::from_env(|name| match name {
+            "HOME" => Some(dir.display().to_string()),
+            "XDG_STATE_HOME" => Some(dir.join("state").display().to_string()),
+            _ => None,
+        })
+        .unwrap()
+    }
+
+    fn going(_: &str) -> bool {
+        true
+    }
+
+    fn ended(_: &str) -> bool {
+        false
+    }
+
+    fn no_vars(_: &str) -> Option<String> {
+        None
+    }
+
+    fn limit_events(settings: &Settings) -> Vec<&'static str> {
+        all(&settings.state_dir)
+            .iter()
+            .filter(|e| matches!(e.kind, Kind::LimitHit { .. } | Kind::LimitLifted { .. }))
+            .map(|e| e.kind.name())
+            .collect()
+    }
+
+    /// A backoff limit on agy's gemini-4-neon recorded at 1000, which a run
+    /// then probes; returns when the backoff ran out.
+    fn probed_limit(settings: &Settings) -> u64 {
+        let limit =
+            accounts::record_limit(settings, "agy", Some("gemini-4-neon"), "credits too low", None, 1_000).unwrap();
+        let mut state = accounts::load(settings, "agy");
+        assert!(state.claim_probe("gemini-4-neon", "neon-1", limit.retry_at));
+        accounts::save(settings, "agy", &state).unwrap();
+        limit.retry_at
+    }
+
+    #[test]
+    fn a_limit_isnt_lifted_while_a_run_probes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(dir.path());
+        let roster = Roster::built_in();
+        let limit =
+            accounts::record_limit(&settings, "agy", Some("gemini-4-neon"), "credits too low", None, 1_000).unwrap();
+        reconcile(&settings, &roster, 1_000, &no_vars, &going).unwrap();
+        // Once the backoff runs out, one run may try the limit.
+        reconcile(&settings, &roster, limit.retry_at, &no_vars, &going).unwrap();
+        assert_eq!(limit_events(&settings), ["limit_hit", "limit_lifted"]);
+
+        let mut state = accounts::load(&settings, "agy");
+        state.claim_probe("gemini-4-neon", "neon-1", limit.retry_at);
+        accounts::save(&settings, "agy", &state).unwrap();
+        reconcile(&settings, &roster, limit.retry_at + 60, &no_vars, &going).unwrap();
+        reconcile(&settings, &roster, limit.retry_at + 600, &no_vars, &going).unwrap();
+        assert_eq!(
+            limit_events(&settings),
+            ["limit_hit", "limit_lifted", "limit_hit"],
+            "the probe holds other runs, so the limit is in effect until it ends"
+        );
+    }
+
+    #[test]
+    fn a_model_limit_isnt_lifted_when_an_account_limit_hits() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(dir.path());
+        let roster = Roster::built_in();
+        let ran_out = probed_limit(&settings);
+        reconcile(&settings, &roster, ran_out + 60, &no_vars, &going).unwrap();
+        accounts::record_limit(
+            &settings,
+            "agy",
+            None,
+            "try again later",
+            Some(ran_out + 5_000),
+            ran_out + 100,
+        )
+        .unwrap();
+        reconcile(&settings, &roster, ran_out + 120, &no_vars, &going).unwrap();
+        let limits: Vec<(&'static str, Option<String>)> = all(&settings.state_dir)
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                Kind::LimitHit { model, .. } => Some(("limit_hit", model)),
+                Kind::LimitLifted { model, .. } => Some(("limit_lifted", model)),
+                Kind::RunFinished { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            limits,
+            [("limit_hit", Some("gemini-4-neon".to_string())), ("limit_hit", None)],
+            "the model's probe is still going"
+        );
+    }
+
+    #[test]
+    fn a_probe_that_died_lifts_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(dir.path());
+        let roster = Roster::built_in();
+        let ran_out = probed_limit(&settings);
+        reconcile(&settings, &roster, ran_out + 60, &no_vars, &going).unwrap();
+        assert_eq!(limit_events(&settings), ["limit_hit"]);
+        reconcile(&settings, &roster, ran_out + 120, &no_vars, &ended).unwrap();
+        assert_eq!(limit_events(&settings), ["limit_hit", "limit_lifted"]);
+    }
 
     fn finished(run: &str) -> Kind {
         Kind::RunFinished {

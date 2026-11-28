@@ -1,51 +1,15 @@
 //! What each account and agent can take right now, for `brigade capacity`,
 //! `brigade agents` and the orchestrators that read them.
 
-use crate::accounts::{self, AccountState, Limit, Quota, Usage};
+use crate::accounts::{self, AccountState, Availability, Limit, Quota, Usage};
 use crate::harness::Effort;
 use crate::invocation::expand;
 use crate::roster::{Benchmark, Entry, Roster, ServedModel, Source};
-use crate::runs::{self, State};
+use crate::runs::{self, Counts};
 use crate::settings::Settings;
 use crate::usage;
 use serde::Serialize;
 use std::collections::BTreeMap;
-
-/// Whether a run on a route would start now.
-#[derive(Debug, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum Availability {
-    Free,
-    /// Its account is running as many runs as it takes.
-    Full,
-    Limited {
-        limit: Limit,
-    },
-}
-
-fn availability(state: &AccountState, model: &str, running: usize, max_runs: Option<u32>, now: u64) -> Availability {
-    if let Some((limit, _)) = state.limit_on(model, now) {
-        return Availability::Limited { limit };
-    }
-    if max_runs.is_some_and(|max| running >= max as usize) {
-        return Availability::Full;
-    }
-    Availability::Free
-}
-
-/// Runs going on each account.
-fn running(settings: &Settings) -> BTreeMap<String, (usize, usize)> {
-    let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for run in runs::list(settings) {
-        let count = counts.entry(run.record.agent.account.name.clone()).or_default();
-        match run.state {
-            State::Running => count.0 += 1,
-            State::Waiting => count.1 += 1,
-            _ => {}
-        }
-    }
-    counts
-}
 
 #[derive(Debug, Serialize)]
 pub struct AccountCapacity {
@@ -58,6 +22,10 @@ pub struct AccountCapacity {
     /// A limit in effect now on the whole account.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub limit: Option<Limit>,
+    /// The run trying the account's limit now that its backoff ran out; the
+    /// account holds other runs until it ends.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub probe: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     /// The quotas the harness reported when last asked, by `capacity --refresh`.
@@ -76,9 +44,10 @@ pub struct AccountCapacity {
 pub struct AgentCapacity {
     pub name: String,
     pub model: String,
-    /// A limit in effect now on this agent's model alone.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<Limit>,
+    /// Whether a run on this agent would start now, and if not, what holds it
+    /// back, which may be a limit on the whole account.
+    #[serde(flatten)]
+    pub availability: Availability,
     /// Whether a run on this agent would start at once.
     pub free: bool,
 }
@@ -103,24 +72,28 @@ pub fn capacity(
     for name in accounts::known(settings) {
         accounts.entry(name).or_default();
     }
-    let counts = running(settings);
+    let counts = runs::counts(settings);
+    let alive = |id: &str| runs::is_going(settings, id);
     accounts
         .into_iter()
         .map(|(account, (agents, max_runs))| {
-            let (running, waiting) = counts.get(&account).copied().unwrap_or_default();
+            let Counts { running, waiting } = counts.get(&account).copied().unwrap_or_default();
             let state = accounts::load(settings, &account);
-            // A limit or used-up quota on every model is the account's.
-            let limit = state.limit_on("", now).map(|(limit, _)| limit);
+            let (limit, probe) = match state.account_availability(now, &alive) {
+                Availability::Limited { limit, .. } => (Some(limit), None),
+                Availability::Probing { limit, probe, .. } => (Some(limit), Some(probe)),
+                Availability::Free | Availability::Full => (None, None),
+            };
             let agents: Vec<AgentCapacity> = agents
                 .into_iter()
-                .map(|(name, model)| AgentCapacity {
-                    free: matches!(availability(&state, &model, running, max_runs, now), Availability::Free),
-                    limit: state
-                        .limit_on(&model, now)
-                        .filter(|(_, scope)| scope.is_some())
-                        .map(|(limit, _)| limit),
-                    name,
-                    model,
+                .map(|(name, model)| {
+                    let availability = state.availability(&model, None, &|| running, max_runs, now, &alive);
+                    AgentCapacity {
+                        free: availability == Availability::Free,
+                        availability,
+                        name,
+                        model,
+                    }
                 })
                 .collect();
             let free = agents.iter().any(|a| a.free);
@@ -131,6 +104,7 @@ pub fn capacity(
                 running,
                 waiting,
                 limit,
+                probe,
                 quotas: state.current_quotas(now),
                 usage: state.usage,
                 quotas_read_at: state.quotas_read_at,
@@ -188,7 +162,7 @@ pub struct RouteView {
 
 /// Every agent, in roster order, with its routes in account order.
 pub fn agents(settings: &Settings, roster: &Roster, now: u64, var: &dyn Fn(&str) -> Option<String>) -> Vec<AgentView> {
-    let counts = running(settings);
+    let counts = runs::counts(settings);
     let mut states: BTreeMap<&str, AccountState> = BTreeMap::new();
     for entry in roster.entries() {
         let account = entry.agent.account.name.as_str();
@@ -205,7 +179,16 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64, var: &dyn Fn(&str)
             let routes: Vec<RouteView> = roster
                 .routes(&agent.name)
                 .into_iter()
-                .map(|entry| route(entry, &states[entry.agent.account.name.as_str()], &counts, now, var))
+                .map(|entry| {
+                    route(
+                        settings,
+                        entry,
+                        &states[entry.agent.account.name.as_str()],
+                        &counts,
+                        now,
+                        var,
+                    )
+                })
                 .collect();
             AgentView {
                 name: agent.name.clone(),
@@ -226,15 +209,16 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64, var: &dyn Fn(&str)
 }
 
 fn route(
+    settings: &Settings,
     entry: &Entry,
     state: &AccountState,
-    counts: &BTreeMap<String, (usize, usize)>,
+    counts: &BTreeMap<String, Counts>,
     now: u64,
     var: &dyn Fn(&str) -> Option<String>,
 ) -> RouteView {
     let agent = &entry.agent;
     let model = expand(&agent.model, var).unwrap_or_else(|_| agent.model.clone());
-    let running = counts.get(&agent.account.name).map_or(0, |count| count.0);
+    let running = counts.get(&agent.account.name).map_or(0, |count| count.running);
     let quotas: Vec<Quota> = state
         .current_quotas(now)
         .into_iter()
@@ -247,7 +231,9 @@ fn route(
         efforts: agent.efforts().to_vec(),
         description: agent.description.clone(),
         source: entry.source,
-        availability: availability(state, &model, running, agent.account.max_runs, now),
+        availability: state.availability(&model, None, &|| running, agent.account.max_runs, now, &|id| {
+            runs::is_going(settings, id)
+        }),
         running,
         max_runs: agent.account.max_runs,
         quotas_read_at: state.quotas_read_at.filter(|_| !quotas.is_empty()),

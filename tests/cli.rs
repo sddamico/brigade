@@ -99,7 +99,10 @@ impl Sandbox {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        if let Err(error) = child.stdin.take().unwrap().write_all(stdin.as_bytes()) {
+            // brigade may refuse its arguments and exit before it reads stdin.
+            assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+        }
         child.wait_with_output().unwrap()
     }
 
@@ -1132,7 +1135,7 @@ fn a_limited_account_is_remembered_so_the_next_run_spends_no_call() {
     assert_eq!(codex["limit"]["until"].as_u64(), json_until(&sandbox));
 
     let cleared = sandbox.brigade(&["capacity", "--clear", "codex"]);
-    assert_eq!(stdout(&cleared), "forgot the limit on the codex account\n");
+    assert_eq!(stdout(&cleared), "forgot 1 limit on the codex account\n");
     assert!(sandbox.brigade(&["run", "sol", "go"]).status.success());
     assert_eq!(calls(&sandbox, "codex"), 2);
 
@@ -1439,6 +1442,131 @@ fn when_a_backoff_runs_out_one_run_tries_the_limit_and_the_rest_wait() {
 }
 
 #[test]
+fn capacity_and_agents_show_a_probed_route_as_probing() {
+    let sandbox = Sandbox::new();
+    let roster = Roster::built_in();
+    let model = &roster.get("neon").unwrap().agent.model;
+    let limited = sandbox
+        .command(&["run", "neon", "go"])
+        .env("FAKE_LIMIT", "agy")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4));
+    // Wind the backoff back so it has run out.
+    let state = sandbox.root().join("state/brigade/accounts/agy.json");
+    let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
+    value["models"][model]["retry_at"] = (brigade::runs::now() - 1).into();
+    fs::write(&state, value.to_string()).unwrap();
+
+    let probe = detach_with(&sandbox, &["neon", "go"], &[("FAKE_SLEEP", "30")]).id;
+    assert!(
+        eventually(Duration::from_secs(10), || run_state(&sandbox, &probe) == "running"),
+        "the probe never took its slot"
+    );
+
+    let neon = agent_json(&sandbox, "neon");
+    let route = &neon["routes"][0];
+    assert_eq!(route["account"], "agy");
+    assert_eq!(route["state"], "probing", "{neon}");
+    assert_eq!(route["probe"], probe.as_str());
+    assert_eq!(neon["free"], false, "{neon}");
+    let agents = stdout(&sandbox.brigade(&["agents"]));
+    assert!(
+        agents.contains(&format!("): probing, run {probe} is trying it now: ")),
+        "{agents}"
+    );
+    let capacity: serde_json::Value = serde_json::from_str(&stdout(&sandbox.brigade(&["capacity", "--json"]))).unwrap();
+    let agy = capacity
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["account"] == "agy")
+        .unwrap();
+    let agent = agy["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "neon")
+        .unwrap();
+    assert_eq!(
+        (&agent["state"], &agent["probe"]),
+        (&"probing".into(), &probe.as_str().into()),
+        "{agy}"
+    );
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(
+        capacity.contains(&format!("  neon ({model}): probing, run {probe} is trying it now: ")),
+        "{capacity}"
+    );
+
+    let held = sandbox.brigade(&["run", "neon", "--json", "go"]);
+    assert_eq!(held.status.code(), Some(4));
+    let held: serde_json::Value = serde_json::from_slice(&held.stdout).unwrap();
+    assert_eq!(
+        (&held["status"], &held["ran"]),
+        (&"limited".into(), &false.into()),
+        "{held}"
+    );
+    assert_eq!(held["probe"], probe.as_str(), "{held}");
+    assert_eq!(
+        held["retry_at"],
+        serde_json::Value::Null,
+        "its retry time is already past: {held}"
+    );
+    let held = sandbox.brigade(&["run", "neon", "go"]);
+    assert!(
+        stderr(&held).contains(&format!(
+            "[brigade] run {probe} is trying {model} on the agy account now, and brigade holds other runs until it \
+             ends\n"
+        )),
+        "{}",
+        stderr(&held)
+    );
+
+    let waiting = detach(&sandbox, &["neon", "--wait", "go"]).id;
+    let waited = sandbox.brigade(&["wait", &waiting, "--timeout", "0"]);
+    assert_eq!(waited.status.code(), Some(3));
+    assert!(
+        stdout(&waited).contains(&format!("which is limited while run {probe} tries it")),
+        "{}",
+        stdout(&waited)
+    );
+    assert_eq!(calls(&sandbox, "agy"), 2, "only the probe called agy");
+    assert!(sandbox.brigade(&["cancel", &waiting]).status.success());
+    assert!(sandbox.brigade(&["cancel", &probe]).status.success());
+}
+
+#[test]
+fn a_probe_that_hits_a_model_limit_lets_the_next_run_try_the_account_limit() {
+    let sandbox = Sandbox::new();
+    // An account-wide limit whose backoff has run out, so the next run probes it.
+    let state = sandbox.root().join("state/brigade/accounts/agy.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    let now = brigade::runs::now();
+    let limit = serde_json::json!({
+        "limit": { "since": now - 3600, "retry_at": now - 1, "backoff_secs": 1800, "message": "credits too low" }
+    });
+    fs::write(&state, limit.to_string()).unwrap();
+
+    // agy's limits are on the model alone, so neon's attempt doesn't settle the account's.
+    let neon = detach_with(&sandbox, &["neon", "--wait", "go"], &[("FAKE_LIMIT", "agy")]).id;
+    assert!(
+        eventually(Duration::from_secs(10), || {
+            calls(&sandbox, "agy") == 1 && run_state(&sandbox, &neon) == "waiting"
+        }),
+        "neon never went back to waiting on its model's limit"
+    );
+    let hydrogen = agent_json(&sandbox, "hydrogen");
+    assert_eq!(
+        hydrogen["routes"][0]["state"], "free",
+        "nothing is trying the account's limit: {hydrogen}"
+    );
+    let ran = sandbox.brigade(&["run", "hydrogen", "go"]);
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    assert!(sandbox.brigade(&["cancel", &neon]).status.success());
+}
+
+#[test]
 fn refresh_reads_quotas_and_a_used_up_one_holds_runs_back() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(
@@ -1508,6 +1636,20 @@ models = { agy = "gemini-4-neon" }
     assert!(!sol.to_string().contains("5-hour"), "{sol}");
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(!capacity.contains("5-hour"), "{capacity}");
+}
+
+#[test]
+fn clear_after_a_refresh_lets_the_run_start() {
+    let sandbox = Sandbox::new();
+    assert!(sandbox.brigade(&["capacity", "--refresh"]).status.success());
+    let held = sandbox.brigade(&["run", "neon", "go"]);
+    assert_eq!(held.status.code(), Some(4), "agy's Gemini group is used up");
+
+    let cleared = sandbox.brigade(&["capacity", "--clear", "agy"]);
+    assert_eq!(stdout(&cleared), "forgot 1 used-up quota on the agy account\n");
+    let ran = sandbox.brigade(&["run", "neon", "go"]);
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    assert!(stdout(&ran).starts_with("agy reply\n"), "{}", stdout(&ran));
 }
 
 fn agent_json(sandbox: &Sandbox, name: &str) -> serde_json::Value {

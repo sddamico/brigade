@@ -337,7 +337,8 @@ impl Server {
         *last = Some(Instant::now());
         if let Ok(roster) = Roster::load(&self.settings.roster_file) {
             let var = |name: &str| std::env::var(name).ok();
-            let _ = events::reconcile(&self.settings, &roster, runs::now(), &var);
+            let alive = |id: &str| runs::is_going(&self.settings, id);
+            let _ = events::reconcile(&self.settings, &roster, runs::now(), &var, &alive);
         }
     }
 
@@ -549,8 +550,9 @@ fn tools() -> Value {
             "title": "Agents",
             "description": "Every brigade agent: what it's best for, its benchmark (an intelligence score, and the \
                 cost and minutes of one benchmark task), and its routes, each with its `state` (free; full, so a run \
-                waits for a slot; or limited, with `limit.until`) and the quotas covering it. Start here to pick an \
-                agent for a task.",
+                waits for a slot; limited, with `limit.until`; or probing, while run `probe` tries a limit whose \
+                backoff ran out and other runs wait for it) and the quotas covering it. Start here to pick an agent \
+                for a task.",
             "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
             "annotations": { "readOnlyHint": true },
         },
@@ -678,7 +680,8 @@ fn event_types() -> Value {
         },
         {
             "name": "limit_lifted",
-            "description": "A limit reset or was cleared, so the account or model takes runs again.",
+            "description": "A limit reset, was cleared, or its backoff ran out so one run may try it: the account or \
+                model takes runs again. A run that then probes the limit brings a new limit_hit.",
             "delivery": ["poll", "push"],
             "inputSchema": no_arguments,
             "payloadSchema": {

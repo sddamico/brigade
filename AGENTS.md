@@ -8,7 +8,7 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/invocation.rs`: per-harness command lines and output parsing; the rules every harness quirk lives in
 - `src/runs.rs`: run directories, the worker, the lease, waiting and cancelling
 - `src/process.rs`: a harness's whole process tree, for cancelling (including commands it started in sessions of their own), and a waiter's lineage, for noticing its caller is gone
-- `src/accounts.rs`: what brigade remembers per account between runs: limits, reset times and usage, under a lock per account
+- `src/accounts.rs`: what brigade remembers per account between runs: limits, reset times and usage, under a lock per account. It owns the one rule for what holds a run back (`AccountState::availability`: free, full, limited or probing), which claiming a slot, `capacity`, `agents`, the event log and `wait` all use
 - `src/usage.rs`: reads an account's quotas from its harness without spending a run: Claude Code's and agy's `/usage`, and the Codex app server's rate limits
 - `src/capacity.rs`: what each account and route can take now, for `brigade capacity` and `brigade agents`
 - `src/events.rs`: the event log (`events.jsonl` in the state directory): runs append `run_finished` as they end; `reconcile` appends `limit_hit` and `limit_lifted` from the accounts' state

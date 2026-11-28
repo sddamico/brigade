@@ -8,7 +8,7 @@
 //! and a worker whose lease lapses cancels its run. Stopping a forwarder
 //! subagent, or the session it belongs to, stops the waiting and so the work.
 
-use crate::accounts::{self, Limit, Usage};
+use crate::accounts::{self, Availability, Limit, Usage};
 use crate::events;
 use crate::harness::{Access, Effort, Harness};
 use crate::invocation::{self, ParseFailure, Request};
@@ -17,6 +17,7 @@ use crate::roster::Agent;
 use crate::settings::{DEPTH_VAR, Settings};
 use crate::worktree::{self, Worktree, WorktreeReport};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -166,6 +167,10 @@ pub enum Outcome {
         /// The model the limit is on, when it isn't on the whole account.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        /// The run trying the limit now that its backoff ran out, which holds
+        /// this one back until it ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        probe: Option<String>,
     },
     Cancelled {
         reason: String,
@@ -500,12 +505,13 @@ pub fn execute(
                     }
                     outcome
                 }
-                Slot::Limited(limit, model) => Outcome::Limited {
+                Slot::Limited { limit, model, probe } => Outcome::Limited {
                     error: limit.message,
                     ran: false,
                     until: limit.until,
-                    retry_at: limit.until.is_none().then_some(limit.retry_at),
+                    retry_at: (limit.until.is_none() && probe.is_none()).then_some(limit.retry_at),
                     model,
+                    probe,
                 },
                 Slot::Ended(outcome) => outcome,
             };
@@ -564,8 +570,13 @@ enum Slot {
     /// run waited for it.
     Taken(usize, Option<Skip>, Option<Waited>),
     /// Every route is limited and the run won't wait: the first route's limit,
-    /// and its model when the limit is on the model alone.
-    Limited(Limit, Option<String>),
+    /// its model when the limit is on the model alone, and the run trying it
+    /// if one is.
+    Limited {
+        limit: Limit,
+        model: Option<String>,
+        probe: Option<String>,
+    },
     Ended(Outcome),
 }
 
@@ -584,24 +595,17 @@ fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Durat
                 .chain(record.next.iter().map(|agent| (agent, agent.model.as_str())));
             let (mut skip, mut first_limit, mut any_full) = (None, None, false);
             for (index, (agent, model)) in routes.enumerate() {
-                match claim(settings, agent, model, &record.id, dir) {
-                    Ok(Claim::Taken) => {
+                let (limit, model, probe) = match claim(settings, agent, model, &record.id, dir, now()) {
+                    Ok(Availability::Free) => {
                         let waited = waiting_for.map(|why| Waited {
                             secs: started.elapsed().as_secs(),
                             why,
                         });
                         return Slot::Taken(index, skip, waited);
                     }
-                    Ok(Claim::Limited(limit, scope)) => {
-                        if index == 0 {
-                            skip = Some(Skip {
-                                error: limit.message.clone(),
-                                limited: true,
-                            });
-                        }
-                        first_limit.get_or_insert((limit, scope));
-                    }
-                    Ok(Claim::Full) => {
+                    Ok(Availability::Limited { limit, model }) => (limit, model, None),
+                    Ok(Availability::Probing { limit, model, probe }) => (limit, model, Some(probe)),
+                    Ok(Availability::Full) => {
                         if index == 0 {
                             skip = Some(Skip {
                                 error: format!(
@@ -612,15 +616,23 @@ fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Durat
                             });
                         }
                         any_full = true;
+                        continue;
                     }
                     Err(error) => return Slot::Ended(Outcome::Failed { error }),
+                };
+                if index == 0 {
+                    skip = Some(Skip {
+                        error: limit.message.clone(),
+                        limited: true,
+                    });
                 }
+                first_limit.get_or_insert(Slot::Limited { limit, model, probe });
             }
             if !any_full
                 && !record.wait
-                && let Some((limit, scope)) = first_limit
+                && let Some(limited) = first_limit
             {
-                return Slot::Limited(limit, scope);
+                return limited;
             }
             waiting_for = Some(if any_full {
                 "for a free slot".to_string()
@@ -633,37 +645,57 @@ fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Durat
     }
 }
 
-enum Claim {
-    Taken,
-    Limited(Limit, Option<String>),
-    Full,
-}
-
-/// Takes one of the account's slots under its lock, so two runs can't both
-/// take the last one. A limit whose backoff has run out lets one run through
-/// to try it, and holds the rest until that run says how it went.
-fn claim(settings: &Settings, agent: &Agent, model: &str, run: &str, dir: &RunDir) -> Result<Claim, String> {
+/// The route's availability to this run, read under the account's lock so two
+/// runs can't both take the last slot. On `Free` the run has taken the slot,
+/// and becomes the probe of any backoff on the route that ran out.
+fn claim(
+    settings: &Settings,
+    agent: &Agent,
+    model: &str,
+    run: &str,
+    dir: &RunDir,
+    now: u64,
+) -> Result<Availability, String> {
     let account = &agent.account;
     let _lock = accounts::lock(settings, &account.name)?;
-    let now = now();
-    let alive = |probe: &str| {
-        RunDir::open(settings, probe).is_ok_and(|(_, dir)| matches!(dir.state(), State::Running | State::Waiting))
-    };
-    match accounts::check(settings, &account.name, model, run, now, &alive)? {
-        accounts::Check::Limited(limit, scope) => return Ok(Claim::Limited(limit, scope)),
-        accounts::Check::Clear => {}
+    let mut state = accounts::load(settings, &account.name);
+    let running = || counts(settings).get(&account.name).map_or(0, |c| c.running);
+    let availability = state.availability(model, Some(run), &running, account.max_runs, now, &|id| {
+        is_going(settings, id)
+    });
+    if availability == Availability::Free {
+        if state.claim_probe(model, run, now) {
+            accounts::save(settings, &account.name, &state)?;
+        }
+        fs::remove_file(dir.file("waiting")).map_err(|e| format!("can't take a slot: {e}"))?;
     }
-    if let Some(max) = account.max_runs {
-        let running = list(settings)
-            .into_iter()
-            .filter(|run| run.record.agent.account.name == account.name && run.state == State::Running)
-            .count();
-        if running >= max as usize {
-            return Ok(Claim::Full);
+    Ok(availability)
+}
+
+/// Runs on one account, by state.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Counts {
+    pub running: usize,
+    pub waiting: usize,
+}
+
+/// The runs going on each account.
+pub fn counts(settings: &Settings) -> BTreeMap<String, Counts> {
+    let mut counts: BTreeMap<String, Counts> = BTreeMap::new();
+    for run in list(settings) {
+        let count = counts.entry(run.record.agent.account.name.clone()).or_default();
+        match run.state {
+            State::Running => count.running += 1,
+            State::Waiting => count.waiting += 1,
+            _ => {}
         }
     }
-    fs::remove_file(dir.file("waiting")).map_err(|e| format!("can't take a slot: {e}"))?;
-    Ok(Claim::Taken)
+    counts
+}
+
+/// Whether the run `id` is running or waiting.
+pub fn is_going(settings: &Settings, id: &str) -> bool {
+    RunDir::open(settings, id).is_ok_and(|(_, dir)| matches!(dir.state(), State::Running | State::Waiting))
 }
 
 fn stop_reason(dir: &RunDir, lease: Duration) -> Option<String> {
@@ -712,6 +744,12 @@ fn run_harness(
     var: &dyn Fn(&str) -> Option<String>,
 ) -> (Outcome, Option<String>) {
     let outcome = run_harness_once(settings, record, dir, task, lease, var);
+    // A run probes a limit for one attempt. Getting through or hitting the
+    // same limit again already settled it; however else the attempt ended,
+    // even on another limit, the next run may try it.
+    if let Err(error) = accounts::release_probe(settings, &record.agent.account.name, &record.id) {
+        note(&format!("couldn't let go of the limits the run was probing: {error}"));
+    }
     let stdout = fs::read_to_string(dir.file("stdout.log")).unwrap_or_default();
     (outcome, invocation::session(&record.agent.harness, &stdout))
 }
@@ -882,6 +920,7 @@ fn run_harness_once(
             until: None,
             retry_at: None,
             model: None,
+            probe: None,
         },
         Err(ParseFailure::Reported(error)) => Outcome::Failed { error },
         Err(ParseFailure::NoResult(error)) if status.success() => Outcome::Failed { error },
@@ -930,15 +969,14 @@ fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage
                 .or_else(|| accounts::reset_in_message(&error, now))
                 .or_else(|| claude_reset_in(record, &error, now))
                 .filter(|until| *until > now);
-            let _ = accounts::record_limit(settings, account, model, &error, until, now);
-            let state = accounts::load(settings, account);
-            let limit = state.limit_on(&record.model, now);
+            let limit = accounts::record_limit(settings, account, model, &error, until, now);
             Outcome::Limited {
                 error,
                 ran,
                 until,
-                retry_at: limit.filter(|(l, _)| l.until.is_none()).map(|(l, _)| l.retry_at),
+                retry_at: limit.ok().filter(|l| l.until.is_none()).map(|l| l.retry_at),
                 model: model.map(String::from),
+                probe: None,
             }
         }
         Outcome::Done { .. } => {
@@ -1105,7 +1143,103 @@ fn tail_lines(text: &str, n: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::subject;
+    use super::*;
+    use crate::roster::Roster;
+
+    fn settings(dir: &Path) -> Settings {
+        Settings::from_env(|name| match name {
+            "HOME" => Some(dir.display().to_string()),
+            "XDG_STATE_HOME" => Some(dir.join("state").display().to_string()),
+            _ => None,
+        })
+        .unwrap()
+    }
+
+    /// A run brigade accepted for `agent`, waiting for a slot.
+    fn waiting_run(settings: &Settings, agent: &Agent) -> (String, RunDir) {
+        let (id, dir) = RunDir::allocate(settings, &agent.name).unwrap();
+        let record = RunRecord {
+            id: id.clone(),
+            agent: agent.clone(),
+            model: agent.model.clone(),
+            effort: None,
+            access: Access::ReadOnly,
+            cwd: PathBuf::from("/"),
+            worktree: None,
+            resume: None,
+            depth: 1,
+            started_at: 0,
+            next: Vec::new(),
+            asked_effort: None,
+            fell_back_from: Vec::new(),
+            waited: None,
+            harness_session: None,
+            wait: false,
+        };
+        dir.write_request(&record, "go").unwrap();
+        (id, dir)
+    }
+
+    fn neon() -> Agent {
+        Roster::built_in().get("neon").unwrap().agent.clone()
+    }
+
+    /// Records a backoff limit on the agent's model, and returns when it runs out.
+    fn backoff(settings: &Settings, agent: &Agent) -> u64 {
+        accounts::record_limit(
+            settings,
+            &agent.account.name,
+            Some(&agent.model),
+            "credits too low",
+            None,
+            1_000,
+        )
+        .unwrap()
+        .retry_at
+    }
+
+    #[test]
+    fn the_first_run_past_a_backoff_becomes_the_probe_and_the_next_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(dir.path());
+        let neon = neon();
+        let ran_out = backoff(&settings, &neon);
+        let (first, first_dir) = waiting_run(&settings, &neon);
+        let (second, second_dir) = waiting_run(&settings, &neon);
+
+        assert_eq!(
+            claim(&settings, &neon, &neon.model, &first, &first_dir, ran_out),
+            Ok(Availability::Free)
+        );
+        assert_eq!(first_dir.state(), State::Running);
+        let state = accounts::load(&settings, &neon.account.name);
+        assert_eq!(state.models[&neon.model].probe.as_deref(), Some(first.as_str()));
+
+        match claim(&settings, &neon, &neon.model, &second, &second_dir, ran_out) {
+            Ok(Availability::Probing { probe, .. }) => assert_eq!(probe, first),
+            other => panic!("the second run should be held by the probe: {other:?}"),
+        }
+        assert_eq!(second_dir.state(), State::Waiting);
+    }
+
+    #[test]
+    fn a_run_that_finds_the_account_full_doesnt_become_the_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let settings = settings(dir.path());
+        let mut neon = neon();
+        neon.account.max_runs = Some(1);
+        let ran_out = backoff(&settings, &neon);
+        let (_, going) = waiting_run(&settings, &neon);
+        fs::remove_file(going.file("waiting")).unwrap();
+        let (run, run_dir) = waiting_run(&settings, &neon);
+
+        assert_eq!(
+            claim(&settings, &neon, &neon.model, &run, &run_dir, ran_out),
+            Ok(Availability::Full)
+        );
+        let state = accounts::load(&settings, &neon.account.name);
+        assert_eq!(state.models[&neon.model].probe, None);
+    }
 
     #[test]
     fn a_commit_subject_is_the_tasks_first_line_of_words_cut_at_a_word() {
