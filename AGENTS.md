@@ -33,4 +33,5 @@ brigade is public and meant for anyone's setup. Nothing in the code, plugin text
 ## Releasing
 
 1. Bump `version` in `Cargo.toml`, run `cargo run --example generate`, commit
-2. Tag `vX.Y.Z` and push the tag. mise and `cargo install --tag` build the CLI from it; the marketplaces read the plugin from `main`
+2. Tag `vX.Y.Z` and push the tag. The marketplaces read the plugin from `main`
+3. Run `scripts/release-binaries`, which builds the CLI for Linux and macOS on x86_64 and arm64 with the tools in `mise.toml` and attaches the archives to the tag's GitHub release, where mise's `github:` backend finds them. It runs locally rather than in CI

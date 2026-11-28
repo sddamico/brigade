@@ -34,12 +34,16 @@ Runs are read-only unless asked to write, and use the agent's model at the harne
 
 ## Install
 
-The CLI, with cargo or mise:
+The CLI, a prebuilt binary for Linux or macOS on x86_64 or arm64, with mise:
 
 ```sh
-cargo install --git https://github.com/sddamico/brigade --tag v0.9.7
-# or, in ~/.config/mise/config.toml:
-# "cargo:https://github.com/sddamico/brigade" = "tag:v0.9.7"
+mise use -g github:sddamico/brigade
+```
+
+Or download `brigade-<tag>-<target>.tar.gz` from [the releases](https://github.com/sddamico/brigade/releases) and put `brigade` on your PATH, or build it with cargo:
+
+```sh
+cargo install --git https://github.com/sddamico/brigade --tag v<version>
 ```
 
 The plugin, from this repo's marketplace:
@@ -51,13 +55,13 @@ claude plugin install brigade@brigade
 codex plugin marketplace add https://github.com/sddamico/brigade.git
 codex plugin add brigade@brigade
 
-agy plugin install ~/.claude/plugins/cache/brigade/brigade/0.9.7
+agy plugin install ~/.claude/plugins/cache/brigade/brigade/<version>
 ```
 
 Codex plugins can't ship subagent roles, so link the roles from Codex's copy of the plugin into `~/.codex/agents`, which Codex searches recursively. Re-point it after a plugin update:
 
 ```sh
-ln -sfn ~/.codex/plugins/cache/brigade/brigade/0.9.7/codex/agents ~/.codex/agents/brigade
+ln -sfn ~/.codex/plugins/cache/brigade/brigade/<version>/codex/agents ~/.codex/agents/brigade
 ```
 
 Each agent needs its harness's CLI installed and logged in.

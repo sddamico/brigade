@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Builds brigade for every release target on this machine and attaches the
+# archives to the GitHub release of the tag HEAD carries, creating the release
+# if it doesn't exist yet. Run it after pushing the tag. Needs the tools in
+# mise.toml (zig and cargo-zigbuild, which link every target from one machine)
+# and an authenticated gh.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+targets=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin)
+
+tag=$(git describe --exact-match --tags HEAD) || { echo "HEAD has no tag" >&2; exit 1; }
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+if [ "$tag" != "v$version" ]; then
+  echo "HEAD is tagged $tag, but Cargo.toml says $version" >&2
+  exit 1
+fi
+if [ -n "$(git status --porcelain)" ]; then
+  echo "the checkout has uncommitted changes, which the binaries would include" >&2
+  exit 1
+fi
+
+rustup target add "${targets[@]}"
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+for target in "${targets[@]}"; do
+  cargo zigbuild --locked --release --target "$target"
+  staged="$out/$target"
+  mkdir "$staged"
+  cp "target/$target/release/brigade" README.md LICENSE "$staged/"
+  tar -C "$staged" -czf "$out/brigade-$tag-$target.tar.gz" brigade README.md LICENSE
+done
+(
+  cd "$out"
+  if command -v sha256sum >/dev/null; then sha256sum ./*.tar.gz; else shasum -a 256 ./*.tar.gz; fi
+) > "$out/SHA256SUMS"
+
+if ! gh release view "$tag" >/dev/null 2>&1; then
+  previous=$(git describe --tags --abbrev=0 "$tag^")
+  gh release create "$tag" --verify-tag --title "$tag" \
+    --notes "$(git log --format='- %s' "$previous..$tag")"
+fi
+gh release upload "$tag" "$out"/*.tar.gz "$out/SHA256SUMS" --clobber

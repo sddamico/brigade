@@ -1,0 +1,5 @@
+# Tools for building release binaries (scripts/release-binaries): cargo-zigbuild
+# cross-compiles every target from one machine, linking with zig.
+[tools]
+zig = "latest"
+"github:rust-cross/cargo-zigbuild" = "latest"
