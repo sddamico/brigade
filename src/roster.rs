@@ -8,7 +8,7 @@ use crate::effort::{Effort, Efforts};
 use crate::harness::{BuiltIn, Harness, Host};
 use crate::kinded::Kinded;
 use crate::names::{NAME_RULE, is_valid_name};
-use crate::vars::{Env, NeededBy, Resolved, UnsetVar, expand};
+use crate::vars::{Env, NeededBy, Resolved, UnsetVar, is_blank};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -77,7 +77,7 @@ pub struct Route {
 impl Route {
     pub fn resolve(&self, vars: &Env) -> Result<Resolved, UnsetVar> {
         let needed = NeededBy::route(&self.agent, &self.account);
-        needed.resolve(needed.expand(&self.model, vars)?, &self.env, &self.args, vars)
+        needed.resolve(needed.expand_model(&self.model, vars)?, &self.env, &self.args, vars)
     }
 
     pub fn efforts(&self) -> Efforts<'_> {
@@ -85,9 +85,12 @@ impl Route {
     }
 
     /// The model as a listing names it: the template when a variable it reads
-    /// isn't set, beside the route's state, which names that variable.
+    /// isn't set or leaves it blank, beside the route's state, which names that
+    /// variable.
     pub fn listed_model(&self, vars: &Env) -> String {
-        expand(&self.model, vars).unwrap_or_else(|_| self.model.clone())
+        NeededBy::route(&self.agent, &self.account)
+            .expand_model(&self.model, vars)
+            .unwrap_or_else(|_| self.model.clone())
     }
 }
 
@@ -268,6 +271,8 @@ fn problem_with<'a>(origin: &'a Origin, subject: Subject) -> impl Fn(String) -> 
         problem,
     }
 }
+
+const NO_DESCRIPTION: &str = "needs a description";
 
 fn name_rule() -> String {
     format!("needs a name that {NAME_RULE}")
@@ -718,9 +723,11 @@ fn resolve_catalog<'a>(merged: &Merged<'a>) -> Result<Catalog<'a>, RosterError> 
         catalog.harnesses.push(harness);
     }
     for &(model, origin) in &merged.served_models {
-        let benchmark = catalog
-            .benchmark(model.benchmark.as_ref())
-            .map_err(problem_with(origin, Subject::ServedModel(model.id.clone())))?;
+        let invalid = problem_with(origin, Subject::ServedModel(model.id.clone()));
+        if model.description.as_deref().is_some_and(is_blank) {
+            return Err(invalid(NO_DESCRIPTION.into()));
+        }
+        let benchmark = catalog.benchmark(model.benchmark.as_ref()).map_err(invalid)?;
         catalog.served_models.push(ServedModel {
             id: model.id.clone(),
             description: model.description.clone(),
@@ -731,10 +738,13 @@ fn resolve_catalog<'a>(merged: &Merged<'a>) -> Result<Catalog<'a>, RosterError> 
     for &(entry, origin) in &merged.catalog {
         let invalid = problem_with(origin, Subject::Agent(entry.name.clone()));
         check_agent_name(&entry.name).map_err(&invalid)?;
+        if is_blank(&entry.description) {
+            return Err(invalid(NO_DESCRIPTION.into()));
+        }
         let names_harness = |name: &str| catalog.known_harness(name).map_err(|e| invalid(format!("names {e}")));
         for (name, model) in &entry.models {
             names_harness(name)?;
-            if model.is_empty() {
+            if is_blank(model) {
                 return Err(invalid(format!("needs a model for {name}")));
             }
         }
@@ -829,8 +839,11 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         for own in &account.agent {
             let invalid = problem_with(origin, Subject::Agent(own.name.clone()));
             check_agent_name(&own.name).map_err(&invalid)?;
-            if own.model.is_empty() {
+            if is_blank(&own.model) {
                 return Err(invalid("needs a model".into()));
+            }
+            if is_blank(&own.description) {
+                return Err(invalid(NO_DESCRIPTION.into()));
             }
             if catalog.agent(&own.name).is_some() {
                 return Err(invalid(format!(
@@ -1148,6 +1161,22 @@ mod tests {
             (
                 "[[account]]\nname = \"x\"\nharness = \"claude\"\n[[account.agent]]\nname = \"n\"\nmodel = \"\"\ndescription = \"x\"\n",
                 "agent `n` needs a model",
+            ),
+            (
+                "[[account]]\nname = \"x\"\nharness = \"claude\"\n[[account.agent]]\nname = \"n\"\nmodel = \"  \"\ndescription = \"x\"\n",
+                "agent `n` needs a model",
+            ),
+            (
+                "[[account]]\nname = \"x\"\nharness = \"claude\"\n[[account.agent]]\nname = \"n\"\nmodel = \"m\"\ndescription = \"\"\n",
+                "agent `n` needs a description",
+            ),
+            (
+                "[[catalog]]\nname = \"z\"\ndescription = \" \"\nmodels = { claude = \"m\" }\n",
+                "agent `z` needs a description",
+            ),
+            (
+                "[[served_model]]\nid = \"example-model-30b\"\ndescription = \"\"\n",
+                "served model `example-model-30b` needs a description",
             ),
             (
                 "[[catalog]]\nname = \"z\"\ndescription = \"z\"\nmodels = { claude = \"m\", agy = \"\" }\n",

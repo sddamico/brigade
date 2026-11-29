@@ -55,6 +55,28 @@ impl NeededBy {
         expand(value, env).map_err(|name| UnsetVar {
             name: name.to_owned(),
             needed_by: self.clone(),
+            gap: VarGap::Unset,
+        })
+    }
+
+    /// A route's model, expanded. The roster refuses a blank model, so one
+    /// that expands to nothing is its first variable's doing.
+    pub fn expand_model(&self, template: &str, env: &Env) -> Result<String, UnsetVar> {
+        let model = self.expand(template, env)?;
+        if !is_blank(&model) {
+            return Ok(model);
+        }
+        let name = pieces(template)
+            .into_iter()
+            .find_map(|piece| match piece {
+                Piece::Var(name) => Some(name),
+                Piece::Text(_) => None,
+            })
+            .expect("a blank model came from a variable");
+        Err(UnsetVar {
+            name: name.to_owned(),
+            needed_by: self.clone(),
+            gap: VarGap::Blank,
         })
     }
 
@@ -83,6 +105,24 @@ impl NeededBy {
 pub struct UnsetVar {
     pub name: String,
     pub needed_by: NeededBy,
+    pub gap: VarGap,
+}
+
+/// Why a variable leaves a template without a value.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VarGap {
+    Unset,
+    /// Set, but to nothing a route's model can be.
+    Blank,
+}
+
+/// What a template lacks, as a refused run and a listing both say it.
+pub fn needs(name: &str, gap: VarGap) -> String {
+    let why = match gap {
+        VarGap::Unset => "isn't set",
+        VarGap::Blank => "is blank",
+    };
+    format!("needs ${name}, which {why}")
 }
 
 impl UnsetVar {
@@ -110,7 +150,7 @@ impl fmt::Display for UnsetVar {
             NeededBy::Harness(harness) => write!(f, "harness `{harness}`'s agents_dir"),
             NeededBy::ModelsUrl(account) => write!(f, "the {account} account's models_url"),
         }?;
-        write!(f, " needs ${}, which isn't set", self.name)
+        write!(f, " {}", needs(&self.name, self.gap))
     }
 }
 
@@ -123,13 +163,23 @@ pub struct Resolved<M = String> {
     pub args: Vec<String>,
 }
 
-/// Expands `$NAME` and `${NAME}` from the environment, or names the first
-/// unset variable. A lone `$` is kept as is.
-pub(crate) fn expand<'a>(value: &'a str, env: &Env) -> Result<String, &'a str> {
-    let mut out = String::new();
+/// Whether a model or description says nothing.
+pub fn is_blank(text: &str) -> bool {
+    text.trim().is_empty()
+}
+
+/// A template's literal text and the variables it reads, in order.
+enum Piece<'a> {
+    Text(&'a str),
+    Var(&'a str),
+}
+
+/// `$NAME` and `${NAME}` are variables. A lone `$` is text.
+fn pieces(value: &str) -> Vec<Piece<'_>> {
+    let mut pieces = Vec::new();
     let mut rest = value;
     while let Some(i) = rest.find('$') {
-        out.push_str(&rest[..i]);
+        pieces.push(Piece::Text(&rest[..i]));
         let after = &rest[i + 1..];
         let (name, tail) = match after.strip_prefix('{') {
             Some(braced) => match braced.find('}') {
@@ -144,15 +194,27 @@ pub(crate) fn expand<'a>(value: &'a str, env: &Env) -> Result<String, &'a str> {
             }
         };
         if name.is_empty() {
-            out.push('$');
+            pieces.push(Piece::Text("$"));
             rest = after;
             continue;
         }
-        out.push_str(env.var(name).ok_or(name)?);
+        pieces.push(Piece::Var(name));
         rest = tail;
     }
-    out.push_str(rest);
-    Ok(out)
+    pieces.push(Piece::Text(rest));
+    pieces
+}
+
+/// Expands a template's variables from the environment, or names the first
+/// unset one.
+pub(crate) fn expand<'a>(value: &'a str, env: &Env) -> Result<String, &'a str> {
+    pieces(value)
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Text(text) => Ok(text),
+            Piece::Var(name) => env.var(name).ok_or(name),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -194,6 +256,28 @@ mod tests {
         );
         let account = roster.accounts()[0].resolve(&vars).unwrap_err();
         assert_eq!(account.to_string(), "the lab account needs $SERVER, which isn't set");
+    }
+
+    #[test]
+    fn a_model_its_variable_leaves_blank_is_refused_naming_the_variable() {
+        let roster = Roster::from_test_toml(ROSTER);
+        let route = roster.routes("reader")[0];
+        for blank in ["", "  "] {
+            let vars = Env::from_pairs([("MODEL", blank), ("SERVER", "https://example.org")]);
+            let refused = route.resolve(&vars).unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                "`reader` on the lab account needs $MODEL, which is blank"
+            );
+            assert_eq!(route.listed_model(&vars), "$MODEL");
+        }
+        let vars = Env::from_pairs([("SERVER", "")]);
+        let account = roster.accounts()[0].resolve(&vars).unwrap();
+        assert_eq!(
+            account.args,
+            ["--endpoint="],
+            "only a model needs its variables to say something"
+        );
     }
 
     #[test]

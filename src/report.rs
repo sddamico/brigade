@@ -10,6 +10,7 @@ use crate::roster::{Benchmark, BenchmarkSource, Source};
 use crate::run_status::RunStatus;
 use crate::runs::{CancelReason, Limited, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
+use crate::vars::needs;
 use crate::views::RunRow;
 use crate::worker::{Held, Hold};
 use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState, short_sha};
@@ -444,10 +445,10 @@ pub fn agents(agents: &[AgentView], now: u64) -> String {
                     .filter(|other| &other.name == fallback)
                     .flat_map(|other| &other.routes)
                     .find_map(|route| match &route.state {
-                        RouteState::UnsetVar { var } => Some(format!(
+                        RouteState::UnsetVar { var, gap } => Some(format!(
                             " A run is refused while {fallback} on the {} account {}: --no-fallback runs without it.",
                             route.account,
-                            needs(var)
+                            needs(var, *gap)
                         )),
                         _ => None,
                     })
@@ -485,7 +486,7 @@ fn route_line(route: &RouteView, now: u64) -> String {
     let state = match &route.state {
         RouteState::Free => format!("free{slots}"),
         RouteState::Full => format!("full{slots}"),
-        RouteState::UnsetVar { var } => format!("{}{slots}", needs(var)),
+        RouteState::UnsetVar { var, gap } => format!("{}{slots}", needs(var, *gap)),
         // The harness's message runs to the end of what it says, so the
         // slots come before it.
         RouteState::Held(held) => format!(
@@ -509,12 +510,6 @@ fn route_line(route: &RouteView, now: u64) -> String {
         route.model,
         effort_label(route.effort),
     )
-}
-
-/// A route that can't start for a variable that isn't set, in the words a
-/// refused run uses.
-fn needs(var: &str) -> String {
-    format!("needs ${var}, which isn't set")
 }
 
 fn score(benchmark: &Benchmark) -> String {
@@ -541,7 +536,9 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
         let state = match &account.state {
             AccountAvailability::Held(held) => held_until(&held.limit().lifts),
             AccountAvailability::EveryModelLimited => "every model limited".to_string(),
-            AccountAvailability::EveryAgentUnsetVar => "every agent needs a variable that isn't set".to_string(),
+            AccountAvailability::EveryAgentUnsetVar => {
+                "every agent needs a variable that isn't set or is blank".to_string()
+            }
             AccountAvailability::NoAgents => "no agents".to_string(),
             AccountAvailability::Full => "full".to_string(),
             AccountAvailability::Free => "free".to_string(),
@@ -564,7 +561,7 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
         }
         for agent in &account.agents {
             let held = match &agent.state {
-                RouteState::UnsetVar { var } => needs(var),
+                RouteState::UnsetVar { var, gap } => needs(var, *gap),
                 // A limit on the whole account is the account's to show.
                 RouteState::Held(held) if !held.limit().model.is_account() => held_by(held.limit()),
                 _ => continue,
@@ -786,6 +783,7 @@ mod tests {
     use crate::accounts::{Covers, Forgot, LimitInEffect, Usage, UsageStatus, UsedUp};
     use crate::capacity::{AgentCapacity, LimitHold};
     use crate::roster::{Benchmark, BenchmarkSource};
+    use crate::vars::VarGap;
 
     fn route(state: RouteState) -> RouteView {
         RouteView {
@@ -963,6 +961,7 @@ mod tests {
     fn a_route_that_needs_an_unset_variable_says_which() {
         let unset = || RouteState::UnsetVar {
             var: "LAB_MODEL".into(),
+            gap: VarGap::Unset,
         };
         assert_eq!(
             route_line(&route(unset()), 0),
@@ -979,7 +978,7 @@ mod tests {
         };
         assert_eq!(
             capacity(&[listed], 0),
-            "lab (reader): every agent needs a variable that isn't set, 0 running\n  reader ($LAB_MODEL): needs \
+            "lab (reader): every agent needs a variable that isn't set or is blank, 0 running\n  reader ($LAB_MODEL): needs \
              $LAB_MODEL, which isn't set\n"
         );
     }
@@ -1011,6 +1010,7 @@ mod tests {
         };
         let unset = RouteState::UnsetVar {
             var: "LAB_MODEL".into(),
+            gap: VarGap::Unset,
         };
         let listed = agents(
             &[

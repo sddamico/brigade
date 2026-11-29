@@ -2609,7 +2609,7 @@ env = { CODEX_HOME = "$SECOND_CODEX_HOME" }
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(
         capacity.contains(
-            "lab (lab-codex): every agent needs a variable that isn't set, 0 running\n  lab-codex ($LAB_MODEL): \
+            "lab (lab-codex): every agent needs a variable that isn't set or is blank, 0 running\n  lab-codex ($LAB_MODEL): \
              needs $LAB_MODEL, which isn't set\n"
         ),
         "{capacity}"
@@ -2629,6 +2629,48 @@ env = { CODEX_HOME = "$SECOND_CODEX_HOME" }
         .map(|agent| agent["free"].as_bool().unwrap())
         .collect();
     assert_eq!(free, [true, true]);
+}
+
+#[test]
+fn a_model_its_variable_leaves_blank_is_listed_and_refused_as_unable_to_start() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+[[account]]
+name = "lab"
+
+[[account.agent]]
+name = "lab-codex"
+harness = "codex"
+model = "$LAB_MODEL"
+description = "Codex on a lab model"
+"#,
+    );
+    let blank = |args: &[&str]| sandbox.command(args).env("LAB_MODEL", "").output().unwrap();
+    let listed = json_of(&blank(&["agents", "--json"]));
+    let route = listed["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["name"] == "lab-codex")
+        .unwrap()["routes"][0]
+        .clone();
+    assert_eq!(route["state"], "unset_var", "{route}");
+    assert_eq!(route["var"], "LAB_MODEL", "{route}");
+    let agents = stdout(&blank(&["agents"]));
+    assert!(
+        agents.contains("lab account: Codex ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which is blank\n"),
+        "{agents}"
+    );
+
+    let refused = blank(&["run", "lab-codex", "go"]);
+    assert!(!refused.status.success());
+    assert!(
+        stderr(&refused).contains("`lab-codex` on the lab account needs $LAB_MODEL, which is blank"),
+        "{}",
+        stderr(&refused)
+    );
+    assert!(!sandbox.root().join("calls/codex").exists(), "codex never ran");
 }
 
 #[test]

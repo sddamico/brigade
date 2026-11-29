@@ -928,6 +928,7 @@ mod tests {
                 var: UnsetVar {
                     name: "LAB_MODEL".into(),
                     needed_by: NeededBy::route("lab", "second"),
+                    gap: crate::vars::VarGap::Unset,
                 },
                 role,
             }))

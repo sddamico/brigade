@@ -9,7 +9,7 @@ use crate::run_id::RunId;
 use crate::runs::{self, State};
 use crate::settings::Settings;
 use crate::usage::{self, ReadError};
-use crate::vars::UnsetVar;
+use crate::vars::{UnsetVar, VarGap};
 use crate::worker;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -86,6 +86,9 @@ pub enum RouteState {
     /// `run` refuses it whatever its account has room for.
     UnsetVar {
         var: String,
+        /// Says how in a listing; `run` refuses either alike.
+        #[serde(skip)]
+        gap: VarGap,
     },
     /// A limit on the route's model or on its whole account.
     #[serde(untagged)]
@@ -119,7 +122,10 @@ fn listed(
 ) -> (String, RouteState) {
     let model = route.listed_model(&settings.env);
     let route_state = match route.resolve(&settings.env) {
-        Err(unset) => RouteState::UnsetVar { var: unset.name },
+        Err(unset) => RouteState::UnsetVar {
+            var: unset.name,
+            gap: unset.gap,
+        },
         Ok(_) => {
             let alive = |id: &RunId| runs::is_going(settings, id);
             RouteState::of(state.availability(&model, None, &|| running, max_runs, now, &alive))
@@ -721,6 +727,7 @@ mod tests {
         let (unset, _) = test_settings(dir.path());
         let needs_profile = RouteState::UnsetVar {
             var: "WORK_PROFILE".into(),
+            gap: VarGap::Unset,
         };
 
         let accounts = capacity(&unset, &roster, 0).unwrap();
@@ -748,6 +755,7 @@ mod tests {
     fn a_route_that_needs_an_unset_variable_names_it_in_its_state() {
         let state = RouteState::UnsetVar {
             var: "WORK_PROFILE".into(),
+            gap: VarGap::Unset,
         };
         assert_eq!(
             serde_json::to_value(state).unwrap(),
@@ -1019,7 +1027,10 @@ mod tests {
         let unset = |name: &str| AgentCapacity {
             name: name.into(),
             model: "$MODEL".into(),
-            state: RouteState::UnsetVar { var: "MODEL".into() },
+            state: RouteState::UnsetVar {
+                var: "MODEL".into(),
+                gap: VarGap::Unset,
+            },
         };
         let state = |agents: &[AgentCapacity]| AccountAvailability::of(None, agents);
         assert_eq!(state(&[unset("neon")]), AccountAvailability::EveryAgentUnsetVar);
@@ -1119,6 +1130,7 @@ mod tests {
             error: RefreshError::Unset(UnsetVar {
                 name: "AGY_HOME".into(),
                 needed_by: NeededBy::Account("agy".into()),
+                gap: VarGap::Unset,
             }),
         };
         assert_eq!(
