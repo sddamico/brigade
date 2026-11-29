@@ -320,6 +320,34 @@ fn user_roster_agents_get_their_env_expanded() {
 }
 
 #[test]
+fn a_doubled_dollar_reaches_the_harness_as_one_literal_dollar() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+        [[account]]
+        name = "local"
+        harness = "claude"
+        env = { ANTHROPIC_BASE_URL = "http://user:pa$$word@box:8787" }
+        args = ["--tag=$$HOME"]
+
+        [[account.agent]]
+        name = "lab-claude"
+        model = "local"
+        description = "A local model"
+        "#,
+    );
+
+    let output = sandbox.brigade(&["run", "lab-claude", "hello"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        sandbox.call("claude", "env").lines().nth(1),
+        Some("http://user:pa$word@box:8787")
+    );
+    let args = sandbox.args("claude");
+    assert!(args.contains(&"--tag=$HOME".to_string()), "{args:?}");
+}
+
+#[test]
 fn a_model_the_call_names_reaches_the_harness_as_written() {
     let sandbox = Sandbox::new();
     let output = sandbox

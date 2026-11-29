@@ -174,13 +174,19 @@ enum Piece<'a> {
     Var(&'a str),
 }
 
-/// `$NAME` and `${NAME}` are variables. A lone `$` is text.
+/// `$NAME` and `${NAME}` are variables. `$$` is one `$` of text, so a
+/// credential can hold one. A lone `$` is text.
 fn pieces(value: &str) -> Vec<Piece<'_>> {
     let mut pieces = Vec::new();
     let mut rest = value;
     while let Some(i) = rest.find('$') {
         pieces.push(Piece::Text(&rest[..i]));
         let after = &rest[i + 1..];
+        if let Some(escaped) = after.strip_prefix('$') {
+            pieces.push(Piece::Text("$"));
+            rest = escaped;
+            continue;
+        }
         let (name, tail) = match after.strip_prefix('{') {
             Some(braced) => match braced.find('}') {
                 Some(end) => (&braced[..end], &braced[end + 1..]),
@@ -308,5 +314,37 @@ mod tests {
     #[test]
     fn expand_keeps_a_lone_dollar() {
         assert_eq!(expand("cost $ 5 ${", &Env::default()).unwrap(), "cost $ 5 ${");
+    }
+
+    #[test]
+    fn a_doubled_dollar_is_one_literal_dollar_and_names_no_variable() {
+        let vars = Env::from_pairs([("HOME", "/home/someone"), ("word", "unused")]);
+        assert_eq!(expand("pa$$word", &vars).unwrap(), "pa$word");
+        assert_eq!(expand("$$HOME $HOME", &vars).unwrap(), "$HOME /home/someone");
+        assert_eq!(expand("$$${HOME}", &vars).unwrap(), "$/home/someone");
+        assert_eq!(expand("cost $$$ 5", &Env::default()).unwrap(), "cost $$ 5");
+    }
+
+    #[test]
+    fn a_route_whose_values_escape_a_dollar_needs_no_variable() {
+        let roster = Roster::from_test_toml(
+            r#"
+            [[account]]
+            name = "lab"
+            harness = "claude"
+            env = { PASSWORD = "pa$$word" }
+            args = ["--price=$$5"]
+            [[account.agent]]
+            name = "reader"
+            model = "model-$$HOME"
+            description = "A lab agent"
+            "#,
+        );
+        let route = roster.routes("reader")[0];
+        let resolved = route.resolve(&Env::default()).unwrap();
+        assert_eq!(resolved.model, "model-$HOME");
+        assert_eq!(resolved.env, [("PASSWORD".into(), "pa$word".into())]);
+        assert_eq!(resolved.args, ["--price=$5"]);
+        assert_eq!(route.listed_model(&Env::default()), "model-$HOME");
     }
 }
