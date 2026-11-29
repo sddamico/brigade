@@ -78,4 +78,4 @@
 
 **Worktree**: a git worktree brigade makes for a run started with `--worktree`, on branch `brigade/<run id>`, so the members of a write team don't edit the same checkout.
 
-**Depth**: how many brigade runs deep a worker is. The host's own session is depth 0; brigade refuses to start a run at depth 2 or more.
+**Depth**: how many brigade runs deep a worker is. The host's own session is depth 0 and a run it starts is depth 1; a worker at depth 2 can't start a run.

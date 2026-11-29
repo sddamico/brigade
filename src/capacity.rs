@@ -1128,7 +1128,7 @@ mod tests {
         assert_eq!(
             failure.message_for(Some("Codex")),
             "couldn't read the agy account's usage: the agy account needs $AGY_HOME, which isn't set in the \
-             environment Codex gave brigade's MCP server"
+             environment Codex gave brigade's MCP server, so write the value into the roster"
         );
     }
 

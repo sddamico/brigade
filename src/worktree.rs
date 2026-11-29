@@ -1,7 +1,7 @@
 //! Worktrees give each writer on a team its own checkout, on a branch of its
 //! own, so their changes can be reviewed and merged one at a time.
 
-use crate::kinded::Kinded;
+use crate::kinded::{Kinded, RunOption};
 use crate::run_id::RunId;
 use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,21 @@ impl Kinded for CantBranch {
             CantBranch::NoCommit { .. } => "worktree_needs_a_commit",
         }
     }
+
+    fn message_for(&self, mcp_host: Option<&str>) -> String {
+        let worktree = RunOption::Worktree.named_for(mcp_host);
+        match self {
+            CantBranch::NotInARepo { cwd } => {
+                format!("{worktree} needs a git repo, and {} isn't in one", cwd.display())
+            }
+            CantBranch::NoCommit { repo } => {
+                format!(
+                    "{worktree} needs a commit to branch from, and {} has none yet",
+                    repo.display()
+                )
+            }
+        }
+    }
 }
 
 /// Why a run's worktree wasn't made.
@@ -109,18 +124,10 @@ impl From<String> for CreateError {
     }
 }
 
+/// The refusal as the command line says it.
 impl fmt::Display for CantBranch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CantBranch::NotInARepo { cwd } => {
-                write!(f, "--worktree needs a git repo, and {} isn't in one", cwd.display())
-            }
-            CantBranch::NoCommit { repo } => write!(
-                f,
-                "--worktree needs a commit to branch from, and {} has none yet",
-                repo.display()
-            ),
-        }
+        f.write_str(&self.message_for(None))
     }
 }
 

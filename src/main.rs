@@ -15,6 +15,7 @@ use brigade::time::{DAY_SECS, SystemClock, system_zone};
 use brigade::vars::Env;
 use brigade::views::{self, CancelStatus, CancelView, Standing};
 use brigade::worker;
+use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
@@ -25,6 +26,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const ORPHAN_CHECK_EVERY: Duration = Duration::from_secs(2);
+const REFRESH_HELP: &str = "First read every account's quotas from its harness, and the models each models_url \
+                            lists. Free, but takes a few seconds";
 
 #[derive(Parser)]
 #[command(name = "brigade", version, about)]
@@ -39,8 +42,7 @@ enum Command {
     /// now. The built-in agents plus your own from your roster file ($XDG_CONFIG_HOME/brigade/roster.toml, or
     /// ~/.config/brigade/roster.toml)
     Agents {
-        /// Read every account's quotas from its harness first. Free, but takes a few seconds
-        #[arg(long)]
+        #[arg(long, help = REFRESH_HELP)]
         refresh: bool,
         /// Print the result as JSON
         #[arg(long)]
@@ -52,7 +54,8 @@ enum Command {
     Wait {
         /// The run's id, as `brigade run --detach` or `brigade runs` printed it
         run: RunId,
-        /// Give up after this many seconds and report the run as still running
+        /// Give up after this many seconds and report the run as still running or waiting. Without one, wait
+        /// until the run ends
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
         /// Print the result as JSON
@@ -69,13 +72,13 @@ enum Command {
     },
     /// Show which accounts can take runs now: limits and when they reset, and runs going
     Capacity {
-        /// Forget the limit on this account, e.g. once agy credits are topped up
+        /// Forget this account's limits and used-up quotas, e.g. once agy credits are topped up
         #[arg(long, value_name = "ACCOUNT")]
         clear: Option<String>,
-        /// Read every account's quotas from its harness first. Free, but takes a few seconds
-        #[arg(long, conflicts_with = "clear")]
+        #[arg(long, conflicts_with = "clear", help = REFRESH_HELP)]
         refresh: bool,
-        #[arg(long)]
+        /// Print the result as JSON
+        #[arg(long, conflicts_with = "clear")]
         json: bool,
     },
     /// List runs, oldest first
@@ -83,7 +86,7 @@ enum Command {
         /// Only runs in this state
         #[arg(long, value_enum)]
         state: Option<RunStatus>,
-        #[arg(long, conflicts_with = "state", help = prune_help())]
+        #[arg(long, conflicts_with_all = ["state", "json"], help = prune_help())]
         prune: bool,
         /// Print the result as JSON
         #[arg(long)]
@@ -102,8 +105,8 @@ enum Command {
 struct RunArgs {
     /// A roster agent, e.g. sol or neon (see `brigade agents`)
     agent: String,
-    /// Model to use instead of the agent's own
-    #[arg(long)]
+    /// Model to use instead of the agent's own, passed to its harness as written
+    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
     model: Option<String>,
     /// Reasoning effort; defaults to the agent's roster effort, or else the harness's own default
     #[arg(long, value_enum)]
@@ -121,16 +124,18 @@ struct RunArgs {
     /// Continue the session a previous run printed
     #[arg(long, value_name = "SESSION")]
     resume: Option<String>,
-    /// Run on this account's route alone, when more than one account offers the agent
+    /// Run on this account's route alone, when more than one account offers the agent. A usage limit there
+    /// still hands the task to the fallback, unless --no-fallback
     #[arg(long, value_name = "ACCOUNT")]
     account: Option<String>,
-    /// Agent to hand the task to if this one hits its harness's usage limit, in place of the roster's fallback
+    /// Agent to hand the task to once every route of this one hits a usage limit, in place of the roster's
+    /// fallback
     #[arg(long, value_name = "AGENT")]
     fallback: Option<String>,
     /// Don't switch to the roster's fallback agent on a usage limit
     #[arg(long)]
     no_fallback: bool,
-    /// If the agent's account is limited, wait for it to free up instead of ending as limited
+    /// Wait until one of its routes has capacity instead of ending as limited
     #[arg(long)]
     wait: bool,
     #[arg(long, help = detach_help())]
@@ -154,7 +159,7 @@ fn prune_help() -> String {
 fn mcp_about() -> String {
     format!(
         "Serve brigade's commands as MCP tools on stdio, with events as runs finish and limits change. Hosts start \
-         it from the plugin; runs it starts are cancelled about {DEFAULT_LEASE_SECS}s after it exits"
+         it from the plugin; runs it starts are cancelled about {DEFAULT_LEASE_SECS}s (${LEASE_VAR}) after it exits"
     )
 }
 
@@ -253,7 +258,8 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         Command::Runs { prune: true, .. } => {
             let pruned = runs::prune(&settings, Duration::ZERO, None);
             events::prune_or_warn(&settings, runs::KEEP_RUNS);
-            println!("deleted {pruned} finished run(s)");
+            let runs = if pruned == 1 { "run" } else { "runs" };
+            println!("deleted {pruned} finished {runs}");
             Ok(ExitCode::SUCCESS)
         }
         Command::Runs { state, json, .. } => {

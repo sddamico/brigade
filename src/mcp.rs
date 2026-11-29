@@ -21,7 +21,7 @@ use crate::time::{DAY_SECS, utc_timestamp};
 use crate::views::{self, CancelStatus, CancelView};
 use clap::ValueEnum;
 use serde::de::value::StrDeserializer;
-use serde::de::{DeserializeOwned, Error as _};
+use serde::de::{DeserializeOwned, Error as _, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
@@ -117,11 +117,27 @@ impl Kinded for StateError {
 
 /// The call's arguments aren't ones the tool takes: one of the wrong type, one
 /// it doesn't have, or a value it can't read.
-struct InvalidArguments(String);
+struct InvalidArguments {
+    /// The argument at fault, when the problem is with one the call gave.
+    argument: Option<String>,
+    problem: String,
+}
+
+impl InvalidArguments {
+    fn of(argument: &str, problem: String) -> InvalidArguments {
+        InvalidArguments {
+            argument: Some(argument.into()),
+            problem,
+        }
+    }
+}
 
 impl fmt::Display for InvalidArguments {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        match &self.argument {
+            Some(argument) => write!(f, "`{argument}`: {}", self.problem),
+            None => f.write_str(&self.problem),
+        }
     }
 }
 
@@ -196,12 +212,14 @@ struct RunToolArgs {
     wait: bool,
 }
 
+/// `run` is read as a `RunId` by the tool, so a refusal can point at where
+/// the session's run ids come from.
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
 #[serde(deny_unknown_fields)]
 struct WaitToolArgs {
-    run: RunId,
-    #[serde(default)]
+    run: String,
+    #[serde(default, deserialize_with = "seconds")]
     timeout: Option<u64>,
 }
 
@@ -209,7 +227,7 @@ struct WaitToolArgs {
 #[cfg_attr(test, derive(Serialize))]
 #[serde(deny_unknown_fields)]
 struct CancelToolArgs {
-    run: RunId,
+    run: String,
 }
 
 #[derive(Deserialize)]
@@ -226,7 +244,7 @@ struct RunsToolArgs {
 struct NextEventToolArgs {
     #[serde(default, deserialize_with = "blank_is_none")]
     cursor: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "seconds")]
     timeout: Option<u64>,
 }
 
@@ -240,9 +258,36 @@ fn blank_is_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D
     }
 }
 
+/// A number of seconds, refused in words a model reads rather than as `u64`.
+fn seconds<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u64>, D::Error> {
+    struct Seconds;
+    impl Visitor<'_> for Seconds {
+        type Value = u64;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a whole number of seconds")
+        }
+
+        fn visit_u64<E: serde::de::Error>(self, seconds: u64) -> Result<u64, E> {
+            Ok(seconds)
+        }
+
+        fn visit_i64<E: serde::de::Error>(self, seconds: i64) -> Result<u64, E> {
+            u64::try_from(seconds).map_err(|_| E::invalid_value(Unexpected::Signed(seconds), &self))
+        }
+    }
+    Option::<Value>::deserialize(deserializer)?
+        .map(|given| given.deserialize_u64(Seconds).map_err(D::Error::custom))
+        .transpose()
+}
+
 /// A tool's arguments as it takes them, from the object the call gave.
 fn arguments<T: DeserializeOwned>(given: &Value) -> Result<T, ToolError> {
-    Ok(serde_json::from_value(given.clone()).map_err(|error| InvalidArguments(error.to_string()))?)
+    serde_path_to_error::deserialize(given).map_err(|error| {
+        let argument = error.path().iter().next().is_some().then(|| error.path().to_string());
+        let problem = error.into_inner().to_string();
+        ToolError::from(InvalidArguments { argument, problem })
+    })
 }
 
 /// How long a tool call waits when it asks for `timeout` seconds.
@@ -429,15 +474,17 @@ impl Server {
         Ok(match done {
             Ok(value) => tool_result(value, false),
             Err(ToolError(error)) => {
-                let message = error.message_for(self.host().as_deref());
+                let message = error.message_for(Some(&self.host()));
                 tool_result(json!({ "error": { "kind": error.kind(), "message": message } }), true)
             }
         })
     }
 
-    /// The host, as it named itself.
-    fn host(&self) -> Option<String> {
-        self.client.lock().expect("client lock").clone()
+    /// The host, as it named itself. A host that didn't still gets messages
+    /// worded for a tool call rather than for the command line.
+    fn host(&self) -> String {
+        let named = self.client.lock().expect("client lock").clone();
+        named.unwrap_or_else(|| "the MCP host".into())
     }
 
     fn roster(&self) -> Result<Roster, RosterError> {
@@ -446,13 +493,13 @@ impl Server {
 
     fn agents(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host();
-        let report = capacity::agents_report(&self.settings, &self.roster()?, args.refresh, host.as_deref());
+        let report = capacity::agents_report(&self.settings, &self.roster()?, args.refresh, Some(&host));
         Ok(to_json(&report.map_err(StateError)?))
     }
 
     fn capacity(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host();
-        let report = capacity::capacity_report(&self.settings, &self.roster()?, args.refresh, host.as_deref());
+        let report = capacity::capacity_report(&self.settings, &self.roster()?, args.refresh, Some(&host));
         Ok(to_json(&report.map_err(StateError)?))
     }
 
@@ -485,16 +532,22 @@ impl Server {
         Ok(started)
     }
 
+    /// The run a call names.
+    fn run_id(&self, given: &str) -> Result<RunId, InvalidArguments> {
+        RunId::parse(given).map_err(|invalid| InvalidArguments::of("run", invalid.message_for(Some(&self.host()))))
+    }
+
     fn wait(&self, args: WaitToolArgs, id: &Value) -> Result<Value, ToolError> {
-        let (_, dir) = RunDir::open(&self.settings, &args.run)?;
+        let (_, dir) = RunDir::open(&self.settings, &self.run_id(&args.run)?)?;
         let timeout = Duration::from_secs(wait_secs(args.timeout));
         let state = dir.wait(Some(timeout), &|| self.is_cancelled(id));
         self.run_view(&dir, &state, None)
     }
 
     fn cancel(&self, args: CancelToolArgs) -> Result<Value, ToolError> {
-        self.held.lock().expect("held lock").remove(&args.run);
-        let (_, dir) = RunDir::open(&self.settings, &args.run)?;
+        let run = self.run_id(&args.run)?;
+        self.held.lock().expect("held lock").remove(&run);
+        let (_, dir) = RunDir::open(&self.settings, &run)?;
         let cancelled = dir.cancel(CancelReason::User, runs::CANCEL_GRACE).map_err(StateError)?;
         let status = CancelStatus::of(&cancelled);
         self.run_view(&dir, &cancelled.state(&dir), Some(status))
@@ -558,7 +611,7 @@ impl Server {
         let Some(cursor) = args.cursor else {
             return Ok(page(&[], events::latest(&self.settings), false));
         };
-        let cursor = parse_cursor(&cursor).map_err(InvalidArguments)?;
+        let cursor = parse_cursor(&cursor).map_err(|problem| InvalidArguments::of("cursor", problem))?;
         let deadline = Instant::now() + Duration::from_secs(wait_secs(args.timeout));
         loop {
             let found = events::after(&self.settings, cursor, None, MAX_EVENTS, None, self.settings.now());
@@ -732,7 +785,8 @@ impl Tool {
     fn schema(self) -> Value {
         let refresh = json!({
             "type": "boolean",
-            "description": "Read every account's quotas from its harness first: free, but takes a few seconds",
+            "description": "First read every account's quotas from its harness, and the models each `models_url` \
+                lists: free, but takes a few seconds",
         });
         let run = json!({ "type": "string", "description": "The run's id, as `run` or `runs` gave it" });
         let timeout = json!({
@@ -743,7 +797,7 @@ impl Tool {
         });
         let refresh_failures = "`refresh_failures` lists what a refresh couldn't read, each with its `account`, \
             `what` (usage or served_models), `kind` and `message`; the rest is then as it was last read.";
-        match self {
+        let mut schema = match self {
             Tool::Agents => json!({
                 "name": self,
                 "title": "Agents",
@@ -751,9 +805,12 @@ impl Tool {
                     "Every brigade agent, in `agents`: its `description` (what it is), what it's best for, its \
                      benchmark (an intelligence score, and the cost and minutes of one benchmark task), and its \
                      routes, each with the `product` it runs in there and its `state` (free; full, so a run waits \
-                     for a slot; limited, with `limit.until` or `limit.retry_at`; or probing, while run \
-                     `limit.probe` tries a limit whose backoff ran out and other runs wait for it) and the quotas \
-                     covering it. {refresh_failures} Start here to pick an agent for a task."
+                     for a slot; limited, with `limit.until` or `limit.retry_at`; probing, while run `limit.probe` \
+                     tries a limit whose backoff ran out and other runs wait for it; or unset_var, when its model, \
+                     env or args need the variable `var`, which isn't set, so `run` refuses the agent) and the \
+                     quotas covering it. An agent's `free` is true when a run would start now: one of its routes \
+                     is free, and none of them, or of its fallback's, is unset_var. {refresh_failures} Start here \
+                     to pick an agent for a task."
                 ),
                 "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
                 "annotations": { "readOnlyHint": true },
@@ -763,8 +820,12 @@ impl Tool {
                 "title": "Capacity",
                 "description": format!(
                     "Every account, in `accounts`: its `state` (free; full; limited or probing, with the `limit` \
-                     on the whole account; every_model_limited; no_agents), its agents and what holds each back, \
-                     runs going against its max_runs, and its quotas. {refresh_failures}"
+                     on the whole account; every_model_limited; every_agent_unset_var, when each of its agents \
+                     needs a variable that isn't set; no_agents), its agents and what holds each back (a limit, or \
+                     unset_var with the `var` it needs), runs going against its max_runs, its quotas, and in \
+                     `other_limits` the limits on models no route uses, each with its `state` (limited or probing) \
+                     and `limit`: `model`, `since`, `message` or `quota`, and `until`, `retry_at` or `probe`. \
+                     {refresh_failures}"
                 ),
                 "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
                 "annotations": { "readOnlyHint": true },
@@ -775,9 +836,10 @@ impl Tool {
                 "description": "Hands a task to an agent and returns at once with the run's id and a `cursor`. \
                     Collect the reply with `wait`, or pass the cursor to `next_event` to hear when it finishes. The \
                     agent knows only what the task says, so write it for a colleague new to the work. Runs are \
-                    read-only unless `write` is set. A run that hits a usage limit ends as limited, says when the \
-                    limit resets, and moves to another account offering the agent if there is one. A run that \
-                    can't start comes back as an `error` with a `kind` and a `message`.",
+                    read-only unless `write` is set. A run that hits a usage limit moves to another account \
+                    offering the agent if there is one; once every one is limited, it hands the task to the agent's \
+                    fallback, and without one it ends as limited and says when the limit resets. A run that can't \
+                    start comes back as an `error` with a `kind` and a `message`.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["agent", "task"],
@@ -795,16 +857,30 @@ impl Tool {
                             "description": "With `write`, run in a new git worktree on branch brigade/<run id>; \
                                 brigade commits the changes there",
                         },
-                        "model": { "type": "string", "description": "A model id to use instead of the agent's own" },
-                        "effort": { "type": "string", "enum": Effort::value_variants() },
+                        "model": {
+                            "type": "string",
+                            "description": "A model id to use instead of the agent's own, passed to its harness as \
+                                written",
+                        },
+                        "effort": {
+                            "type": "string",
+                            "enum": Effort::value_variants(),
+                            "description": "Reasoning effort; defaults to the agent's roster effort, or else the \
+                                harness's own default",
+                        },
                         "resume": {
                             "type": "string",
                             "description": "A session a previous run gave, to continue it; pass the same `cwd`",
                         },
-                        "account": { "type": "string", "description": "Run on this account's route alone" },
+                        "account": {
+                            "type": "string",
+                            "description": "Run on this account's route alone. A usage limit there still hands the \
+                                task to the fallback, unless `no_fallback`",
+                        },
                         "fallback": {
                             "type": "string",
-                            "description": "An agent to take over if this one hits its usage limit",
+                            "description": "An agent to take over once every route of this one hits a usage limit, \
+                                in place of the roster's fallback",
                         },
                         "no_fallback": {
                             "type": "boolean",
@@ -812,7 +888,7 @@ impl Tool {
                         },
                         "wait": {
                             "type": "boolean",
-                            "description": "Wait for a limited agent's limit to reset instead of ending as limited",
+                            "description": "Wait until one of its routes has capacity instead of ending as limited",
                         },
                     },
                 },
@@ -833,8 +909,8 @@ impl Tool {
             Tool::Cancel => json!({
                 "name": self,
                 "title": "Cancel a run",
-                "description": "Stops a run and everything its agent started. `cancel: \"still_stopping\"` means \
-                    the run is still ending; `wait` gives its outcome.",
+                "description": "Stops a run and everything its harness started. `cancel: \"still_stopping\"` \
+                    means the run is still ending; `wait` gives its outcome.",
                 "inputSchema": { "type": "object", "required": ["run"], "properties": { "run": run } },
                 "annotations": { "destructiveHint": true },
             }),
@@ -848,7 +924,11 @@ impl Tool {
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "state": { "type": "string", "enum": RunStatus::value_variants() },
+                        "state": {
+                            "type": "string",
+                            "enum": RunStatus::value_variants(),
+                            "description": format!("Only runs in this state. {}", RunStatus::described()),
+                        },
                     },
                 },
                 "annotations": { "readOnlyHint": true },
@@ -873,7 +953,10 @@ impl Tool {
                 },
                 "annotations": { "readOnlyHint": true },
             }),
-        }
+        };
+        // Every tool's arguments struct refuses names it doesn't have.
+        schema["inputSchema"]["additionalProperties"] = json!(false);
+        schema
     }
 }
 
@@ -989,7 +1072,7 @@ mod tests {
 
     /// The tool's arguments with every one of them given.
     fn every_argument(tool: Tool) -> Value {
-        let run = || RunId::parse("sol-000001").unwrap();
+        let run = || "sol-000001".to_string();
         match tool {
             Tool::Agents | Tool::Capacity => to_json(&RefreshToolArgs { refresh: true }),
             Tool::Run => to_json(&RunToolArgs {
@@ -1062,6 +1145,53 @@ mod tests {
                     "{tool:?} doesn't need `{name}`, which its schema requires"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn every_tool_argument_is_described_and_the_schema_refuses_the_rest() {
+        for tool in Tool::ALL {
+            let input = &tool.schema()["inputSchema"];
+            for (name, property) in input["properties"].as_object().unwrap() {
+                let described = property["description"].as_str().unwrap_or_default();
+                assert!(!described.is_empty(), "{tool:?}'s `{name}` has no description");
+            }
+            assert_eq!(input["additionalProperties"], false, "{tool:?}");
+            let mut more = every_argument(tool);
+            more["unlisted"] = json!(true);
+            assert!(!takes(tool, &more), "{tool:?} takes an argument its schema refuses");
+        }
+    }
+
+    #[test]
+    fn an_argument_of_the_wrong_type_is_named_in_the_refusal() {
+        let refusal = |given: Value| match arguments::<WaitToolArgs>(&given) {
+            Err(ToolError(error)) => (error.kind(), error.to_string()),
+            Ok(_) => panic!("took {given}"),
+        };
+        let wait = |timeout: Value| json!({ "run": "sol-000001", "timeout": timeout });
+        assert_eq!(
+            refusal(wait(json!(-1))),
+            (
+                "invalid_arguments",
+                "`timeout`: invalid value: integer `-1`, expected a whole number of seconds".into()
+            )
+        );
+        assert_eq!(
+            refusal(wait(json!(1.5))).1,
+            "`timeout`: invalid type: floating point `1.5`, expected a whole number of seconds"
+        );
+        assert_eq!(
+            refusal(json!({ "run": 7 })).1,
+            "`run`: invalid type: integer `7`, expected a string"
+        );
+        let run = json!({ "agent": "sol", "task": "go", "write": "true" });
+        match arguments::<RunToolArgs>(&run) {
+            Err(ToolError(error)) => assert_eq!(
+                error.to_string(),
+                "`write`: invalid type: string \"true\", expected a boolean"
+            ),
+            Ok(_) => panic!("took a string for a boolean"),
         }
     }
 

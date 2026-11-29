@@ -17,3 +17,48 @@ pub trait Kinded: fmt::Display {
         self.to_string()
     }
 }
+
+/// An option of `brigade run` that is also an argument of the MCP `run` tool,
+/// named in a message the way its reader gives it: `--no-fallback` on the
+/// command line, `no_fallback` in a tool call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RunOption {
+    Account,
+    Fallback,
+    NoFallback,
+    Resume,
+    Worktree,
+    Write,
+}
+
+impl RunOption {
+    /// The `run` tool's name for it. The command line's is the same in kebab
+    /// case, as clap derives both from one field name.
+    fn name(self) -> &'static str {
+        match self {
+            RunOption::Account => "account",
+            RunOption::Fallback => "fallback",
+            RunOption::NoFallback => "no_fallback",
+            RunOption::Resume => "resume",
+            RunOption::Worktree => "worktree",
+            RunOption::Write => "write",
+        }
+    }
+
+    /// The option as a session in `mcp_host` passes it, or as the command
+    /// line does when there is none.
+    pub fn named_for(self, mcp_host: Option<&str>) -> String {
+        match mcp_host {
+            Some(_) => format!("`{}`", self.name()),
+            None => format!("--{}", self.name().replace('_', "-")),
+        }
+    }
+
+    /// The option given `value`, likewise.
+    pub fn given_for(self, value: &str, mcp_host: Option<&str>) -> String {
+        match mcp_host {
+            Some(_) => format!("`\"{}\": \"{value}\"`", self.name()),
+            None => format!("{} {value}", self.named_for(None)),
+        }
+    }
+}

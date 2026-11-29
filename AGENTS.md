@@ -18,7 +18,7 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/names.rs`: the rule for agent, account and harness names, which run ids start with
 - `src/worker.rs` claims account slots, looking at a run's routes afresh each time (`look_over`: its own agent's, and its fallback's once those are all limited), and supervises harness attempts. It stops what a harness killed by a signal left running. `waiting_for` tells what holds a waiting run back by the same rule, `hold` the same for a run in any state, and `listed_on` the route it's counted and listed under
 - `src/run_status.rs`: `RunStatus`, the states a run can be in, as `runs --state`, the views and the event log name them
-- `src/kinded.rs`: `Kinded`, an error with a `kind()` a caller can branch on and a message for an MCP host's session. The error types the MCP tools return implement it
+- `src/kinded.rs`: `Kinded`, an error with a `kind()` a caller can branch on and a message for an MCP host's session. The error types the MCP tools return implement it. `RunOption` names an option of `brigade run` in a message as its reader passes it: `--no-fallback` on the command line, `no_fallback` to the `run` tool
 - `src/views.rs`: what `--json` and the MCP tools print about runs (`RunView`, `CancelView`, `RunRow`). `standing` gathers a run as it stands for both to show, and `rows` the runs of a listing. Output goes through these, never through run.json's record, so a route's env and args never reach stdout
 - `src/worker_log.rs`: `note`, a timestamped line in worker.log, the worker's stderr
 - `src/process.rs` traps signals, stops harness process trees and tracks waiter lineage so orphaned waiters stop renewing leases

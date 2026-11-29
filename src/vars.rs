@@ -37,12 +37,7 @@ impl fmt::Debug for Env {
 /// What a template with an unset variable belongs to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NeededBy {
-    Route {
-        agent: String,
-        account: String,
-    },
-    /// A model chosen on the call rather than in the roster.
-    AskedModel,
+    Route { agent: String, account: String },
     Account(String),
     Harness(String),
     ModelsUrl(String),
@@ -92,10 +87,16 @@ pub struct UnsetVar {
 
 impl UnsetVar {
     /// What isn't set and what needs it, as a session in `mcp_host` reads it,
-    /// or as the command line says it when there is none.
+    /// or as the command line says it when there is none. A host may pass
+    /// its MCP server fewer variables than the user's shell has, and nothing
+    /// in the session can change which, so the fix is in the roster.
     pub fn message_for(&self, mcp_host: Option<&str>) -> String {
         match mcp_host {
-            Some(host) => format!("{self} in the environment {host} gave brigade's MCP server"),
+            Some(host) => {
+                format!(
+                    "{self} in the environment {host} gave brigade's MCP server, so write the value into the roster"
+                )
+            }
             None => self.to_string(),
         }
     }
@@ -105,7 +106,6 @@ impl fmt::Display for UnsetVar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.needed_by {
             NeededBy::Route { agent, account } => write!(f, "`{agent}` on the {account} account"),
-            NeededBy::AskedModel => write!(f, "the model the run asked for"),
             NeededBy::Account(account) => write!(f, "the {account} account"),
             NeededBy::Harness(harness) => write!(f, "harness `{harness}`'s agents_dir"),
             NeededBy::ModelsUrl(account) => write!(f, "the {account} account's models_url"),
@@ -204,7 +204,7 @@ mod tests {
         assert_eq!(
             unset.message_for(Some("Codex")),
             "the lab account's models_url needs $SERVER, which isn't set in the environment Codex gave brigade's \
-             MCP server"
+             MCP server, so write the value into the roster"
         );
         assert_eq!(
             unset.message_for(None),

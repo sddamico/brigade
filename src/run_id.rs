@@ -70,14 +70,24 @@ impl From<RunId> for String {
     }
 }
 
-impl fmt::Display for InvalidRunId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "`{}` isn't a run id: one is an agent's name, a hyphen and {TOKEN_DIGITS} hex digits, as `brigade run \
-             --detach` prints it",
+impl InvalidRunId {
+    /// The refusal as a session in `mcp_host` reads it, pointing at where its
+    /// run ids come from, or as the command line says it when there is none.
+    pub fn message_for(&self, mcp_host: Option<&str>) -> String {
+        let given_by = match mcp_host {
+            Some(_) => "as `run` or `runs` gave it",
+            None => "as `brigade run --detach` or `brigade runs` prints it",
+        };
+        format!(
+            "`{}` isn't a run id: one is an agent's name, a hyphen and {TOKEN_DIGITS} hex digits, {given_by}",
             self.0
         )
+    }
+}
+
+impl fmt::Display for InvalidRunId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message_for(None))
     }
 }
 

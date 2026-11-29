@@ -300,29 +300,43 @@ fn user_roster_agents_get_their_env_expanded() {
 }
 
 #[test]
-fn a_model_override_is_expanded_once_before_the_run_is_recorded() {
+fn a_model_the_call_names_reaches_the_harness_as_written() {
     let sandbox = Sandbox::new();
     let output = sandbox
         .command(&["run", "sol", "--json", "--model", "$MODEL", "hello"])
-        .env("MODEL", "example-$literal")
+        .env("MODEL", "example-model-30b")
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
     let view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(view["run"]["model"], "example-$literal");
-    assert!(
-        sandbox
-            .args("codex")
-            .windows(2)
-            .any(|w| w == ["-m", "example-$literal"])
-    );
+    assert_eq!(view["run"]["model"], "$MODEL");
+    let given_model = |sandbox: &Sandbox| sandbox.args("codex").windows(2).any(|w| w == ["-m", "$MODEL"]);
+    assert!(given_model(&sandbox), "{:?}", sandbox.args("codex"));
 
-    let unset = sandbox.brigade(&["run", "sol", "--model", "$MY_MODEL", "hello"]);
-    assert_eq!(unset.status.code(), Some(1));
-    assert_eq!(
-        stderr(&unset),
-        "brigade: the model the run asked for needs $MY_MODEL, which isn't set\n"
+    let mut server = sandbox.command(&[]);
+    server.env("MODEL", "example-model-30b");
+    let mut mcp = Mcp::start(server);
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "model": "$MODEL", "task": "go" }),
     );
+    assert!(!failed, "{started}");
+    assert_eq!(
+        started["run"]["model"], "$MODEL",
+        "the server's environment stays its own"
+    );
+    let run = started["run"]["id"].as_str().unwrap();
+    assert!(sandbox.brigade(&["wait", run]).status.success());
+    assert!(given_model(&sandbox), "{:?}", sandbox.args("codex"));
+}
+
+#[test]
+fn an_empty_model_is_refused_on_the_call() {
+    let sandbox = Sandbox::new();
+    let refused = sandbox.brigade(&["run", "sol", "--model", "", "hello"]);
+    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
+    assert!(stderr(&refused).contains("--model"), "{}", stderr(&refused));
+    assert_eq!(calls(&sandbox, "codex"), 0);
 }
 
 #[test]
@@ -846,7 +860,7 @@ fn runs_refuse_to_nest_past_the_depth_cap() {
         .unwrap();
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("runs nest at most 2 deep"),
+        stderr(&output).contains("runs nest at most 2 deep; do the task yourself"),
         "{}",
         stderr(&output)
     );
@@ -1686,7 +1700,13 @@ fn wait_and_cancel_refuse_an_id_that_points_outside_the_runs_directory() {
         assert!(failed, "{refused}");
         assert_eq!(refused["error"]["kind"], "invalid_arguments", "{refused}");
         let message = refused["error"]["message"].as_str().unwrap();
-        assert!(message.contains("isn't a run id"), "{message}");
+        assert!(message.starts_with("`run`: "), "{message}");
+        assert!(
+            message.ends_with(
+                "isn't a run id: one is an agent's name, a hyphen and 6 hex digits, as `run` or `runs` gave it"
+            ),
+            "{message}"
+        );
     }
     assert!(!elsewhere.join("result.json").exists(), "nothing reaped the copy");
     assert!(!elsewhere.join("cancel").exists());
@@ -2774,6 +2794,29 @@ fn clear_replaces_a_state_file_brigade_cant_read() {
     let ran = sandbox.brigade(&["run", "neon", "go"]);
     assert!(ran.status.success(), "{}", stderr(&ran));
     assert!(sandbox.brigade(&["capacity"]).status.success());
+}
+
+#[test]
+fn json_is_refused_with_clear_and_with_prune() {
+    let sandbox = Sandbox::new();
+    assert!(sandbox.brigade(&["run", "sol", "go"]).status.success());
+    for args in [
+        &["capacity", "--clear", "codex", "--json"][..],
+        &["runs", "--prune", "--json"],
+    ] {
+        let refused = sandbox.brigade(args);
+        assert_eq!(refused.status.code(), Some(2), "{args:?}");
+        assert!(
+            stderr(&refused).contains("cannot be used with '--json'"),
+            "{}",
+            stderr(&refused)
+        );
+    }
+    assert_eq!(run_rows(&sandbox).len(), 1, "the refused prune deleted nothing");
+    assert_eq!(
+        stdout(&sandbox.brigade(&["runs", "--prune"])),
+        "deleted 1 finished run\n"
+    );
 }
 
 fn agent_json(sandbox: &Sandbox, name: &str) -> serde_json::Value {
@@ -4615,17 +4658,8 @@ fn a_variable_an_mcp_host_held_back_is_named_as_missing_from_its_environment() {
         serde_json::json!({
             "kind": "unset_var",
             "message": "`lab-codex` on the lab account needs $LAB_MODEL, which isn't set in the environment Codex \
-                        gave brigade's MCP server",
+                        gave brigade's MCP server, so write the value into the roster",
         })
-    );
-    let (refused, _) = mcp.call(
-        "run",
-        serde_json::json!({ "agent": "sol", "model": "$MY_MODEL", "task": "go" }),
-    );
-    assert_eq!(
-        refused["error"]["message"],
-        "the model the run asked for needs $MY_MODEL, which isn't set in the environment Codex gave brigade's MCP \
-         server"
     );
     let (agents, failed) = mcp.call("agents", serde_json::json!({ "refresh": true }));
     assert!(!failed, "{agents}");
@@ -4636,7 +4670,8 @@ fn a_variable_an_mcp_host_held_back_is_named_as_missing_from_its_environment() {
             "what": "served_models",
             "kind": "unset_var",
             "message": "couldn't read which models the lab account serves: the lab account's models_url needs \
-                        $LAB_SERVER, which isn't set in the environment Codex gave brigade's MCP server",
+                        $LAB_SERVER, which isn't set in the environment Codex gave brigade's MCP server, so write \
+                        the value into the roster",
         }])
     );
 }

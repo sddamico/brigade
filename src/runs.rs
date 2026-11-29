@@ -925,6 +925,13 @@ impl Kinded for StartError {
             StartError::Worker(_) => "worker",
         }
     }
+
+    fn message_for(&self, mcp_host: Option<&str>) -> String {
+        match self {
+            StartError::CantBranch(cant) => cant.message_for(mcp_host),
+            other => other.to_string(),
+        }
+    }
 }
 
 impl fmt::Display for StartError {
