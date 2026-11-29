@@ -9,6 +9,7 @@ use crate::harness::{BuiltIn, Harness, Host};
 use crate::kinded::Kinded;
 use crate::names::{NAME_RULE, is_valid_name};
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, is_blank};
+use crate::words::listing;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -174,6 +175,9 @@ pub struct Roster {
     routes: Vec<Route>,
     served_models: Vec<ServedModel>,
     hosts: Vec<Host>,
+    /// The catalog's agents no account offers, each with the harnesses the
+    /// catalog has a model for it in.
+    unoffered: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -195,11 +199,66 @@ pub enum RosterError {
     },
 }
 
+/// Why a name isn't one of the roster's agents.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NoAgent {
+    /// Not the catalog's either: `known` are the roster's agents.
+    Unknown { name: String, known: Vec<String> },
+    /// A catalog agent no account opts into, which an account on one of
+    /// `harnesses` could.
+    NotOffered { name: String, harnesses: Vec<String> },
+}
+
+impl NoAgent {
+    pub fn name(&self) -> &str {
+        match self {
+            NoAgent::Unknown { name, .. } | NoAgent::NotOffered { name, .. } => name,
+        }
+    }
+
+    /// Reads on after the name: "neon isn't offered by any account".
+    fn is_not(&self) -> &'static str {
+        match self {
+            NoAgent::Unknown { .. } => "isn't in the roster",
+            NoAgent::NotOffered { .. } => "isn't offered by any account",
+        }
+    }
+
+    /// What to do instead.
+    fn remedy(&self) -> String {
+        match self {
+            NoAgent::Unknown { known, .. } => format!("try one of: {}", known.join(", ")),
+            NoAgent::NotOffered { name, harnesses } => {
+                let harnesses: Vec<&str> = harnesses.iter().map(String::as_str).collect();
+                let on = match harnesses.as_slice() {
+                    [only] => only.to_string(),
+                    _ => "one of them".to_string(),
+                };
+                format!(
+                    "the catalog has it for {}, so declare an account on {on} in your roster with `agents = \
+                     [\"{name}\"]`",
+                    listing(&harnesses, "or")
+                )
+            }
+        }
+    }
+}
+
+/// As a refused run says it: "no agent `x` in the roster; try one of: …".
+impl fmt::Display for NoAgent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoAgent::Unknown { name, .. } => write!(f, "no agent `{name}` in the roster; {}", self.remedy()),
+            NoAgent::NotOffered { name, .. } => write!(f, "no account offers `{name}`; {}", self.remedy()),
+        }
+    }
+}
+
 /// Why one agent can't be another's fallback.
 #[derive(Clone, Debug, PartialEq)]
 pub enum FallbackError {
     ItSelf,
-    NoSuchAgent { name: String, known: Vec<String> },
+    NoAgent(NoAgent),
 }
 
 /// Reads on after the agent's name: "sol can't fall back to itself".
@@ -207,10 +266,12 @@ impl fmt::Display for FallbackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FallbackError::ItSelf => f.write_str("can't fall back to itself"),
-            FallbackError::NoSuchAgent { name, known } => write!(
+            FallbackError::NoAgent(no_agent) => write!(
                 f,
-                "can't fall back to `{name}`, which isn't in the roster; try one of: {}",
-                known.join(", ")
+                "can't fall back to `{}`, which {}; {}",
+                no_agent.name(),
+                no_agent.is_not(),
+                no_agent.remedy()
             ),
         }
     }
@@ -554,12 +615,17 @@ impl Roster {
             let invalid = problem_with(origin, Subject::Agent(name.to_string()));
             self.check_fallback(name, fallback)
                 .map_err(|error| invalid(error.to_string()))?;
-            let agent = self
-                .agents
-                .iter_mut()
-                .find(|agent| agent.name == name)
-                .ok_or_else(|| invalid("has a fallback, but isn't in the roster".into()))?;
-            agent.fallback = Some(fallback.clone());
+            match self.agents.iter_mut().find(|agent| agent.name == name) {
+                Some(agent) => agent.fallback = Some(fallback.clone()),
+                None => {
+                    let no_agent = self.find_agent(name).expect_err("not among the agents");
+                    return Err(invalid(format!(
+                        "has a fallback, but {}; {}",
+                        no_agent.is_not(),
+                        no_agent.remedy()
+                    )));
+                }
+            }
         }
         Ok(())
     }
@@ -570,13 +636,22 @@ impl Roster {
         if agent == fallback {
             return Err(FallbackError::ItSelf);
         }
-        if self.agent(fallback).is_none() {
-            return Err(FallbackError::NoSuchAgent {
-                name: fallback.to_string(),
-                known: self.names().into_iter().map(String::from).collect(),
-            });
-        }
+        self.find_agent(fallback).map_err(FallbackError::NoAgent)?;
         Ok(())
+    }
+
+    /// The agent `name`, or why the roster has none by that name.
+    pub fn find_agent(&self, name: &str) -> Result<&Agent, NoAgent> {
+        self.agent(name).ok_or_else(|| match self.unoffered.get(name) {
+            Some(harnesses) => NoAgent::NotOffered {
+                name: name.to_string(),
+                harnesses: harnesses.clone(),
+            },
+            None => NoAgent::Unknown {
+                name: name.to_string(),
+                known: self.names().into_iter().map(String::from).collect(),
+            },
+        })
     }
 
     /// Adds a route, and its agent if this is the first route of it.
@@ -781,6 +856,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         accounts: Vec::new(),
         routes: Vec::new(),
         served_models: Vec::new(),
+        unoffered: BTreeMap::new(),
         hosts: BuiltIn::ALL
             .into_iter()
             .map(Host::BuiltIn)
@@ -912,6 +988,19 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         });
     }
     roster.served_models = catalog.served_models;
+    let harness_names: Vec<&str> = BuiltIn::ALL
+        .into_iter()
+        .map(|harness| -> &str { harness.name() })
+        .chain(catalog.harnesses.iter().map(|harness| harness.name.as_str()))
+        .collect();
+    for CatalogAgent { entry, .. } in &catalog.agents {
+        if roster.agent(&entry.name).is_none() {
+            let harnesses = harness_names.iter().filter(|name| entry.models.contains_key(**name));
+            roster
+                .unoffered
+                .insert(entry.name.clone(), harnesses.map(|name| name.to_string()).collect());
+        }
+    }
     Ok(roster)
 }
 
@@ -1424,18 +1513,67 @@ mod tests {
     }
 
     #[test]
+    fn a_catalog_agent_no_account_offers_is_told_apart_from_a_name_the_roster_doesnt_know() {
+        let roster = Roster::from_test_toml(
+            r#"
+            [[catalog]]
+            name = "offered"
+            description = "A test agent"
+            models = { claude = "m" }
+
+            [[catalog]]
+            name = "spare"
+            description = "A test agent"
+            models = { agy = "m", claude = "m" }
+
+            [[account]]
+            name = "claude"
+            harness = "claude"
+            agents = ["offered"]
+            "#,
+        );
+        assert_eq!(
+            roster.find_agent("nope").unwrap_err().to_string(),
+            "no agent `nope` in the roster; try one of: offered"
+        );
+        assert_eq!(
+            roster.find_agent("spare").unwrap_err().to_string(),
+            "no account offers `spare`; the catalog has it for claude or agy, so declare an account on one of them \
+             in your roster with `agents = [\"spare\"]`",
+            "the built-in harnesses in their own order"
+        );
+    }
+
+    #[test]
     fn a_fallback_is_between_two_agents_of_the_roster() {
+        let known: Vec<String> = Roster::built_in().names().into_iter().map(String::from).collect();
+        let offer_neon =
+            "the catalog has it for agy, so declare an account on agy in your roster with `agents = [\"neon\"]`";
         for (fallbacks, problem) in [
             ("sol = \"sol\"", FallbackError::ItSelf.to_string()),
             (
                 "sol = \"nope\"",
-                FallbackError::NoSuchAgent {
+                FallbackError::NoAgent(NoAgent::Unknown {
                     name: "nope".into(),
-                    known: Roster::built_in().names().into_iter().map(String::from).collect(),
-                }
+                    known: known.clone(),
+                })
                 .to_string(),
             ),
-            ("nope = \"sol\"", "has a fallback, but isn't in the roster".to_string()),
+            (
+                "nope = \"sol\"",
+                format!(
+                    "has a fallback, but isn't in the roster; try one of: {}",
+                    known.join(", ")
+                ),
+            ),
+            (
+                "sol = \"neon\"",
+                format!("can't fall back to `neon`, which isn't offered by any account; {offer_neon}"),
+            ),
+            (
+                "neon = \"sol\"",
+                format!("has a fallback, but isn't offered by any account; {offer_neon}"),
+            ),
         ] {
             let (subject, found) = invalid(&format!("[fallbacks]\n{fallbacks}\n"));
             let agent = fallbacks.split(' ').next().unwrap();

@@ -7,11 +7,12 @@
 use crate::custom;
 use crate::effort::Effort;
 use crate::harness::{BuiltIn, Format, Frontmatter, Host, HostFacts, ToolList};
-use crate::report::{EXIT_LIMITED, WAIT_SLICE_SECS, listing};
+use crate::report::{EXIT_LIMITED, WAIT_SLICE_SECS};
 use crate::roster::{Agent, FORWARD, Roster, Route};
 use crate::runs::KEEP_RUNS;
 use crate::settings::{DEFAULT_LEASE_SECS, MAX_DEPTH};
 use crate::time::DAY_SECS;
+use crate::words::listing;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::HashSet;
@@ -432,7 +433,7 @@ fn forward_description(host: &Host, agents: &[Listed]) -> String {
             if !names.is_empty() {
                 description.push_str(&format!(
                     " Also for {} when this session runs on another model.",
-                    crate::report::listing(&names, "or")
+                    listing(&names, "or")
                 ));
             }
         }
@@ -472,7 +473,7 @@ fn forwarder_body(agent: Option<&Listed>, host: &Host, agents: &[Listed]) -> Str
                 intro.push_str(&format!(
                     " If the agent is {}, don't run anything: reply that it runs as an ordinary {} subagent, on {how}, \
                      and stop.",
-                    crate::report::listing(&names, "or"),
+                    listing(&names, "or"),
                     built_in.product(),
                 ));
             }

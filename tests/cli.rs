@@ -952,6 +952,23 @@ fn an_mcp_server_given_only_the_passed_variables_still_refuses_a_run_at_the_dept
 }
 
 #[test]
+fn a_catalog_agent_no_account_offers_is_refused_with_how_to_offer_it() {
+    let sandbox = Sandbox::new();
+    let refused = sandbox.brigade(&["run", "neon", "x"]);
+    assert_eq!(
+        stderr(&refused),
+        "brigade: no account offers `neon`; the catalog has it for agy, so declare an account on agy in your roster \
+         with `agents = [\"neon\"]`\n"
+    );
+    let fallback = stderr(&sandbox.brigade(&["run", "sol", "--fallback", "hydrogen", "x"]));
+    assert!(
+        fallback.contains("sol can't fall back to `hydrogen`, which isn't offered by any account; the catalog has it"),
+        "{fallback}"
+    );
+    assert_eq!(calls(&sandbox, "codex"), 0);
+}
+
+#[test]
 fn unknown_agents_and_unsupported_efforts_are_rejected() {
     let sandbox = Sandbox::with_agy();
     let unknown = stderr(&sandbox.brigade(&["run", "gpt", "x"]));
@@ -5225,6 +5242,16 @@ fn a_tool_error_names_its_kind() {
     mcp.request(
         "initialize",
         serde_json::json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "example-host" } }),
+    );
+    let (not_offered, failed) = mcp.call("run", serde_json::json!({ "agent": "neon", "task": "go" }));
+    assert!(failed, "{not_offered}");
+    assert_eq!(
+        not_offered["error"],
+        serde_json::json!({
+            "kind": "not_offered",
+            "message": "no account offers `neon`; the catalog has it for agy, so declare an account on agy in your \
+                        roster with `agents = [\"neon\"]`",
+        })
     );
     let (unknown, failed) = mcp.call("run", serde_json::json!({ "agent": "gpt", "task": "go" }));
     assert!(failed, "{unknown}");

@@ -24,6 +24,7 @@ pub mod time;
 pub mod usage;
 pub mod vars;
 pub mod views;
+pub mod words;
 pub mod worker;
 pub mod worker_log;
 pub mod worktree;

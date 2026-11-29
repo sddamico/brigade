@@ -12,6 +12,7 @@ use crate::runs::{CancelReason, Limited, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
 use crate::vars::needs;
 use crate::views::RunRow;
+use crate::words::listing;
 use crate::worker::{Held, Hold};
 use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState, short_sha};
 use std::path::Path;
@@ -94,16 +95,6 @@ fn harness_session(record: &RunRecord) -> String {
             format!("[brigade] its {product} session{on} is {id}, a new one, not {asked} as asked\n")
         }
         _ => format!("[brigade] its {product} session{on} is {id}\n"),
-    }
-}
-
-/// Words as an English list: "a", "a and b", "a, b and c" with `last` as the
-/// final joiner.
-pub fn listing(words: &[&str], last: &str) -> String {
-    match words {
-        [] => String::new(),
-        [only] => only.to_string(),
-        [rest @ .., final_word] => format!("{} {last} {final_word}", rest.join(", ")),
     }
 }
 

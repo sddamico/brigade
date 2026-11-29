@@ -7,11 +7,11 @@ use crate::access::Access;
 use crate::effort::{Effort, Efforts};
 use crate::harness::Harness;
 use crate::kinded::{Kinded, RunOption};
-use crate::report::listing;
-use crate::roster::{Agent, FallbackError, Roster, Route};
+use crate::roster::{Agent, FallbackError, NoAgent, Roster, Route};
 use crate::runs::{NewRun, StoredRoute, Task};
 use crate::settings::{MAX_DEPTH, Settings};
 use crate::vars::{Env, UnsetVar, is_blank};
+use crate::words::listing;
 use crate::worktree::{self, CantBranch};
 use std::fmt;
 use std::path::PathBuf;
@@ -68,10 +68,7 @@ pub enum PlanError {
     TooDeep {
         depth: u32,
     },
-    NoSuchAgent {
-        name: String,
-        known: Vec<String>,
-    },
+    NoAgent(NoAgent),
     NoSuchAccount {
         account: String,
         known: Vec<String>,
@@ -156,7 +153,8 @@ impl Kinded for PlanError {
         match self {
             PlanError::InCodexSandbox => "in_codex_sandbox",
             PlanError::TooDeep { .. } => "too_deep",
-            PlanError::NoSuchAgent { .. } => "no_such_agent",
+            PlanError::NoAgent(NoAgent::Unknown { .. }) => "no_such_agent",
+            PlanError::NoAgent(NoAgent::NotOffered { .. }) => "not_offered",
             PlanError::NoSuchAccount { .. } => "no_such_account",
             PlanError::AccountDoesntOffer { .. } => "account_doesnt_offer",
             PlanError::ResumeNeedsAccount { .. } => "resume_needs_account",
@@ -167,9 +165,13 @@ impl Kinded for PlanError {
                 ..
             } => "fallback_to_itself",
             PlanError::Fallback {
-                error: FallbackError::NoSuchAgent { .. },
+                error: FallbackError::NoAgent(NoAgent::Unknown { .. }),
                 ..
             } => "no_such_fallback",
+            PlanError::Fallback {
+                error: FallbackError::NoAgent(NoAgent::NotOffered { .. }),
+                ..
+            } => "fallback_not_offered",
             PlanError::UnsetVar(_) => "unset_var",
             PlanError::BlankModel => "blank_model",
             PlanError::WorktreeNeedsWrite => "worktree_needs_write",
@@ -195,9 +197,7 @@ impl Kinded for PlanError {
                 "this is already a depth-{depth} brigade worker, and runs nest at most {MAX_DEPTH} deep; do the task \
                  yourself"
             ),
-            PlanError::NoSuchAgent { name, known } => {
-                format!("no agent `{name}` in the roster; try one of: {}", known.join(", "))
-            }
+            PlanError::NoAgent(no_agent) => no_agent.to_string(),
             PlanError::NoSuchAccount { account, known } => {
                 format!("there's no account `{account}`; the accounts are {}", and_list(known))
             }
@@ -345,10 +345,7 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
     if request.resume.is_some() && matches!(request.fallback, FallbackChoice::Agent(_)) {
         return Err(PlanError::FallbackWithResume);
     }
-    let agent = roster.agent(&request.agent).ok_or_else(|| PlanError::NoSuchAgent {
-        name: request.agent.clone(),
-        known: roster.names().into_iter().map(String::from).collect(),
-    })?;
+    let agent = roster.find_agent(&request.agent).map_err(PlanError::NoAgent)?;
     let unset = |role: RouteRole| move |var: UnsetVar| PlanError::UnsetVar(Box::new(Unset { var, role }));
 
     let own = own_routes(roster, agent, &request)?;
@@ -773,11 +770,40 @@ mod tests {
         );
         assert_eq!(
             roster.check_fallback("reader", "nope"),
-            Err(FallbackError::NoSuchAgent {
+            Err(FallbackError::NoAgent(NoAgent::Unknown {
                 name: "nope".into(),
                 known: vec!["reader".into(), "checker".into(), "writer".into()],
-            })
+            }))
         );
+    }
+
+    #[test]
+    fn an_agent_no_account_offers_is_refused_as_not_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = test_settings(dir.path());
+        let roster = Roster::from_test_toml(&format!(
+            "{ROSTER}\n[[catalog]]\nname = \"spare\"\ndescription = \"A test agent\"\nmodels = {{ agy = \"m\" }}\n"
+        ));
+        let not_offered = NoAgent::NotOffered {
+            name: "spare".into(),
+            harnesses: vec!["agy".into()],
+        };
+        let refused = plan(&roster, &settings, request("spare", dir.path())).unwrap_err();
+        assert_eq!(refused, PlanError::NoAgent(not_offered.clone()));
+        assert_eq!(refused.kind(), "not_offered");
+        let request = RunRequest {
+            fallback: FallbackChoice::Agent("spare".into()),
+            ..request("reader", dir.path())
+        };
+        let refused = plan(&roster, &settings, request).unwrap_err();
+        assert_eq!(
+            refused,
+            PlanError::Fallback {
+                agent: "reader".into(),
+                error: FallbackError::NoAgent(not_offered),
+            }
+        );
+        assert_eq!(refused.kind(), "fallback_not_offered");
     }
 
     #[test]
@@ -968,10 +994,14 @@ mod tests {
         let refusals = [
             PlanError::InCodexSandbox,
             PlanError::TooDeep { depth: MAX_DEPTH },
-            PlanError::NoSuchAgent {
+            PlanError::NoAgent(NoAgent::Unknown {
                 name: "nope".into(),
                 known: vec!["reader".into()],
-            },
+            }),
+            PlanError::NoAgent(NoAgent::NotOffered {
+                name: "spare".into(),
+                harnesses: vec!["agy".into()],
+            }),
             PlanError::NoSuchAccount {
                 account: "nope".into(),
                 known: vec!["work".into()],
