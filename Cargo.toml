@@ -2,7 +2,7 @@
 name = "brigade"
 version = "0.14.0"
 edition = "2024"
-description = "Tag in named agents (sol, neon, opus...) that run in their own CLI from Claude Code, Codex or Antigravity"
+description = "Tag in named agents (sol, opus, astra...) that run in their own CLI from Claude Code, Codex or Antigravity"
 license = "MIT"
 repository = "https://github.com/sddamico/brigade"
 readme = "README.md"

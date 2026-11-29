@@ -503,6 +503,18 @@ impl Roster {
         Roster::build(&built_in, None).unwrap_or_else(|e| panic!("the built-in roster is invalid: {e}"))
     }
 
+    /// The built-in roster with the agy account a user opts into laid over it.
+    #[cfg(test)]
+    pub(crate) fn with_agy() -> Roster {
+        let built_in = parse(BUILT_IN, Origin::BuiltIn).unwrap();
+        let user = parse(
+            include_str!("../tests/fixtures/agy-account.toml"),
+            Origin::User("roster.toml".into()),
+        )
+        .unwrap();
+        Roster::build(&built_in, Some(&user)).unwrap()
+    }
+
     /// `text` alone, standing in for the built-in roster.
     #[cfg(test)]
     pub(crate) fn from_test_toml(text: &str) -> Roster {

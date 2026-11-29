@@ -1,16 +1,26 @@
 # brigade
 
-Tag in a named agent from Claude Code, Codex or Antigravity (agy) and have it run in its own CLI on its own model. Ask for "a sol subagent" from Claude Code and you get GPT-6.2 Sol running in Codex; ask for "a team of three neon subagents" from Codex and you get three Gemini 4 Neon runs in agy.
+Tag in a named agent from Claude Code, Codex or Antigravity (agy) and have it run in its own CLI on its own model. Ask for "a sol subagent" from Claude Code and you get GPT-6.2 Sol running in Codex; ask for "a team of three opus subagents" from Codex and you get three Claude Opus runs in Claude Code.
 
-The same roster works from all three harnesses. By default each account offers these:
+The same roster works from all three harnesses. By default it has two accounts:
 
 | Account | Agents | Models |
 |---|---|---|
 | `claude` (Claude Code) | `fable`, `opus`, `sonnet` | Claude Fable, Opus, Sonnet |
 | `codex` (Codex) | `sol`, `astra` | `gpt-6.2-sol`, `gpt-6.2-astra` |
-| `agy` (Antigravity) | `neon`, `hydrogen` | `gemini-4-neon`, `gemini-4-hydrogen` |
 
-The catalog has more (haiku, terra, carbon, argon, flash, and opus and sonnet through agy) for an account to opt into, and you can add accounts and agents of your own, in `~/.config/brigade/roster.toml`.
+The catalog has more for an account to opt into (haiku and terra, and for an agy account neon, hydrogen, carbon, argon, flash, opus and sonnet), and you can add accounts and agents of your own, in `~/.config/brigade/roster.toml`.
+
+agy isn't a built-in account. Google's [Antigravity FAQ](https://antigravity.google/docs/faq/) says wrapping `agy` inside third-party coding agents or applications isn't supported under consumer plans, and section 6 of the [Antigravity Additional Terms](https://antigravity.google/terms) treats using third-party software to access the service as a breach that may get Antigravity and Gemini CLI accounts suspended. A brigade run on agy, or `capacity --refresh` reading agy's `/usage`, is that kind of wrapping. To run agents in agy anyway, declare the account in your roster. On a consumer plan that's at your own risk; a business or API-key login is under its own terms.
+
+```toml
+[[account]]
+name = "agy"
+harness = "agy"
+agents = ["neon", "hydrogen"]
+```
+
+Then `brigade install-agents` gives neon and hydrogen subagents of their own in Claude Code and Codex (see [Your own agents](#your-own-agents)). The plugin installs into agy either way, so an agy session can tag in Claude and Codex agents.
 
 ## How it works
 
@@ -26,7 +36,7 @@ brigade only stands in for agents that live in another CLI. An agent from the ho
 |---|---|---|
 | Claude Code | the ones that run in Claude Code, like opus | `Agent(subagent_type: "brigade:<name>")` |
 | Codex | the ones that run in Codex, like sol | `spawn_agent(agent_type: "<name>")` |
-| agy | the ones that run in agy, like neon | `invoke_subagent(TypeName: "<name>")` |
+| agy | the ones that run in agy, like neon from an agy account in your roster | `invoke_subagent(TypeName: "<name>")` |
 
 agy's own subagents can only pick a model tier, so a native "neon subagent" runs on the session's model; when that isn't neon, the generic `forward` forwarder runs neon exactly.
 
@@ -79,7 +89,7 @@ Each agent needs its harness's CLI installed and logged in.
 
 ## Use
 
-From inside any of the three harnesses, ask for an agent by name: "spin up a sol subagent to review this diff", "have opus check the migration", "use a team of three neon subagents to research these libraries".
+From inside any of the three harnesses, ask for an agent by name: "spin up a sol subagent to review this diff", "have opus check the migration", "use a team of three sonnet subagents to research these libraries".
 
 Or leave the choice to the agent you're talking to: tell it "you have the full brigade available to you". It reads `brigade agents`, gives each task the cheapest agent that can do it well, saving the strongest for the hard parts, and moves a task to another agent when one hits its usage limit, telling you about the switch.
 
@@ -91,12 +101,12 @@ brigade run sol "why does the login test flake?"
 brigade run astra --write --effort high <<'EOF'
 Fix the flaky login test in tests/auth_test.rs; the race is in the session fixture.
 EOF
-brigade run neon --write --worktree "add a --json flag to the export command"
+brigade run sonnet --write --worktree "add a --json flag to the export command"
 brigade run sol --model gpt-6.1-sol --effort high "same question, previous Sol"
 brigade run sol --resume <session> --cwd <dir> "now add a regression test"
 brigade run sol --fallback opus "review this diff"   # opus takes over if sol hits its usage limit
 
-id=$(brigade run hydrogen --detach "audit the error handling in src/" | awk '{print $4}')
+id=$(brigade run opus --detach "audit the error handling in src/" | awk '{print $4}')
 brigade wait "$id" --timeout 100
 brigade cancel "$id"
 ```
@@ -116,8 +126,9 @@ brigade can't start a run from inside a host's sandbox, since the agent's CLI ne
 The roster is a catalog of agents, and the accounts that offer them. An account is a set of credentials runs draw on and share limits with: a Claude subscription, a ChatGPT plan, an agy login, a local model server. It names its harness, opts into catalog agents, and can define agents of its own. A user roster's accounts replace built-in ones of the same name and add the rest:
 
 ```toml
-# agy's Claude allowance is separate from its Gemini one, so opus runs there
-# when the Claude subscription's opus is limited.
+# Opts into agy, at your own risk on a consumer plan (see above). Its Claude
+# allowance is separate from its Gemini one, so opus runs there when the
+# Claude subscription's opus is limited.
 [[account]]
 name = "agy"
 harness = "agy"
@@ -197,10 +208,10 @@ In `--json` output a held route has a `limit`: the harness's `message` about it,
 brigade capacity                 # every account and agent: free, full, limited until when, or probing
 brigade capacity --refresh       # read every account's quotas first (a few seconds)
 brigade capacity --json
-brigade capacity --clear agy     # forget limits and used-up quotas you know are over, like topped-up credits
+brigade capacity --clear codex   # forget limits and used-up quotas you know are over, like topped-up credits
 brigade runs --state waiting     # runs and their state: waiting, running, done, failed, limited, cancelled, lost
 brigade run sol --wait "..."     # wait out sol's limit instead of ending as limited
-brigade run opus --account agy "..."
+brigade run opus --account claude-work "..."
 ```
 
 ## MCP server

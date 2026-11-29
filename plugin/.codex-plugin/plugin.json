@@ -3,7 +3,7 @@
     "name": "Stephen D'Amico",
     "url": "https://github.com/sddamico"
   },
-  "description": "Tag in named agents (sol, neon, opus...) that run in their own CLI from Claude Code, Codex or Antigravity",
+  "description": "Tag in named agents (sol, opus, astra...) that run in their own CLI from Claude Code, Codex or Antigravity",
   "homepage": "https://github.com/sddamico/brigade",
   "interface": {
     "capabilities": [
@@ -13,11 +13,11 @@
     "category": "Developer Tools",
     "defaultPrompt": [
       "Use $brigade to have opus review this change.",
-      "Use $brigade to send a team of three neon subagents to research this."
+      "Use $brigade to send a team of three sonnet subagents to research this."
     ],
     "developerName": "Stephen D'Amico",
     "displayName": "Brigade",
-    "longDescription": "Tag in named agents (sol, neon, opus...) that run in their own CLI from Claude Code, Codex or Antigravity",
+    "longDescription": "Tag in named agents (sol, opus, astra...) that run in their own CLI from Claude Code, Codex or Antigravity",
     "shortDescription": "Tag in agents that run in their own CLI",
     "websiteURL": "https://github.com/sddamico/brigade"
   },

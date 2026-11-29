@@ -2,15 +2,13 @@
   "agents": [
     "./claude/agents/sol.md",
     "./claude/agents/astra.md",
-    "./claude/agents/neon.md",
-    "./claude/agents/hydrogen.md",
     "./claude/agents/forward.md"
   ],
   "author": {
     "name": "Stephen D'Amico",
     "url": "https://github.com/sddamico"
   },
-  "description": "Tag in named agents (sol, neon, opus...) that run in their own CLI from Claude Code, Codex or Antigravity",
+  "description": "Tag in named agents (sol, opus, astra...) that run in their own CLI from Claude Code, Codex or Antigravity",
   "homepage": "https://github.com/sddamico/brigade",
   "keywords": [
     "subagents",

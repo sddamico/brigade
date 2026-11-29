@@ -512,7 +512,7 @@ mod tests {
     fn a_limit_isnt_lifted_while_a_run_probes_it() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = Roster::with_agy();
         let ran_out = backoff(&settings);
         reconcile(&settings, &roster, 1_000, &going).unwrap();
         // Once the backoff runs out, one run may try the limit.
@@ -542,7 +542,7 @@ mod tests {
     fn a_limit_that_changes_while_in_effect_is_logged_again() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = Roster::with_agy();
         change(&settings, |state| {
             state.record_limit(&Scope::Account, "session limit", Some(5_000), 1_000);
         });
@@ -592,7 +592,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         let ran_out = backoff(&settings);
-        reconcile(&settings, &Roster::built_in(), 1_000, &going).unwrap();
+        reconcile(&settings, &Roster::with_agy(), 1_000, &going).unwrap();
         assert_eq!(
             hits(&settings),
             [serde_json::json!({"account": "agy", "model": NEON, "retry_at": ran_out, "message": "credits too low"})]
@@ -603,7 +603,7 @@ mod tests {
     fn a_probed_limits_event_names_the_probe() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = Roster::with_agy();
         let ran_out = backoff(&settings);
         reconcile(&settings, &roster, 1_000, &going).unwrap();
         change(&settings, |state| state.claim_probe(NEON, &run("neon-000001"), ran_out));
@@ -619,7 +619,7 @@ mod tests {
     fn a_probe_limited_again_logs_the_doubled_backoff() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = Roster::with_agy();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
         let doubled = accounts::update(&settings, "agy", |state| {
@@ -643,7 +643,7 @@ mod tests {
     fn a_model_limit_isnt_lifted_when_an_account_limit_hits() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = Roster::with_agy();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
         change(&settings, |state| {
@@ -725,7 +725,7 @@ mod tests {
     fn a_probe_that_died_lifts_the_limit() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = Roster::with_agy();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit]);

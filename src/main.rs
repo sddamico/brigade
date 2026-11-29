@@ -102,7 +102,7 @@ enum Command {
 
 #[derive(Args)]
 struct RunArgs {
-    /// A roster agent, e.g. sol or neon (see `brigade agents`)
+    /// A roster agent, e.g. sol or opus (see `brigade agents`)
     agent: String,
     /// Model to use instead of the agent's own, passed to its harness as written
     #[arg(long)]

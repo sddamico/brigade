@@ -26,6 +26,9 @@ const SANDBOX_ENV: &[(&str, &str)] = &[
     ("GIT_COMMITTER_EMAIL", "t@example.com"),
 ];
 
+/// The roster block a user adds to run agents in agy.
+const AGY_ACCOUNT: &str = include_str!("fixtures/agy-account.toml");
+
 struct Sandbox {
     _dir: tempfile::TempDir,
     // Canonical, since macOS temp dirs sit behind the /var -> /private/var link.
@@ -48,6 +51,14 @@ impl Sandbox {
         Sandbox { _dir: dir, root }
     }
 
+    /// A sandbox whose user roster declares the agy account, which the
+    /// built-in roster leaves to the user to opt into.
+    fn with_agy() -> Sandbox {
+        let sandbox = Sandbox::new();
+        sandbox.user_roster(AGY_ACCOUNT);
+        sandbox
+    }
+
     fn root(&self) -> &Path {
         &self.root
     }
@@ -56,10 +67,19 @@ impl Sandbox {
         self.root().join("work").canonicalize().unwrap()
     }
 
+    fn user_roster_file(&self) -> PathBuf {
+        self.root().join("config/brigade/roster.toml")
+    }
+
     fn user_roster(&self, text: &str) {
-        let path = self.root().join("config/brigade/roster.toml");
+        let path = self.user_roster_file();
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    /// The roster runs in the sandbox see.
+    fn roster(&self) -> Roster {
+        Roster::load(&self.user_roster_file()).unwrap()
     }
 
     fn process(&self, program: &str) -> Command {
@@ -345,7 +365,7 @@ fn a_blank_model_is_refused_on_the_call() {
 
 #[test]
 fn detached_runs_report_running_until_they_finish() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let id = detach_with(&sandbox, &["neon", "research", "it"], &[("FAKE_SLEEP", "2")]).id;
     sandbox.harness_pid("agy");
 
@@ -443,7 +463,7 @@ fn a_failing_harness_reports_its_error_and_logs() {
 
 #[test]
 fn a_usage_limit_is_its_own_outcome() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let output = sandbox
         .command(&["run", "sol", "go"])
         .env("FAKE_LIMIT", "codex")
@@ -604,7 +624,7 @@ fn a_run_waiting_for_a_slot_falls_back_once_its_route_is_limited() {
 #[test]
 fn a_run_falls_back_to_one_agent_and_no_further() {
     let sandbox = Sandbox::new();
-    sandbox.user_roster("[fallbacks]\nsol = \"opus\"\nopus = \"neon\"\n");
+    sandbox.user_roster(&format!("{AGY_ACCOUNT}[fallbacks]\nsol = \"opus\"\nopus = \"neon\"\n"));
 
     let output = sandbox
         .command(&["run", "sol", "go"])
@@ -675,7 +695,7 @@ fn an_asked_effort_runs_only_on_the_routes_that_take_it() {
 #[test]
 fn a_call_can_pick_or_refuse_the_fallback() {
     let sandbox = Sandbox::new();
-    sandbox.user_roster("[fallbacks]\nsol = \"opus\"\n");
+    sandbox.user_roster(&format!("{AGY_ACCOUNT}[fallbacks]\nsol = \"opus\"\n"));
 
     let refused = sandbox
         .command(&["run", "sol", "--no-fallback", "go"])
@@ -730,7 +750,7 @@ impl Sandbox {
 
 #[test]
 fn a_write_run_in_a_worktree_commits_its_changes_on_its_branch() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let work = sandbox.repo();
     let started = sandbox
         .command(&["run", "hydrogen", "--write", "--worktree", "--json", "build", "it"])
@@ -789,7 +809,7 @@ fn a_write_run_in_a_worktree_commits_its_changes_on_its_branch() {
 
 #[test]
 fn a_worktree_needs_a_write_run_and_a_commit_to_start_from() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let read_only = sandbox.brigade(&["run", "neon", "--worktree", "look"]);
     assert_eq!(read_only.status.code(), Some(1));
     assert!(
@@ -933,7 +953,7 @@ fn an_mcp_server_given_only_the_passed_variables_still_refuses_a_run_at_the_dept
 
 #[test]
 fn unknown_agents_and_unsupported_efforts_are_rejected() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let unknown = stderr(&sandbox.brigade(&["run", "gpt", "x"]));
     let names = Roster::built_in().names().join(", ");
     assert!(
@@ -973,7 +993,7 @@ fn a_refused_run_doesnt_wait_for_its_task() {
 
 #[test]
 fn cancel_stops_the_harness_and_records_why() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let id = detach_with(&sandbox, &["neon", "--write", "long", "job"], &[("FAKE_SLEEP", "30")]).id;
     let harness = sandbox.harness_pid("agy");
     assert!(is_alive(harness));
@@ -1141,7 +1161,7 @@ fn the_call_can_choose_the_model_and_otherwise_leaves_effort_to_the_harness() {
 
 #[test]
 fn a_waiter_whose_caller_was_killed_stops_holding_the_run() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let id = detach_with(
         &sandbox,
         &["neon", "job"],
@@ -1185,7 +1205,7 @@ fn a_waiter_whose_caller_was_killed_stops_holding_the_run() {
 
 #[test]
 fn an_agent_that_commits_its_own_work_still_counts_as_changing_something() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let work = sandbox.repo();
     let started = detach_with(
         &sandbox,
@@ -1258,7 +1278,7 @@ fn a_checkout_that_switched_branch_is_reported_with_both_branches() {
 
 #[test]
 fn work_committed_on_the_agents_own_branch_lands_on_the_runs_branch() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let work = sandbox.repo();
     let started = detach_with(
         &sandbox,
@@ -1301,7 +1321,7 @@ fn switched_branch_and_committed_nothing(sandbox: &Sandbox) -> (String, StartedW
 
 #[test]
 fn an_agent_that_switches_branch_and_commits_nothing_is_put_back_on_the_runs_branch() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     sandbox.repo();
     let (out, StartedWorktree { branch, path }) = switched_branch_and_committed_nothing(&sandbox);
     assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), branch);
@@ -1317,7 +1337,7 @@ fn an_agent_that_switches_branch_and_commits_nothing_is_put_back_on_the_runs_bra
 
 #[test]
 fn a_follow_up_after_a_branch_switch_commits_on_the_runs_branch() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let work = sandbox.repo();
     let (_, StartedWorktree { branch, path }) = switched_branch_and_committed_nothing(&sandbox);
     let follow_up = sandbox
@@ -1342,7 +1362,7 @@ fn a_follow_up_after_a_branch_switch_commits_on_the_runs_branch() {
 
 #[test]
 fn a_failed_run_that_switched_branch_is_put_back_on_the_runs_branch_with_its_changes() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let work = sandbox.repo();
     let started = detach_with(
         &sandbox,
@@ -1386,7 +1406,7 @@ fn a_failed_run_that_switched_branch_is_put_back_on_the_runs_branch_with_its_cha
 
 #[test]
 fn a_follow_up_that_changes_nothing_in_a_reused_worktree_reports_no_commit() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     sandbox.repo();
     let first = sandbox
         .command(&["run", "neon", "--write", "--worktree", "--json", "build"])
@@ -1403,7 +1423,7 @@ fn a_follow_up_that_changes_nothing_in_a_reused_worktree_reports_no_commit() {
 
 #[test]
 fn a_worktree_run_from_a_subdirectory_runs_in_that_subdirectory_with_no_trailing_slash() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let work = sandbox.repo();
     let output = sandbox
         .command(&["run", "hydrogen", "--write", "--worktree", "go"])
@@ -1752,7 +1772,7 @@ fn a_limited_account_is_remembered_so_the_next_run_spends_no_call() {
 
 #[test]
 fn wait_and_cancel_refuse_an_id_that_points_outside_the_runs_directory() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let done = sandbox.brigade(&["run", "neon", "--json", "go"]);
     let id = json_of(&done)["run"]["id"].as_str().unwrap().to_string();
     // A run directory outside the runs directory, that a reaper would write to.
@@ -1798,8 +1818,8 @@ fn wait_and_cancel_refuse_an_id_that_points_outside_the_runs_directory() {
 
 #[test]
 fn an_agy_limit_is_on_its_model_alone() {
-    let sandbox = Sandbox::new();
-    let roster = Roster::built_in();
+    let sandbox = Sandbox::with_agy();
+    let roster = sandbox.roster();
     let model = &roster.routes("neon")[0].model;
     let limited = sandbox
         .command(&["run", "neon", "go"])
@@ -1818,7 +1838,12 @@ fn an_agy_limit_is_on_its_model_alone() {
     );
 
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
-    let names = built_in_account_agents("agy");
+    let names: Vec<&str> = roster
+        .routes_on("agy")
+        .iter()
+        .map(|route| route.agent.as_str())
+        .collect();
+    let names = names.join(", ");
     assert!(
         capacity.contains(&format!("agy ({names}): free, 0 running")),
         "{capacity}"
@@ -1961,7 +1986,7 @@ fn a_codex_limit_for_one_model_holds_that_model_alone() {
 
 #[test]
 fn a_run_whose_harness_succeeds_without_a_reply_fails() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     for (agent, says) in [
         ("opus", "Claude Code's result had no reply"),
         ("sol", "Codex finished the turn without a final message"),
@@ -2335,8 +2360,8 @@ agents = ["neon", "hydrogen", "opus"]
 
 #[test]
 fn capacity_and_agents_show_a_probed_route_as_probing() {
-    let sandbox = Sandbox::new();
-    let roster = Roster::built_in();
+    let sandbox = Sandbox::with_agy();
+    let roster = sandbox.roster();
     let model = &roster.routes("neon")[0].model;
     let limited = sandbox
         .command(&["run", "neon", "go"])
@@ -2426,8 +2451,8 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
 
 #[test]
 fn capacity_json_has_no_backoff_internals() {
-    let sandbox = Sandbox::new();
-    let roster = Roster::built_in();
+    let sandbox = Sandbox::with_agy();
+    let roster = sandbox.roster();
     let model = &roster.routes("neon")[0].model;
     let limited = sandbox
         .command(&["run", "neon", "go"])
@@ -2467,14 +2492,15 @@ fn capacity_json_has_no_backoff_internals() {
 #[test]
 fn capacity_lists_the_rosters_accounts_in_account_order() {
     let sandbox = Sandbox::new();
-    sandbox.user_roster(
+    sandbox.user_roster(&format!(
+        "{AGY_ACCOUNT}{}",
         r#"
 [[account]]
 name = "a-second-claude"
 harness = "claude"
 agents = ["opus"]
-"#,
-    );
+"#
+    ));
     let order = ["claude", "codex", "agy", "a-second-claude"];
     let report = json_of(&sandbox.brigade(&["capacity", "--json"]));
     let listed: Vec<&str> = report["accounts"]
@@ -2548,7 +2574,7 @@ agents = ["opus"]
 
 #[test]
 fn clearing_an_unknown_account_names_the_accounts_there_are() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let cleared = sandbox.brigade(&["capacity", "--clear", ""]);
     assert!(!cleared.status.success());
     assert_eq!(
@@ -2722,7 +2748,7 @@ description = "Codex on a lab model"
 
 #[test]
 fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let limited = sandbox
         .command(&["run", "neon", "--model", "example-model", "go"])
         .env("FAKE_LIMIT", "agy")
@@ -2756,7 +2782,7 @@ fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
 
 #[test]
 fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let limited = sandbox
         .command(&["run", "neon", "go"])
         .env("FAKE_LIMIT", "agy")
@@ -2788,7 +2814,7 @@ fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
 
 #[test]
 fn a_probe_that_hits_a_model_limit_lets_the_next_run_try_the_account_limit() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     // An account-wide limit whose backoff has run out, so the next run probes it.
     edit_account(&sandbox, "agy", |state| {
         state.limit = Some(Limit {
@@ -2823,14 +2849,15 @@ fn a_probe_that_hits_a_model_limit_lets_the_next_run_try_the_account_limit() {
 #[test]
 fn refresh_reads_quotas_and_a_used_up_one_holds_runs_back() {
     let sandbox = Sandbox::new();
-    sandbox.user_roster(
+    sandbox.user_roster(&format!(
+        "{AGY_ACCOUNT}{}",
         r#"
 [[catalog]]
 name = "neon"
 description = "Test agent covered by the Gemini Models quota"
 models = { agy = "gemini-4-neon" }
-"#,
-    );
+"#
+    ));
     let refreshed = sandbox.brigade(&["capacity", "--refresh"]);
     assert!(refreshed.status.success(), "{}", stderr(&refreshed));
     let out = stdout(&refreshed);
@@ -2912,7 +2939,7 @@ models = { agy = "gemini-4-neon" }
 
 #[test]
 fn clear_after_a_refresh_lets_the_run_start() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     assert!(sandbox.brigade(&["capacity", "--refresh"]).status.success());
     let held = sandbox.brigade(&["run", "neon", "go"]);
     assert_eq!(held.status.code(), Some(4), "agy's Gemini group is used up");
@@ -2926,7 +2953,7 @@ fn clear_after_a_refresh_lets_the_run_start() {
 
 #[test]
 fn clear_replaces_a_state_file_brigade_cant_read() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let file = sandbox.root().join("state/brigade/accounts/agy.json");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     // This version's state, with a limit missing most of its fields.
@@ -3563,7 +3590,7 @@ fn rosters_that_cant_work_are_refused() {
 
 #[test]
 fn a_read_only_run_inside_a_worktree_leaves_its_changes_uncommitted() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     sandbox.repo();
     let first = sandbox
         .command(&["run", "hydrogen", "--write", "--worktree", "start"])
@@ -3602,7 +3629,7 @@ fn words_in_the_task_that_look_like_options_stay_words() {
 #[test]
 fn resuming_a_run_keeps_the_requested_session() {
     for agent in ["opus", "sol", "neon"] {
-        let sandbox = Sandbox::new();
+        let sandbox = Sandbox::with_agy();
         let output = sandbox.brigade(&["run", agent, "--resume", "prior-session", "--json", "carry on"]);
         assert!(output.status.success(), "{agent}: {}", stderr(&output));
         let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -3612,7 +3639,7 @@ fn resuming_a_run_keeps_the_requested_session() {
 
 #[test]
 fn a_resume_that_comes_back_as_a_new_session_fails() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let output = sandbox
         .command(&["run", "neon", "--resume", "conv-gone", "carry", "on"])
         .env("FAKE_NEW_SESSION", "1")
@@ -3727,7 +3754,7 @@ fn a_run_that_falls_back_keeps_each_harnesss_logs() {
 
 #[test]
 fn cancelling_a_finished_run_says_so_and_exits_with_its_outcome() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let done = sandbox.brigade(&["run", "opus", "--json", "job"]);
     let id = json_of(&done)["run"]["id"].as_str().unwrap().to_string();
     let output = sandbox.brigade(&["cancel", &id]);
@@ -3916,7 +3943,7 @@ fn a_run_inside_codexs_sandbox_is_refused_with_how_to_get_out() {
 
 #[test]
 fn a_failed_worktree_leaves_no_branch_behind() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let work = sandbox.repo();
     let parent = sandbox.root().join("state/brigade/worktrees/work");
     fs::create_dir_all(&parent).unwrap();
@@ -3929,7 +3956,7 @@ fn a_failed_worktree_leaves_no_branch_behind() {
 
 #[test]
 fn pruning_a_run_removes_the_worktree_it_left_unchanged() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let work = sandbox.repo();
     let unchanged = sandbox.brigade(&["run", "hydrogen", "--write", "--worktree", "look"]);
     assert!(unchanged.status.success(), "{}", stderr(&unchanged));
@@ -3981,7 +4008,7 @@ fn a_misspelled_option_is_refused_rather_than_taken_as_the_task() {
 
 #[test]
 fn an_agy_transport_error_naming_resource_exhausted_is_a_limit() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let output = sandbox
         .command(&["run", "neon", "job"])
         .env("FAKE_CASE", "transport-error")
@@ -4338,7 +4365,7 @@ fn a_run_view_has_exactly_its_documented_fields() {
 
 #[test]
 fn a_limited_runs_view_has_the_fields_its_result_file_has() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let output = sandbox
         .command(&["run", "neon", "--json", "go"])
         .env("FAKE_LIMIT", "agy")
@@ -4406,7 +4433,7 @@ fn unchanged_worktree_run(sandbox: &Sandbox) -> (String, PathBuf) {
 
 #[test]
 fn pruning_keeps_a_worktree_a_running_run_uses() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     sandbox.repo();
     let (_, worktree) = unchanged_worktree_run(&sandbox);
     let id = detach_with(
@@ -4427,7 +4454,7 @@ fn pruning_keeps_a_worktree_a_running_run_uses() {
 
 #[test]
 fn continuing_a_run_past_its_week_keeps_the_worktree_it_runs_in() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     sandbox.repo();
     let (id, worktree) = unchanged_worktree_run(&sandbox);
     age_run(&sandbox, &id, 8);
@@ -4457,7 +4484,7 @@ fn age_run(sandbox: &Sandbox, id: &str, days: u64) {
 
 #[test]
 fn a_worktree_left_unchanged_by_a_run_and_its_follow_up_goes_with_the_last_of_them() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let work = sandbox.repo();
     let (id, worktree) = unchanged_worktree_run(&sandbox);
     let follow_up = sandbox.brigade(&[
@@ -4480,7 +4507,7 @@ fn a_worktree_left_unchanged_by_a_run_and_its_follow_up_goes_with_the_last_of_th
 
 #[test]
 fn pruning_keeps_a_worktree_whose_first_run_committed() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     sandbox.repo();
     let first = sandbox
         .command(&["run", "hydrogen", "--write", "--worktree", "--json", "build"])
@@ -4503,7 +4530,7 @@ fn pruning_keeps_a_worktree_whose_first_run_committed() {
 
 #[test]
 fn a_symlinked_state_dir_still_knows_its_worktrees() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let work = sandbox.repo();
     let real = sandbox.root().join("state");
     fs::create_dir_all(&real).unwrap();
@@ -4732,7 +4759,7 @@ fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
 
 #[test]
 fn limits_come_as_events_when_they_hit_and_when_they_lift() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::with_agy();
     let limited = sandbox
         .command(&["run", "neon", "--model", "example-model", "--json", "go"])
         .env("FAKE_LIMIT", "agy")

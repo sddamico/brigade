@@ -1,5 +1,5 @@
 {
-  "description": "Tag in named agents (sol, neon, opus...) that run in their own CLI from Claude Code, Codex or Antigravity",
+  "description": "Tag in named agents (sol, opus, astra...) that run in their own CLI from Claude Code, Codex or Antigravity",
   "name": "brigade",
   "owner": {
     "name": "Stephen D'Amico",
@@ -7,7 +7,7 @@
   },
   "plugins": [
     {
-      "description": "Tag in named agents (sol, neon, opus...) that run in their own CLI from Claude Code, Codex or Antigravity",
+      "description": "Tag in named agents (sol, opus, astra...) that run in their own CLI from Claude Code, Codex or Antigravity",
       "name": "brigade",
       "source": "./plugin",
       "version": "0.14.0"

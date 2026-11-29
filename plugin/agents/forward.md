@@ -1,6 +1,6 @@
 ---
 name: forward
-description: "Hands a task to a brigade agent that has no subagent of its own here, such as one from the user's roster (~/.config/brigade/roster.toml). Start the prompt with `agent: <name>`; `brigade agents` shows the roster. Also for neon or hydrogen when this session runs on another model. For its own worktree, write \"use your own worktree\" in the prompt and leave `Workspace` unset; brigade makes the worktree."
+description: "Hands a task to a brigade agent that has no subagent of its own here, such as one from the user's roster (~/.config/brigade/roster.toml). Start the prompt with `agent: <name>`; `brigade agents` shows the roster. For its own worktree, write \"use your own worktree\" in the prompt and leave `Workspace` unset; brigade makes the worktree."
 model: inherit
 tools: [run_command]
 commandExecutionPolicy: eager

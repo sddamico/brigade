@@ -1149,7 +1149,7 @@ mod tests {
     fn clear_takes_only_an_account_of_the_roster() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = test_settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = Roster::with_agy();
         let no_such = |account: &str| {
             Err(ClearError::NoSuchAccount {
                 account: account.into(),

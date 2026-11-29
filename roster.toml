@@ -129,7 +129,5 @@ name = "codex"
 harness = "codex"
 agents = ["sol", "astra"]
 
-[[account]]
-name = "agy"
-harness = "agy"
-agents = ["neon", "hydrogen"]
+# No agy account: Google's terms don't support wrapping agy in other tools on
+# consumer plans (see the README). A user roster that declares one opts in.

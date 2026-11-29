@@ -347,7 +347,7 @@ fn codex_manifest(version: &str) -> String {
             "websiteURL": REPOSITORY,
             "defaultPrompt": [
                 "Use $brigade to have opus review this change.",
-                "Use $brigade to send a team of three neon subagents to research this.",
+                "Use $brigade to send a team of three sonnet subagents to research this.",
             ],
         },
     }))
@@ -634,10 +634,13 @@ fn skill_values(agents: &[Listed]) -> Vec<(String, String)> {
     let mut values = vec![
         ("agent_names", names(&agents.iter().collect::<Vec<_>>()).join(", ")),
         ("roster_table", roster_table(agents)),
+        // No agy_own: no built-in account runs in agy, so the skill speaks of
+        // agy's own agents as ones the user's roster adds.
+        ("claude_own", listing(&own_names(BuiltIn::Claude), "and")),
         ("claude_own_models", own_models(BuiltIn::Claude)),
+        ("codex_own", listing(&own_names(BuiltIn::Codex), "and")),
         ("codex_own_models", own_models(BuiltIn::Codex)),
         ("codex_own_or", listing(&own_names(BuiltIn::Codex), "or")),
-        ("agy_own_or", listing(&own_names(BuiltIn::Agy), "or")),
         ("agy_shell_tool", BuiltIn::Agy.host_facts().shell_tool.to_string()),
         ("wait_slice_secs", WAIT_SLICE_SECS.to_string()),
         ("max_depth", MAX_DEPTH.to_string()),
@@ -651,7 +654,6 @@ fn skill_values(agents: &[Listed]) -> Vec<(String, String)> {
     .collect::<Vec<_>>();
     for host in BuiltIn::ALL {
         let forwarded = names(&forwarded(&Host::BuiltIn(host), agents));
-        values.push((format!("{}_own", host.name()), listing(&own_names(host), "and")));
         values.push((format!("{}_forwarded", host.name()), listing(&forwarded, "and")));
     }
     values
@@ -895,7 +897,6 @@ args = ["--example-flag"]
             r#"`model: "codex-model-a"` (or `codex-model-b`)"#
         );
         assert_eq!(value("codex_forwarded"), "claude-test and agy-test");
-        assert_eq!(value("agy_own"), "agy-test");
         assert_eq!(value("agy_forwarded"), "claude-test, codex-a and codex-b");
         assert_eq!(value("agent_names"), "claude-test, codex-a, codex-b, agy-test");
     }

@@ -1,6 +1,6 @@
 ---
 name: brigade
-description: Tag in a named agent from the brigade roster ({{agent_names}}, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of neon subagents"), asks which agents brigade has, or tells you "you have the full brigade available to you", which leaves choosing the agents to you.
+description: Tag in a named agent from the brigade roster ({{agent_names}}, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of sonnet subagents"), asks which agents brigade has, or tells you "you have the full brigade available to you", which leaves choosing the agents to you.
 ---
 
 # brigade
@@ -48,9 +48,9 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
 
 ### In Antigravity
 
-- {{agy_own}}: `invoke_subagent` with `TypeName: "self"`. agy subagents can only pick a tier, not a model id, so `Model: "inherit"` keeps the session's own model. When the session is on another model than the one asked for, use `TypeName: "{{forward}}"` with `agent: <name>` ({{agy_own_or}}) at the top of the prompt instead
 - {{agy_forwarded}}: `invoke_subagent` with `TypeName: "<name>"`, a forwarder, with routing in the prompt as above
-- An agent from the user's roster: `TypeName: "<name>"` once the user has run `brigade install-agents`, otherwise `TypeName: "{{forward}}"`, with `agent: <name>` at the top of the prompt
+- An agent that runs in agy, from an agy account the user added to their roster (neon, say): `invoke_subagent` with `TypeName: "self"`. agy subagents can only pick a tier, not a model id, so `Model: "inherit"` keeps the session's own model. When the session is on another model than the one asked for, use `TypeName: "{{forward}}"` with `agent: <name>` at the top of the prompt instead
+- Any other agent from the user's roster: `TypeName: "<name>"` once the user has run `brigade install-agents`, otherwise `TypeName: "{{forward}}"`, with `agent: <name>` at the top of the prompt
 - When agy's terminal sandbox is on, run brigade from the shell with `BypassSandbox: true`: it starts other agents' CLIs, which need the network and config outside the sandbox. With the sandbox off, `{{agy_shell_tool}}` has no such parameter. In print mode under request-review or strict permissions, agy denies brigade's commands and the forwarder stops without a reply: tell the user brigade needs always-proceed there
 
 ### From a shell
@@ -87,7 +87,7 @@ Pass the error on as brigade gave it.
 
 A run that ends with `[brigade] <agent> hit a usage limit in <product>` (exit code {{limited_exit_code}} from the shell) ran out of usage. brigade remembers the limit: the next run on that model, or on the whole account when the limit covers it, ends at once with `<agent> didn't run: ... is still limited`, without spending a call, until the reset time on the `... is limited until ...` line. Don't retry it, and unless the user gave you the full brigade, don't swap in a different agent either: tell the user which agent hit its limit and when it resets, and let them choose what to do. On a team, report what the other members finished.
 
-An agent more than one account offers (opus on both the Claude subscription and agy, say) has a route through each, and brigade runs it on the first with capacity: a route that's limited or full is passed over without spending a call, and the reply has a line for each route it left behind (`<agent> on the <account> account is limited: ...`, or `<agent> on the <account> account was passed over: the account was running as many runs as it takes`) and says which account ran it (`<agent> ran in <product> on the <account> account`). "Use the agy account" in the request pins a route (`--account agy`).
+An agent more than one account offers (opus on two Claude logins, say) has a route through each, and brigade runs it on the first with capacity: a route that's limited or full is passed over without spending a call, and the reply has a line for each route it left behind (`<agent> on the <account> account is limited: ...`, or `<agent> on the <account> account was passed over: the account was running as many runs as it takes`) and says which account ran it (`<agent> ran in <product> on the <account> account`). "Use the <account> account" in the request pins a route (`--account <account>`).
 
 `brigade capacity` shows every account and agent: free, full (at its `max_runs`), limited and until when, or probing, plus how much of Claude's usage window is gone. In `brigade capacity --json` each account, under `accounts`, has a `state`: `free`, `full`, `limited` or `probing` (with the `limit` on the whole account), `every_model_limited`, `every_agent_unset_var` or `no_agents`; `brigade capacity --refresh` (or `brigade agents --refresh`) first reads every account's quotas from its harness, free, counting usage from every session on the account. `--wait` on a run holds it until a route frees up instead of ending as limited; a run whose routes are only full always waits for a slot. `brigade runs` lists runs and their state.
 
