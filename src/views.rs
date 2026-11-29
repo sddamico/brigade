@@ -3,11 +3,14 @@
 //! (which may hold credentials) and the worker's bookkeeping stay out of them.
 
 use crate::access::Access;
+use crate::accounts::{self, Scope};
 use crate::capacity::LimitHold;
 use crate::effort::Effort;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
-use crate::runs::{CancelOutcome, LeftBehind, Outcome, Run, RunDir, RunRecord, State, StoredRoute, Waited, Why};
+use crate::runs::{
+    self, CancelOutcome, LeftBehind, Limited, Outcome, Run, RunDir, RunRecord, State, StoredRoute, Waited, Why,
+};
 use crate::settings::Settings;
 use crate::worker::{self, Held, Hold};
 use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState};
@@ -24,6 +27,9 @@ pub struct Standing<'a> {
     pub worktree: Option<&'a WorktreeReport>,
     /// What holds it back, while it waits.
     pub hold: Option<&'a Hold<'a>>,
+    /// For a run a limit on its model ended: whether its whole account is
+    /// limited now too.
+    pub account_limited: bool,
 }
 
 impl<'a> Standing<'a> {
@@ -49,7 +55,24 @@ pub fn standing<T>(
         logs: dir.path(),
         worktree: worktree.as_ref(),
         hold: hold.as_ref(),
+        account_limited: account_limited_too(settings, &record, state),
     }))
+}
+
+fn account_limited_too(settings: &Settings, record: &RunRecord, state: &State) -> bool {
+    let State::Finished(Outcome::Limited(Limited {
+        scope: Scope::Model(_), ..
+    })) = state
+    else {
+        return false;
+    };
+    // An account state brigade can't read leaves the reply as it would be
+    // without it, rather than keeping the reply from printing.
+    accounts::load(settings, &record.route().account).is_ok_and(|account| {
+        account
+            .account_limit(settings.now(), &|id| runs::is_going(settings, id))
+            .is_some()
+    })
 }
 
 /// Shows `then` a run `runs::start` just started in `dir`: waiting, with what

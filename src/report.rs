@@ -124,7 +124,15 @@ pub fn shell_quote(word: &str) -> String {
 
 /// Hosts often answer without loading the skill, so the advice on what to do
 /// next travels in the reply itself.
-pub fn limited(record: &RunRecord, limited: &Limited, logs: &Path, worktree: Option<&WorktreeReport>) -> String {
+/// `account_limited` is whether the whole account is limited too, beside a
+/// limit on the run's model.
+pub fn limited(
+    record: &RunRecord,
+    limited: &Limited,
+    account_limited: bool,
+    logs: &Path,
+    worktree: Option<&WorktreeReport>,
+) -> String {
     let Limited {
         ran,
         cause,
@@ -152,6 +160,9 @@ pub fn limited(record: &RunRecord, limited: &Limited, logs: &Path, worktree: Opt
         ),
     };
     let shared = match scope {
+        Scope::Model(model) if account_limited => {
+            format!("runs on {model} share this limit, and the whole {account} account is limited too")
+        }
         Scope::Model(model) => {
             format!("runs on {model} share this limit, though other models on the {account} account may not")
         }
@@ -1118,6 +1129,7 @@ mod tests {
                 limited(
                     &run,
                     &Limited::new(true, limit(Scope::Account, Lifts::RetryAt(0))),
+                    false,
                     logs,
                     None,
                 ),
@@ -1180,7 +1192,7 @@ mod tests {
         fn the_limited_advice_rules_out_retrying_switching_and_answering_each_by_name() {
             let run = record("neon-00000a", vec![neon()]);
             let held = Limited::new(true, limit(Scope::Account, Lifts::Until(0)));
-            let reply = limited(&run, &held, Path::new("/runs/neon-00000a"), None);
+            let reply = limited(&run, &held, false, Path::new("/runs/neon-00000a"), None);
             for rule in [
                 "don't retry it",
                 "don't switch to another agent",

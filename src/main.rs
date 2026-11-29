@@ -454,7 +454,10 @@ fn print_text(run: &Standing, waited: u64) {
             eprint!("{}", report::failed(record, error, logs, worktree));
         }
         State::Finished(Outcome::Limited(limited)) => {
-            eprint!("{}", report::limited(record, limited, logs, worktree));
+            eprint!(
+                "{}",
+                report::limited(record, limited, run.account_limited, logs, worktree)
+            );
         }
         State::Finished(Outcome::Cancelled { reason }) => {
             eprint!("{}", report::cancelled(record, reason, logs, worktree));

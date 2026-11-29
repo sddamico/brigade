@@ -1847,6 +1847,39 @@ fn a_models_own_limit_outlasts_a_shorter_account_limit_in_capacity_agents_and_th
     assert_eq!(run["model"], model.as_str(), "{run}");
 }
 
+#[test]
+fn a_limited_reply_says_other_models_may_be_free_only_while_the_account_isnt_limited() {
+    let sandbox = Sandbox::new();
+    let model = Roster::built_in().routes("opus")[0].model.clone();
+    let on_opus = sandbox
+        .command(&["run", "opus", "go"])
+        .env("FAKE_CASE", "model-limited")
+        .output()
+        .unwrap();
+    assert!(
+        stderr(&on_opus).contains(&format!(
+            "[brigade] runs on {model} share this limit, though other models on the claude account may not, so "
+        )),
+        "{}",
+        stderr(&on_opus)
+    );
+    let on_account = sandbox
+        .command(&["run", "sonnet", "go"])
+        .env("FAKE_LIMIT", "claude")
+        .env("FAKE_RESETS_AT", (now() + 3600).to_string())
+        .output()
+        .unwrap();
+    assert_eq!(on_account.status.code(), Some(4), "{}", stderr(&on_account));
+
+    let held = stderr(&sandbox.brigade(&["run", "opus", "go"]));
+    assert!(
+        held.contains(&format!(
+            "[brigade] runs on {model} share this limit, and the whole claude account is limited too, so "
+        )),
+        "{held}"
+    );
+}
+
 /// The account's state, as brigade stored it.
 fn account_state(sandbox: &Sandbox, account: &str) -> AccountState {
     let path = sandbox.root().join(format!("state/brigade/accounts/{account}.json"));
