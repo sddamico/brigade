@@ -20,7 +20,17 @@ pub fn lock(path: &Path) -> Result<FileLock, String> {
         .write(true)
         .open(path)
         .map_err(|e| format!("can't open {}: {e}", path.display()))?;
-    // SAFETY: flock on a file descriptor this function owns.
+    hold(file, path)
+}
+
+/// A lock on directory `dir` itself, which needs no write access to it.
+pub fn lock_dir(dir: &Path) -> Result<FileLock, String> {
+    let file = fs::File::open(dir).map_err(|e| format!("can't open {}: {e}", dir.display()))?;
+    hold(file, dir)
+}
+
+fn hold(file: fs::File, path: &Path) -> Result<FileLock, String> {
+    // SAFETY: flock on a file descriptor the lock owns.
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(format!("can't lock {}", path.display()));
     }

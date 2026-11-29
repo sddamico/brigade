@@ -76,15 +76,15 @@ fn account_limited_too(settings: &Settings, record: &RunRecord, state: &State) -
 }
 
 /// Shows `then` a run `runs::start` just started in `dir`: waiting, with what
-/// holds it, when none of its routes can take it now, and otherwise running,
-/// since its worker takes a free route on its first look.
+/// holds it, when it will wait for a route, and otherwise running, since its
+/// worker takes a free route on its first look, or ends it as limited.
 pub fn started<T>(
     settings: &Settings,
     record: &RunRecord,
     dir: &RunDir,
     then: impl FnOnce(&RunView) -> T,
 ) -> Result<T, String> {
-    let hold = worker::waiting_for(settings, record)?;
+    let hold = worker::will_wait_for(settings, record)?;
     // Read after the hold: a worker that has taken its slot by now counts its
     // run on the account, which can read as the run holding itself.
     let (state, hold) = match (dir.state(), hold) {

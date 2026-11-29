@@ -76,51 +76,42 @@ impl Tree {
         saved
     }
 
-    /// SIGKILLs process group `group`, the harness's own, unless its pid now
-    /// belongs to a process other than the saved one (a pid isn't reused while
-    /// its group has members). Returns how many processes the group had.
-    pub fn kill_saved_group(saved: &[(i32, String)], group: i32) -> Result<usize, String> {
-        let table = process_table()?;
-        let reused = table
-            .iter()
-            .find(|row| row.pid == group)
-            .is_some_and(|row| !saved.iter().any(|(pid, start)| *pid == group && *start == row.start));
-        let members = table.iter().filter(|row| row.pgid == group).count();
-        if reused || members == 0 {
-            return Ok(0);
-        }
-        // SAFETY: killpg only sends a signal, to a group just checked to be the harness's.
-        unsafe {
-            libc::killpg(group, libc::SIGKILL);
-        }
-        Ok(members)
-    }
-
-    /// SIGKILLs the processes in a saved tree that are still the same
-    /// processes, and returns how many it found.
-    pub fn kill_saved(saved: &[(i32, String)]) -> Result<usize, String> {
-        let live: HashMap<i32, String> = process_table()?.into_iter().map(|row| (row.pid, row.start)).collect();
-        let mut killed = 0;
-        for (pid, start) in saved {
-            if live.get(pid) == Some(start) {
-                // SAFETY: kill only sends a signal, to a process just checked
-                // to be the one saved.
-                unsafe {
-                    libc::kill(*pid, libc::SIGKILL);
-                }
-                killed += 1;
-            }
-        }
-        Ok(killed)
-    }
-
     /// SIGKILLs what a harness that is gone left running: its process group
     /// `harness`, then whatever of its saved tree is still running in a
-    /// session of its own.
-    pub fn kill_left(saved: &[(i32, String)], harness: i32) -> Result<(), String> {
-        Tree::kill_saved_group(saved, harness)?;
-        Tree::kill_saved(saved)?;
-        Ok(())
+    /// session of its own. The group is left alone if its pid now belongs to a
+    /// process other than the saved one (a pid isn't reused while its group
+    /// has members), and a saved process if its start time no longer matches.
+    /// Returns how many processes it stopped.
+    pub fn kill_left(saved: &[(i32, String)], harness: i32) -> Result<usize, String> {
+        let table = process_table()?;
+        let is_saved = |row: &Row| saved.iter().any(|(pid, start)| *pid == row.pid && *start == row.start);
+        let reused = table.iter().any(|row| row.pid == harness && !is_saved(row));
+        let group: Vec<i32> = match reused {
+            true => Vec::new(),
+            false => table
+                .iter()
+                .filter(|row| row.pgid == harness)
+                .map(|row| row.pid)
+                .collect(),
+        };
+        if !group.is_empty() {
+            // SAFETY: killpg only sends a signal, to a group just checked to be the harness's.
+            unsafe {
+                libc::killpg(harness, libc::SIGKILL);
+            }
+        }
+        let outside: Vec<i32> = table
+            .iter()
+            .filter(|row| is_saved(row) && !group.contains(&row.pid))
+            .map(|row| row.pid)
+            .collect();
+        for &pid in &outside {
+            // SAFETY: kill only sends a signal, to a process just checked to be the one saved.
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+        Ok(group.len() + outside.len())
     }
 
     pub fn signal(&self, signal: libc::c_int) {

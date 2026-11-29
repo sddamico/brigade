@@ -30,6 +30,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const MODERN: &str = "2026-07-28";
@@ -330,13 +331,17 @@ pub fn serve(settings: Settings, cwd: PathBuf) -> Result<(), String> {
     });
     let leases = Arc::clone(&server);
     std::thread::spawn(move || leases.hold_leases());
+    let mut requests: Vec<JoinHandle<()>> = Vec::new();
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
         match serde_json::from_str::<Value>(&line) {
-            Ok(message) => Arc::clone(&server).receive(message),
+            Ok(message) => {
+                requests.retain(|request| !request.is_finished());
+                requests.extend(Arc::clone(&server).receive(message));
+            }
             Err(error) => server.send(json!({
                 "jsonrpc": "2.0",
                 "id": null,
@@ -344,7 +349,12 @@ pub fn serve(settings: Settings, cwd: PathBuf) -> Result<(), String> {
             })),
         }
     }
+    // A client may send its requests and close stdin at once. Each request
+    // read is answered, and the ones that wait stop waiting.
     server.closed.store(true, Ordering::SeqCst);
+    for request in requests {
+        let _ = request.join();
+    }
     Ok(())
 }
 
@@ -359,9 +369,10 @@ impl Server {
         self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
     }
 
-    fn receive(self: Arc<Self>, message: Value) {
+    /// Handles a request in a thread of its own, which it returns.
+    fn receive(self: Arc<Self>, message: Value) -> Option<JoinHandle<()>> {
         let Some(method) = message["method"].as_str().map(String::from) else {
-            return; // A response to nothing this server asked.
+            return None; // A response to nothing this server asked.
         };
         let params = message.get("params").cloned().unwrap_or(json!({}));
         let Some(id) = message.get("id").cloned() else {
@@ -369,9 +380,9 @@ impl Server {
                 let request = params["requestId"].to_string();
                 self.cancelled.lock().expect("cancelled lock").insert(request);
             }
-            return;
+            return None;
         };
-        std::thread::spawn(move || {
+        Some(std::thread::spawn(move || {
             let reply = self.handle(&method, &params, &id);
             if self.is_cancelled(&id) {
                 return;
@@ -391,11 +402,18 @@ impl Server {
                 }
             };
             self.send(message);
-        });
+        }))
     }
 
+    /// Whether the client cancelled request `id`, which then gets no reply.
     fn is_cancelled(&self, id: &Value) -> bool {
-        self.cancelled.lock().expect("cancelled lock").contains(&id.to_string()) || self.closed.load(Ordering::SeqCst)
+        self.cancelled.lock().expect("cancelled lock").contains(&id.to_string())
+    }
+
+    /// Whether request `id` should stop waiting: it was cancelled, or the
+    /// client closed the session.
+    fn should_stop(&self, id: &Value) -> bool {
+        self.is_cancelled(id) || self.closed.load(Ordering::SeqCst)
     }
 
     /// The result, or None for a request answered by notifications alone.
@@ -540,7 +558,7 @@ impl Server {
     fn wait(&self, args: WaitToolArgs, id: &Value) -> Result<Value, ToolError> {
         let (_, dir) = RunDir::open(&self.settings, &self.run_id(&args.run)?)?;
         let timeout = Duration::from_secs(wait_secs(args.timeout));
-        let state = dir.wait(Some(timeout), &|| self.is_cancelled(id));
+        let state = dir.wait(Some(timeout), &|| self.should_stop(id));
         self.run_view(&dir, &state, None)
     }
 
@@ -684,7 +702,7 @@ impl Server {
         );
         let mut quiet_since = Instant::now();
         loop {
-            if self.is_cancelled(id) {
+            if self.should_stop(id) {
                 return Ok(());
             }
             for event in &page.events {

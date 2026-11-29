@@ -14,7 +14,7 @@ use crate::effort::{Effort, Efforts};
 use crate::events;
 use crate::harness::Harness;
 use crate::kinded::Kinded;
-use crate::lock::{lock, write_atomic};
+use crate::lock::{lock_dir, write_atomic};
 use crate::process::{Tree, is_alive};
 use crate::roster;
 use crate::run_id::RunId;
@@ -811,8 +811,10 @@ impl RunDir {
     pub fn reap_lost(&self) -> Result<Outcome, String> {
         // Waiters, a cancel, an MCP server and every run's start may reap the
         // same run at once. One after the first would find the worktree gone,
-        // record it as kept and overwrite the outcome.
-        let _reaping = lock(&self.file("reap.lock"))?;
+        // record it as kept and overwrite the outcome. The lock is on the
+        // directory itself, so stopping what the harness left never depends
+        // on being able to write there.
+        let _reaping = lock_dir(&self.path)?;
         // Another reaper got here first, and finished the worktree.
         if let Some(outcome) = self.outcome() {
             return Ok(outcome);
@@ -821,11 +823,12 @@ impl RunDir {
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        let stopped = Tree::kill_saved(&saved).and_then(|stopped| match self.pid("harness.pid") {
-            // Its process group catches what started in it after the last save.
-            Some(harness) => Ok(stopped + Tree::kill_saved_group(&saved, harness)?),
-            None => Ok(stopped),
-        });
+        // The worker saves the harness's pid before its tree, so with no pid
+        // it never started the harness.
+        let stopped = match self.pid("harness.pid") {
+            Some(harness) => Tree::kill_left(&saved, harness),
+            None => Ok(0),
+        };
         if let Ok(record) = self.record() {
             self.finish_worktree(&record, Finish::Tidy);
         }

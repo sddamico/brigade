@@ -387,6 +387,39 @@ fn a_detached_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
 }
 
 #[test]
+fn a_detached_run_reports_waiting_on_a_limit_only_when_it_will_wait_it_out() {
+    let sandbox = Sandbox::new();
+    let limited = sandbox
+        .command(&["run", "sonnet", "go"])
+        .env("FAKE_LIMIT", "claude")
+        .env("FAKE_RESETS_AT", (now() + 3600).to_string())
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4), "{}", stderr(&limited));
+    let start = |wait: &[&str]| {
+        let output = sandbox
+            .command(&["run", "sonnet", "--no-fallback", "--detach", "--json"])
+            .args(wait)
+            .arg("go")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        json_of(&output)
+    };
+
+    let ends = start(&[]);
+    assert_eq!(ends["status"], "running", "{ends}");
+    assert!(ends.get("waiting_for").is_none(), "{ends}");
+    let id = ends["run"]["id"].as_str().unwrap();
+    assert_eq!(sandbox.brigade(&["wait", id]).status.code(), Some(4));
+
+    let waits = start(&["--wait"]);
+    assert_eq!(waits["status"], "waiting", "{waits}");
+    assert_eq!(waits["waiting_for"]["state"], "limited", "{waits}");
+    sandbox.brigade(&["cancel", waits["run"]["id"].as_str().unwrap()]);
+}
+
+#[test]
 fn a_failing_harness_reports_its_error_and_logs() {
     let sandbox = Sandbox::new();
     let output = sandbox
@@ -4009,6 +4042,18 @@ fn concurrent_reapers_of_a_lost_worktree_run_record_one_outcome() {
 }
 
 #[test]
+fn a_lost_run_whose_directory_cant_be_written_still_has_its_harness_stopped() {
+    let sandbox = Sandbox::new();
+    let (id, harness) = lose_worker(&sandbox);
+    let dir = sandbox.run_dir(&id);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let waited = sandbox.brigade(&["wait", &id]);
+    let stopped = eventually(Duration::from_secs(5), || group_is_gone(harness));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(stopped, "the harness outlived the reaping: {}", stderr(&waited));
+}
+
+#[test]
 fn pruning_reaps_a_lost_run_nobody_waits_on() {
     let sandbox = Sandbox::new();
     let (_, harness) = lose_worker(&sandbox);
@@ -5033,6 +5078,38 @@ fn an_mcp_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
     for run in [&first, &second] {
         mcp.call("cancel", serde_json::json!({ "run": run["run"]["id"] }));
     }
+}
+
+#[test]
+fn every_request_read_before_stdin_closes_is_answered() {
+    let sandbox = Sandbox::new();
+    let requests = [
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+        serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+        // Would wait 50 seconds, but a closed session ends the wait.
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "next_event", "arguments": { "cursor": "0", "timeout": 50 } },
+        }),
+    ];
+    let input: String = requests.iter().map(|request| format!("{request}\n")).collect();
+    let started = Instant::now();
+    let output = sandbox.brigade_with_stdin(&["mcp"], &input);
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "the wait outlived the session"
+    );
+    let answered: BTreeSet<u64> = stdout(&output)
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<serde_json::Value>(line).unwrap()["id"]
+                .as_u64()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(answered, BTreeSet::from([1, 2, 3]), "{}", stdout(&output));
 }
 
 #[test]

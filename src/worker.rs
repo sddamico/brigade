@@ -219,6 +219,14 @@ fn look_over(
     Ok(Look::Held(looked))
 }
 
+impl Holding {
+    /// Whether a run held this way waits rather than ends: a full route frees
+    /// up as runs on it end, but only a run asked to wait outlasts its limits.
+    fn waits(&self, wait: bool) -> bool {
+        matches!(self, Holding::Slot { .. }) || wait
+    }
+}
+
 fn holding(looked: Vec<Held>) -> Holding {
     let mut limits = Vec::new();
     for (route, held) in looked.into_iter().enumerate() {
@@ -242,24 +250,41 @@ pub struct Hold<'a> {
 /// What a waiting run waits on now, by the rule its worker looks by; None when
 /// a route is free and the worker takes it on its next look.
 pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, String> {
+    Ok(holding_now(settings, record)?.map(|holding| hold_on(record, holding)))
+}
+
+/// What a run that hasn't taken a slot yet will wait on: None when a route is
+/// free, and also when every route is limited and the run won't wait them out,
+/// since its worker then ends it as limited.
+pub fn will_wait_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, String> {
+    Ok(holding_now(settings, record)?
+        .filter(|holding| holding.waits(record.wait))
+        .map(|holding| hold_on(record, holding)))
+}
+
+fn holding_now(settings: &Settings, record: &RunRecord) -> Result<Option<Holding>, String> {
     let looked = look_over(record.own_routes(), record.routes.len(), |route, _| {
         let state = accounts::load(settings, &record.routes[route].account)?;
         let availability = availability(settings, record, route, &state, settings.now());
         Ok(Held::of(availability, record.routes[route].max_runs))
     })?;
-    let Look::Held(looked) = looked else {
-        return Ok(None);
-    };
-    let (route, held) = match holding(looked) {
+    Ok(match looked {
+        Look::Free => None,
+        Look::Held(looked) => Some(holding(looked)),
+    })
+}
+
+fn hold_on(record: &RunRecord, holding: Holding) -> Hold<'_> {
+    let (route, held) = match holding {
         Holding::Slot { route, max_runs } => (route, Held::Full { max_runs }),
         // A run that waits out its limits waits on its first route's.
         Holding::Limits(mut limits) => (0, Held::Limited(limits.swap_remove(0))),
     };
-    Ok(Some(Hold {
+    Hold {
         route: &record.routes[route],
         model: record.model_on(route),
         held,
-    }))
+    }
 }
 
 /// What holds a run in `state` back now: nothing, unless it's waiting.
@@ -296,8 +321,9 @@ fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: D
                 Ok(Look::Held(looked)) => looked,
                 Err(error) => return Slot::Ended(Outcome::Failed { error }),
             };
-            if let Holding::Limits(mut limits) = holding(looked.clone())
-                && !record.wait
+            let held = holding(looked.clone());
+            if !held.waits(record.wait)
+                && let Holding::Limits(mut limits) = held
             {
                 return Slot::Limited {
                     left: left_behind(record, &looked),
