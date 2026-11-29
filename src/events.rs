@@ -5,7 +5,7 @@
 //! when their reset time passes, so `reconcile` appends `limit_hit` and
 //! `limit_lifted` by comparing the accounts' state with what the log last said.
 
-use crate::accounts;
+use crate::accounts::{self, Cause, LimitInEffect, Scope};
 use crate::lock::write_atomic;
 use crate::roster::Roster;
 use crate::run_id::RunId;
@@ -43,18 +43,20 @@ pub enum Kind {
     /// account.
     LimitHit {
         account: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
+        #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account")]
+        scope: Scope,
         /// When it resets, if the harness said.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<u64>,
-        message: String,
+        /// The harness's `message` about it, or the `quota` that is used up.
+        #[serde(flatten)]
+        cause: Cause,
     },
     /// A limit reset, was cleared, or ended with a run that got through.
     LimitLifted {
         account: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
+        #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account")]
+        scope: Scope,
     },
 }
 
@@ -89,9 +91,8 @@ impl Kind {
     }
 }
 
-/// The limit an event is about: its account, and its model unless it's on the
-/// whole account.
-type LimitKey = (String, Option<String>);
+/// The limit an event is about: its account, and what on it the limit covers.
+type LimitKey = (String, Scope);
 
 fn log_file(state_dir: &Path) -> PathBuf {
     state_dir.join("events.jsonl")
@@ -186,26 +187,27 @@ pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(
     let mut logged: BTreeMap<LimitKey, bool> = BTreeMap::new();
     for event in &log {
         match &event.kind {
-            Kind::LimitHit { account, model, .. } => logged.insert((account.clone(), model.clone()), true),
-            Kind::LimitLifted { account, model } => logged.insert((account.clone(), model.clone()), false),
+            Kind::LimitHit { account, scope, .. } => logged.insert((account.clone(), scope.clone()), true),
+            Kind::LimitLifted { account, scope } => logged.insert((account.clone(), scope.clone()), false),
             Kind::RunFinished { .. } => None,
         };
     }
-    let current = limits(settings, roster, now, alive);
+    let current = limits(settings, roster, now, alive)?;
     let mut kinds = Vec::new();
-    for ((account, model), limit) in &current {
-        if logged.get(&(account.clone(), model.clone())) != Some(&true) {
+    for (key, limit) in &current {
+        if logged.get(key) != Some(&true) {
             kinds.push(Kind::LimitHit {
-                account: account.clone(),
-                model: model.clone(),
-                until: limit.until,
-                message: limit.message.clone(),
+                account: key.0.clone(),
+                scope: limit.scope.clone(),
+                until: limit.lifts.until(),
+                cause: limit.cause.clone(),
             });
         }
     }
-    for ((account, model), active) in logged {
-        if active && !current.contains_key(&(account.clone(), model.clone())) {
-            kinds.push(Kind::LimitLifted { account, model });
+    for (key, active) in logged {
+        if active && !current.contains_key(&key) {
+            let (account, scope) = key;
+            kinds.push(Kind::LimitLifted { account, scope });
         }
     }
     append(&settings.state_dir, &log, kinds, now)
@@ -218,7 +220,7 @@ fn limits(
     roster: &Roster,
     now: u64,
     alive: &dyn Fn(&RunId) -> bool,
-) -> BTreeMap<LimitKey, accounts::Limit> {
+) -> Result<BTreeMap<LimitKey, LimitInEffect>, String> {
     let mut models: BTreeMap<_, Vec<_>> = roster
         .models_by_account(&settings.env)
         .map(|(account, routes)| {
@@ -233,12 +235,12 @@ fn limits(
     }
     let mut limits = BTreeMap::new();
     for (account, routes) in models {
-        let state = accounts::load(settings, &account);
-        for (model, limit) in state.in_effect(routes.iter().map(String::as_str), now, alive) {
-            limits.entry((account.clone(), model)).or_insert(limit);
+        let state = accounts::load(settings, &account)?;
+        for limit in state.in_effect(routes.iter().map(String::as_str), now, alive) {
+            limits.entry((account.clone(), limit.scope.clone())).or_insert(limit);
         }
     }
-    limits
+    Ok(limits)
 }
 
 /// Prunes the log as a run starts or `runs --prune` asks, and says on stderr
@@ -272,6 +274,7 @@ pub fn prune(settings: &Settings, keep: Duration) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::{Lifts, UsedUp, Window};
 
     use crate::settings::test_settings as settings;
 
@@ -295,15 +298,31 @@ mod tests {
             .collect()
     }
 
-    /// A backoff limit on agy's gemini-4-neon recorded at 1000, which a run
-    /// then probes; returns when the backoff ran out.
+    const NEON: &str = "gemini-4-neon";
+
+    fn change(settings: &Settings, f: impl FnOnce(&mut accounts::AccountState)) {
+        accounts::update(settings, "agy", f).saved().unwrap();
+    }
+
+    /// A backoff limit on agy's gemini-4-neon recorded at 1000; returns when
+    /// the backoff runs out.
+    fn backoff(settings: &Settings) -> u64 {
+        let mut ran_out = 0;
+        change(settings, |state| {
+            let limit = state.record_limit(&Scope::Model(NEON.into()), "credits too low", None, 1_000);
+            ran_out = match limit.lifts {
+                Lifts::RetryAt(at) => at,
+                lifts => panic!("a limit with no reset time backs off: {lifts:?}"),
+            };
+        });
+        ran_out
+    }
+
+    /// The same, which a run then probes.
     fn probed_limit(settings: &Settings) -> u64 {
-        let limit =
-            accounts::record_limit(settings, "agy", Some("gemini-4-neon"), "credits too low", None, 1_000).unwrap();
-        let mut state = accounts::load(settings, "agy");
-        assert!(state.claim_probe("gemini-4-neon", &run("neon-000001"), limit.retry_at));
-        accounts::save(settings, "agy", &state).unwrap();
-        limit.retry_at
+        let ran_out = backoff(settings);
+        change(settings, |state| state.claim_probe(NEON, &run("neon-000001"), ran_out));
+        ran_out
     }
 
     #[test]
@@ -311,18 +330,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         let roster = Roster::built_in();
-        let limit =
-            accounts::record_limit(&settings, "agy", Some("gemini-4-neon"), "credits too low", None, 1_000).unwrap();
+        let ran_out = backoff(&settings);
         reconcile(&settings, &roster, 1_000, &going).unwrap();
         // Once the backoff runs out, one run may try the limit.
-        reconcile(&settings, &roster, limit.retry_at, &going).unwrap();
+        reconcile(&settings, &roster, ran_out, &going).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitLifted]);
 
-        let mut state = accounts::load(&settings, "agy");
-        state.claim_probe("gemini-4-neon", &run("neon-000001"), limit.retry_at);
-        accounts::save(&settings, "agy", &state).unwrap();
-        reconcile(&settings, &roster, limit.retry_at + 60, &going).unwrap();
-        reconcile(&settings, &roster, limit.retry_at + 600, &going).unwrap();
+        change(&settings, |state| state.claim_probe(NEON, &run("neon-000001"), ran_out));
+        reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
+        reconcile(&settings, &roster, ran_out + 600, &going).unwrap();
         assert_eq!(
             limit_events(&settings),
             [EventName::LimitHit, EventName::LimitLifted, EventName::LimitHit],
@@ -337,32 +353,79 @@ mod tests {
         let roster = Roster::built_in();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
-        accounts::record_limit(
-            &settings,
-            "agy",
-            None,
-            "try again later",
-            Some(ran_out + 5_000),
-            ran_out + 100,
-        )
-        .unwrap();
+        change(&settings, |state| {
+            state.record_limit(&Scope::Account, "try again later", Some(ran_out + 5_000), ran_out + 100);
+        });
         reconcile(&settings, &roster, ran_out + 120, &going).unwrap();
-        let limits: Vec<(EventName, Option<String>)> = all(&settings)
+        let limits: Vec<(EventName, Scope)> = all(&settings)
             .into_iter()
             .filter_map(|e| match e.kind {
-                Kind::LimitHit { model, .. } => Some((EventName::LimitHit, model)),
-                Kind::LimitLifted { model, .. } => Some((EventName::LimitLifted, model)),
+                Kind::LimitHit { scope, .. } => Some((EventName::LimitHit, scope)),
+                Kind::LimitLifted { scope, .. } => Some((EventName::LimitLifted, scope)),
                 Kind::RunFinished { .. } => None,
             })
             .collect();
         assert_eq!(
             limits,
             [
-                (EventName::LimitHit, Some("gemini-4-neon".to_string())),
-                (EventName::LimitHit, None)
+                (EventName::LimitHit, Scope::Model(NEON.into())),
+                (EventName::LimitHit, Scope::Account)
             ],
             "the model's probe is still going"
         );
+    }
+
+    #[test]
+    fn a_limit_event_names_its_model_or_none_for_the_account() {
+        let hit = |scope: Scope| {
+            serde_json::to_value(Kind::LimitHit {
+                account: "agy".into(),
+                scope,
+                until: None,
+                cause: Cause::Message("credits too low".into()),
+            })
+            .unwrap()
+        };
+        let on_model = hit(Scope::Model(NEON.into()));
+        assert_eq!(on_model["data"]["model"], NEON);
+        let on_account = hit(Scope::Account);
+        assert!(on_account["data"].get("model").is_none(), "{on_account}");
+        for logged in [on_model, on_account] {
+            let read: Kind = serde_json::from_value(logged.clone()).unwrap();
+            assert_eq!(serde_json::to_value(read).unwrap(), logged);
+        }
+    }
+
+    #[test]
+    fn a_limit_event_carries_the_harnesss_message_or_the_used_up_quota() {
+        let hit = |cause: Cause| Event {
+            id: 1,
+            at: 1_000,
+            kind: Kind::LimitHit {
+                account: "codex".into(),
+                scope: Scope::Account,
+                until: Some(9_000),
+                cause,
+            },
+        };
+        let said = hit(Cause::Message("try again later".into()));
+        let used_up = hit(Cause::Quota(UsedUp {
+            name: "codex".into(),
+            window: Window::Minutes(300),
+        }));
+        assert_eq!(
+            serde_json::to_value(&said).unwrap()["data"],
+            serde_json::json!({"account": "codex", "until": 9_000, "message": "try again later"})
+        );
+        assert_eq!(
+            serde_json::to_value(&used_up).unwrap()["data"],
+            serde_json::json!({"account": "codex", "until": 9_000,
+                "quota": {"name": "codex", "window": {"minutes": 300}}})
+        );
+        for event in [said, used_up] {
+            let line = serde_json::to_string(&event).unwrap();
+            assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event, "{line}");
+        }
     }
 
     #[test]
@@ -392,13 +455,13 @@ mod tests {
             finished("sol-00000a"),
             Kind::LimitHit {
                 account: "agy".into(),
-                model: None,
+                scope: Scope::Account,
                 until: None,
-                message: "credits too low".into(),
+                cause: Cause::Message("credits too low".into()),
             },
             Kind::LimitLifted {
                 account: "agy".into(),
-                model: None,
+                scope: Scope::Account,
             },
         ];
         for kind in kinds {

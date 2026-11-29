@@ -1,13 +1,12 @@
 //! Takes a slot on the run's account and supervises the harness.
 
-use crate::accounts::{self, AccountState, Availability, Limit, Usage};
+use crate::accounts::{self, AccountState, Availability, Cause, Lifts, LimitInEffect, Scope, Update, Usage};
 use crate::harness::Harness;
 use crate::invocation::{self, ParseFailure, Request};
 use crate::process::{SignalTrap, Tree, stop};
-use crate::run_id::RunId;
 use crate::runs::{
-    CancelReason, Finish, HarnessSession, LeftBehind, Outcome, POLL, Run, RunDir, RunRecord, State, StoredRoute,
-    TERM_GRACE, Waited, WaitedOn, Why, is_going, running,
+    CancelReason, Finish, HarnessSession, LeftBehind, Limited, Outcome, POLL, Run, RunDir, RunRecord, State,
+    StoredRoute, TERM_GRACE, Waited, WaitedOn, Why, is_going, running,
 };
 use crate::settings::{DEPTH_VAR, Settings};
 use crate::worker_log::note;
@@ -65,27 +64,27 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                         }
                     }
                     let _ = dir.write_record(&record);
-                    break match hit {
-                        Some(hit) => limit.outcome(hit.error, true),
-                        None => {
-                            let error = limit.limit.message.clone();
-                            limit.outcome(error, false)
-                        }
-                    };
+                    break Outcome::Limited(match hit {
+                        Some(hit) => Limited {
+                            cause: hit.cause,
+                            ..Limited::new(true, limit)
+                        },
+                        None => Limited::new(false, limit),
+                    });
                 }
                 (Slot::Ended(outcome), _) => break outcome,
             };
             match &outcome {
                 // A run with other routes, or asked to wait, outlasts a limit it hits.
-                Outcome::Limited { error, ran: true, .. } if record.routes.len() > 1 || record.wait => {
-                    let why = Why::Limited { message: error.clone() };
+                Outcome::Limited(Limited { cause, ran: true, .. }) if record.routes.len() > 1 || record.wait => {
+                    let why = Why::Limited { cause: cause.clone() };
                     let listed = record.leave(LeftBehind::new(record.route(), why));
                     // The run gives up its slot and looks at every route again.
                     if let Err(error) = dir.give_up_slot(&record) {
                         break Outcome::Failed { error };
                     }
                     hit = Some(Hit {
-                        error: error.clone(),
+                        cause: cause.clone(),
                         listed,
                     });
                 }
@@ -102,7 +101,7 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                 &record.route().account,
             ),
         },
-        Outcome::Failed { .. } | Outcome::Limited { .. } | Outcome::Cancelled { .. } => Finish::Tidy,
+        Outcome::Failed { .. } | Outcome::Limited(_) | Outcome::Cancelled { .. } => Finish::Tidy,
     };
     dir.finish_worktree(&record, finish);
     if let Err(error) = dir.write_outcome(&outcome) {
@@ -115,7 +114,7 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
 /// and no route can take it, and whether noting the route as left behind
 /// added it to the record.
 struct Hit {
-    error: String,
+    cause: Cause,
     listed: bool,
 }
 
@@ -126,7 +125,7 @@ enum Slot {
     /// take it, and the limit on the route the run is on.
     Limited {
         left: Vec<LeftBehind>,
-        limit: RouteLimit,
+        limit: LimitInEffect,
     },
     Ended(Outcome),
 }
@@ -138,18 +137,7 @@ pub enum Held {
     Full {
         max_runs: u32,
     },
-    Limited(RouteLimit),
-}
-
-/// A limit or used-up quota holding runs back on a route.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RouteLimit {
-    pub limit: Limit,
-    /// The model it's on; None when it's on the whole account.
-    pub model: Option<String>,
-    /// The run trying the limit now that its backoff ran out, which holds the
-    /// rest until it ends.
-    pub probe: Option<RunId>,
+    Limited(LimitInEffect),
 }
 
 impl Held {
@@ -159,24 +147,15 @@ impl Held {
         match availability {
             Availability::Free => None,
             Availability::Full => max_runs.map(|max_runs| Held::Full { max_runs }),
-            Availability::Limited { limit, model } => Some(Held::Limited(RouteLimit {
-                limit,
-                model,
-                probe: None,
-            })),
-            Availability::Probing { limit, model, probe } => Some(Held::Limited(RouteLimit {
-                limit,
-                model,
-                probe: Some(probe),
-            })),
+            Availability::Limited(limit) => Some(Held::Limited(limit)),
         }
     }
 
     fn why(&self) -> Why {
         match self {
             Held::Full { .. } => Why::Full,
-            Held::Limited(held) => Why::Limited {
-                message: held.limit.message.clone(),
+            Held::Limited(limit) => Why::Limited {
+                cause: limit.cause.clone(),
             },
         }
     }
@@ -185,24 +164,11 @@ impl Held {
     fn waited_on(&self) -> WaitedOn {
         match self {
             Held::Full { .. } => WaitedOn::Slot,
-            Held::Limited(RouteLimit { probe: Some(run), .. }) => WaitedOn::Probe { run: run.clone() },
+            Held::Limited(LimitInEffect {
+                lifts: Lifts::Probe(run),
+                ..
+            }) => WaitedOn::Probe { run: run.clone() },
             Held::Limited(_) => WaitedOn::LimitReset,
-        }
-    }
-}
-
-impl RouteLimit {
-    /// The run's outcome when this limit ends it: `error` as the harness or
-    /// the limit said it, with when the route frees up.
-    fn outcome(self, error: String, ran: bool) -> Outcome {
-        let RouteLimit { limit, model, probe } = self;
-        Outcome::Limited {
-            error,
-            ran,
-            until: limit.until,
-            retry_at: (limit.until.is_none() && probe.is_none()).then_some(limit.retry_at),
-            model,
-            probe,
         }
     }
 }
@@ -214,7 +180,7 @@ enum Holding {
     /// run there ends, so a full route holds the run before any limit does.
     Slot { route: usize, max_runs: u32 },
     /// Every route is limited: each one's limit, in order.
-    Limits(Vec<RouteLimit>),
+    Limits(Vec<LimitInEffect>),
 }
 
 fn holding(looked: Vec<Held>) -> Holding {
@@ -239,35 +205,35 @@ pub struct Hold<'a> {
 
 /// What a waiting run waits on now, by the rule its worker looks by; None when
 /// a route is free and the worker takes it on its next look.
-pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Option<Hold<'a>> {
-    let looked = (0..record.routes.len())
-        .map(|route| {
-            let state = accounts::load(settings, &record.routes[route].account);
-            Held::of(
-                availability(settings, record, route, &state, settings.now()),
-                record.routes[route].max_runs,
-            )
-        })
-        .collect::<Option<Vec<Held>>>()?;
+pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, String> {
+    let mut looked = Vec::new();
+    for route in 0..record.routes.len() {
+        let state = accounts::load(settings, &record.routes[route].account)?;
+        let availability = availability(settings, record, route, &state, settings.now());
+        match Held::of(availability, record.routes[route].max_runs) {
+            Some(held) => looked.push(held),
+            None => return Ok(None),
+        }
+    }
     let (route, held) = match holding(looked) {
         Holding::Slot { route, max_runs } => (route, Held::Full { max_runs }),
         // A run that waits out its limits waits on its first route's.
         Holding::Limits(mut limits) => (0, Held::Limited(limits.swap_remove(0))),
     };
-    Some(Hold {
+    Ok(Some(Hold {
         route: &record.routes[route],
         model: record.model_on(route),
         held,
-    })
+    }))
 }
 
 /// The route a run is counted and listed under: the one holding it while it
 /// waits, otherwise the one it's on.
-pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> &'a StoredRoute {
-    match run.state {
-        State::Waiting => waiting_for(settings, &run.record).map_or(run.record.route(), |hold| hold.route),
+pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> Result<&'a StoredRoute, String> {
+    Ok(match run.state {
+        State::Waiting => waiting_for(settings, &run.record)?.map_or(run.record.route(), |hold| hold.route),
         _ => run.record.route(),
-    }
+    })
 }
 
 /// Takes a slot on the first route that has capacity, looking at every route
@@ -361,11 +327,11 @@ fn availability(settings: &Settings, record: &RunRecord, route: usize, state: &A
     })
 }
 
-/// What keeps `routes[route]` from taking the run, read under the account's
-/// lock so two runs can't both take the last slot. None when nothing does:
-/// the run becomes the probe of any backoff on the route that ran out, and
-/// `taking` moves it to the route and takes the slot, still under the lock,
-/// so a run counting the account's runs next sees this one on it.
+/// What keeps `routes[route]` from taking the run, read in one update of
+/// the account's state so two runs can't both take the last slot. None when
+/// nothing does: the run becomes the probe of any backoff on the route that
+/// ran out, and `taking` moves it to the route and takes the slot, still in
+/// that update, so a run counting the account's runs next sees this one on it.
 fn claim(
     settings: &Settings,
     record: &mut RunRecord,
@@ -374,19 +340,20 @@ fn claim(
 ) -> Result<Option<Held>, String> {
     let now = settings.now();
     let account = record.routes[route].account.clone();
-    let _lock = accounts::lock(settings, &account)?;
-    let mut state = accounts::load(settings, &account);
-    let held = Held::of(
-        availability(settings, record, route, &state, now),
-        record.routes[route].max_runs,
-    );
-    if held.is_none() {
-        if state.claim_probe(record.model_on(route), &record.id, now) {
-            accounts::save(settings, &account, &state)?;
+    let claimed = accounts::update(settings, &account, |state| {
+        let held = Held::of(
+            availability(settings, record, route, state, now),
+            record.routes[route].max_runs,
+        );
+        if held.is_none() {
+            state.claim_probe(record.model_on(route), &record.id, now);
+            taking(record)?;
         }
-        taking(record)?;
-    }
-    Ok(held)
+        Ok(held)
+    });
+    // A probe nobody can see would let every waiting run try the limit too,
+    // so the claim only counts once it's in the file.
+    claimed.saved()?
 }
 
 fn stop_reason(dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Option<CancelReason> {
@@ -413,9 +380,9 @@ fn run_harness(
     // A run probes a limit for one attempt. Getting through or hitting the
     // same limit again already settled it; however else the attempt ended,
     // even on another limit, the next run may try it.
-    if let Err(error) = accounts::release_probe(settings, &record.route().account, &record.id) {
-        note(&format!("couldn't let go of the limits the run was probing: {error}"));
-    }
+    record_on_account(settings, &record.route().account, |state| {
+        state.release_probe(&record.id)
+    });
     let stdout = fs::read_to_string(dir.harness_logs().stdout).unwrap_or_default();
     (outcome, invocation::session(&record.route().harness, &stdout))
 }
@@ -550,14 +517,14 @@ fn run_harness_once(
     let stderr = fs::read_to_string(&logs.stderr).unwrap_or_default();
     let last_message = fs::read_to_string(&logs.last_message).ok();
     let usage = invocation::usage(&route.harness, &stdout);
-    let outcome = match invocation::parse(
+    let attempt = match invocation::parse(
         &route.harness,
         &stdout,
         &stderr,
         last_message.as_deref(),
         status.success(),
     ) {
-        Ok(reply) => match (&record.resume, &reply.session) {
+        Ok(reply) => Attempt::Ended(match (&record.resume, &reply.session) {
             (Some(asked), Some(got)) if asked != got => Outcome::Failed {
                 error: format!(
                     "{} didn't continue session {asked}; it started session {got} instead, so the earlier \
@@ -569,18 +536,11 @@ fn run_harness_once(
                 session: reply.session,
                 message: reply.message,
             },
-        },
+        }),
         // The harness's own error already says it all; its stderr would repeat it.
-        Err(ParseFailure::Limited(error)) => Outcome::Limited {
-            error,
-            ran: true,
-            until: None,
-            retry_at: None,
-            model: None,
-            probe: None,
-        },
-        Err(ParseFailure::Reported(error)) => Outcome::Failed { error },
-        Err(ParseFailure::NoResult(error)) if status.success() => Outcome::Failed { error },
+        Err(ParseFailure::Limited(error)) => Attempt::HitLimit { error },
+        Err(ParseFailure::Reported(error)) => Attempt::Ended(Outcome::Failed { error }),
+        Err(ParseFailure::NoResult(error)) if status.success() => Attempt::Ended(Outcome::Failed { error }),
         Err(ParseFailure::NoResult(error)) => {
             let tail = tail_lines(&stderr, 20);
             let detail = if tail.is_empty() {
@@ -588,60 +548,93 @@ fn run_harness_once(
             } else {
                 format!("\n{tail}")
             };
-            Outcome::Failed {
+            Attempt::Ended(Outcome::Failed {
                 error: format!("`{}` exited with {status}: {error}{detail}", invocation.program),
-            }
+            })
         }
     };
-    note_account(settings, record, outcome, usage)
+    note_account(settings, record, attempt, usage)
 }
 
-/// Records what the run showed about its account, and fills a limited
-/// outcome in with when the account frees up.
-fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage: Option<Usage>) -> Outcome {
+/// How a harness attempt ended, as its reply showed.
+enum Attempt {
+    Ended(Outcome),
+    /// On a usage limit, which the account's state then says when it lifts.
+    HitLimit {
+        error: String,
+    },
+}
+
+/// Records what the attempt showed about the run's account, and gives the
+/// run's outcome: for a limit it hit, with when the limit lifts.
+fn note_account(settings: &Settings, record: &RunRecord, attempt: Attempt, usage: Option<Usage>) -> Outcome {
     let route = record.route();
-    let account = &route.account;
     let now = settings.now();
-    let rejected = usage.as_ref().filter(|u| u.status == "rejected");
-    let rejected_until = rejected.and_then(|u| u.resets_at);
-    // Claude Code names the window it hit. Its five-hour and seven-day windows
-    // cover the whole account; anything else, and every other harness's limit,
-    // is taken to be the model's own.
-    let claude_window = rejected
-        .and_then(|u| u.window.as_deref())
-        .is_some_and(|w| ACCOUNT_WINDOWS.contains(&w));
-    // A ChatGPT plan's usage limit covers every model on it, unless Codex says
-    // which model it's for.
-    let codex_plan = route.harness == Harness::Codex
-        && matches!(&outcome, Outcome::Limited { error, .. } if !error.contains("usage limit for"));
-    let account_wide = claude_window || codex_plan;
-    let model = (!account_wide).then_some(record.model());
-    if let Some(usage) = usage {
-        let _ = accounts::record_usage(settings, account, Usage { at: now, ..usage });
-    }
-    match outcome {
-        Outcome::Limited { error, ran, .. } => {
+    let note_usage = |state: &mut AccountState| {
+        if let Some(usage) = &usage {
+            state.usage = Some(Usage {
+                at: now,
+                ..usage.clone()
+            });
+        }
+    };
+    match attempt {
+        Attempt::Ended(outcome) => {
+            record_on_account(settings, &route.account, |state| {
+                note_usage(state);
+                if let Outcome::Done { .. } = &outcome {
+                    state.record_success(record.model());
+                }
+            });
+            outcome
+        }
+        Attempt::HitLimit { error } => {
+            let rejected = usage.as_ref().filter(|u| u.status == "rejected");
+            // Claude Code names the window it hit. Its five-hour and seven-day
+            // windows cover the whole account; anything else, and every other
+            // harness's limit, is taken to be the model's own.
+            let claude_window = rejected
+                .and_then(|u| u.window.as_deref())
+                .is_some_and(|w| ACCOUNT_WINDOWS.contains(&w));
+            // A ChatGPT plan's usage limit covers every model on it, unless
+            // Codex says which model it's for.
+            let codex_plan = route.harness == Harness::Codex && !error.contains("usage limit for");
+            let scope = if claude_window || codex_plan {
+                Scope::Account
+            } else {
+                Scope::Model(record.model().to_string())
+            };
             // A reset already past, as from a clock or time zone that differs
             // from the harness's, is no reset time at all.
-            let until = rejected_until
+            let until = rejected
+                .and_then(|u| u.resets_at)
                 .or_else(|| accounts::reset_in_message(&error, now))
                 .or_else(|| claude_reset_in(record, &error, settings.local_zone.as_deref(), now))
                 .filter(|until| *until > now);
-            let limit = accounts::record_limit(settings, account, model, &error, until, now);
-            Outcome::Limited {
-                error,
-                ran,
-                until,
-                retry_at: limit.ok().filter(|l| l.until.is_none()).map(|l| l.retry_at),
-                model: model.map(String::from),
-                probe: None,
-            }
+            let limit = record_on_account(settings, &route.account, |state| {
+                note_usage(state);
+                state.record_limit(&scope, &error, until, now)
+            });
+            Outcome::Limited(Limited::new(true, limit))
         }
-        Outcome::Done { .. } => {
-            let _ = accounts::record_success(settings, account, record.model());
-            outcome
+    }
+}
+
+/// Changes the stored state of a run's account as an attempt ends. The run's
+/// outcome doesn't wait on the change reaching the file: a failure goes to
+/// the worker's log, and the caller still gets what `f` made of the attempt,
+/// worked out against no earlier state when the account's can't be read.
+fn record_on_account<T>(settings: &Settings, account: &str, f: impl Fn(&mut AccountState) -> T) -> T {
+    match accounts::update(settings, account, &f) {
+        Update::Saved(recorded) => recorded,
+        Update::Unsaved { value, error } => {
+            note(&format!("couldn't save the {account} account's state: {error}"));
+            value
         }
-        outcome => outcome,
+        Update::NotRun(error) => {
+            note(&format!("couldn't record what the run showed: {error}"));
+            f(&mut AccountState::default())
+        }
     }
 }
 
@@ -663,6 +656,8 @@ fn tail_lines(text: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::Reset;
+    use crate::run_id::RunId;
     use crate::runs::State;
     use crate::runs::tests::{neon, settings, waiting_run, waiting_run_on};
 
@@ -673,18 +668,17 @@ mod tests {
         claim(settings, &mut record, 0, |record| dir.take_slot(record)).unwrap()
     }
 
-    /// Records a backoff limit on the route's model now, and returns when it runs out.
+    /// Records a backoff limit on the route's model now, as a run that hit
+    /// it does, and returns when it runs out.
     fn backoff(settings: &Settings, route: &StoredRoute) -> u64 {
-        accounts::record_limit(
-            settings,
-            &route.account,
-            Some(&route.model),
-            "credits too low",
-            None,
-            settings.now(),
-        )
-        .unwrap()
-        .retry_at
+        let scope = Scope::Model(route.model.clone());
+        let limit = record_on_account(settings, &route.account, |state| {
+            state.record_limit(&scope, "credits too low", None, settings.now())
+        });
+        match limit.lifts {
+            Lifts::RetryAt(at) => at,
+            lifts => panic!("a limit with no reset time backs off: {lifts:?}"),
+        }
     }
 
     #[test]
@@ -737,17 +731,14 @@ mod tests {
 
     #[test]
     fn a_run_waits_on_the_first_full_route_before_any_limit() {
-        let limited = |probe: Option<&str>| RouteLimit {
-            limit: Limit {
-                since: 0,
-                until: None,
-                retry_at: 60,
-                backoff_secs: 1_800,
-                message: "out of usage".into(),
-                probe: None,
+        let limited = |probe: Option<&str>| LimitInEffect {
+            scope: Scope::Account,
+            since: 0,
+            cause: Cause::Message("out of usage".into()),
+            lifts: match probe {
+                Some(id) => Lifts::Probe(RunId::parse(id).unwrap()),
+                None => Lifts::RetryAt(60),
             },
-            model: None,
-            probe: probe.map(|id| RunId::parse(id).unwrap()),
         };
         assert_eq!(
             holding(vec![
@@ -775,7 +766,15 @@ mod tests {
         let ran_out = backoff(&settings, &neon);
         let runs: Vec<(RunId, RunDir)> = (0..3).map(|_| waiting_run(&settings, &neon)).collect();
         let try_claim = |(_, dir): &(RunId, RunDir)| claim_first_route(&settings, dir);
-        let backed_off = |held: Option<Held>| matches!(held, Some(Held::Limited(RouteLimit { probe: None, .. })));
+        let backed_off = |held: Option<Held>| {
+            matches!(
+                held,
+                Some(Held::Limited(LimitInEffect {
+                    lifts: Lifts::RetryAt(_),
+                    ..
+                }))
+            )
+        };
 
         clock.set(ran_out - 1);
         for run in &runs {
@@ -788,8 +787,9 @@ mod tests {
         assert_eq!(probe_dir.state(), State::Running);
         for run in &runs[1..] {
             match try_claim(run) {
-                Some(Held::Limited(RouteLimit {
-                    probe: Some(holder), ..
+                Some(Held::Limited(LimitInEffect {
+                    lifts: Lifts::Probe(holder),
+                    ..
                 })) => assert_eq!(&holder, probe),
                 other => panic!("the run should be held by the probe: {other:?}"),
             }
@@ -799,7 +799,7 @@ mod tests {
         // The probe hits the limit again, as the worker records it.
         clock.set(ran_out + 60);
         backoff(&settings, &neon);
-        accounts::release_probe(&settings, &neon.account, probe).unwrap();
+        record_on_account(&settings, &neon.account, |state| state.release_probe(probe));
         for run in &runs[1..] {
             assert!(backed_off(try_claim(run)), "the new backoff holds the rest");
         }
@@ -817,7 +817,10 @@ mod tests {
         let (_, run_dir) = waiting_run(&settings, &neon);
 
         assert_eq!(claim_first_route(&settings, &run_dir), Some(Held::Full { max_runs: 1 }));
-        let state = accounts::load(&settings, &neon.account);
-        assert_eq!(state.models[&neon.model].probe, None);
+        let state = accounts::load(&settings, &neon.account).unwrap();
+        assert!(
+            matches!(state.models[&neon.model].reset, Reset::Backoff { probe: None, .. }),
+            "{state:?}"
+        );
     }
 }

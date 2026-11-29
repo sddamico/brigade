@@ -9,6 +9,7 @@
 //! subagent, or the session it belongs to, stops the waiting and so the work.
 
 use crate::access::Access;
+use crate::accounts::{Cause, Lifts, LimitInEffect, Scope};
 use crate::effort::{Effort, Efforts};
 use crate::events;
 use crate::harness::Harness;
@@ -160,8 +161,11 @@ pub struct LeftBehind {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "why", rename_all = "snake_case")]
 pub enum Why {
-    /// A usage limit, with the harness's message about it.
-    Limited { message: String },
+    /// A usage limit or used-up quota, with its `message` or `quota`.
+    Limited {
+        #[serde(flatten)]
+        cause: Cause,
+    },
     /// The account was running as many runs as it takes.
     Full,
 }
@@ -304,28 +308,69 @@ pub enum Outcome {
         error: String,
     },
     /// The harness's account ran out of usage, so retrying now would fail too.
-    Limited {
-        error: String,
-        /// False when brigade knew the account was limited and didn't start
-        /// the harness at all.
-        ran: bool,
-        /// When the account frees up, if the harness said.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        until: Option<u64>,
-        /// With no reset time, when brigade lets one run try the account again.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        retry_at: Option<u64>,
-        /// The model the limit is on, when it isn't on the whole account.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        model: Option<String>,
-        /// The run trying the limit now that its backoff ran out, which holds
-        /// this one back until it ends.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        probe: Option<RunId>,
-    },
+    Limited(Limited),
     Cancelled {
         reason: CancelReason,
     },
+}
+
+/// How a run that a usage limit ended is told about it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Limited {
+    /// False when brigade knew the account was limited and didn't start
+    /// the harness at all.
+    pub ran: bool,
+    /// What the harness said, as `error`, or the used-up quota that held the
+    /// run, as `quota`.
+    #[serde(flatten, with = "cause_as_error")]
+    pub cause: Cause,
+    /// The model the limit is on, when it isn't on the whole account.
+    #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account")]
+    pub scope: Scope,
+    /// One of `until`, `retry_at` and `probe`.
+    #[serde(flatten)]
+    pub lifts: Lifts,
+}
+
+impl Limited {
+    /// The outcome of a run `limit` ended.
+    pub fn new(ran: bool, limit: LimitInEffect) -> Limited {
+        Limited {
+            ran,
+            cause: limit.cause,
+            scope: limit.scope,
+            lifts: limit.lifts,
+        }
+    }
+}
+
+/// A limited run's cause as its outcome has it: the harness's words go under
+/// `error`, where a failed run has its error.
+mod cause_as_error {
+    use crate::accounts::{Cause, UsedUp};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Written {
+        Error(String),
+        Quota(UsedUp),
+    }
+
+    pub fn serialize<S: Serializer>(cause: &Cause, serializer: S) -> Result<S::Ok, S::Error> {
+        let written = match cause.clone() {
+            Cause::Message(message) => Written::Error(message),
+            Cause::Quota(quota) => Written::Quota(quota),
+        };
+        written.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Cause, D::Error> {
+        Ok(match Written::deserialize(deserializer)? {
+            Written::Error(message) => Cause::Message(message),
+            Written::Quota(quota) => Cause::Quota(quota),
+        })
+    }
 }
 
 impl Outcome {
@@ -333,7 +378,7 @@ impl Outcome {
         match self {
             Outcome::Done { .. } => RunStatus::Done,
             Outcome::Failed { .. } => RunStatus::Failed,
-            Outcome::Limited { .. } => RunStatus::Limited,
+            Outcome::Limited(_) => RunStatus::Limited,
             Outcome::Cancelled { .. } => RunStatus::Cancelled,
         }
     }
@@ -985,6 +1030,7 @@ fn short_token() -> u32 {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::accounts::{UsedUp, Window};
     use crate::roster::Roster;
 
     pub(crate) use crate::settings::test_settings as settings;
@@ -1272,7 +1318,7 @@ pub(crate) mod tests {
         ];
         let left = |route: usize, why: Why| LeftBehind::new(&routes[route], why);
         let limited = || Why::Limited {
-            message: "out of usage".into(),
+            cause: Cause::Message("out of usage".into()),
         };
         let mut run = record("opus-000001", routes.clone());
         run.switch(2, vec![left(0, limited()), left(1, Why::Full)]);
@@ -1290,6 +1336,67 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_limited_outcome_says_one_of_until_retry_at_and_probe() {
+        let limited = |scope: Scope, lifts: Lifts| {
+            Outcome::Limited(Limited {
+                ran: false,
+                cause: Cause::Message("credits too low".into()),
+                scope,
+                lifts,
+            })
+        };
+        let probe = RunId::parse("neon-000001").unwrap();
+        let cases = [
+            (
+                limited(Scope::Account, Lifts::Until(9_000)),
+                serde_json::json!({"status": "limited", "error": "credits too low", "ran": false, "until": 9_000}),
+            ),
+            (
+                limited(Scope::Model("gemini-4-neon".into()), Lifts::RetryAt(2_800)),
+                serde_json::json!({"status": "limited", "error": "credits too low", "ran": false,
+                    "model": "gemini-4-neon", "retry_at": 2_800}),
+            ),
+            (
+                limited(Scope::Account, Lifts::Probe(probe)),
+                serde_json::json!({"status": "limited", "error": "credits too low", "ran": false,
+                    "probe": "neon-000001"}),
+            ),
+        ];
+        for (outcome, written) in cases {
+            assert_eq!(serde_json::to_value(&outcome).unwrap(), written);
+            assert_eq!(serde_json::from_value::<Outcome>(written).unwrap(), outcome);
+        }
+    }
+
+    #[test]
+    fn a_run_a_used_up_quota_held_names_the_quota_in_place_of_an_error() {
+        let codex_five_hour = || {
+            Cause::Quota(UsedUp {
+                name: "codex".into(),
+                window: Window::Minutes(300),
+            })
+        };
+        let outcome = Outcome::Limited(Limited {
+            ran: false,
+            cause: codex_five_hour(),
+            scope: Scope::Account,
+            lifts: Lifts::Until(9_000),
+        });
+        let written = serde_json::json!({"status": "limited", "ran": false,
+            "quota": {"name": "codex", "window": {"minutes": 300}}, "until": 9_000});
+        assert_eq!(serde_json::to_value(&outcome).unwrap(), written);
+        assert_eq!(serde_json::from_value::<Outcome>(written).unwrap(), outcome);
+
+        // A route the run passed over for the same reason says it the same way.
+        let why = Why::Limited {
+            cause: codex_five_hour(),
+        };
+        let written = serde_json::json!({"why": "limited", "quota": {"name": "codex", "window": {"minutes": 300}}});
+        assert_eq!(serde_json::to_value(&why).unwrap(), written);
+        assert_eq!(serde_json::from_value::<Why>(written).unwrap(), why);
+    }
+
+    #[test]
     fn every_outcome_is_tagged_with_its_run_status() {
         let outcomes = [
             Outcome::Done {
@@ -1297,14 +1404,12 @@ pub(crate) mod tests {
                 message: "done".into(),
             },
             Outcome::Failed { error: "no".into() },
-            Outcome::Limited {
-                error: "credits too low".into(),
+            Outcome::Limited(Limited {
                 ran: true,
-                until: None,
-                retry_at: None,
-                model: None,
-                probe: None,
-            },
+                cause: Cause::Message("credits too low".into()),
+                scope: Scope::Account,
+                lifts: Lifts::RetryAt(1_800),
+            }),
             Outcome::Cancelled {
                 reason: CancelReason::User,
             },

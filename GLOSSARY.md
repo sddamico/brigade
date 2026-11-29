@@ -54,11 +54,15 @@
 
 **Account**: credentials runs draw on, and so share usage limits and slots with: a Claude subscription, a ChatGPT plan, an agy login, a local model server. It names its harness, the catalog agents it offers and agents of its own, `max_runs`, and environment and arguments for every run on it.
 
-**Quota**: a usage window a set of models on an account share, as the harness reports it when brigade reads it (`capacity --refresh`): Claude Code's weekly windows, agy's model groups, Codex's five-hour and weekly limits. A used-up quota holds back every model it covers until it resets.
+**Quota**: a usage window a set of models on an account share, as the harness reports it when brigade reads it (`capacity --refresh`): Claude Code's weekly windows, agy's model groups, Codex's five-hour and weekly limits. brigade keeps the harness's name for it and its window (a length in minutes, or the harness's own word such as "weekly"), and shows the two together, as in "codex, 5-hour". A used-up quota holds back every model it covers until it resets.
 
 **Capacity**: whether an account can take another run now: not while it's limited or a probe is trying its limit, or while it has its `max_runs` running.
 
-**Limit state**: what brigade remembers about a usage limit: since when, until when if the harness said, otherwise when it lets one run try again, and the harness's message. It covers one model on an account, or the whole account when the limit spans it (Claude Code's five-hour and seven-day windows, and a ChatGPT plan's limit). A run that gets through clears its model's limit and any on the account. A limit whose backoff ran out still holds every run but its probe while the probe is going.
+**Account availability**: what an account can take now, which `brigade capacity` shows and its `--json` calls the account's `state`: free (a run on at least one of its agents would start), full, limited or probing (a limit on the whole account), every model limited (each agent is held by a limit on its own model), or no agents.
+
+**Limit state**: what brigade remembers about a usage limit: since when, the harness's message, and its reset: the time the harness gave, or else a backoff (when it lets one run try again, how long the backoff is, and the probe trying it). Its scope is one model on an account, or the whole account when the limit spans it (Claude Code's five-hour and seven-day windows, and a ChatGPT plan's limit). A run that gets through clears its model's limit and any on the account. A limit whose backoff ran out still holds every run but its probe while the probe is going.
+
+**Limit in effect**: a limit or used-up quota holding runs back now: its scope, since when, its cause (the harness's message about a limit a run hit, or the name and window of the quota that is used up), and when it lifts. It lifts at the harness's reset time (`until`), when its backoff runs out (`retry_at`), or once the run probing it ends (`probe`). `--json` output shows it as a route's or account's `limit`, under the state `limited`, or `probing` while a run tries it. A run that ends as limited carries its cause and when it lifts, and so does the `limit_hit` event.
 
 **Probe**: the one run brigade lets try a limit the harness gave no reset time for, once its backoff runs out. Other runs on the limit wait for it, or end as limited without `--wait`. A probe that gets through clears the limit, and one that's limited again doubles the backoff. However else its attempt ends, even on a limit on another model or on the account, the next run may try the limit.
 

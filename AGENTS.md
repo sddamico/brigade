@@ -18,9 +18,9 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/views.rs`: what `--json` and the MCP tools print about runs (`RunView`, `CancelView`, `RunRow`). Output goes through these, never through run.json's record, so a route's env and args never reach stdout
 - `src/worker_log.rs`: `note`, a timestamped line in worker.log, the worker's stderr
 - `src/process.rs` traps signals, stops harness process trees and tracks waiter lineage so orphaned waiters stop renewing leases
-- `src/accounts.rs` stores limits, reset times and usage under a lock per account. `AccountState::availability` is the shared rule for whether an account can take a run
+- `src/accounts.rs` stores limits, reset times and usage in a versioned state file per account. `update` is how it changes: it locks, loads, runs the change and saves. `clear` alone also replaces a file that can't be read. `AccountState::availability` is the shared rule for whether an account can take a run, and `LimitInEffect` is what a limit or used-up quota holding runs back looks like to everything else. Brigade drops state files from other versions
 - `src/usage.rs`: reads an account's quotas from its harness without spending a run: Claude Code's and agy's `/usage`, and the Codex app server's rate limits
-- `src/capacity.rs`: what each account and route can take now, for `brigade capacity` and `brigade agents`
+- `src/capacity.rs`: what each account and route can take now, for `brigade capacity` and `brigade agents`, with the types `--json` shows a limit and a state through (`LimitView`, `RouteState`, `AccountAvailability`), so the stored limit never reaches stdout. Also `refresh` and `clear`
 - `src/events.rs`: the event log (`events.jsonl` in the state directory): runs append `run_finished` as they end; `reconcile` appends `limit_hit` and `limit_lifted` from the accounts' state
 - `src/mcp.rs`: `brigade mcp`, the MCP server on stdio. Its tools run the CLI itself; it renews the leases of runs it started, and serves the event log as tools and as the MCP Events extension. It speaks 2026-07-28 (`server/discover`) and the `initialize` handshake before it
 - `src/lock.rs` provides file locks and atomic writes for state files

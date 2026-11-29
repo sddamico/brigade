@@ -8,7 +8,9 @@ use crate::settings::Settings;
 use crate::time::{local_date, local_epoch, next_local};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 /// How long an account whose harness gave no reset time counts as limited
@@ -17,8 +19,14 @@ use std::path::PathBuf;
 const FIRST_BACKOFF_SECS: u64 = 30 * 60;
 const MAX_BACKOFF_SECS: u64 = 8 * 60 * 60;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// The format of an account's state file. State another version wrote is
+/// dropped, not read, so a change to these types needs a new number and no
+/// migration.
+pub const STATE_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AccountState {
+    pub version: u32,
     /// A limit on the whole account, which only a harness that says so sets:
     /// Claude Code's five-hour and seven-day windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -29,14 +37,133 @@ pub struct AccountState {
     pub models: BTreeMap<String, Limit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// The quotas the harness last reported, when brigade was asked to read them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub quotas: Vec<Quota>,
+    /// The quotas the harness last reported; None until brigade is asked to
+    /// read them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub quotas_read_at: Option<u64>,
+    pub quotas: Option<QuotaReading>,
     /// The models the account's server said it had loaded, when last asked.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub serving: Vec<String>,
+}
+
+impl Default for AccountState {
+    fn default() -> AccountState {
+        AccountState {
+            version: STATE_VERSION,
+            limit: None,
+            models: BTreeMap::new(),
+            usage: None,
+            quotas: None,
+            serving: Vec::new(),
+        }
+    }
+}
+
+/// An account's quotas as its harness reported them at `read_at`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuotaReading {
+    pub read_at: u64,
+    pub quotas: Vec<Quota>,
+}
+
+/// What a limit is on: the whole account, or one model on it. Written as
+/// the model, and left out for the whole account.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "Option<String>", into = "Option<String>")]
+pub enum Scope {
+    #[default]
+    Account,
+    Model(String),
+}
+
+impl Scope {
+    pub fn is_account(&self) -> bool {
+        *self == Scope::Account
+    }
+}
+
+impl From<Option<String>> for Scope {
+    fn from(model: Option<String>) -> Scope {
+        model.map_or(Scope::Account, Scope::Model)
+    }
+}
+
+impl From<Scope> for Option<String> {
+    fn from(scope: Scope) -> Option<String> {
+        match scope {
+            Scope::Account => None,
+            Scope::Model(model) => Some(model),
+        }
+    }
+}
+
+/// The models a quota covers. Written as the list of them, and left out
+/// when it covers every model on the account.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Option<Vec<String>>", into = "Option<Vec<String>>")]
+pub enum Covers {
+    #[default]
+    All,
+    /// By the harness's names for them.
+    Models(Vec<String>),
+}
+
+impl Covers {
+    pub fn is_all(&self) -> bool {
+        *self == Covers::All
+    }
+
+    pub fn includes(&self, model: &str) -> bool {
+        let model = comparable(model);
+        match self {
+            Covers::All => true,
+            Covers::Models(models) => models.iter().any(|m| {
+                let m = comparable(m);
+                model == m || model.contains(&m)
+            }),
+        }
+    }
+
+    /// What a quota covering these models limits, for a run on `model`.
+    fn scope(&self, model: &str) -> Scope {
+        match self {
+            Covers::All => Scope::Account,
+            Covers::Models(_) => Scope::Model(model.to_string()),
+        }
+    }
+}
+
+impl From<Option<Vec<String>>> for Covers {
+    fn from(models: Option<Vec<String>>) -> Covers {
+        models.map_or(Covers::All, Covers::Models)
+    }
+}
+
+impl From<Covers> for Option<Vec<String>> {
+    fn from(covers: Covers) -> Option<Vec<String>> {
+        match covers {
+            Covers::All => None,
+            Covers::Models(models) => Some(models),
+        }
+    }
+}
+
+/// The length of a quota's window, as the harness gave it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Window {
+    Minutes(u64),
+    /// The harness's own word for it, such as agy's "weekly".
+    Named(String),
+    /// The harness gave none apart from the quota's name.
+    #[default]
+    Unnamed,
+}
+
+impl Window {
+    pub fn is_unnamed(&self) -> bool {
+        *self == Window::Unnamed
+    }
 }
 
 /// A usage window a set of models on an account share, as the harness reports
@@ -44,48 +171,44 @@ pub struct AccountState {
 /// weekly limits.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Quota {
+    /// The harness's name for the window, model group or limit.
     pub name: String,
+    #[serde(default, skip_serializing_if = "Window::is_unnamed")]
+    pub window: Window,
     /// The share of the window used, from 0 to 1.
     pub used: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<u64>,
-    /// The models it covers, by the harness's names for them; every model on
-    /// the account when unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub models: Option<Vec<String>>,
+    #[serde(rename = "models", default, skip_serializing_if = "Covers::is_all")]
+    pub covers: Covers,
 }
 
 impl Quota {
-    pub fn covers(&self, model: &str) -> bool {
-        let model = comparable(model);
-        self.models.as_ref().is_none_or(|models| {
-            models.iter().any(|m| {
-                let m = comparable(m);
-                model == m || model.contains(&m)
-            })
-        })
-    }
-
     /// When a used-up quota stops holding runs back: when it resets, or when
-    /// the harness gave no reset time, a backoff after brigade read it.
-    fn free_at(&self, read_at: u64) -> u64 {
-        self.resets_at.unwrap_or(read_at + FIRST_BACKOFF_SECS)
+    /// the harness gave no reset time, a backoff after brigade read it. None
+    /// for one that has room or holds nothing any more.
+    fn lifts(&self, read_at: u64, now: u64) -> Option<Lifts> {
+        let (lifts, at) = match self.resets_at {
+            Some(at) => (Lifts::Until(at), at),
+            None => {
+                let at = read_at + FIRST_BACKOFF_SECS;
+                (Lifts::RetryAt(at), at)
+            }
+        };
+        (self.used >= 1.0 && at > now).then_some(lifts)
     }
 
-    fn holds(&self, read_at: u64, now: u64) -> bool {
-        self.used >= 1.0 && self.free_at(read_at) > now
-    }
-
-    /// A used-up quota as the limit it puts on the models it covers.
-    fn as_limit(&self, read_at: u64) -> Limit {
-        Limit {
+    /// The limit a used-up quota puts on `scope`, while it holds runs back.
+    fn hold(&self, scope: Scope, read_at: u64, now: u64) -> Option<LimitInEffect> {
+        Some(LimitInEffect {
+            scope,
             since: read_at,
-            until: self.resets_at,
-            retry_at: self.free_at(read_at),
-            backoff_secs: 0,
-            message: format!("{} is used up", self.name),
-            probe: None,
-        }
+            cause: Cause::Quota(UsedUp {
+                name: self.name.clone(),
+                window: self.window.clone(),
+            }),
+            lifts: self.lifts(read_at, now)?,
+        })
     }
 }
 
@@ -97,34 +220,104 @@ fn comparable(name: &str) -> String {
 }
 
 /// Whether a run on a route would start now, and if not, what holds it back.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Availability {
     Free,
     /// Its account is running as many runs as it takes.
     Full,
-    /// A limit or used-up quota: on `model` alone, or on the whole account
-    /// when `model` is None.
-    Limited {
-        limit: Limit,
-        // A route view flattens this next to its own `model`.
-        #[serde(skip)]
-        model: Option<String>,
-    },
-    /// A backoff ran out and one run is trying the limit; the rest are held.
-    Probing {
-        limit: Limit,
-        #[serde(skip)]
-        model: Option<String>,
-        probe: RunId,
-    },
+    Limited(LimitInEffect),
 }
 
-/// What `clear` forgot.
+/// A limit or used-up quota holding runs back now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LimitInEffect {
+    pub scope: Scope,
+    pub since: u64,
+    pub cause: Cause,
+    pub lifts: Lifts,
+}
+
+/// What a limit in effect comes from. Written as `message` or `quota`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    /// A limit a run hit, in the harness's own words.
+    Message(String),
+    /// A quota the harness reported as used up when brigade read it.
+    Quota(UsedUp),
+}
+
+/// The quota a limit in effect comes from, by the harness's name for it and
+/// its window.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UsedUp {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Window::is_unnamed")]
+    pub window: Window,
+}
+
+/// When a limit in effect lets runs through again, as far as brigade knows.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Lifts {
+    /// When the harness said it resets.
+    Until(u64),
+    /// With no reset time, when brigade lets one run try it again.
+    RetryAt(u64),
+    /// The run trying it now that its backoff ran out. Brigade holds the rest
+    /// until that run ends.
+    Probe(RunId),
+}
+
+impl Lifts {
+    /// The harness's reset time, if it gave one.
+    pub fn until(&self) -> Option<u64> {
+        match self {
+            Lifts::Until(at) => Some(*at),
+            Lifts::RetryAt(_) | Lifts::Probe(_) => None,
+        }
+    }
+}
+
+/// How many limits and used-up quotas a clear forgot.
 #[derive(Debug, PartialEq)]
-pub struct Cleared {
+pub struct Forgot {
     pub limits: usize,
     pub quotas: usize,
+}
+
+/// What `clear` did to an account's stored state.
+#[derive(Debug, PartialEq)]
+pub enum Cleared {
+    Forgot(Forgot),
+    /// The state couldn't be read, so a fresh one took its place.
+    Replaced(Unreadable),
+}
+
+/// An account's state file that can't be used as it is.
+#[derive(Debug, PartialEq)]
+pub struct Unreadable {
+    pub account: String,
+    pub file: PathBuf,
+    pub error: String,
+}
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Unreadable { account, file, error } = self;
+        write!(
+            f,
+            "can't read the {account} account's state in {}: {error}. `brigade capacity --clear {account}` \
+             replaces it, forgetting the account's limits",
+            file.display()
+        )
+    }
+}
+
+impl From<Unreadable> for String {
+    fn from(unreadable: Unreadable) -> String {
+        unreadable.to_string()
+    }
 }
 
 impl AccountState {
@@ -133,6 +326,7 @@ impl AccountState {
     pub fn current_quotas(&self, now: u64) -> Vec<Quota> {
         self.quotas
             .iter()
+            .flat_map(|reading| &reading.quotas)
             .filter(|q| q.resets_at.is_none_or(|resets| resets > now))
             .cloned()
             .collect()
@@ -154,176 +348,262 @@ impl AccountState {
         now: u64,
         alive: &dyn Fn(&RunId) -> bool,
     ) -> Availability {
-        let limits = [(self.limit.as_ref(), None), (self.models.get(model), Some(model))];
-        limits
+        let on_account = self.limit.as_ref().map(|limit| (limit, Scope::Account));
+        let on_model = self
+            .models
+            .get(model)
+            .map(|limit| (limit, Scope::Model(model.to_string())));
+        on_account
             .into_iter()
-            .find_map(|(limit, scope)| limit?.hold(scope, asking, now, alive))
-            .or_else(|| self.quota_limit(Some(model), now))
-            .unwrap_or_else(|| match max_runs {
-                Some(max) if running() >= max as usize => Availability::Full,
-                _ => Availability::Free,
+            .chain(on_model)
+            .find_map(|(limit, scope)| limit.hold(scope, asking, now, alive))
+            .or_else(|| {
+                self.used_up(now, |quota| {
+                    quota.covers.includes(model).then(|| quota.covers.scope(model))
+                })
+                .next()
+            })
+            .map_or_else(
+                || match max_runs {
+                    Some(max) if running() >= max as usize => Availability::Full,
+                    _ => Availability::Free,
+                },
+                Availability::Limited,
+            )
+    }
+
+    /// The limit holding the whole account back now, if one does: its own, or
+    /// a used-up quota on every model.
+    pub fn account_limit(&self, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Option<LimitInEffect> {
+        self.limit
+            .as_ref()
+            .and_then(|limit| limit.hold(Scope::Account, None, now, alive))
+            .or_else(|| {
+                self.used_up(now, |quota| quota.covers.is_all().then_some(Scope::Account))
+                    .next()
             })
     }
 
-    /// The same, for the account as a whole: its own limit or a used-up quota
-    /// on every model. Never `Full`, which depends on the route's runs.
-    pub fn account_availability(&self, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Availability {
-        self.limit
-            .as_ref()
-            .and_then(|limit| limit.hold(None, None, now, alive))
-            .or_else(|| self.quota_limit(None, now))
-            .unwrap_or(Availability::Free)
+    /// Each used-up quota still holding runs back, as the limit it puts on
+    /// the scope `on` gives it; a quota `on` gives none is left out.
+    fn used_up<'a>(
+        &'a self,
+        now: u64,
+        on: impl Fn(&Quota) -> Option<Scope> + 'a,
+    ) -> impl Iterator<Item = LimitInEffect> + 'a {
+        self.quotas
+            .iter()
+            .flat_map(|reading| reading.quotas.iter().map(|quota| (quota, reading.read_at)))
+            .filter_map(move |(quota, read_at)| quota.hold(on(quota)?, read_at, now))
     }
 
     /// Marks `run` as the probe of each backoff limit on `model` or the
     /// account that has run out, so other runs wait for how it goes. For a
-    /// caller that got `Free` and starts. Says whether anything changed.
-    pub fn claim_probe(&mut self, model: &str, run: &RunId, now: u64) -> bool {
-        let mut changed = false;
+    /// caller that got `Free` and starts.
+    pub fn claim_probe(&mut self, model: &str, run: &RunId, now: u64) {
         for limit in self.limit.iter_mut().chain(self.models.get_mut(model)) {
-            if limit.until.is_none() && now >= limit.retry_at && limit.probe.as_ref() != Some(run) {
-                limit.probe = Some(run.clone());
-                changed = true;
+            if let Reset::Backoff { retry_at, probe, .. } = &mut limit.reset
+                && now >= *retry_at
+            {
+                *probe = Some(run.clone());
             }
         }
-        changed
     }
 
     /// Lets go of every limit `run` was probing, once its attempt has ended,
-    /// so the next run may try them. Says whether anything changed.
-    pub fn release_probe(&mut self, run: &RunId) -> bool {
-        let mut changed = false;
+    /// so the next run may try them.
+    pub fn release_probe(&mut self, run: &RunId) {
         for limit in self.limit.iter_mut().chain(self.models.values_mut()) {
-            if limit.probe.as_ref() == Some(run) {
-                limit.probe = None;
-                changed = true;
+            if let Reset::Backoff { probe, .. } = &mut limit.reset
+                && probe.as_ref() == Some(run)
+            {
+                *probe = None;
             }
         }
-        changed
     }
 
     /// Every limit and used-up quota holding runs back now, each judged on its
     /// own scope, so one on the account doesn't hide one on a model: the
     /// account's limit, each model's limit, and each used-up quota, on the
-    /// whole account or on each of `models` it covers. With the model it's on,
-    /// or None on the whole account.
+    /// whole account or on each of `models` it covers.
     pub fn in_effect<'a>(
         &self,
         models: impl IntoIterator<Item = &'a str>,
         now: u64,
         alive: &dyn Fn(&RunId) -> bool,
-    ) -> Vec<(Option<String>, Limit)> {
-        let limits = std::iter::once((None, self.limit.as_ref())).chain(
-            self.models
-                .iter()
-                .map(|(model, limit)| (Some(model.as_str()), Some(limit))),
-        );
-        let mut held: Vec<(Option<String>, Limit)> = limits
-            .filter_map(|(model, limit)| match limit?.hold(model, None, now, alive)? {
-                Availability::Limited { limit, model } | Availability::Probing { limit, model, .. } => {
-                    Some((model, limit))
-                }
-                Availability::Free | Availability::Full => None,
-            })
+    ) -> Vec<LimitInEffect> {
+        let on_account = self.limit.as_ref().map(|limit| (limit, Scope::Account));
+        let on_models = self
+            .models
+            .iter()
+            .map(|(model, limit)| (limit, Scope::Model(model.clone())));
+        let mut held: Vec<LimitInEffect> = on_account
+            .into_iter()
+            .chain(on_models)
+            .filter_map(|(limit, scope)| limit.hold(scope, None, now, alive))
             .collect();
-        let Some(read_at) = self.quotas_read_at else {
-            return held;
-        };
-        let models: Vec<&str> = models.into_iter().collect();
-        for quota in self.quotas.iter().filter(|q| q.holds(read_at, now)) {
-            match &quota.models {
-                None => held.push((None, quota.as_limit(read_at))),
-                Some(_) => held.extend(
-                    models
-                        .iter()
-                        .filter(|model| quota.covers(model))
-                        .map(|model| (Some(model.to_string()), quota.as_limit(read_at))),
-                ),
-            }
+        held.extend(self.used_up(now, |quota| quota.covers.is_all().then_some(Scope::Account)));
+        for model in models {
+            held.extend(self.used_up(now, |quota| match &quota.covers {
+                Covers::All => None,
+                covers => covers.includes(model).then(|| covers.scope(model)),
+            }));
         }
         held
     }
 
-    /// Forgets every limit and every used-up quota still holding runs back,
-    /// for a user who knows they're over, such as agy credits topped up.
-    pub fn clear(&mut self, now: u64) -> Cleared {
-        let limits = usize::from(self.limit.take().is_some()) + self.models.len();
-        self.models.clear();
-        let quotas = self.quotas.len();
-        if let Some(read_at) = self.quotas_read_at {
-            self.quotas.retain(|q| !q.holds(read_at, now));
+    /// Records that a run hit a usage limit on `scope`, and returns it as it
+    /// now holds runs back. `until` is the harness's reset time, later than
+    /// `now`, if it gave one.
+    pub fn record_limit(&mut self, scope: &Scope, message: &str, until: Option<u64>, now: u64) -> LimitInEffect {
+        let previous = match scope {
+            Scope::Account => self.limit.as_ref(),
+            Scope::Model(model) => self.models.get(model),
+        };
+        let first = Reset::Backoff {
+            retry_at: now + FIRST_BACKOFF_SECS,
+            secs: FIRST_BACKOFF_SECS,
+            probe: None,
+        };
+        let reset = match (until, previous.map(|limit| &limit.reset)) {
+            (Some(until), _) => Reset::At(until),
+            // The one run let through after the backoff was limited too.
+            (None, Some(Reset::Backoff { retry_at, secs, .. })) if now >= *retry_at => {
+                let secs = (secs * 2).min(MAX_BACKOFF_SECS);
+                Reset::Backoff {
+                    retry_at: now + secs,
+                    secs,
+                    probe: None,
+                }
+            }
+            // Runs already going when the limit hit find it too; they don't
+            // move the retry.
+            (None, Some(Reset::Backoff { retry_at, secs, .. })) => Reset::Backoff {
+                retry_at: *retry_at,
+                secs: *secs,
+                probe: None,
+            },
+            // A hit with no reset time may be another limit on the same
+            // scope, as Claude Code's seven-day window is while its
+            // five-hour one waits to reset. So the earlier reset time stays,
+            // but as the end of a backoff: one run tries before the rest go.
+            (None, Some(Reset::At(at))) if now < *at => Reset::Backoff {
+                retry_at: *at,
+                secs: FIRST_BACKOFF_SECS,
+                probe: None,
+            },
+            (None, _) => first,
+        };
+        let limit = Limit {
+            since: previous.map_or(now, |limit| limit.since),
+            message: message.to_string(),
+            reset,
+        };
+        let in_effect = LimitInEffect {
+            scope: scope.clone(),
+            since: limit.since,
+            cause: Cause::Message(limit.message.clone()),
+            lifts: limit.reset.lifts(),
+        };
+        match scope {
+            Scope::Account => self.limit = Some(limit),
+            Scope::Model(model) => {
+                self.models.insert(model.clone(), limit);
+            }
         }
-        Cleared {
-            limits,
-            quotas: quotas - self.quotas.len(),
-        }
+        in_effect
     }
 
-    /// A used-up quota covering `model`, or with no model one covering every
-    /// model, as a limit until it resets.
-    fn quota_limit(&self, model: Option<&str>, now: u64) -> Option<Availability> {
-        let read_at = self.quotas_read_at?;
-        let quota = self.quotas.iter().find(|q| {
-            q.holds(read_at, now)
-                && match model {
-                    Some(model) => q.covers(model),
-                    None => q.models.is_none(),
-                }
-        })?;
-        Some(Availability::Limited {
-            limit: quota.as_limit(read_at),
-            model: model.filter(|_| quota.models.is_some()).map(String::from),
-        })
+    /// Records that a run on `model` got through, so neither it nor the
+    /// account is limited.
+    pub fn record_success(&mut self, model: &str) {
+        self.limit = None;
+        self.models.remove(model);
+    }
+
+    pub fn record_quotas(&mut self, quotas: Vec<Quota>, now: u64) {
+        self.quotas = Some(QuotaReading { read_at: now, quotas });
+    }
+
+    /// Forgets every limit and every used-up quota still holding runs back,
+    /// for a user who knows they're over, such as agy credits topped up.
+    pub fn clear(&mut self, now: u64) -> Forgot {
+        let limits = usize::from(self.limit.take().is_some()) + self.models.len();
+        self.models.clear();
+        let quotas = self.quotas.as_mut().map_or(0, |reading| {
+            let read = reading.quotas.len();
+            let read_at = reading.read_at;
+            reading.quotas.retain(|q| q.lifts(read_at, now).is_none());
+            read - reading.quotas.len()
+        });
+        Forgot { limits, quotas }
     }
 }
 
+/// A usage limit a run hit, as brigade remembers it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Limit {
     pub since: u64,
-    /// When the harness said the limit resets.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<u64>,
-    /// With no reset time, when one run may try the account again.
-    pub retry_at: u64,
-    pub backoff_secs: u64,
     /// The harness's own message about the limit.
     pub message: String,
-    /// The one run let through to try the limit once its backoff ran out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub probe: Option<RunId>,
+    pub reset: Reset,
+}
+
+/// When a limit stops holding runs back.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reset {
+    /// When the harness said the limit resets.
+    At(u64),
+    /// The harness gave no reset time, so brigade backs off for `secs` and
+    /// then lets one run, the probe, try the limit.
+    Backoff {
+        retry_at: u64,
+        secs: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        probe: Option<RunId>,
+    },
+}
+
+impl Reset {
+    /// When the limit lets go, with no run trying it.
+    fn at(&self) -> u64 {
+        match self {
+            Reset::At(at) | Reset::Backoff { retry_at: at, .. } => *at,
+        }
+    }
+
+    fn lifts(&self) -> Lifts {
+        match self {
+            Reset::At(at) => Lifts::Until(*at),
+            Reset::Backoff { retry_at, .. } => Lifts::RetryAt(*retry_at),
+        }
+    }
 }
 
 impl Limit {
-    /// When the account can take runs again, as far as brigade knows.
-    pub fn free_at(&self) -> u64 {
-        self.until.unwrap_or(self.retry_at)
-    }
-
-    /// How the limit holds a run on `model` (the whole account when None)
-    /// back, if it does: until it frees up, and after a backoff runs out,
-    /// while another run that's still going tries it.
+    /// The limit as it holds a run on `scope` back, if it does: until it
+    /// frees up, and after a backoff runs out, while another run that's
+    /// still going tries it.
     fn hold(
         &self,
-        model: Option<&str>,
+        scope: Scope,
         asking: Option<&RunId>,
         now: u64,
         alive: &dyn Fn(&RunId) -> bool,
-    ) -> Option<Availability> {
-        let model = model.map(String::from);
-        if now < self.free_at() {
-            return Some(Availability::Limited {
-                limit: self.clone(),
-                model,
-            });
-        }
-        let probe = self
-            .probe
-            .as_ref()
-            .filter(|probe| self.until.is_none() && Some(*probe) != asking && alive(probe))?;
-        Some(Availability::Probing {
-            limit: self.clone(),
-            model,
-            probe: probe.clone(),
+    ) -> Option<LimitInEffect> {
+        let lifts = match &self.reset {
+            reset if now < reset.at() => reset.lifts(),
+            Reset::Backoff { probe: Some(probe), .. } if Some(probe) != asking && alive(probe) => {
+                Lifts::Probe(probe.clone())
+            }
+            _ => return None,
+        };
+        Some(LimitInEffect {
+            scope,
+            since: self.since,
+            cause: Cause::Message(self.message.clone()),
+            lifts,
         })
     }
 }
@@ -343,17 +623,37 @@ pub struct Usage {
     pub resets_at: Option<u64>,
 }
 
-/// Takes an account's lock, so only one brigade process at a time reads and
-/// changes its state or claims one of its slots.
-pub fn lock(settings: &Settings, account: &str) -> Result<FileLock, String> {
+/// Only one brigade process at a time reads and changes an account's state
+/// or claims one of its slots.
+fn lock(settings: &Settings, account: &str) -> Result<FileLock, String> {
     crate::lock::lock(&accounts_dir(settings).join(format!("{account}.lock")))
 }
 
-pub fn load(settings: &Settings, account: &str) -> AccountState {
-    fs::read_to_string(state_file(settings, account))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+/// The account's state as stored. An account with no file has the default
+/// state, and so does one whose file another brigade version wrote.
+pub fn load(settings: &Settings, account: &str) -> Result<AccountState, Unreadable> {
+    let file = state_file(settings, account);
+    let unreadable = |error: &dyn fmt::Display| Unreadable {
+        account: account.to_string(),
+        file: file.clone(),
+        error: error.to_string(),
+    };
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(AccountState::default()),
+        Err(e) => return Err(unreadable(&e)),
+    };
+    #[derive(Deserialize)]
+    struct Versioned {
+        version: Option<u32>,
+    }
+    match serde_json::from_str::<Versioned>(&text)
+        .map_err(|e| unreadable(&e))?
+        .version
+    {
+        Some(STATE_VERSION) => serde_json::from_str(&text).map_err(|e| unreadable(&e)),
+        _ => Ok(AccountState::default()),
+    }
 }
 
 /// The accounts brigade has state for.
@@ -369,119 +669,78 @@ pub fn known(settings: &Settings) -> Vec<String> {
     names
 }
 
-pub fn save(settings: &Settings, account: &str, state: &AccountState) -> Result<(), String> {
+fn save(settings: &Settings, account: &str, state: &AccountState) -> Result<(), String> {
     write_atomic(
         &state_file(settings, account),
         &serde_json::to_vec_pretty(state).expect("states serialize"),
     )
 }
 
-/// Records that a run on `account` hit a usage limit: on `model` alone, or on
-/// the whole account when `model` is None. Returns the limit as recorded.
-pub fn record_limit(
+/// What an `update` came to.
+#[derive(Debug, PartialEq)]
+pub enum Update<T> {
+    /// The state couldn't be locked or read, so the change never ran.
+    NotRun(String),
+    /// The change ran and what it changed, if anything, is in the file. With
+    /// what the change returned.
+    Saved(T),
+    /// The change ran and returned `value`, but the file doesn't have it.
+    Unsaved { value: T, error: String },
+}
+
+impl<T> Update<T> {
+    /// What the change returned, for a caller that can only go on once the
+    /// file has it.
+    pub fn saved(self) -> Result<T, String> {
+        match self {
+            Update::Saved(value) => Ok(value),
+            Update::NotRun(error) | Update::Unsaved { error, .. } => Err(error),
+        }
+    }
+}
+
+/// Changes an account's stored state in one step, under the account's lock:
+/// loads it, runs `f` on it, and saves it if `f` changed it. Whatever must
+/// not interleave with another process's change to the account, such as
+/// taking one of its slots, goes in `f`.
+pub fn update<T>(settings: &Settings, account: &str, f: impl FnOnce(&mut AccountState) -> T) -> Update<T> {
+    let locked = lock(settings, account).and_then(|lock| Ok((lock, load(settings, account)?)));
+    match locked {
+        Ok((_lock, state)) => change(settings, account, state, f),
+        Err(error) => Update::NotRun(error),
+    }
+}
+
+/// Runs `f` on the account's state, loaded under its lock, and saves the
+/// state if `f` changed it.
+fn change<T>(
     settings: &Settings,
     account: &str,
-    model: Option<&str>,
-    message: &str,
-    until: Option<u64>,
-    now: u64,
-) -> Result<Limit, String> {
-    let _lock = lock(settings, account)?;
-    let mut state = load(settings, account);
-    let slot = match model {
-        Some(model) => state
-            .models
-            .entry(model.to_string())
-            .or_insert_with(|| placeholder(now)),
-        None => state.limit.get_or_insert_with(|| placeholder(now)),
-    };
-    let previous = (slot.retry_at != 0).then(|| slot.clone());
-    let (backoff_secs, retry_at) = match &previous {
-        // The one run let through after the backoff was limited too.
-        Some(limit) if limit.until.is_none() && now >= limit.retry_at => {
-            let backoff = (limit.backoff_secs * 2).min(MAX_BACKOFF_SECS);
-            (backoff, now + backoff)
-        }
-        // Runs already going when the limit hit find it too; they don't move the retry.
-        Some(limit) if now < limit.free_at() => (limit.backoff_secs, limit.retry_at),
-        _ => (FIRST_BACKOFF_SECS, now + FIRST_BACKOFF_SECS),
-    };
-    *slot = Limit {
-        since: previous.map_or(now, |l| l.since),
-        until,
-        retry_at: until.unwrap_or(retry_at),
-        backoff_secs,
-        message: message.to_string(),
-        probe: None,
-    };
-    let limit = slot.clone();
-    save(settings, account, &state).map(|_| limit)
-}
-
-/// Where a limit not recorded before goes, marked by its zero retry time.
-fn placeholder(now: u64) -> Limit {
-    Limit {
-        since: now,
-        until: None,
-        retry_at: 0,
-        backoff_secs: 0,
-        message: String::new(),
-        probe: None,
+    mut state: AccountState,
+    f: impl FnOnce(&mut AccountState) -> T,
+) -> Update<T> {
+    let before = state.clone();
+    let value = f(&mut state);
+    if state == before {
+        return Update::Saved(value);
+    }
+    match save(settings, account, &state) {
+        Ok(()) => Update::Saved(value),
+        Err(error) => Update::Unsaved { value, error },
     }
 }
 
-/// Records that a run on `model` got through, so neither it nor the account is
-/// limited.
-pub fn record_success(settings: &Settings, account: &str, model: &str) -> Result<(), String> {
-    let _lock = lock(settings, account)?;
-    let mut state = load(settings, account);
-    let cleared = state.limit.take().is_some() | state.models.remove(model).is_some();
-    if cleared {
-        save(settings, account, &state)?;
-    }
-    Ok(())
-}
-
-/// `AccountState::release_probe` on the account's stored state.
-pub fn release_probe(settings: &Settings, account: &str, run: &RunId) -> Result<(), String> {
-    let _lock = lock(settings, account)?;
-    let mut state = load(settings, account);
-    if state.release_probe(run) {
-        save(settings, account, &state)?;
-    }
-    Ok(())
-}
-
-pub fn record_quotas(settings: &Settings, account: &str, quotas: Vec<Quota>, now: u64) -> Result<(), String> {
-    let _lock = lock(settings, account)?;
-    let mut state = load(settings, account);
-    state.quotas = quotas;
-    state.quotas_read_at = Some(now);
-    save(settings, account, &state)
-}
-
-pub fn record_serving(settings: &Settings, account: &str, models: Vec<String>) -> Result<(), String> {
-    let _lock = lock(settings, account)?;
-    let mut state = load(settings, account);
-    state.serving = models;
-    save(settings, account, &state)
-}
-
-pub fn record_usage(settings: &Settings, account: &str, usage: Usage) -> Result<(), String> {
-    let _lock = lock(settings, account)?;
-    let mut state = load(settings, account);
-    state.usage = Some(usage);
-    save(settings, account, &state)
-}
-
-/// `AccountState::clear` on the account's stored state. `account` is a name
-/// brigade knows, checked by the caller, since it names a file.
+/// `AccountState::clear` on the account's stored state. It's also the way
+/// out for a user whose state file can't be read, so that file is replaced
+/// with a fresh state rather than reported as an error.
 pub fn clear(settings: &Settings, account: &str, now: u64) -> Result<Cleared, String> {
     let _lock = lock(settings, account)?;
-    let mut state = load(settings, account);
-    let cleared = state.clear(now);
-    save(settings, account, &state)?;
-    Ok(cleared)
+    match load(settings, account) {
+        Ok(state) => change(settings, account, state, |state| state.clear(now))
+            .saved()
+            .map(Cleared::Forgot),
+        Err(unreadable) => save(settings, account, &AccountState::default()).map(|()| Cleared::Replaced(unreadable)),
+    }
 }
 
 fn accounts_dir(settings: &Settings) -> PathBuf {
@@ -620,66 +879,159 @@ mod tests {
         RunId::parse(&format!("{agent}-{n:0>6}")).unwrap()
     }
 
+    fn model(name: &str) -> Scope {
+        Scope::Model(name.into())
+    }
+
     fn backoff(retry_at: u64, probe: Option<&str>) -> Limit {
         Limit {
             since: 0,
-            until: None,
-            retry_at,
-            backoff_secs: FIRST_BACKOFF_SECS,
             message: "credits too low".into(),
-            probe: probe.map(run),
+            reset: Reset::Backoff {
+                retry_at,
+                secs: FIRST_BACKOFF_SECS,
+                probe: probe.map(run),
+            },
         }
     }
 
     fn reset_at(until: u64) -> Limit {
         Limit {
-            until: Some(until),
-            retry_at: until,
+            since: 0,
             message: "try again later".into(),
-            ..backoff(0, None)
+            reset: Reset::At(until),
         }
     }
 
+    fn quota(name: &str, used: f64, resets_at: Option<u64>, covers: Covers) -> Quota {
+        Quota {
+            name: name.into(),
+            window: Window::Named("weekly".into()),
+            used,
+            resets_at,
+            covers,
+        }
+    }
+
+    /// A quota named `name` with the window `quota` gives it, as a cause.
+    fn used_up(name: &str) -> Cause {
+        Cause::Quota(UsedUp {
+            name: name.into(),
+            window: Window::Named("weekly".into()),
+        })
+    }
+
+    fn read_at_1000(quotas: Vec<Quota>) -> Option<QuotaReading> {
+        Some(QuotaReading { read_at: 1_000, quotas })
+    }
+
+    fn quotas(state: &AccountState) -> &[Quota] {
+        &state.quotas.as_ref().unwrap().quotas
+    }
+
+    fn covering(models: &[&str]) -> Covers {
+        Covers::Models(models.iter().map(|m| m.to_string()).collect())
+    }
+
+    /// A run on `model` with no `max_runs` to count against, as a reader
+    /// that isn't a run sees it.
+    fn available(state: &AccountState, model: &str, now: u64) -> Availability {
+        state.availability(model, None, &|| 0, None, now, &going)
+    }
+
+    fn held(scope: Scope, limit: &Limit, lifts: Lifts) -> Availability {
+        Availability::Limited(LimitInEffect {
+            scope,
+            since: limit.since,
+            cause: Cause::Message(limit.message.clone()),
+            lifts,
+        })
+    }
+
     #[test]
-    fn an_unknown_reset_backs_off_and_doubles_when_the_retry_is_limited_too() {
-        let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
-        record_limit(&settings, "agy", Some("hydrogen"), "credits too low", None, 1_000).unwrap();
-        let first = load(&settings, "agy").models["hydrogen"].clone();
-        assert_eq!(
-            (first.retry_at, first.backoff_secs),
-            (1_000 + FIRST_BACKOFF_SECS, FIRST_BACKOFF_SECS)
-        );
+    fn a_limit_hit_again_after_its_backoff_doubles_the_backoff_up_to_the_cap() {
+        let mut state = AccountState::default();
+        let hydrogen = model("hydrogen");
+        let first = state.record_limit(&hydrogen, "credits too low", None, 1_000);
+        assert_eq!(first.lifts, Lifts::RetryAt(1_000 + FIRST_BACKOFF_SECS));
 
-        // Another run limited before the retry time doesn't stretch it.
-        record_limit(&settings, "agy", Some("hydrogen"), "credits too low", None, 1_500).unwrap();
-        assert_eq!(load(&settings, "agy").models["hydrogen"].retry_at, first.retry_at);
+        let mut hit_at = 1_000;
+        let mut secs = FIRST_BACKOFF_SECS;
+        while secs < MAX_BACKOFF_SECS {
+            // The probe let through once the backoff ran out is limited too.
+            hit_at += secs;
+            secs = (secs * 2).min(MAX_BACKOFF_SECS);
+            let again = state.record_limit(&hydrogen, "credits too low", None, hit_at);
+            assert_eq!((again.lifts, again.since), (Lifts::RetryAt(hit_at + secs), 1_000));
+        }
+        hit_at += secs;
+        let capped = state.record_limit(&hydrogen, "credits too low", None, hit_at);
+        assert_eq!(capped.lifts, Lifts::RetryAt(hit_at + MAX_BACKOFF_SECS));
 
-        let retried = first.retry_at + 1;
-        let second = record_limit(&settings, "agy", Some("hydrogen"), "credits too low", None, retried).unwrap();
-        assert_eq!(second.backoff_secs, FIRST_BACKOFF_SECS * 2);
         assert_eq!(
-            (second.retry_at, second.since),
-            (retried + FIRST_BACKOFF_SECS * 2, 1_000)
-        );
-
-        let state = load(&settings, "agy");
-        assert_eq!(
-            state.availability("hydrogen", None, &|| 0, None, retried, &going),
-            Availability::Limited {
-                limit: second,
-                model: Some("hydrogen".into())
-            }
+            available(&state, "hydrogen", hit_at),
+            Availability::Limited(capped),
+            "the limit holds the model as it was recorded"
         );
         assert_eq!(
-            state.availability("neon", None, &|| 0, None, retried, &going),
+            available(&state, "neon", hit_at),
             Availability::Free,
             "other models aren't limited"
         );
+        state.record_success("hydrogen");
+        assert_eq!(available(&state, "hydrogen", hit_at), Availability::Free);
+    }
 
-        record_success(&settings, "agy", "hydrogen").unwrap();
-        assert!(load(&settings, "agy").models.is_empty());
-        assert_eq!(known(&settings), ["agy"]);
+    #[test]
+    fn a_limit_with_a_reset_time_has_no_backoff() {
+        let mut state = AccountState::default();
+        let recorded = state.record_limit(&Scope::Account, "try again later", Some(9_000), 1_000);
+        assert_eq!(recorded.lifts, Lifts::Until(9_000));
+        assert_eq!(state.limit.as_ref().unwrap().reset, Reset::At(9_000));
+
+        state.claim_probe("any-model", &run("neon-1"), 9_500);
+        assert_eq!(
+            state.limit.as_ref().unwrap().reset,
+            Reset::At(9_000),
+            "with a reset time, no run has to try it first"
+        );
+        assert_eq!(available(&state, "any-model", 8_999), Availability::Limited(recorded));
+        assert_eq!(available(&state, "any-model", 9_000), Availability::Free);
+    }
+
+    #[test]
+    fn a_run_already_going_when_the_limit_hit_doesnt_move_the_retry() {
+        let mut state = AccountState::default();
+        let hydrogen = model("hydrogen");
+        let first = state.record_limit(&hydrogen, "credits too low", None, 1_000);
+        let second = state.record_limit(&hydrogen, "credits still too low", None, 1_500);
+        assert_eq!(second.lifts, first.lifts);
+        assert_eq!(second.cause, Cause::Message("credits still too low".into()));
+    }
+
+    #[test]
+    fn a_hit_with_no_reset_time_keeps_an_earlier_reset_time_but_lets_one_run_try_first() {
+        let mut state = AccountState::default();
+        state.record_limit(&Scope::Account, "session limit, resets 1am", Some(9_000), 1_000);
+        // It may be the same limit, or another on the same scope that the
+        // earlier reset won't lift.
+        let later = state.record_limit(&Scope::Account, "weekly limit", None, 1_500);
+        assert_eq!(later.lifts, Lifts::RetryAt(9_000));
+
+        state.claim_probe("any-model", &run("opus-1"), 9_000);
+        assert!(
+            matches!(
+                state.availability("any-model", Some(&run("opus-2")), &|| 0, None, 9_000, &going),
+                Availability::Limited(LimitInEffect {
+                    lifts: Lifts::Probe(_),
+                    ..
+                })
+            ),
+            "the rest wait for the run trying it"
+        );
+        // That run is limited too.
+        let again = state.record_limit(&Scope::Account, "weekly limit", None, 9_100);
+        assert_eq!(again.lifts, Lifts::RetryAt(9_100 + FIRST_BACKOFF_SECS * 2));
     }
 
     #[test]
@@ -688,50 +1040,44 @@ mod tests {
             limit: Some(reset_at(9_000)),
             ..AccountState::default()
         };
-        let held = Availability::Limited {
-            limit: reset_at(9_000),
-            model: None,
-        };
-        assert_eq!(state.availability("any-model", None, &|| 0, None, 8_999, &going), held);
-        assert_eq!(state.account_availability(8_999, &going), held);
+        let limited = held(Scope::Account, &reset_at(9_000), Lifts::Until(9_000));
+        assert_eq!(available(&state, "any-model", 8_999), limited);
         assert_eq!(
-            state.availability("any-model", None, &|| 0, None, 9_000, &going),
-            Availability::Free
+            state.account_limit(8_999, &going).map(Availability::Limited),
+            Some(limited)
         );
-        assert_eq!(state.account_availability(9_000, &going), Availability::Free);
+        assert_eq!(available(&state, "any-model", 9_000), Availability::Free);
+        assert_eq!(state.account_limit(9_000, &going), None);
     }
 
     #[test]
     fn a_run_is_held_while_another_run_probes_a_backoff_that_ran_out() {
+        let limit = backoff(1_000, Some("neon-1"));
         let state = AccountState {
-            models: BTreeMap::from([("neon".to_string(), backoff(1_000, Some("neon-1")))]),
+            models: BTreeMap::from([("neon".to_string(), limit.clone())]),
             ..AccountState::default()
         };
-        let probing = Availability::Probing {
-            limit: backoff(1_000, Some("neon-1")),
-            model: Some("neon".into()),
-            probe: run("neon-1"),
+        let probing = held(model("neon"), &limit, Lifts::Probe(run("neon-1")));
+        let asked_by = |asking: Option<&str>, alive: &dyn Fn(&RunId) -> bool| {
+            state.availability("neon", asking.map(run).as_ref(), &|| 0, None, 2_000, alive)
         };
+        assert_eq!(asked_by(Some("neon-2"), &going), probing);
         assert_eq!(
-            state.availability("neon", Some(&run("neon-2")), &|| 0, None, 2_000, &going),
-            probing
-        );
-        assert_eq!(
-            state.availability("neon", None, &|| 0, None, 2_000, &going),
+            asked_by(None, &going),
             probing,
             "a reader that isn't a run sees the probe too"
         );
         assert_eq!(
-            state.availability("neon", Some(&run("neon-1")), &|| 0, None, 2_000, &going),
+            asked_by(Some("neon-1"), &going),
             Availability::Free,
             "the probe itself goes ahead"
         );
         assert_eq!(
-            state.availability("neon", Some(&run("neon-2")), &|| 0, None, 2_000, &ended),
+            asked_by(Some("neon-2"), &ended),
             Availability::Free,
             "a probe that ended without saying how it went holds nothing"
         );
-        assert_eq!(state.account_availability(2_000, &going), Availability::Free);
+        assert_eq!(state.account_limit(2_000, &going), None);
     }
 
     #[test]
@@ -742,7 +1088,7 @@ mod tests {
         };
         assert!(matches!(
             state.availability("any-model", None, &|| 2, Some(2), 1_000, &going),
-            Availability::Limited { .. }
+            Availability::Limited(_)
         ));
         assert_eq!(
             state.availability("any-model", None, &|| 2, Some(2), 5_000, &going),
@@ -757,26 +1103,20 @@ mod tests {
     #[test]
     fn only_backoffs_that_ran_out_get_a_probe() {
         let mut state = AccountState {
-            limit: Some(reset_at(1_500)),
             models: BTreeMap::from([
                 ("neon".to_string(), backoff(1_000, None)),
                 ("hydrogen".to_string(), backoff(5_000, None)),
             ]),
             ..AccountState::default()
         };
-        assert!(state.claim_probe("neon", &run("neon-1"), 2_000));
-        assert_eq!(state.models["neon"].probe, Some(run("neon-1")));
+        state.claim_probe("neon", &run("neon-1"), 2_000);
+        assert_eq!(state.models["neon"], backoff(1_000, Some("neon-1")));
+        state.claim_probe("hydrogen", &run("hydrogen-1"), 2_000);
         assert_eq!(
-            state.limit.as_ref().unwrap().probe,
-            None,
-            "a limit with a reset time has no probe"
+            state.models["hydrogen"],
+            backoff(5_000, None),
+            "its backoff hasn't run out"
         );
-        assert!(
-            !state.claim_probe("neon", &run("neon-1"), 2_000),
-            "it's already the probe"
-        );
-        assert!(!state.claim_probe("hydrogen", &run("hydrogen-1"), 2_000));
-        assert_eq!(state.models["hydrogen"].probe, None, "its backoff hasn't run out");
     }
 
     #[test]
@@ -798,15 +1138,14 @@ mod tests {
             ]),
             ..AccountState::default()
         };
-        assert!(state.release_probe(&run("sol-1")));
-        assert_eq!(state.limit.as_ref().unwrap().probe, None);
-        assert_eq!(state.models["gpt-6.2-sol"].probe, None);
+        state.release_probe(&run("sol-1"));
+        assert_eq!(state.limit, Some(backoff(1_000, None)));
+        assert_eq!(state.models["gpt-6.2-sol"], backoff(1_000, None));
         assert_eq!(
-            state.models["gpt-6.1-astra"].probe,
-            Some(run("astra-1")),
+            state.models["gpt-6.1-astra"],
+            backoff(1_000, Some("astra-1")),
             "another run's probe stays"
         );
-        assert!(!state.release_probe(&run("sol-1")));
         assert_eq!(
             state.availability("gpt-6.2-sol", Some(&run("astra-2")), &|| 0, None, 2_000, &going),
             Availability::Free,
@@ -819,26 +1158,17 @@ mod tests {
         let state = AccountState {
             limit: Some(reset_at(9_000)),
             models: BTreeMap::from([("neon".to_string(), backoff(1_000, Some("neon-1")))]),
-            quotas: vec![Quota {
-                name: "Gemini Models, weekly".into(),
-                used: 1.0,
-                resets_at: Some(9_000),
-                models: Some(vec!["hydrogen".into()]),
-            }],
-            quotas_read_at: Some(1_000),
+            quotas: read_at_1000(vec![quota("Gemini Models", 1.0, Some(9_000), covering(&["hydrogen"]))]),
             ..AccountState::default()
         };
         let in_effect = state.in_effect(["neon", "hydrogen"], 2_000, &going);
-        let held: Vec<(Option<&str>, &str)> = in_effect
-            .iter()
-            .map(|(model, limit)| (model.as_deref(), limit.message.as_str()))
-            .collect();
+        let held: Vec<(&Scope, &Cause)> = in_effect.iter().map(|limit| (&limit.scope, &limit.cause)).collect();
         assert_eq!(
             held,
             [
-                (None, "try again later"),
-                (Some("neon"), "credits too low"),
-                (Some("hydrogen"), "Gemini Models, weekly is used up"),
+                (&Scope::Account, &Cause::Message("try again later".into())),
+                (&model("neon"), &Cause::Message("credits too low".into())),
+                (&model("hydrogen"), &used_up("Gemini Models")),
             ]
         );
         assert_eq!(
@@ -850,97 +1180,223 @@ mod tests {
 
     #[test]
     fn clearing_an_account_forgets_its_used_up_quotas() {
-        let quota = |name: &str, used: f64, resets_at: u64| Quota {
-            name: name.into(),
-            used,
-            resets_at: Some(resets_at),
-            models: Some(vec!["gemini-4-neon".into()]),
-        };
+        let on_neon =
+            |name: &str, used: f64, resets_at: u64| quota(name, used, Some(resets_at), covering(&["gemini-4-neon"]));
         let mut state = AccountState {
             models: BTreeMap::from([("gemini-4-hydrogen".to_string(), backoff(5_000, None))]),
-            quotas: vec![
-                quota("Gemini Models, weekly", 1.0, 5_000),
-                quota("Gemini Models, 5h", 0.4, 5_000),
-                quota("Gemini Models, daily", 1.0, 1_500),
-            ],
-            quotas_read_at: Some(1_000),
+            quotas: read_at_1000(vec![
+                on_neon("Gemini weekly", 1.0, 5_000),
+                on_neon("Gemini five-hour", 0.4, 5_000),
+                on_neon("Gemini daily", 1.0, 1_500),
+            ]),
             ..AccountState::default()
         };
         assert!(matches!(
-            state.availability("gemini-4-neon", None, &|| 0, None, 2_000, &going),
-            Availability::Limited { .. }
+            available(&state, "gemini-4-neon", 2_000),
+            Availability::Limited(_)
         ));
-        assert_eq!(state.clear(2_000), Cleared { limits: 1, quotas: 1 });
-        assert_eq!(
-            state.availability("gemini-4-neon", None, &|| 0, None, 2_000, &going),
-            Availability::Free
-        );
-        assert_eq!(
-            state.availability("gemini-4-hydrogen", None, &|| 0, None, 2_000, &going),
-            Availability::Free
-        );
-        let kept: Vec<&str> = state.quotas.iter().map(|q| q.name.as_str()).collect();
+        assert_eq!(state.clear(2_000), Forgot { limits: 1, quotas: 1 });
+        assert_eq!(available(&state, "gemini-4-neon", 2_000), Availability::Free);
+        assert_eq!(available(&state, "gemini-4-hydrogen", 2_000), Availability::Free);
+        let kept: Vec<&str> = quotas(&state).iter().map(|q| q.name.as_str()).collect();
         assert_eq!(
             kept,
-            ["Gemini Models, 5h", "Gemini Models, daily"],
+            ["Gemini five-hour", "Gemini daily"],
             "quotas with room, or that reset already, hold nothing"
         );
-        assert_eq!(state.clear(2_000), Cleared { limits: 0, quotas: 0 });
+        assert_eq!(state.clear(2_000), Forgot { limits: 0, quotas: 0 });
     }
 
     #[test]
     fn a_used_up_quota_limits_the_models_it_covers_until_it_resets() {
         let state = AccountState {
-            quotas: vec![
-                Quota {
-                    name: "Gemini Models, weekly".into(),
-                    used: 1.0,
-                    resets_at: Some(5_000),
-                    models: Some(vec!["gemini-4-neon".into(), "gemini-3.8-flash".into()]),
-                },
-                Quota {
-                    name: "Claude and GPT models, 5h".into(),
-                    used: 0.07,
-                    resets_at: Some(4_000),
-                    models: Some(vec!["claude-opus-5.5".into()]),
-                },
-            ],
-            quotas_read_at: Some(1_000),
+            quotas: read_at_1000(vec![
+                quota(
+                    "Gemini Models",
+                    1.0,
+                    Some(5_000),
+                    covering(&["gemini-4-neon", "gemini-3.8-flash"]),
+                ),
+                quota(
+                    "Claude and GPT models",
+                    0.07,
+                    Some(4_000),
+                    covering(&["claude-opus-5.5"]),
+                ),
+            ]),
             ..AccountState::default()
         };
-        let held = |state: &AccountState, model: &str, now: u64| match state.availability(
-            model,
-            None,
-            &|| 0,
-            None,
-            now,
-            &going,
-        ) {
-            Availability::Limited { limit, model } => Some((limit, model)),
-            _ => None,
-        };
-        let (limit, scope) = held(&state, "gemini-3.8-flash", 2_000).unwrap();
-        assert_eq!((limit.until, scope.as_deref()), (Some(5_000), Some("gemini-3.8-flash")));
-        assert_eq!(limit.message, "Gemini Models, weekly is used up");
-        assert_eq!(held(&state, "claude-opus-5-5", 2_000), None, "its group has room");
         assert_eq!(
-            state.account_availability(2_000, &going),
-            Availability::Free,
-            "neither quota covers every model"
+            available(&state, "gemini-3.8-flash", 2_000),
+            Availability::Limited(LimitInEffect {
+                scope: model("gemini-3.8-flash"),
+                since: 1_000,
+                cause: used_up("Gemini Models"),
+                lifts: Lifts::Until(5_000),
+            })
         );
+        assert_eq!(
+            available(&state, "claude-opus-5-5", 2_000),
+            Availability::Free,
+            "its group has room"
+        );
+        assert_eq!(
+            available(&state, "gemini-4-neon", 5_000),
+            Availability::Free,
+            "free once it resets"
+        );
+
         let mut spent = state.clone();
-        spent.quotas[1].used = 1.0;
-        let (limit, _) = held(&spent, "claude-opus-5-5", 2_000).expect("agy's \"Claude Opus 5.5\" is claude-opus-5-5");
-        assert_eq!(limit.message, "Claude and GPT models, 5h is used up");
-        spent.quotas[1].models = None;
+        fn claude_and_gpt(state: &mut AccountState) -> &mut Quota {
+            &mut state.quotas.as_mut().unwrap().quotas[1]
+        }
+        claude_and_gpt(&mut spent).used = 1.0;
+        assert!(
+            matches!(available(&spent, "claude-opus-5-5", 2_000), Availability::Limited(_)),
+            "agy's \"Claude Opus 5.5\" is claude-opus-5-5"
+        );
+        // With no reset time, a backoff from when brigade read it.
+        claude_and_gpt(&mut spent).resets_at = None;
+        let Availability::Limited(limit) = available(&spent, "claude-opus-5-5", 2_000) else {
+            panic!("a used-up quota with no reset time holds its models")
+        };
+        assert_eq!(limit.lifts, Lifts::RetryAt(1_000 + FIRST_BACKOFF_SECS));
+    }
+
+    #[test]
+    fn a_quota_on_every_model_holds_the_account_and_a_model_quota_only_its_models() {
+        let on_models = AccountState {
+            quotas: read_at_1000(vec![quota(
+                "Gemini Models",
+                1.0,
+                Some(5_000),
+                covering(&["gemini-4-neon"]),
+            )]),
+            ..AccountState::default()
+        };
+        assert_eq!(on_models.account_limit(2_000, &going), None);
+        assert_eq!(available(&on_models, "gpt-6.2-sol", 2_000), Availability::Free);
+        let scopes = |state: &AccountState| -> Vec<Scope> {
+            state
+                .in_effect(["gemini-4-neon", "gpt-6.2-sol"], 2_000, &going)
+                .into_iter()
+                .map(|limit| limit.scope)
+                .collect()
+        };
+        assert_eq!(scopes(&on_models), [model("gemini-4-neon")]);
+
+        let on_account = AccountState {
+            quotas: read_at_1000(vec![quota("codex", 1.0, Some(5_000), Covers::All)]),
+            ..on_models
+        };
+        let limit = on_account
+            .account_limit(2_000, &going)
+            .expect("a quota on every model holds the account");
+        assert_eq!(limit.scope, Scope::Account);
+        assert_eq!(
+            available(&on_account, "gpt-6.2-sol", 2_000),
+            Availability::Limited(limit),
+            "and so every model on it, as a limit on the account"
+        );
+        assert_eq!(scopes(&on_account), [Scope::Account]);
+    }
+
+    /// Stores a limit on the agy account, then breaks the file: a limit
+    /// without the reset this version's limits have. Returns the file and
+    /// what it now holds.
+    fn unparseable_state(settings: &Settings) -> (PathBuf, String) {
+        update(settings, "agy", |state| {
+            state.record_limit(&Scope::Account, "try again later", Some(9_000), 1_000);
+        })
+        .saved()
+        .unwrap();
+        let file = state_file(settings, "agy");
+        let broken = fs::read_to_string(&file).unwrap().replace("\"reset\"", "\"resets\"");
+        fs::write(&file, &broken).unwrap();
+        (file, broken)
+    }
+
+    #[test]
+    fn a_state_file_that_doesnt_parse_is_an_error_not_an_account_with_no_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (file, broken) = unparseable_state(&settings);
+
+        let unreadable = load(&settings, "agy").unwrap_err();
+        assert_eq!((unreadable.account.as_str(), &unreadable.file), ("agy", &file));
+        assert!(
+            unreadable.to_string().contains("`brigade capacity --clear agy`"),
+            "the error names the way out: {unreadable}"
+        );
         assert!(
             matches!(
-                spent.account_availability(2_000, &going),
-                Availability::Limited { model: None, .. }
+                update(&settings, "agy", |state| state.record_success("any-model")),
+                Update::NotRun(_)
             ),
-            "a quota on every model holds the account"
+            "a change would overwrite what the file holds"
         );
-        assert_eq!(held(&state, "gemini-4-neon", 5_000), None, "free once it resets");
+        assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+    }
+
+    #[test]
+    fn clearing_an_account_whose_state_cant_be_read_replaces_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (file, _) = unparseable_state(&settings);
+
+        let Ok(Cleared::Replaced(unreadable)) = clear(&settings, "agy", 2_000) else {
+            panic!("clear is the way out of a state file brigade can't read")
+        };
+        assert_eq!(unreadable.file, file);
+        assert_eq!(load(&settings, "agy"), Ok(AccountState::default()));
+        assert_eq!(
+            clear(&settings, "agy", 2_000),
+            Ok(Cleared::Forgot(Forgot { limits: 0, quotas: 0 }))
+        );
+    }
+
+    #[test]
+    fn a_state_file_from_another_version_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let file = state_file(&settings, "agy");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        // 0.12's state had no version, and limits of another shape.
+        let old =
+            r#"{"limit": {"since": 1000, "until": 9000, "retry_at": 9000, "backoff_secs": 1800, "message": "x"}}"#;
+        fs::write(&file, old).unwrap();
+        assert_eq!(load(&settings, "agy"), Ok(AccountState::default()));
+
+        let newer = format!(r#"{{"version": {}, "limit": "something else"}}"#, STATE_VERSION + 1);
+        fs::write(&file, newer).unwrap();
+        assert_eq!(load(&settings, "agy"), Ok(AccountState::default()));
+    }
+
+    #[test]
+    fn an_update_that_changes_nothing_writes_no_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        assert_eq!(
+            update(&settings, "agy", |state| state.clear(1_000)),
+            Update::Saved(Forgot { limits: 0, quotas: 0 })
+        );
+        assert_eq!(
+            known(&settings),
+            [""; 0],
+            "an account nothing was recorded for isn't one brigade has state for"
+        );
+
+        update(&settings, "agy", |state| state.record_quotas(Vec::new(), 1_000))
+            .saved()
+            .unwrap();
+        assert_eq!(known(&settings), ["agy"]);
+        assert_eq!(
+            load(&settings, "agy").unwrap().quotas,
+            Some(QuotaReading {
+                read_at: 1_000,
+                quotas: Vec::new()
+            })
+        );
     }
 
     #[test]

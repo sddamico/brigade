@@ -567,8 +567,8 @@ fn tools() -> Value {
             "title": "Agents",
             "description": "Every brigade agent: what it's best for, its benchmark (an intelligence score, and the \
                 cost and minutes of one benchmark task), and its routes, each with its `state` (free; full, so a run \
-                waits for a slot; limited, with `limit.until`; or probing, while run `probe` tries a limit whose \
-                backoff ran out and other runs wait for it) and the quotas covering it. Start here to pick an agent \
+                waits for a slot; limited, with `limit.until` or `limit.retry_at`; or probing, while run `limit.probe` \
+                tries a limit whose backoff ran out and other runs wait for it) and the quotas covering it. Start here to pick an agent \
                 for a task.",
             "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
             "annotations": { "readOnlyHint": true },
@@ -576,8 +576,9 @@ fn tools() -> Value {
         {
             "name": "capacity",
             "title": "Capacity",
-            "description": "Every account: its agents, runs going against its max_runs, its limits and when they \
-                reset, and its quotas.",
+            "description": "Every account: its `state` (free; full; limited or probing, with the `limit` on the \
+                whole account; every_model_limited; no_agents), its agents and what holds each back, runs going \
+                against its max_runs, and its quotas.",
             "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
             "annotations": { "readOnlyHint": true },
         },
@@ -686,12 +687,26 @@ fn event_types() -> Value {
             "inputSchema": no_arguments,
             "payloadSchema": {
                 "type": "object",
-                "required": ["account", "message"],
+                "required": ["account"],
                 "properties": {
                     "account": { "type": "string" },
                     "model": model,
                     "until": { "type": "integer", "description": "When it resets, in Unix seconds, if the harness said" },
-                    "message": { "type": "string" },
+                    "message": { "type": "string", "description": "The harness's message, for a limit a run hit" },
+                    "quota": {
+                        "type": "object",
+                        "description": "The quota that is used up, in place of `message`, for a limit brigade read \
+                            from the account's usage",
+                        "required": ["name"],
+                        "properties": {
+                            "name": { "type": "string", "description": "The harness's name for the quota" },
+                            "window": {
+                                "type": "object",
+                                "description": "Its window: `minutes`, or `named` in the harness's own word",
+                                "properties": { "minutes": { "type": "integer" }, "named": { "type": "string" } },
+                            },
+                        },
+                    },
                 },
             },
         },

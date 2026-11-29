@@ -2,7 +2,7 @@
 //! Claude Code's `/usage`, agy's `/usage` and the Codex app server's rate
 //! limits. They count every session on the account, not just brigade's.
 
-use crate::accounts::{self, Quota};
+use crate::accounts::{self, Covers, Quota, Window};
 use crate::harness::Harness;
 use crate::roster::AccountDef;
 use crate::time::utc_epoch;
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Why an account's quotas or a server's models couldn't be read.
+#[derive(Debug)]
 pub enum ReadError {
     /// The read was never tried.
     Unset(UnsetVar),
@@ -140,16 +141,18 @@ fn claude_quotas(text: &str, local_zone: Option<&str>, now: u64) -> Vec<Quota> {
             let resets_at = resets
                 .split_once("resets ")
                 .and_then(|(_, when)| accounts::claude_reset(when, now, local_zone));
-            let models = name
+            let covers = name
                 .split_once('(')
                 .map(|(_, model)| model.trim_end_matches(')').to_lowercase())
                 .filter(|model| model != "all models")
-                .map(|model| vec![model]);
+                .map_or(Covers::All, |model| Covers::Models(vec![model]));
             Some(Quota {
+                // The name says how long the window is.
                 name: name.to_string(),
+                window: Window::Unnamed,
                 used: used / 100.0,
                 resets_at,
-                models,
+                covers,
             })
         })
         .collect()
@@ -182,11 +185,18 @@ fn agy_quotas(text: &str) -> Result<Vec<Quota>, String> {
                 continue;
             };
             quotas.push(Quota {
-                name: format!("{name}, {}", bucket["window"].as_str().unwrap_or("window")),
+                name: name.to_string(),
+                window: bucket["window"]
+                    .as_str()
+                    .map_or(Window::Unnamed, |window| Window::Named(window.to_string())),
                 used: 1.0 - remaining,
                 // A window with no reset comes with the epoch itself.
                 resets_at: bucket["reset_time"].as_str().and_then(utc_epoch).filter(|&at| at > 0),
-                models: (!models.is_empty()).then(|| models.clone()),
+                covers: if models.is_empty() {
+                    Covers::All
+                } else {
+                    Covers::Models(models.clone())
+                },
             });
         }
     }
@@ -245,23 +255,23 @@ fn codex_quotas(result: &Value) -> Result<Vec<Quota>, String> {
         .ok_or("the Codex app server's reply has no rate limits")?;
     let mut quotas = Vec::new();
     for (id, limit) in limits {
-        let models = limit["normalModelSlug"].as_str().map(|slug| vec![slug.to_string()]);
+        let covers = limit["normalModelSlug"]
+            .as_str()
+            .map_or(Covers::All, |slug| Covers::Models(vec![slug.to_string()]));
         for key in ["primary", "secondary"] {
             let window = &limit[key];
             let Some(used) = window["usedPercent"].as_f64() else {
                 continue;
             };
-            let length = match window["windowDurationMins"].as_u64() {
-                Some(300) => "5-hour".to_string(),
-                Some(10080) => "weekly".to_string(),
-                Some(mins) => format!("{mins}-minute"),
-                None => key.to_string(),
-            };
             quotas.push(Quota {
-                name: format!("{id}, {length}"),
+                name: id.clone(),
+                window: match window["windowDurationMins"].as_u64() {
+                    Some(mins) => Window::Minutes(mins),
+                    None => Window::Named(key.to_string()),
+                },
                 used: used / 100.0,
                 resets_at: window["resetsAt"].as_u64(),
-                models: models.clone(),
+                covers: covers.clone(),
             });
         }
     }
@@ -273,17 +283,24 @@ mod tests {
     use super::*;
     use crate::time::{local_epoch_for_tests, local_time};
 
+    fn models(names: &[&str]) -> Covers {
+        Covers::Models(names.iter().map(|name| name.to_string()).collect())
+    }
+
     #[test]
     fn reads_claudes_usage_text() {
         let text = include_str!("../tests/fixtures/claude/usage.stdout");
         let now = local_epoch_for_tests(2026, 10, 27, 22, 0);
         let quotas = claude_quotas(text, None, now);
         assert_eq!(quotas.len(), 2);
-        assert_eq!(quotas[0].name, "Current week (all models)");
-        assert_eq!(quotas[0].models, None);
+        assert_eq!(
+            (quotas[0].name.as_str(), &quotas[0].window),
+            ("Current week (all models)", &Window::Unnamed)
+        );
+        assert_eq!(quotas[0].covers, Covers::All);
         assert!((quotas[0].used - 0.37).abs() < 1e-9);
         assert_eq!(local_time(quotas[0].resets_at.unwrap())[..16], *"2026-12-02 02:00");
-        assert_eq!(quotas[1].models, Some(vec!["fable".to_string()]));
+        assert_eq!(quotas[1].covers, models(&["fable"]));
     }
 
     #[test]
@@ -291,28 +308,30 @@ mod tests {
         let text = include_str!("../tests/fixtures/agy/usage.stdout");
         let quotas = agy_quotas(text).unwrap();
         assert_eq!(quotas.len(), 2, "the disabled bucket is left out");
-        assert_eq!(quotas[0].name, "Gemini Models, weekly");
+        assert_eq!(
+            (quotas[0].name.as_str(), &quotas[0].window),
+            ("Gemini Models", &Window::Named("weekly".into()))
+        );
         assert_eq!(quotas[0].used, 1.0);
         assert_eq!(quotas[0].resets_at, Some(1_900_000_000));
         assert_eq!(
-            quotas[0].models,
-            Some(vec![
-                "gemini-4-neon".to_string(),
-                "gemini-4-hydrogen".to_string(),
-                "gemini-3.8-flash".to_string(),
-            ])
+            quotas[0].covers,
+            models(&["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"])
         );
-        assert_eq!(quotas[1].models, Some(vec!["claude-opus-5.5".to_string()]));
+        assert_eq!(quotas[1].covers, models(&["claude-opus-5.5"]));
     }
 
     #[test]
-    fn reads_codexs_rate_limits() {
+    fn codex_windows_are_stored_in_minutes() {
         let text = include_str!("../tests/fixtures/codex/usage.stdout");
         let reply: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
         let quotas = codex_quotas(&reply["result"]).unwrap();
-        assert_eq!(quotas[0].name, "codex, 5-hour");
+        let windows: Vec<(&str, &Window)> = quotas.iter().map(|q| (q.name.as_str(), &q.window)).collect();
+        assert_eq!(
+            windows,
+            [("codex", &Window::Minutes(300)), ("codex", &Window::Minutes(10_080))]
+        );
         assert_eq!((quotas[0].used, quotas[0].resets_at), (1.0, Some(1_900_000_000)));
-        assert_eq!(quotas[1].name, "codex, weekly");
-        assert_eq!(quotas[1].models, None);
+        assert_eq!(quotas[1].covers, Covers::All);
     }
 }

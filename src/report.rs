@@ -2,15 +2,14 @@
 //! footer carries everything the orchestrating agent needs to continue a run.
 
 use crate::access::Access;
-use crate::accounts::{Availability, Cleared, Limit};
-use crate::capacity::{AccountCapacity, AgentCapacity, AgentView, RouteView};
+use crate::accounts::{Cause, Cleared, Lifts, Scope, Unreadable, Window};
+use crate::capacity::{AccountAvailability, AccountCapacity, AgentView, RouteState, RouteView};
 use crate::effort::Effort;
 use crate::roster::{Benchmark, BenchmarkSource, Source};
-use crate::run_id::RunId;
-use crate::runs::{CancelReason, Outcome, RunRecord, WaitedOn, Why};
+use crate::runs::{CancelReason, Limited, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
 use crate::views::RunRow;
-use crate::worker::{Held, Hold, RouteLimit};
+use crate::worker::{Held, Hold};
 use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState, short_sha};
 use std::path::Path;
 
@@ -115,46 +114,41 @@ pub fn shell_quote(word: &str) -> String {
 
 /// Hosts often answer without loading the skill, so the advice on what to do
 /// next travels in the reply itself.
-pub fn limited(record: &RunRecord, outcome: &Outcome, logs: &Path, worktree: Option<&WorktreeReport>) -> String {
-    let Outcome::Limited {
-        error,
+pub fn limited(record: &RunRecord, limited: &Limited, logs: &Path, worktree: Option<&WorktreeReport>) -> String {
+    let Limited {
         ran,
-        until,
-        retry_at,
-        model,
-        probe,
-    } = outcome
-    else {
-        unreachable!("only limited outcomes are reported as limited")
-    };
+        cause,
+        scope,
+        lifts,
+    } = limited;
+    let error = said(cause);
     let route = record.route();
     let (agent, harness, account) = (&route.agent, route.harness.product(), &route.account);
-    let limited = match model {
-        Some(model) => format!("{model} on the {account} account"),
-        None => format!("the {account} account"),
+    let limited = match scope {
+        Scope::Model(model) => format!("{model} on the {account} account"),
+        Scope::Account => format!("the {account} account"),
     };
     let what = if *ran {
         format!("[brigade] {agent} hit a usage limit in {harness}: {error}\n")
     } else {
         format!("[brigade] {agent} didn't run: {limited} is still limited: {error}\n")
     };
-    let when = match (until, retry_at, probe) {
-        (_, _, Some(probe)) => {
+    let when = match lifts {
+        Lifts::Probe(probe) => {
             format!("[brigade] run {probe} is trying {limited} now, and brigade holds other runs until it ends\n")
         }
-        (Some(until), ..) => format!("[brigade] {limited} is limited until {}\n", local_time(*until)),
-        (None, Some(retry), None) => format!(
+        Lifts::Until(until) => format!("[brigade] {limited} is limited until {}\n", local_time(*until)),
+        Lifts::RetryAt(retry) => format!(
             "[brigade] brigade has no reset time it can use from {harness}, so it lets one run try {limited} again \
              after {}\n",
             local_time(*retry)
         ),
-        (None, None, None) => String::new(),
     };
-    let shared = match model {
-        Some(model) => {
+    let shared = match scope {
+        Scope::Model(model) => {
             format!("runs on {model} share this limit, though other models on the {account} account may not")
         }
-        None => format!("agents on the {account} account share this limit"),
+        Scope::Account => format!("agents on the {account} account share this limit"),
     };
     format!(
         "{}{what}{when}[brigade] {shared}, so don't retry, switch to another agent or answer in its place. Tell the \
@@ -174,8 +168,11 @@ fn fell_back(record: &RunRecord) -> String {
     for from in &record.fell_back_from {
         let (agent, account) = (&from.agent, &from.account);
         out.push_str(&match &from.why {
-            Why::Limited { message } => {
-                format!("[brigade] {agent} hit a usage limit on the {account} account: {message}\n")
+            Why::Limited { cause } => {
+                format!(
+                    "[brigade] {agent} hit a usage limit on the {account} account: {}\n",
+                    said(cause)
+                )
             }
             Why::Full => format!(
                 "[brigade] {agent} on the {account} account was passed over: the account was running as many runs \
@@ -345,14 +342,12 @@ pub fn still_waiting(record: &RunRecord, hold: Option<&Hold>, waited: u64) -> St
         Some(hold) => {
             let why = match &hold.held {
                 Held::Full { max_runs } => format!("which is already running as many as it takes ({max_runs})"),
-                Held::Limited(RouteLimit { probe: Some(probe), .. }) => {
-                    format!("which is limited while run {probe} tries it")
-                }
-                Held::Limited(RouteLimit { limit, .. }) => match limit.until {
-                    Some(until) => format!("which is limited until {}", local_time(until)),
-                    None => format!(
+                Held::Limited(limit) => match &limit.lifts {
+                    Lifts::Probe(probe) => format!("which is limited while run {probe} tries it"),
+                    Lifts::Until(until) => format!("which is limited until {}", local_time(*until)),
+                    Lifts::RetryAt(retry) => format!(
                         "which is limited, and brigade tries it again after {}",
-                        local_time(limit.retry_at)
+                        local_time(*retry)
                     ),
                 },
             };
@@ -428,11 +423,10 @@ fn route_line(route: &RouteView, user_file: &Path, now: u64) -> String {
         [] => String::new(),
         ids => format!(", serving {}", ids.join(", ")),
     };
-    let state = match &route.availability {
-        Availability::Free => "free".to_string(),
-        Availability::Full => "full".to_string(),
-        Availability::Limited { limit, .. } => format!("{}: {}", limited_until(limit), limit.message),
-        Availability::Probing { limit, probe, .. } => format!("{}: {}", probing(probe), limit.message),
+    let state = match &route.state {
+        RouteState::Free => "free".to_string(),
+        RouteState::Full => "full".to_string(),
+        RouteState::Held(held) => format!("{}: {}", held_until(&held.limit().lifts), said(&held.limit().cause)),
     };
     let slots = match route.max_runs {
         Some(max) => format!(", {} of {max} runs going", route.running),
@@ -443,7 +437,7 @@ fn route_line(route: &RouteView, user_file: &Path, now: u64) -> String {
             let used: Vec<String> = route
                 .quotas
                 .iter()
-                .map(|q| format!("{} {:.0}% used", q.name, q.used * 100.0))
+                .map(|q| format!("{} {:.0}% used", quota_label(&q.name, &q.window), q.used * 100.0))
                 .collect();
             let age = now.saturating_sub(read_at) / 60;
             format!("; {} (read {age} min ago)", used.join(", "))
@@ -480,15 +474,12 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
             Some(max) => format!("{} of {max} runs going", account.running),
             None => format!("{} running", account.running),
         };
-        let state = match (&account.limit, &account.probe) {
-            (Some(_), Some(probe)) => probing(probe),
-            (Some(limit), None) => limited_until(limit),
-            (None, _) if !account.agents.is_empty() && account.agents.iter().all(|a| on_model(a).is_some()) => {
-                "every model limited".to_string()
-            }
-            (None, _) if account.agents.is_empty() => "no agents".to_string(),
-            (None, _) if !account.free => "full".to_string(),
-            (None, _) => "free".to_string(),
+        let state = match &account.state {
+            AccountAvailability::Held(held) => held_until(&held.limit().lifts),
+            AccountAvailability::EveryModelLimited => "every model limited".to_string(),
+            AccountAvailability::NoAgents => "no agents".to_string(),
+            AccountAvailability::Full => "full".to_string(),
+            AccountAvailability::Free => "free".to_string(),
         };
         let names: Vec<&str> = account.agents.iter().map(|a| a.name.as_str()).collect();
         let agents = match names.as_slice() {
@@ -503,18 +494,21 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
             out.push_str(&format!(", {} waiting", account.waiting));
         }
         out.push('\n');
-        if let Some(limit) = &account.limit {
-            out.push_str(&format!("  {}\n", limit.message));
+        if let AccountAvailability::Held(held) = &account.state {
+            out.push_str(&format!("  {}\n", said(&held.limit().cause)));
         }
         for agent in &account.agents {
-            if let Some((limit, probe)) = on_model(agent) {
-                let state = match probe {
-                    Some(probe) => probing(probe),
-                    None => limited_until(limit),
-                };
+            // A limit on the whole account is the account's to show.
+            if let RouteState::Held(held) = &agent.state
+                && let limit = held.limit()
+                && !limit.model.is_account()
+            {
                 out.push_str(&format!(
-                    "  {} ({}): {state}: {}\n",
-                    agent.name, agent.model, limit.message
+                    "  {} ({}): {}: {}\n",
+                    agent.name,
+                    agent.model,
+                    held_until(&limit.lifts),
+                    said(&limit.cause)
                 ));
             }
         }
@@ -540,7 +534,7 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
                     .unwrap_or_default();
                 out.push_str(&format!(
                     "  {}: {:.0}% used{resets} (read {age} min ago)\n",
-                    quota.name,
+                    quota_label(&quota.name, &quota.window),
                     quota.used * 100.0
                 ));
             }
@@ -549,45 +543,59 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
     out
 }
 
-fn limited_until(limit: &Limit) -> String {
-    match limit.until {
-        Some(until) => format!("limited until {}", local_time(until)),
-        None => format!("limited, tries again after {}", local_time(limit.retry_at)),
+/// What a limit in effect says for itself: the harness's own words, or which
+/// quota is used up.
+fn said(cause: &Cause) -> String {
+    match cause {
+        Cause::Message(message) => message.clone(),
+        Cause::Quota(quota) => format!("{} is used up", quota_label(&quota.name, &quota.window)),
     }
 }
 
-/// The limit on an agent's model alone holding it back, and the run trying it
-/// if one is. A limit on the whole account is the account's to show.
-fn on_model(agent: &AgentCapacity) -> Option<(&Limit, Option<&RunId>)> {
-    match &agent.availability {
-        Availability::Limited { limit, model: Some(_) } => Some((limit, None)),
-        Availability::Probing {
-            limit,
-            model: Some(_),
-            probe,
-        } => Some((limit, Some(probe))),
-        _ => None,
+const FIVE_HOURS_MINS: u64 = 5 * 60;
+const WEEK_MINS: u64 = 7 * 24 * 60;
+
+/// What people call a quota: "codex, 5-hour", "Gemini Models, weekly".
+fn quota_label(name: &str, window: &Window) -> String {
+    match window {
+        Window::Minutes(FIVE_HOURS_MINS) => format!("{name}, 5-hour"),
+        Window::Minutes(WEEK_MINS) => format!("{name}, weekly"),
+        Window::Minutes(mins) => format!("{name}, {mins}-minute"),
+        Window::Named(window) => format!("{name}, {window}"),
+        Window::Unnamed => name.to_string(),
     }
 }
 
-fn probing(probe: &RunId) -> String {
-    format!("probing, run {probe} is trying it now")
+/// A limit holding a route or an account back, by when it lifts.
+fn held_until(lifts: &Lifts) -> String {
+    match lifts {
+        Lifts::Until(until) => format!("limited until {}", local_time(*until)),
+        Lifts::RetryAt(retry) => format!("limited, tries again after {}", local_time(*retry)),
+        Lifts::Probe(probe) => format!("probing, run {probe} is trying it now"),
+    }
 }
 
-/// What `capacity --clear` forgot.
+/// What `capacity --clear` did.
 pub fn cleared(account: &str, cleared: &Cleared) -> String {
+    let forgot = match cleared {
+        Cleared::Forgot(forgot) => forgot,
+        Cleared::Replaced(Unreadable { file, error, .. }) => {
+            return format!(
+                "replaced the {account} account's state in {}, which brigade couldn't read ({error}), so every limit \
+                 and quota it held is forgotten",
+                file.display()
+            );
+        }
+    };
     let counted = |n: usize, what: &str| match n {
         0 => None,
         1 => Some(format!("1 {what}")),
         n => Some(format!("{n} {what}s")),
     };
-    let forgot: Vec<String> = [
-        counted(cleared.limits, "limit"),
-        counted(cleared.quotas, "used-up quota"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    let forgot: Vec<String> = [counted(forgot.limits, "limit"), counted(forgot.quotas, "used-up quota")]
+        .into_iter()
+        .flatten()
+        .collect();
     if forgot.is_empty() {
         return format!("the {account} account had no limit or used-up quota to forget");
     }
@@ -621,21 +629,53 @@ fn age(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cleared, cleared, listing, shell_quote};
+    use super::{Cause, Cleared, Unreadable, Window, cleared, listing, quota_label, said, shell_quote};
+    use crate::accounts::{Forgot, UsedUp};
+
+    #[test]
+    fn a_300_minute_window_reads_as_5_hour() {
+        assert_eq!(quota_label("codex", &Window::Minutes(300)), "codex, 5-hour");
+        assert_eq!(quota_label("codex", &Window::Minutes(10_080)), "codex, weekly");
+        assert_eq!(quota_label("codex", &Window::Minutes(90)), "codex, 90-minute");
+        assert_eq!(
+            quota_label("Gemini Models", &Window::Named("5h".into())),
+            "Gemini Models, 5h"
+        );
+        assert_eq!(
+            quota_label("Current week (all models)", &Window::Unnamed),
+            "Current week (all models)"
+        );
+    }
+
+    #[test]
+    fn a_limit_from_a_quota_reads_as_that_quota_being_used_up() {
+        let quota = Cause::Quota(UsedUp {
+            name: "codex".into(),
+            window: Window::Minutes(300),
+        });
+        assert_eq!(said(&quota), "codex, 5-hour is used up");
+        assert_eq!(said(&Cause::Message("credits too low".into())), "credits too low");
+    }
 
     #[test]
     fn clear_counts_what_it_forgot() {
+        let forgot = |limits, quotas| cleared("agy", &Cleared::Forgot(Forgot { limits, quotas }));
+        assert_eq!(forgot(2, 1), "forgot 2 limits and 1 used-up quota on the agy account");
+        assert_eq!(forgot(0, 3), "forgot 3 used-up quotas on the agy account");
+        assert_eq!(forgot(0, 0), "the agy account had no limit or used-up quota to forget");
+    }
+
+    #[test]
+    fn clear_says_when_it_replaced_state_it_couldnt_read() {
+        let replaced = Cleared::Replaced(Unreadable {
+            account: "agy".into(),
+            file: "/state/accounts/agy.json".into(),
+            error: "missing field `message`".into(),
+        });
         assert_eq!(
-            cleared("agy", &Cleared { limits: 2, quotas: 1 }),
-            "forgot 2 limits and 1 used-up quota on the agy account"
-        );
-        assert_eq!(
-            cleared("agy", &Cleared { limits: 0, quotas: 3 }),
-            "forgot 3 used-up quotas on the agy account"
-        );
-        assert_eq!(
-            cleared("agy", &Cleared { limits: 0, quotas: 0 }),
-            "the agy account had no limit or used-up quota to forget"
+            cleared("agy", &replaced),
+            "replaced the agy account's state in /state/accounts/agy.json, which brigade couldn't read (missing \
+             field `message`), so every limit and quota it held is forgotten"
         );
     }
 

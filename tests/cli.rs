@@ -1,7 +1,9 @@
 //! Drives the brigade binary against fake claude, codex and agy CLIs that
 //! record how they were called and print canned output.
 
+use brigade::accounts::{AccountState, Limit, Reset, Window};
 use brigade::roster::Roster;
+use brigade::run_id::RunId;
 use brigade::time::{Clock, SystemClock};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -1237,8 +1239,8 @@ fn a_limited_account_is_remembered_so_the_next_run_spends_no_call() {
         .iter()
         .find(|a| a["account"] == "codex")
         .unwrap();
-    assert_eq!(codex["free"], false);
-    assert_eq!(codex["limit"]["until"].as_u64(), json_until(&sandbox));
+    assert_eq!(codex["state"], "limited");
+    assert_eq!(codex["limit"]["until"].as_u64(), stored_reset(&sandbox, "codex"));
 
     let cleared = sandbox.brigade(&["capacity", "--clear", "codex"]);
     assert_eq!(stdout(&cleared), "forgot 1 limit on the codex account\n");
@@ -1333,12 +1335,21 @@ fn an_agy_limit_is_on_its_model_alone() {
         .iter()
         .find(|a| a["name"] == "neon")
         .unwrap();
-    assert_eq!((&agy["free"], &neon["free"]), (&true.into(), &false.into()));
+    assert_eq!((&agy["state"], &neon["state"]), (&"free".into(), &"limited".into()));
 }
 
-fn json_until(sandbox: &Sandbox) -> Option<u64> {
-    let text = fs::read_to_string(sandbox.root().join("state/brigade/accounts/codex.json")).unwrap();
-    serde_json::from_str::<serde_json::Value>(&text).unwrap()["limit"]["until"].as_u64()
+/// The account's state, as brigade stored it.
+fn account_state(sandbox: &Sandbox, account: &str) -> AccountState {
+    let path = sandbox.root().join(format!("state/brigade/accounts/{account}.json"));
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// The reset time stored with the limit on the whole account.
+fn stored_reset(sandbox: &Sandbox, account: &str) -> Option<u64> {
+    match account_state(sandbox, account).limit?.reset {
+        Reset::At(at) => Some(at),
+        Reset::Backoff { .. } => None,
+    }
 }
 
 #[test]
@@ -1550,11 +1561,7 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
         .output()
         .unwrap();
     assert_eq!(limited.status.code(), Some(4));
-    // Wind the backoff back so it has run out.
-    let state = sandbox.root().join("state/brigade/accounts/agy.json");
-    let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
-    value["models"][model]["retry_at"] = (now() - 1).into();
-    fs::write(&state, value.to_string()).unwrap();
+    run_out_backoffs(&sandbox, "agy", None);
 
     let probe = detach_with(&sandbox, &["neon", "go"], &[("FAKE_SLEEP", "30")]).id;
     assert!(
@@ -1566,7 +1573,11 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
     let route = &neon["routes"][0];
     assert_eq!(route["account"], "agy");
     assert_eq!(route["state"], "probing", "{neon}");
-    assert_eq!(route["probe"], probe.as_str());
+    assert_eq!(
+        (&route["limit"]["probe"], &route["limit"]["model"]),
+        (&probe.as_str().into(), &model.as_str().into()),
+        "{neon}"
+    );
     assert_eq!(neon["free"], false, "{neon}");
     let agents = stdout(&sandbox.brigade(&["agents"]));
     assert!(
@@ -1587,7 +1598,7 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
         .find(|a| a["name"] == "neon")
         .unwrap();
     assert_eq!(
-        (&agent["state"], &agent["probe"]),
+        (&agent["state"], &agent["limit"]["probe"]),
         (&"probing".into(), &probe.as_str().into()),
         "{agy}"
     );
@@ -1635,7 +1646,7 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
 }
 
 #[test]
-fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
+fn capacity_json_has_no_backoff_internals() {
     let sandbox = Sandbox::new();
     let roster = Roster::built_in();
     let model = &roster.get("neon").unwrap().agent.model;
@@ -1645,10 +1656,51 @@ fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
         .output()
         .unwrap();
     assert_eq!(limited.status.code(), Some(4));
-    let state = sandbox.root().join("state/brigade/accounts/agy.json");
-    let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
-    value["models"][model]["retry_at"] = (now() - 1).into();
-    fs::write(&state, value.to_string()).unwrap();
+    let Reset::Backoff { retry_at, .. } = account_state(&sandbox, "agy").models[model].reset else {
+        panic!("agy gives no reset time, so brigade backs off")
+    };
+
+    let capacity = json_of(&sandbox.brigade(&["capacity", "--json"]));
+    let agy = capacity
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["account"] == "agy")
+        .unwrap();
+    assert_eq!(agy["state"], "free", "its other models take runs: {agy}");
+    assert!(agy.get("limit").is_none(), "{agy}");
+    let agent = agy["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["name"] == "neon")
+        .unwrap();
+    let route = &agent_json(&sandbox, "neon")["routes"][0];
+    for held in [agent, route] {
+        assert_eq!(held["state"], "limited", "{held}");
+        assert_eq!(
+            keys(&held["limit"]),
+            BTreeSet::from(["model", "since", "message", "retry_at"]),
+            "{held}"
+        );
+        assert_eq!(
+            (&held["limit"]["model"], &held["limit"]["retry_at"]),
+            (&model.as_str().into(), &retry_at.into()),
+            "{held}"
+        );
+    }
+}
+
+#[test]
+fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
+    let sandbox = Sandbox::new();
+    let limited = sandbox
+        .command(&["run", "neon", "go"])
+        .env("FAKE_LIMIT", "agy")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4));
+    run_out_backoffs(&sandbox, "agy", None);
     let probe = detach_with(&sandbox, &["neon", "go"], &[("FAKE_SLEEP", "30")]).id;
     assert!(
         eventually(Duration::from_secs(10), || run_state(&sandbox, &probe) == "running"),
@@ -1659,7 +1711,7 @@ fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
     let view = json_of(&sandbox.brigade(&["wait", &held, "--json", "--timeout", "1"]));
     assert_eq!(view["status"], "waiting", "{view}");
     assert_eq!(view["waiting_for"]["state"], "probing", "{view}");
-    assert_eq!(view["waiting_for"]["probe"], probe.as_str(), "{view}");
+    assert_eq!(view["waiting_for"]["limit"]["probe"], probe.as_str(), "{view}");
 
     assert!(sandbox.brigade(&["cancel", &probe]).status.success());
     let ran = sandbox.brigade(&["wait", &held]);
@@ -1675,13 +1727,17 @@ fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
 fn a_probe_that_hits_a_model_limit_lets_the_next_run_try_the_account_limit() {
     let sandbox = Sandbox::new();
     // An account-wide limit whose backoff has run out, so the next run probes it.
-    let state = sandbox.root().join("state/brigade/accounts/agy.json");
-    fs::create_dir_all(state.parent().unwrap()).unwrap();
-    let now = now();
-    let limit = serde_json::json!({
-        "limit": { "since": now - 3600, "retry_at": now - 1, "backoff_secs": 1800, "message": "credits too low" }
+    edit_account(&sandbox, "agy", |state| {
+        state.limit = Some(Limit {
+            since: now() - 3600,
+            message: "credits too low".into(),
+            reset: Reset::Backoff {
+                retry_at: now() - 1,
+                secs: 1800,
+                probe: None,
+            },
+        });
     });
-    fs::write(&state, limit.to_string()).unwrap();
 
     // agy's limits are on the model alone, so neon's attempt doesn't settle the account's.
     let neon = detach_with(&sandbox, &["neon", "--wait", "go"], &[("FAKE_LIMIT", "agy")]).id;
@@ -1755,20 +1811,34 @@ models = { agy = "gemini-4-neon" }
     );
     let sol = agent_json(&sandbox, "sol");
     assert_eq!(sol["routes"][0]["state"], "limited");
-    assert_eq!(sol["routes"][0]["quotas"][0]["name"], "codex, 5-hour");
+    let quota = &sol["routes"][0]["quotas"][0];
+    assert_eq!(
+        (&quota["name"], &quota["window"]["minutes"]),
+        (&"codex".into(), &300.into()),
+        "{sol}"
+    );
+    // What holds the route and the run is that quota, as data rather than words.
+    let five_hour = serde_json::json!({"name": "codex", "window": {"minutes": 300}});
+    let limit = &sol["routes"][0]["limit"];
+    assert_eq!(limit["quota"], five_hour, "{sol}");
+    assert!(limit.get("message").is_none(), "{sol}");
+    let held = json_of(&sandbox.brigade(&["run", "sol", "--json", "go"]));
+    assert_eq!(
+        (&held["status"], &held["ran"], &held["quota"]),
+        (&"limited".into(), &false.into(), &five_hour),
+        "{held}"
+    );
+    assert!(held.get("error").is_none(), "{held}");
 
     // Once a quota resets, what was read before says nothing about now.
-    let state = sandbox.root().join("state/brigade/accounts/codex.json");
-    let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
-    for quota in value["quotas"].as_array_mut().unwrap() {
-        if quota["name"] == "codex, 5-hour" {
-            quota["resets_at"] = (now() - 1).into();
-        }
-    }
-    fs::write(&state, value.to_string()).unwrap();
+    edit_account(&sandbox, "codex", |state| {
+        let read = &mut state.quotas.as_mut().expect("the quotas the refresh read").quotas;
+        let five_hour = read.iter_mut().find(|q| q.window == Window::Minutes(300));
+        five_hour.expect("codex's five-hour quota").resets_at = Some(now() - 1);
+    });
     let sol = agent_json(&sandbox, "sol");
     assert_eq!(sol["routes"][0]["state"], "free", "{sol}");
-    assert!(!sol.to_string().contains("5-hour"), "{sol}");
+    assert!(!sol.to_string().contains("300"), "{sol}");
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(!capacity.contains("5-hour"), "{capacity}");
 }
@@ -1785,6 +1855,47 @@ fn clear_after_a_refresh_lets_the_run_start() {
     let ran = sandbox.brigade(&["run", "neon", "go"]);
     assert!(ran.status.success(), "{}", stderr(&ran));
     assert!(stdout(&ran).starts_with("agy reply\n"), "{}", stdout(&ran));
+}
+
+#[test]
+fn clear_replaces_a_state_file_brigade_cant_read() {
+    let sandbox = Sandbox::new();
+    let file = sandbox.root().join("state/brigade/accounts/agy.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // This version's state, with a limit missing most of its fields.
+    let state = serde_json::json!({"version": AccountState::default().version, "limit": {"since": 1}});
+    fs::write(&file, state.to_string()).unwrap();
+
+    let unreadable = format!("can't read the agy account's state in {}: ", file.display());
+    let capacity = sandbox.brigade(&["capacity"]);
+    assert!(!capacity.status.success());
+    assert!(stderr(&capacity).contains(&unreadable), "{}", stderr(&capacity));
+    assert!(
+        stderr(&capacity).contains("`brigade capacity --clear agy` replaces it"),
+        "the error names the way out: {}",
+        stderr(&capacity)
+    );
+    let held = sandbox.brigade(&["run", "neon", "go"]);
+    assert!(stderr(&held).contains(&unreadable), "{}", stderr(&held));
+    assert_eq!(
+        calls(&sandbox, "agy"),
+        0,
+        "a run doesn't start on state brigade can't read"
+    );
+
+    let cleared = sandbox.brigade(&["capacity", "--clear", "agy"]);
+    assert!(cleared.status.success(), "{}", stderr(&cleared));
+    let said = stdout(&cleared);
+    assert!(
+        said.starts_with(&format!(
+            "replaced the agy account's state in {}, which brigade couldn't read (",
+            file.display()
+        )),
+        "{said}"
+    );
+    let ran = sandbox.brigade(&["run", "neon", "go"]);
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    assert!(sandbox.brigade(&["capacity"]).status.success());
 }
 
 fn agent_json(sandbox: &Sandbox, name: &str) -> serde_json::Value {
@@ -1981,17 +2092,45 @@ fn left_behind(view: &serde_json::Value) -> Vec<(&str, &str)> {
         .unwrap_or_default()
 }
 
-/// Changes an account's state file the way brigade writes it, in one step.
-fn edit_account(sandbox: &Sandbox, account: &str, edit: impl FnOnce(&mut serde_json::Value)) {
+/// Changes an account's stored state the way brigade writes it, in one step.
+fn edit_account(sandbox: &Sandbox, account: &str, edit: impl FnOnce(&mut AccountState)) {
     let path = sandbox.root().join(format!("state/brigade/accounts/{account}.json"));
-    let mut value = fs::read_to_string(&path)
-        .map(|text| serde_json::from_str(&text).unwrap())
-        .unwrap_or_else(|_| serde_json::json!({}));
-    edit(&mut value);
+    let mut state = match fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).unwrap(),
+        Err(_) => AccountState::default(),
+    };
+    edit(&mut state);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let staged = path.with_extension("edit");
-    fs::write(&staged, value.to_string()).unwrap();
+    fs::write(&staged, serde_json::to_string(&state).unwrap()).unwrap();
     fs::rename(staged, path).unwrap();
+}
+
+/// Winds back the backoff of every limit on the account's models so it has
+/// run out, with `probe` as the run trying each.
+fn run_out_backoffs(sandbox: &Sandbox, account: &str, probe: Option<&str>) {
+    edit_account(sandbox, account, |state| {
+        assert!(!state.models.is_empty(), "the {account} account has no model limits");
+        for limit in state.models.values_mut() {
+            let Reset::Backoff { secs, .. } = limit.reset else {
+                panic!("a limit with a reset time has no backoff: {limit:?}")
+            };
+            limit.reset = Reset::Backoff {
+                retry_at: now() - 1,
+                secs,
+                probe: probe.map(|id| RunId::parse(id).unwrap()),
+            };
+        }
+    });
+}
+
+/// Moves the reset time of the limit on the whole account into the past.
+fn pass_reset(sandbox: &Sandbox, account: &str) {
+    edit_account(sandbox, account, |state| {
+        let limit = state.limit.as_mut().expect("a limit on the account");
+        assert!(matches!(limit.reset, Reset::At(_)), "{limit:?}");
+        limit.reset = Reset::At(now() - 1);
+    });
 }
 
 #[test]
@@ -2120,9 +2259,7 @@ fn a_route_passed_over_while_limited_is_taken_once_its_limit_resets() {
     );
 
     // Its reset time comes.
-    edit_account(&sandbox, "claude", |state| {
-        state["limit"]["until"] = (now() - 1).into();
-    });
+    pass_reset(&sandbox, "claude");
     let output = sandbox.brigade(&["wait", &run, "--timeout", "30"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let out = stdout(&output);
@@ -2184,20 +2321,12 @@ fn a_run_that_ends_limited_after_waiting_says_how_its_route_stands_then() {
 
     // Later, agy's backoff has run out and another run is trying it, and
     // claude is limited too, so the run ends.
-    edit_account(&sandbox, "agy", |state| {
-        for limit in state["models"].as_object_mut().unwrap().values_mut() {
-            limit["retry_at"] = (now() - 1).into();
-            limit["probe"] = filler.as_str().into();
-        }
-    });
+    run_out_backoffs(&sandbox, "agy", Some(&filler));
     edit_account(&sandbox, "claude", |state| {
-        let at = now();
-        state["limit"] = serde_json::json!({
-            "since": at,
-            "until": at + 3600,
-            "retry_at": at + 3600,
-            "backoff_secs": 0,
-            "message": "You've hit your session limit",
+        state.limit = Some(Limit {
+            since: now(),
+            message: "You've hit your session limit".into(),
+            reset: Reset::At(now() + 3600),
         });
     });
     let ended = sandbox.brigade(&["wait", &run, "--json", "--timeout", "30"]);
@@ -2245,9 +2374,7 @@ max_runs = 1
         calls(&sandbox, "agy") == 1 && view["status"] == "waiting"
     });
     // claude's limit resets, and opus hits it there again.
-    edit_account(&sandbox, "claude", |state| {
-        state["limit"]["until"] = (now() - 1).into();
-    });
+    pass_reset(&sandbox, "claude");
     let view = view_once(&sandbox, &run, |view| {
         calls(&sandbox, "claude") == 3 && view["status"] == "waiting"
     });

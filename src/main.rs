@@ -1,5 +1,4 @@
 use brigade::access::Access;
-use brigade::accounts;
 use brigade::capacity;
 use brigade::effort::Effort;
 use brigade::events;
@@ -178,7 +177,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                     eprintln!("brigade: {failure}");
                 }
             }
-            let agents = capacity::agents(&settings, &roster, settings.now());
+            let agents = capacity::agents(&settings, &roster, settings.now())?;
             if json {
                 print_json(&agents);
             } else {
@@ -217,7 +216,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             let record = dir.record().map_err(|e| e.to_string())?;
             if json {
                 let report = dir.worktree_report();
-                let hold = waiting_for(&settings, &record, &state);
+                let hold = waiting_for(&settings, &record, &state)?;
                 print_json(&CancelView {
                     run: RunView::new(&record, &state, dir.path(), report.as_ref(), hold.as_ref()),
                     cancel: status,
@@ -237,24 +236,18 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(code)
         }
         Command::Capacity { clear, refresh, json } => {
+            let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
             if let Some(account) = clear {
-                let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
-                let known = roster.accounts().iter().any(|a| a.name == account)
-                    || accounts::known(&settings).contains(&account);
-                if !known {
-                    return Err(format!("there's no {account} account"));
-                }
-                let cleared = accounts::clear(&settings, &account, settings.now())?;
+                let cleared = capacity::clear(&settings, &roster, &account).map_err(|e| e.to_string())?;
                 println!("{}", report::cleared(&account, &cleared));
                 return Ok(ExitCode::SUCCESS);
             }
-            let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
             if refresh {
                 for failure in capacity::refresh(&settings, &roster, settings.now()) {
                     eprintln!("brigade: {failure}");
                 }
             }
-            let accounts = capacity::capacity(&settings, &roster, settings.now());
+            let accounts = capacity::capacity(&settings, &roster, settings.now())?;
             if json {
                 print_json(&accounts);
             } else {
@@ -273,10 +266,10 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 .into_iter()
                 .filter(|run| state.is_none_or(|s| run.state.status() == s))
                 .collect();
-            let rows: Vec<RunRow> = runs
+            let rows = runs
                 .iter()
-                .map(|run| RunRow::new(run, worker::listed_on(&settings, run)))
-                .collect();
+                .map(|run| Ok(RunRow::new(run, worker::listed_on(&settings, run)?)))
+                .collect::<Result<Vec<RunRow>, String>>()?;
             if json {
                 print_json(&rows);
             } else {
@@ -505,10 +498,10 @@ fn unset(settings: &Settings, error: UnsetVar) -> String {
 }
 
 /// What holds a waiting run back now.
-fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord, state: &State) -> Option<Hold<'a>> {
+fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord, state: &State) -> Result<Option<Hold<'a>>, String> {
     match state {
         State::Waiting => worker::waiting_for(settings, record),
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -551,7 +544,7 @@ fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, wai
     let record = &dir.record().map_err(|e| e.to_string())?;
     let worktree = dir.worktree_report();
     let worktree = worktree.as_ref();
-    let hold = waiting_for(settings, record, state);
+    let hold = waiting_for(settings, record, state)?;
     if json {
         print_json(&RunView::new(record, state, dir.path(), worktree, hold.as_ref()));
         return Ok(());
@@ -563,8 +556,8 @@ fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, wai
         State::Finished(Outcome::Failed { error }) => {
             eprint!("{}", report::failed(record, error, dir.path(), worktree));
         }
-        State::Finished(outcome @ Outcome::Limited { .. }) => {
-            eprint!("{}", report::limited(record, outcome, dir.path(), worktree));
+        State::Finished(Outcome::Limited(limited)) => {
+            eprint!("{}", report::limited(record, limited, dir.path(), worktree));
         }
         State::Finished(Outcome::Cancelled { reason }) => {
             eprint!("{}", report::cancelled(record, reason, dir.path(), worktree));
@@ -583,7 +576,7 @@ fn print_json(value: &impl Serialize) {
 fn exit_code(state: &State) -> ExitCode {
     match state {
         State::Finished(Outcome::Done { .. }) => ExitCode::SUCCESS,
-        State::Finished(Outcome::Limited { .. }) => ExitCode::from(LIMITED),
+        State::Finished(Outcome::Limited(_)) => ExitCode::from(LIMITED),
         State::Finished(Outcome::Failed { .. } | Outcome::Cancelled { .. }) | State::Lost => ExitCode::FAILURE,
         State::Running | State::Waiting => ExitCode::from(STILL_RUNNING),
     }

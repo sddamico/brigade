@@ -3,12 +3,12 @@
 //! (which may hold credentials) and the worker's bookkeeping stay out of them.
 
 use crate::access::Access;
-use crate::accounts::Limit;
+use crate::capacity::LimitHold;
 use crate::effort::Effort;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::runs::{CancelOutcome, LeftBehind, Outcome, Run, RunRecord, State, StoredRoute, Waited, Why};
-use crate::worker::{Held, Hold, RouteLimit};
+use crate::worker::{Held, Hold};
 use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState};
 use serde::Serialize;
 use std::path::Path;
@@ -98,29 +98,26 @@ pub struct WaitingView<'a> {
     pub account: &'a str,
     pub model: &'a str,
     #[serde(flatten)]
-    pub held: HeldView<'a>,
+    pub held: HeldView,
 }
 
 /// What keeps the route from taking the run, as `brigade agents` names a
 /// route's state.
 #[derive(Debug, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum HeldView<'a> {
-    Full { max_runs: u32 },
-    Limited { limit: &'a Limit },
-    Probing { limit: &'a Limit, probe: &'a RunId },
+pub enum HeldView {
+    Full {
+        max_runs: u32,
+    },
+    #[serde(untagged)]
+    Limit(LimitHold),
 }
 
-impl<'a> HeldView<'a> {
-    fn new(held: &'a Held) -> HeldView<'a> {
+impl HeldView {
+    fn new(held: &Held) -> HeldView {
         match held {
             Held::Full { max_runs } => HeldView::Full { max_runs: *max_runs },
-            Held::Limited(RouteLimit {
-                limit,
-                probe: Some(probe),
-                ..
-            }) => HeldView::Probing { limit, probe },
-            Held::Limited(RouteLimit { limit, .. }) => HeldView::Limited { limit },
+            Held::Limited(limit) => HeldView::Limit(LimitHold::of(limit.clone())),
         }
     }
 }
