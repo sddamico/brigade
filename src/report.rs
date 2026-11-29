@@ -582,10 +582,18 @@ fn said(cause: &Cause) -> String {
 /// How much of a quota is gone: "codex, 5-hour: 40% used".
 fn quota_used(quota: &Quota) -> String {
     format!(
-        "{}: {:.0}% used",
+        "{}: {}",
         quota_label(&quota.name, &quota.window),
-        quota.used * 100.0
+        percent_used(quota.used)
     )
+}
+
+/// A share of a window as a whole percentage: "40% used". A window with any
+/// room left never reads as 100%, which is what holds runs back.
+fn percent_used(share: f64) -> String {
+    let nearest = (share * 100.0).round();
+    let shown = if share < 1.0 { nearest.min(99.0) } else { nearest };
+    format!("{shown:.0}% used")
 }
 
 /// What people call a quota: "codex, 5-hour", "Gemini Models, weekly".
@@ -611,7 +619,7 @@ fn window_label(window: &Window) -> Option<String> {
 fn usage_line(usage: &Usage, now: u64) -> String {
     let window = window_label(&usage.window).map_or_else(|| "usage".to_string(), |window| format!("{window} window"));
     let used = match (usage.utilization, &usage.status) {
-        (Some(used), _) => format!("{:.0}% used", used * 100.0),
+        (Some(used), _) => percent_used(used),
         (None, UsageStatus::Allowed) => "within its limit".to_string(),
         (None, UsageStatus::AllowedWarning) => "close to its limit".to_string(),
         (None, UsageStatus::Rejected) => "used up".to_string(),
@@ -737,8 +745,8 @@ fn age(secs: u64) -> String {
 mod tests {
     use super::{
         AccountAvailability, AccountCapacity, AgentView, Cause, Cleared, Lifts, Quota, RouteState, RouteView, Scope,
-        Source, Unreadable, Window, age, agents, capacity, cleared, listing, quota_label, route_line, said,
-        shell_quote, usage_line,
+        Source, Unreadable, Window, age, agents, capacity, cleared, listing, percent_used, quota_label, quota_used,
+        route_line, said, shell_quote, usage_line,
     };
     use crate::accounts::{Covers, Forgot, LimitInEffect, Usage, UsageStatus, UsedUp};
     use crate::capacity::{AgentCapacity, LimitHold};
@@ -981,6 +989,33 @@ mod tests {
             "Scores (mine): My own runs of the index's tasks (https://example.com/evals), read 2026-11-20.\n\n\
              reader: A test agent. Scores 30 (mine).\n"
         );
+    }
+
+    #[test]
+    fn only_a_used_up_window_reads_as_100_percent_used() {
+        assert_eq!(
+            percent_used(0.996),
+            "99% used",
+            "it still has room, and its route is free"
+        );
+        assert_eq!(percent_used(1.0), "100% used");
+        assert_eq!(
+            percent_used(0.29),
+            "29% used",
+            "below that it reads to the nearest percent"
+        );
+        assert_eq!(percent_used(0.826), "83% used");
+
+        let nearly = quota("codex", Window::Minutes(300), 0.996);
+        assert_eq!(quota_used(&nearly), "codex, 5-hour: 99% used");
+        let usage = Usage {
+            at: 0,
+            status: UsageStatus::AllowedWarning,
+            window: Window::Minutes(300),
+            utilization: Some(0.996),
+            resets_at: None,
+        };
+        assert_eq!(usage_line(&usage, 0), "5-hour window: 99% used (read 0s ago)");
     }
 
     #[test]
