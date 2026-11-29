@@ -19,6 +19,12 @@ use std::path::Path;
 /// Claude Code's shell calls, which a forwarder may not raise.
 pub const WAIT_SLICE_SECS: u64 = 100;
 
+/// The exit code when the run is still going.
+pub const EXIT_STILL_RUNNING: u8 = 3;
+/// The exit code of a run that ended on a usage limit, apart from other
+/// failures, because retrying it before the limit resets fails the same way.
+pub const EXIT_LIMITED: u8 = 4;
+
 pub fn done(record: &RunRecord, session: Option<&str>, message: &str, worktree: Option<&WorktreeReport>) -> String {
     let route = record.route();
     let mut out = format!(

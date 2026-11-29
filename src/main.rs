@@ -4,7 +4,7 @@ use brigade::effort::Effort;
 use brigade::events;
 use brigade::install::{self, Change};
 use brigade::process::{self, Lineage, SignalTrap};
-use brigade::report;
+use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
 use brigade::roster::{Roster, Route};
 use brigade::run_id::RunId;
 use brigade::run_status::RunStatus;
@@ -23,14 +23,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const STILL_RUNNING: u8 = 3;
-const LIMITED: u8 = 4;
-
 const ORPHAN_CHECK_EVERY: Duration = Duration::from_secs(2);
 
-/// Tag in named agents (sol, neon, opus...) that run in their own CLI.
 #[derive(Parser)]
-#[command(name = "brigade", version)]
+#[command(name = "brigade", version, about)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -211,7 +207,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                     let code = exit_code(&state);
                     (state, code)
                 }
-                CancelOutcome::StillStopping => (dir.state(), ExitCode::from(STILL_RUNNING)),
+                CancelOutcome::StillStopping => (dir.state(), ExitCode::from(EXIT_STILL_RUNNING)),
             };
             let record = dir.record().map_err(|e| e.to_string())?;
             if json {
@@ -574,9 +570,9 @@ fn print_json(value: &impl Serialize) {
 fn exit_code(state: &State) -> ExitCode {
     match state {
         State::Finished(Outcome::Done { .. }) => ExitCode::SUCCESS,
-        State::Finished(Outcome::Limited(_)) => ExitCode::from(LIMITED),
+        State::Finished(Outcome::Limited(_)) => ExitCode::from(EXIT_LIMITED),
         State::Finished(Outcome::Failed { .. } | Outcome::Cancelled { .. }) | State::Lost => ExitCode::FAILURE,
-        State::Running | State::Waiting => ExitCode::from(STILL_RUNNING),
+        State::Running | State::Waiting => ExitCode::from(EXIT_STILL_RUNNING),
     }
 }
 

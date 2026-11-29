@@ -22,11 +22,11 @@ brigade is two pieces:
 
 brigade only stands in for agents that live in another CLI. An agent from the host's own family stays on the host's ordinary subagents: opus in Claude Code is the Agent tool with `model: "opus"`, and sol in Codex is `spawn_agent` with `model: "gpt-6.2-sol"`. Every other agent gets a forwarder, a subagent that hands the task to `brigade run` and returns the reply unchanged. It runs on a small model in Claude Code and Codex, and on the session's own model in agy, whose small tiers draw on a separate Gemini allowance.
 
-| Host | Its own agents (no brigade) | Through a brigade forwarder |
+| Host | Its own agents (no brigade) | Every other agent, through a brigade forwarder |
 |---|---|---|
-| Claude Code | opus, fable, sonnet | sol, astra, neon, hydrogen: `Agent(subagent_type: "brigade:<name>")` |
-| Codex | sol, astra | opus, fable, sonnet, neon, hydrogen: `spawn_agent(agent_type: "<name>")` |
-| agy | neon, hydrogen | opus, fable, sonnet, sol, astra: `invoke_subagent(TypeName: "<name>")` |
+| Claude Code | the ones that run in Claude Code, like opus | `Agent(subagent_type: "brigade:<name>")` |
+| Codex | the ones that run in Codex, like sol | `spawn_agent(agent_type: "<name>")` |
+| agy | the ones that run in agy, like neon | `invoke_subagent(TypeName: "<name>")` |
 
 agy's own subagents can only pick a model tier, so a native "neon subagent" runs on the session's model; when that isn't neon, the generic `forward` forwarder runs neon exactly.
 
@@ -269,10 +269,10 @@ The tests need `git`, `curl`, `sh` and `python3` on `PATH`.
 
 ```sh
 cargo test                      # unit tests, CLI tests against fake harness CLIs, generated-file drift
-cargo run --example generate    # rewrite plugin/ after changing roster.toml, src/render.rs or the skill
+cargo run --example generate    # rewrite plugin/ after changing roster.toml, src/render.rs or the skill's template
 ```
 
-`plugin/` is generated from `roster.toml` and committed, because marketplaces install straight from git. Edit the skill's prose in `plugin/skills/brigade/SKILL.md`; the roster table inside it is generated.
+`plugin/` is generated from `roster.toml` and committed, because marketplaces install straight from git. The skill is generated too: edit `skills/brigade/SKILL.template.md`, whose `{{name}}` placeholders take the roster's agents and models and brigade's wait and lease times and nesting depth, then generate.
 
 ## License
 

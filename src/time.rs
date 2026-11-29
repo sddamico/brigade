@@ -2,6 +2,8 @@ use crate::vars::Env;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+pub const DAY_SECS: u64 = 24 * 60 * 60;
+
 /// The time in epoch seconds. Settings holds the one brigade runs on, so tests
 /// can set the time its rules see.
 pub trait Clock: fmt::Debug + Send + Sync {

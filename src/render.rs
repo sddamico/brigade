@@ -1,32 +1,40 @@
 //! Renders the plugin from the built-in roster: each harness's agent
-//! definitions, the plugin manifests and the skill's roster table. The output is
-//! committed, because marketplaces install the plugin straight from git;
-//! `cargo run --example generate` rewrites it and a test fails on drift.
+//! definitions, the plugin manifests and the skill, from its template. The
+//! output is committed, because marketplaces install the plugin straight from
+//! git; `cargo run --example generate` applies `sync_plan` and a test fails
+//! while it has anything to do.
 
 use crate::custom;
 use crate::effort::Effort;
 use crate::harness::{BuiltIn, Format, Frontmatter, Host, HostFacts, ToolList};
-use crate::report::WAIT_SLICE_SECS;
+use crate::report::{EXIT_LIMITED, WAIT_SLICE_SECS, listing};
 use crate::roster::{Agent, FORWARD, Roster, Route};
+use crate::runs::KEEP_RUNS;
+use crate::settings::{DEFAULT_LEASE_SECS, MAX_DEPTH};
+use crate::time::DAY_SECS;
 use serde::Serialize;
 use serde_json::json;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 const PLUGIN_DIR: &str = "plugin";
-pub const SKILL_FILE: &str = "plugin/skills/brigade/SKILL.md";
-const ROSTER_START: &str = "<!-- roster: generated from roster.toml -->";
-const ROSTER_END: &str = "<!-- /roster -->";
+const SKILL_FILE: &str = "plugin/skills/brigade/SKILL.md";
+/// The skill as written, with `{{name}}` where render fills in a roster fact
+/// or a constant.
+const SKILL_TEMPLATE: &str = "skills/brigade/SKILL.template.md";
 
-const DESCRIPTION: &str = "Tag in named agents (sol, neon, opus...) that each run in their own CLI \
-    (Claude Code, Codex or Antigravity), singly or as a team, from any of the three";
-const REPOSITORY: &str = "https://github.com/sddamico/brigade";
+const DESCRIPTION: &str = env!("CARGO_PKG_DESCRIPTION");
+const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+const LICENSE: &str = env!("CARGO_PKG_LICENSE");
 const AUTHOR: &str = "Stephen D'Amico";
 const AUTHOR_URL: &str = "https://github.com/sddamico";
 const KEYWORDS: [&str; 5] = ["subagents", "multi-agent", "codex", "antigravity", "claude-code"];
 
 /// Directories whose every file is generated, so the generator deletes what it
 /// no longer writes.
-pub fn generated_dirs() -> Vec<PathBuf> {
+fn generated_dirs() -> Vec<PathBuf> {
     BuiltIn::ALL
         .into_iter()
         .map(|host| plugin_path(host.host_facts().plugin_dir))
@@ -38,27 +46,59 @@ pub fn generated_dirs() -> Vec<PathBuf> {
 pub const INSTALLED_MARK: &str =
     "Written by `brigade install-agents` from your brigade roster, which rewrites or removes it.";
 
-/// An agent as a host's session sees it: on its first route, the one a run
-/// tries first, whose harness says which family the agent is of.
-#[derive(Clone, Copy)]
+/// An agent as a host's session sees it, over all its routes.
 struct Listed<'a> {
     agent: &'a Agent,
-    route: &'a Route,
+    routes: Vec<&'a Route>,
 }
 
 impl<'a> Listed<'a> {
-    fn name(self) -> &'a str {
+    fn name(&self) -> &'a str {
         &self.agent.name
     }
+
+    /// The first route, the one a run tries first, whose harness says which
+    /// family the agent is of.
+    fn family_route(&self) -> &'a Route {
+        self.routes.first().expect("each agent has a route")
+    }
+
+    /// The products a run may land in, in route order.
+    fn products(&self) -> String {
+        let products: Vec<&str> = distinct(self.routes.iter().map(|route| route.harness.product()));
+        listing(&products, "or")
+    }
+
+    fn models(&self) -> Vec<&'a str> {
+        distinct(self.routes.iter().map(|route| route.model.as_str()))
+    }
+
+    /// Every effort a route takes, since a run that asks for one goes to the
+    /// routes that take it.
+    fn efforts(&self) -> Vec<Effort> {
+        let mut efforts: Vec<Effort> = self
+            .routes
+            .iter()
+            .flat_map(|route| route.efforts.iter().copied())
+            .collect();
+        efforts.sort();
+        efforts.dedup();
+        efforts
+    }
+}
+
+fn distinct<'a>(items: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    items.filter(|item| seen.insert(*item)).collect()
 }
 
 fn listed(roster: &Roster) -> Vec<Listed<'_>> {
     roster
         .agents()
         .iter()
-        .map(|agent| {
-            let route = *roster.routes(&agent.name).first().expect("each agent has a route");
-            Listed { agent, route }
+        .map(|agent| Listed {
+            agent,
+            routes: roster.routes(&agent.name),
         })
         .collect()
 }
@@ -66,15 +106,62 @@ fn listed(roster: &Roster) -> Vec<Listed<'_>> {
 /// Whether `host` gets a brigade forwarder for `agent`. An agent from the host's
 /// own family runs on the host's ordinary subagents instead, so brigade never
 /// stands in for them.
-fn forwards(host: &Host, agent: Listed) -> bool {
-    agent.route.harness.name() != host.name()
+fn forwards(host: &Host, agent: &Listed) -> bool {
+    agent.family_route().harness.name() != host.name()
 }
 
-fn forwarded<'a>(host: &Host, agents: &[Listed<'a>]) -> Vec<Listed<'a>> {
-    agents.iter().copied().filter(|a| forwards(host, *a)).collect()
+fn forwarded<'a, 'b>(host: &Host, agents: &'b [Listed<'a>]) -> Vec<&'b Listed<'a>> {
+    agents.iter().filter(|a| forwards(host, a)).collect()
 }
 
-pub fn plugin_files(roster: &Roster, version: &str, skill_template: &str) -> Result<Vec<(PathBuf, String)>, String> {
+fn own_family<'a, 'b>(host: &Host, agents: &'b [Listed<'a>]) -> Vec<&'b Listed<'a>> {
+    agents.iter().filter(|a| !forwards(host, a)).collect()
+}
+
+fn names<'a>(agents: &[&Listed<'a>]) -> Vec<&'a str> {
+    agents.iter().map(|a| a.name()).collect()
+}
+
+/// What brings the committed plugin under `root`, the repo, in line with
+/// `roster`: the files whose contents differ, and the generated files no
+/// longer written. Paths are relative to `root`.
+pub struct SyncPlan {
+    pub write: Vec<(PathBuf, String)>,
+    pub remove: Vec<PathBuf>,
+}
+
+pub fn sync_plan(root: &Path, roster: &Roster, version: &str) -> Result<SyncPlan, String> {
+    let template =
+        fs::read_to_string(root.join(SKILL_TEMPLATE)).map_err(|e| format!("can't read {SKILL_TEMPLATE}: {e}"))?;
+    let files = plugin_files(roster, version, &template)?;
+    let mut remove = Vec::new();
+    for dir in generated_dirs() {
+        let entries = match fs::read_dir(root.join(&dir)) {
+            Ok(entries) => entries,
+            // A host added since the last generate has no directory yet.
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("can't read {}: {e}", dir.display())),
+        };
+        for entry in entries {
+            let rel = dir.join(
+                entry
+                    .map_err(|e| format!("can't read {}: {e}", dir.display()))?
+                    .file_name(),
+            );
+            if !files.iter().any(|(path, _)| *path == rel) {
+                remove.push(rel);
+            }
+        }
+    }
+    remove.sort();
+    let write = files
+        .into_iter()
+        .filter(|(path, contents)| fs::read_to_string(root.join(path)).ok().as_deref() != Some(contents.as_str()))
+        .collect();
+    Ok(SyncPlan { write, remove })
+}
+
+fn plugin_files(roster: &Roster, version: &str, skill_template: &str) -> Result<Vec<(PathBuf, String)>, String> {
     let agents = listed(roster);
     let mut files = vec![
         (PathBuf::from(".claude-plugin/marketplace.json"), marketplace(version)),
@@ -85,7 +172,7 @@ pub fn plugin_files(roster: &Roster, version: &str, skill_template: &str) -> Res
         (plugin_path(".codex-plugin/plugin.json"), codex_manifest(version)),
         (plugin_path(".antigravity-plugin/plugin.json"), agy_manifest(version)),
         (plugin_path(MCP_FILE), mcp_servers()),
-        (PathBuf::from(SKILL_FILE), skill(skill_template, &agents)?),
+        (PathBuf::from(SKILL_FILE), fill(skill_template, &skill_values(&agents))?),
     ];
     for host in BuiltIn::ALL {
         for agent in forwarded(&Host::BuiltIn(host), &agents) {
@@ -119,9 +206,8 @@ pub struct InstalledFile {
 pub fn installed_forwarders(roster: &Roster, built_in_roster: &Roster) -> Vec<(Host, Vec<InstalledFile>)> {
     let agents = listed(roster);
     // The plugin ships a forwarder for every agent of the built-in roster.
-    let own: Vec<Listed> = agents
+    let own: Vec<&Listed> = agents
         .iter()
-        .copied()
         .filter(|listed| built_in_roster.agent(listed.name()).is_none())
         .collect();
     roster
@@ -131,7 +217,7 @@ pub fn installed_forwarders(roster: &Roster, built_in_roster: &Roster) -> Vec<(H
             let files = match host {
                 Host::BuiltIn(built_in) => own
                     .iter()
-                    .map(|&agent| InstalledFile {
+                    .map(|agent| InstalledFile {
                         file: file_name(*built_in, agent.name()),
                         contents: agent_forwarder(*built_in, agent, &agents, Some(INSTALLED_MARK)),
                     })
@@ -224,7 +310,7 @@ fn claude_manifest(version: &str, agents: &[Listed]) -> String {
         "author": author(),
         "homepage": REPOSITORY,
         "repository": REPOSITORY,
-        "license": "MIT",
+        "license": LICENSE,
         "keywords": KEYWORDS,
         "agents": files,
         "skills": "./skills/",
@@ -239,7 +325,7 @@ fn codex_manifest(version: &str) -> String {
         "author": author(),
         "homepage": REPOSITORY,
         "repository": REPOSITORY,
-        "license": "MIT",
+        "license": LICENSE,
         "keywords": KEYWORDS,
         "skills": "./skills/",
         // Codex starts MCP servers with few variables, so it gets the server
@@ -282,7 +368,7 @@ fn agy_manifest(version: &str) -> String {
         "author": author(),
         "homepage": REPOSITORY,
         "repository": REPOSITORY,
-        "license": "MIT",
+        "license": LICENSE,
         "keywords": KEYWORDS,
         "mcpServers": format!("./{MCP_FILE}"),
     }))
@@ -295,7 +381,8 @@ fn asks_for(name: &str) -> String {
     )
 }
 
-fn forwarder_description(Listed { agent, route }: Listed, host: &Host) -> String {
+fn forwarder_description(listed: &Listed, host: &Host) -> String {
+    let agent = listed.agent;
     let best_for = agent
         .best_for
         .as_deref()
@@ -306,7 +393,7 @@ fn forwarder_description(Listed { agent, route }: Listed, host: &Host) -> String
          comes back with the [brigade] lines without asking. Say in the prompt if the task should change files, \
          which model or effort to use, which session to continue, or which agent to fall back to on a usage limit.{}",
         agent.description,
-        route.harness.product(),
+        listed.products(),
         asks_for(&agent.name),
         worktree_hint(host),
     )
@@ -326,15 +413,7 @@ fn worktree_hint(host: &Host) -> &'static str {
 fn native_family<'a>(host: &Host, agents: &[Listed<'a>]) -> Option<(BuiltIn, Vec<&'a str>, &'static str)> {
     let Host::BuiltIn(built_in) = host else { return None };
     let how = built_in.host_facts().native_how?;
-    Some((*built_in, own_family(host, agents), how))
-}
-
-fn own_family<'a>(host: &Host, agents: &[Listed<'a>]) -> Vec<&'a str> {
-    agents
-        .iter()
-        .filter(|a| !forwards(host, **a))
-        .map(|a| a.name())
-        .collect()
+    Some((*built_in, names(&own_family(host, agents)), how))
 }
 
 fn forward_description(host: &Host, agents: &[Listed]) -> String {
@@ -347,7 +426,7 @@ fn forward_description(host: &Host, agents: &[Listed]) -> String {
             description.push_str(&format!(" Not for {}: run those on {how}.", names.join(", ")));
         }
         None => {
-            let names = own_family(host, agents);
+            let names = names(&own_family(host, agents));
             if !names.is_empty() {
                 description.push_str(&format!(
                     " Also for {} when this session runs on another model.",
@@ -362,23 +441,23 @@ fn forward_description(host: &Host, agents: &[Listed]) -> String {
 
 /// The instructions every forwarder follows. `agent` is None for the generic
 /// forwarder, which reads the agent's name from the request.
-fn forwarder_body(agent: Option<Listed>, host: &Host, agents: &[Listed]) -> String {
+fn forwarder_body(agent: Option<&Listed>, host: &Host, agents: &[Listed]) -> String {
     let shell_tool = host.shell_tool();
     let (intro, name, effort) = match agent {
-        Some(Listed { agent, route }) => {
-            let levels: Vec<&str> = route.efforts.iter().map(|e| e.as_str()).collect();
+        Some(listed) => {
+            let levels: Vec<&str> = listed.efforts().iter().map(|e| e.as_str()).collect();
             (
                 format!(
                     "You hand one task to the brigade agent `{}`, which runs in {}, and pass back its reply.",
-                    agent.name,
-                    route.harness.product(),
+                    listed.name(),
+                    listed.products(),
                 ),
-                agent.name.clone(),
+                listed.name().to_string(),
                 format!(
                     "when it names one of: {}. If it names an effort that isn't on that list, don't run anything: \
                      reply that {} doesn't take that effort and which ones it does",
                     levels.join(", "),
-                    agent.name
+                    listed.name()
                 ),
             )
         }
@@ -474,7 +553,7 @@ fn yaml_str(value: &str) -> String {
     serde_json::to_string(value).expect("strings serialize")
 }
 
-fn agent_forwarder(host: BuiltIn, agent: Listed, agents: &[Listed], marker: Option<&str>) -> String {
+fn agent_forwarder(host: BuiltIn, agent: &Listed, agents: &[Listed], marker: Option<&str>) -> String {
     let as_host = Host::BuiltIn(host);
     forwarder_file(
         host,
@@ -542,67 +621,152 @@ struct CodexRole<'a> {
     developer_instructions: &'a str,
 }
 
-fn skill(template: &str, agents: &[Listed]) -> Result<String, String> {
-    let start = template
-        .find(ROSTER_START)
-        .ok_or_else(|| format!("{SKILL_FILE} has no `{ROSTER_START}` marker"))?;
-    let end = template
-        .find(ROSTER_END)
-        .ok_or_else(|| format!("{SKILL_FILE} has no `{ROSTER_END}` marker"))?;
-    let mut table = String::from("| Agent | Runs in | Model | Effort | What it is |\n|---|---|---|---|---|\n");
-    for Listed { agent, route } in agents {
-        table.push_str(&format!(
-            "| `{}` | {} | `{}` | {} | {} |\n",
-            agent.name,
-            route.harness.product(),
-            route.model,
-            route.effort.map_or("harness default".to_string(), |e| e.to_string()),
-            agent.description,
+/// The roster facts and constants the skill's template names.
+fn skill_values(agents: &[Listed]) -> Vec<(String, String)> {
+    let own = |host: BuiltIn| own_family(&Host::BuiltIn(host), agents);
+    let own_names = |host: BuiltIn| names(&own(host));
+    let own_models = |host: BuiltIn| {
+        let models: Vec<&str> = own(host).iter().map(|a| a.family_route().model.as_str()).collect();
+        model_choice(&models)
+    };
+    let mut values = vec![
+        ("agent_names", names(&agents.iter().collect::<Vec<_>>()).join(", ")),
+        ("roster_table", roster_table(agents)),
+        ("claude_own_models", own_models(BuiltIn::Claude)),
+        ("codex_own_models", own_models(BuiltIn::Codex)),
+        ("codex_own_or", listing(&own_names(BuiltIn::Codex), "or")),
+        ("agy_own_or", listing(&own_names(BuiltIn::Agy), "or")),
+        ("agy_shell_tool", BuiltIn::Agy.host_facts().shell_tool.to_string()),
+        ("wait_slice_secs", WAIT_SLICE_SECS.to_string()),
+        ("max_depth", MAX_DEPTH.to_string()),
+        ("lease_secs", DEFAULT_LEASE_SECS.to_string()),
+        ("limited_exit_code", EXIT_LIMITED.to_string()),
+        ("keep_runs_days", (KEEP_RUNS.as_secs() / DAY_SECS).to_string()),
+        ("forward", FORWARD.to_string()),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value))
+    .collect::<Vec<_>>();
+    for host in BuiltIn::ALL {
+        let forwarded = names(&forwarded(&Host::BuiltIn(host), agents));
+        values.push((format!("{}_own", host.name()), listing(&own_names(host), "and")));
+        values.push((format!("{}_forwarded", host.name()), listing(&forwarded, "and")));
+    }
+    values
+}
+
+/// `model: "<first>"` (or `<second>`, ...), for a subagent tool's model.
+fn model_choice(models: &[&str]) -> String {
+    match models {
+        [] => String::new(),
+        [first] => format!("`model: \"{first}\"`"),
+        [first, rest @ ..] => {
+            let rest: Vec<String> = rest.iter().map(|model| format!("`{model}`")).collect();
+            format!("`model: \"{first}\"` (or {})", rest.join(", "))
+        }
+    }
+}
+
+fn roster_table(agents: &[Listed]) -> String {
+    let mut rows = vec![
+        "| Agent | Runs in | Model | What it is |".to_string(),
+        "|---|---|---|---|".to_string(),
+    ];
+    for agent in agents {
+        let models: Vec<String> = agent.models().iter().map(|model| format!("`{model}`")).collect();
+        let models: Vec<&str> = models.iter().map(String::as_str).collect();
+        rows.push(format!(
+            "| `{}` | {} | {} | {} |",
+            agent.name(),
+            agent.products(),
+            listing(&models, "or"),
+            agent.agent.description,
         ));
     }
-    Ok(format!(
-        "{}{ROSTER_START}\n{table}{}",
-        &template[..start],
-        &template[end..]
-    ))
+    rows.join("\n")
+}
+
+fn placeholder(name: &str) -> String {
+    format!("{{{{{name}}}}}")
+}
+
+/// The skill's template with its placeholders filled. A placeholder render
+/// doesn't fill, or a value the template doesn't use, is an error, so a fact
+/// can't drop out of the skill or be left as written.
+fn fill(template: &str, values: &[(String, String)]) -> Result<String, String> {
+    let mut out = String::new();
+    let mut used = HashSet::new();
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let end = after
+            .find("}}")
+            .ok_or_else(|| format!("{SKILL_TEMPLATE} has a `{{{{` with no `}}}}` after it"))?;
+        let name = &after[..end];
+        let (_, value) = values
+            .iter()
+            .find(|(n, _)| n == name)
+            .ok_or_else(|| format!("{SKILL_TEMPLATE} has {}, which render doesn't fill", placeholder(name)))?;
+        out.push_str(value);
+        used.insert(name);
+        rest = &after[end + 2..];
+    }
+    out.push_str(rest);
+    match values.iter().find(|(name, _)| !used.contains(name.as_str())) {
+        Some((name, _)) => Err(format!("{SKILL_TEMPLATE} doesn't use {}", placeholder(name))),
+        None => Ok(out),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
-    #[test]
-    fn hosts_get_forwarders_only_for_other_harnesses() {
-        let roster = Roster::from_test_toml(
+    const TEMPLATE: &str = include_str!("../skills/brigade/SKILL.template.md");
+
+    /// One agent of its own on each built-in harness, and two on Codex.
+    fn three_hosts() -> Roster {
+        Roster::from_test_toml(
             r#"
 [[account]]
 name = "claude"
 harness = "claude"
 [[account.agent]]
 name = "claude-test"
-model = "example-model"
+model = "claude-model"
 description = "Test agent for Claude Code"
 
 [[account]]
 name = "codex"
 harness = "codex"
 [[account.agent]]
-name = "codex-test"
-model = "example-model"
+name = "codex-a"
+model = "codex-model-a"
 description = "Test agent for Codex"
+[[account.agent]]
+name = "codex-b"
+model = "codex-model-b"
+description = "Another test agent for Codex"
 
 [[account]]
 name = "agy"
 harness = "agy"
 [[account.agent]]
 name = "agy-test"
-model = "example-model"
+model = "agy-model"
 description = "Test agent for agy"
 "#,
-        );
-        let skill = format!("{ROSTER_START}\n{ROSTER_END}\n");
-        let files = plugin_files(&roster, "0.0.0", &skill).unwrap();
+        )
+    }
+
+    fn file<'a>(files: &'a [(PathBuf, String)], path: &str) -> &'a str {
+        &files.iter().find(|(p, _)| p == Path::new(path)).unwrap().1
+    }
+
+    #[test]
+    fn hosts_get_forwarders_only_for_other_harnesses() {
+        let files = plugin_files(&three_hosts(), "0.0.0", TEMPLATE).unwrap();
         let names_in = |dir: &str| -> Vec<String> {
             let mut names: Vec<String> = files
                 .iter()
@@ -612,25 +776,127 @@ description = "Test agent for agy"
             names.sort();
             names
         };
-        assert_eq!(names_in("plugin/claude/agents"), ["agy-test", "codex-test", "forward"]);
+        assert_eq!(
+            names_in("plugin/claude/agents"),
+            ["agy-test", "codex-a", "codex-b", "forward"]
+        );
         assert_eq!(names_in("plugin/codex/agents"), ["agy-test", "claude-test", "forward"]);
-        assert_eq!(names_in("plugin/agents"), ["claude-test", "codex-test", "forward"]);
+        assert_eq!(
+            names_in("plugin/agents"),
+            ["claude-test", "codex-a", "codex-b", "forward"]
+        );
 
-        let manifest = &files
-            .iter()
-            .find(|(p, _)| p.ends_with(".claude-plugin/plugin.json"))
-            .unwrap()
-            .1;
-        let listed: serde_json::Value = serde_json::from_str(manifest).unwrap();
-        let mut agents: Vec<String> = serde_json::from_value(listed["agents"].clone()).unwrap();
+        let manifest: serde_json::Value =
+            serde_json::from_str(file(&files, "plugin/.claude-plugin/plugin.json")).unwrap();
+        let mut agents: Vec<String> = serde_json::from_value(manifest["agents"].clone()).unwrap();
         agents.sort();
         assert_eq!(
             agents,
             [
                 "./claude/agents/agy-test.md",
-                "./claude/agents/codex-test.md",
+                "./claude/agents/codex-a.md",
+                "./claude/agents/codex-b.md",
                 "./claude/agents/forward.md",
             ]
+        );
+    }
+
+    #[test]
+    fn the_skill_names_each_hosts_own_agents_and_its_forwarded_ones() {
+        let roster = three_hosts();
+        let values = skill_values(&listed(&roster));
+        let value = |name: &str| values.iter().find(|(n, _)| n == name).unwrap().1.as_str();
+        assert_eq!(value("claude_own"), "claude-test");
+        assert_eq!(value("claude_own_models"), r#"`model: "claude-model"`"#);
+        assert_eq!(value("claude_forwarded"), "codex-a, codex-b and agy-test");
+        assert_eq!(value("codex_own"), "codex-a and codex-b");
+        assert_eq!(value("codex_own_or"), "codex-a or codex-b");
+        assert_eq!(
+            value("codex_own_models"),
+            r#"`model: "codex-model-a"` (or `codex-model-b`)"#
+        );
+        assert_eq!(value("codex_forwarded"), "claude-test and agy-test");
+        assert_eq!(value("agy_own"), "agy-test");
+        assert_eq!(value("agy_forwarded"), "claude-test, codex-a and codex-b");
+        assert_eq!(value("agent_names"), "claude-test, codex-a, codex-b, agy-test");
+    }
+
+    #[test]
+    fn a_placeholder_the_template_uses_and_render_doesnt_know_is_an_error() {
+        let values = [("known".to_string(), "filled".to_string())];
+        assert_eq!(fill("{{known}} here", &values), Ok("filled here".to_string()));
+        let error = fill("{{known}} and {{unknown}}", &values).unwrap_err();
+        assert!(error.contains("{{unknown}}, which render doesn't fill"), "{error}");
+        let error = fill("{{known}} and {{known", &values).unwrap_err();
+        assert!(error.contains("has a `{{` with no `}}` after it"), "{error}");
+    }
+
+    #[test]
+    fn a_value_the_template_doesnt_use_is_an_error() {
+        let values = [("known".to_string(), "filled".to_string())];
+        let error = fill("no placeholders", &values).unwrap_err();
+        assert!(error.contains("doesn't use {{known}}"), "{error}");
+    }
+
+    #[test]
+    fn a_sync_plan_writes_what_differs_and_removes_only_stale_generated_files() {
+        let root = tempfile::tempdir().unwrap();
+        let at = |rel: &str| root.path().join(rel);
+        fs::create_dir_all(at("skills/brigade")).unwrap();
+        fs::write(at(SKILL_TEMPLATE), TEMPLATE).unwrap();
+        let roster = three_hosts();
+
+        let plan = sync_plan(root.path(), &roster, "0.0.0").unwrap();
+        assert!(plan.remove.is_empty());
+        for (path, contents) in plan.write {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        fs::write(at("plugin/claude/agents/gone.md"), "an agent no longer in the roster").unwrap();
+        fs::write(at("plugin/skills/brigade/notes.md"), "not in a generated directory").unwrap();
+        fs::write(at("plugin/codex/agents/claude-test.toml"), "edited by hand").unwrap();
+
+        let plan = sync_plan(root.path(), &roster, "0.0.0").unwrap();
+        let written: Vec<&Path> = plan.write.iter().map(|(path, _)| path.as_path()).collect();
+        assert_eq!(written, [Path::new("plugin/codex/agents/claude-test.toml")]);
+        assert_eq!(plan.remove, [PathBuf::from("plugin/claude/agents/gone.md")]);
+    }
+
+    #[test]
+    fn a_forwarder_names_every_harness_and_effort_its_agents_routes_have() {
+        let roster = Roster::from_test_toml(
+            r#"
+[[account]]
+name = "first"
+harness = "claude"
+[[account.agent]]
+name = "lab"
+model = "lab-claude"
+description = "Test agent"
+efforts = ["low"]
+
+[[account]]
+name = "second"
+harness = "agy"
+[[account.agent]]
+name = "lab"
+model = "lab-agy"
+description = "Test agent"
+efforts = ["high"]
+"#,
+        );
+        let files = plugin_files(&roster, "0.0.0", TEMPLATE).unwrap();
+        let forwarder = file(&files, "plugin/codex/agents/lab.toml");
+        assert!(
+            forwarder.contains("which runs in Claude Code or Antigravity"),
+            "{forwarder}"
+        );
+        assert!(forwarder.contains("when it names one of: low, high."), "{forwarder}");
+        let skill = file(&files, SKILL_FILE);
+        assert!(
+            skill.contains("| `lab` | Claude Code or Antigravity | `lab-claude` or `lab-agy` | Test agent |"),
+            "{skill}"
         );
     }
 }

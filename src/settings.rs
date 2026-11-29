@@ -26,7 +26,7 @@ pub const PASSED_VARS: [&str; 5] = [
 
 /// How long a run survives with nobody waiting on it. Forwarders wait again
 /// within seconds of a wait slice ending, so only a stopped waiter lets it lapse.
-const DEFAULT_LEASE_SECS: u64 = 90;
+pub const DEFAULT_LEASE_SECS: u64 = 90;
 
 /// What `main` works out about the machine brigade runs on.
 #[derive(Default)]

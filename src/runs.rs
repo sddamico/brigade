@@ -19,6 +19,7 @@ use crate::roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
+use crate::time::DAY_SECS;
 
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 use crate::worker_log::note;
@@ -38,7 +39,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const POLL: Duration = Duration::from_millis(500);
 /// Finished runs older than this are deleted when a new run starts.
-pub const KEEP_RUNS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const KEEP_RUNS: Duration = Duration::from_secs(7 * DAY_SECS);
 /// How long a harness gets to exit after SIGTERM before it is killed.
 pub(crate) const TERM_GRACE: Duration = Duration::from_secs(5);
 /// How long a cancel waits for the worker to stop the harness and tidy up
