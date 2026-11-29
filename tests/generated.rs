@@ -1,4 +1,4 @@
-use brigade::render::{GENERATED_DIRS, SKILL_FILE, plugin_files};
+use brigade::render::{SKILL_FILE, generated_dirs, plugin_files};
 use brigade::roster::Roster;
 use std::path::{Path, PathBuf};
 
@@ -12,9 +12,9 @@ fn committed_plugin_files_match_the_roster() {
         .filter(|(path, contents)| std::fs::read_to_string(root.join(path)).ok().as_deref() != Some(contents))
         .map(|(path, _)| path.display().to_string())
         .collect();
-    for dir in GENERATED_DIRS {
-        for entry in std::fs::read_dir(root.join(dir)).unwrap().flatten() {
-            let rel: PathBuf = Path::new(dir).join(entry.file_name());
+    for dir in generated_dirs() {
+        for entry in std::fs::read_dir(root.join(&dir)).unwrap().flatten() {
+            let rel: PathBuf = dir.join(entry.file_name());
             if !files.iter().any(|(path, _)| *path == rel) {
                 stale.push(format!("{} (no longer generated)", rel.display()));
             }

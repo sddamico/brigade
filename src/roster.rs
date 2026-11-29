@@ -5,7 +5,7 @@
 
 use crate::custom::CustomHarness;
 use crate::effort::{Effort, Efforts};
-use crate::harness::{BUILT_IN_NAMES, Harness};
+use crate::harness::{BuiltIn, Harness, Host};
 use crate::names::is_valid_name;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, expand};
 use serde::{Deserialize, Serialize};
@@ -454,7 +454,7 @@ impl Roster {
             }
         }
         let harness_named = |name: &str| {
-            Harness::built_in(name).or_else(|| {
+            BuiltIn::parse(name).map(Harness::BuiltIn).or_else(|| {
                 harnesses
                     .iter()
                     .find(|h| h.name == name)
@@ -661,8 +661,14 @@ impl Roster {
         self.served_models.iter().find(|m| m.id == id)
     }
 
-    pub fn harnesses(&self) -> &[CustomHarness] {
-        &self.harnesses
+    /// The harnesses brigade agents can be tagged in from: every built-in one,
+    /// and each custom one with a `host` section.
+    pub fn hosts(&self) -> Vec<Host> {
+        BuiltIn::ALL
+            .into_iter()
+            .map(Host::BuiltIn)
+            .chain(self.harnesses.iter().filter_map(Host::custom))
+            .collect()
     }
 
     pub fn accounts(&self) -> &[AccountDef] {
@@ -733,7 +739,7 @@ fn check_harnesses(harnesses: &[CustomHarness], origin: &str) -> Result<(), Rost
         if !is_valid_name(&harness.name) {
             return Err(invalid("needs a name of lowercase letters, digits and hyphens".into()));
         }
-        if BUILT_IN_NAMES.contains(&harness.name.as_str()) {
+        if BuiltIn::parse(&harness.name).is_some() {
             return Err(invalid("has a built-in harness's name".into()));
         }
         if !seen.insert(harness.name.as_str()) {

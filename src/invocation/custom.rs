@@ -109,14 +109,14 @@ mod tests {
     use super::*;
     use crate::custom::tests::{muse, pointers};
     use crate::effort::Effort;
-    use crate::harness::Harness;
+    use crate::harness::{BuiltIn, Harness};
     use crate::invocation::{HarnessLimit, LimitScope, Parsed, parse};
     use crate::vars::Resolved;
     use std::path::Path;
 
     fn request(effort: Option<Effort>, access: Access, resume: Option<&str>) -> Request<'_> {
         Request {
-            harness: &Harness::Agy,
+            harness: &Harness::BuiltIn(BuiltIn::Agy),
             resolved: Resolved {
                 model: "muse-2".into(),
                 env: Vec::new(),

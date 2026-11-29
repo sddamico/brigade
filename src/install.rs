@@ -2,8 +2,7 @@
 //! agents directory, which the published plugin can't do: it doesn't know the
 //! user's roster.
 
-use crate::harness::Harness;
-use crate::render::{self, HOSTS, INSTALLED_MARK};
+use crate::render::{self, INSTALLED_MARK};
 use crate::roster::Roster;
 use crate::settings::Settings;
 use std::collections::BTreeMap;
@@ -22,20 +21,11 @@ pub enum Change {
 /// Writes a forwarder for every user agent into each harness, rewrites the ones
 /// that changed and removes the ones whose agent is gone.
 pub fn install(roster: &Roster, settings: &Settings) -> Result<Vec<Change>, String> {
-    let forwarders = render::installed_forwarders(roster);
-    let hosts = HOSTS.into_iter().chain(
-        roster
-            .harnesses()
-            .iter()
-            .filter(|h| h.host.is_some())
-            .map(|h| Harness::Custom(Box::new(h.clone()))),
-    );
     let mut changes = Vec::new();
-    for host in hosts {
+    for (host, forwarders) in render::installed_forwarders(roster, &Roster::built_in()) {
         let dir = settings.agents_dir(&host).map_err(|e| e.to_string())?;
         let wanted: BTreeMap<&str, &str> = forwarders
             .iter()
-            .filter(|f| f.host.name() == host.name())
             .map(|f| (f.file.as_str(), f.contents.as_str()))
             .collect();
         for path in installed(&dir) {

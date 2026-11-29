@@ -3,7 +3,7 @@
 //! limits. They count every session on the account, not just brigade's.
 
 use crate::accounts::{Covers, Quota, Window};
-use crate::harness::Harness;
+use crate::harness::{BuiltIn, Harness};
 use crate::invocation::claude_reset;
 use crate::roster::AccountDef;
 use crate::time::utc_epoch;
@@ -23,23 +23,39 @@ pub enum ReadError {
     Failed(String),
 }
 
-/// The account's quotas, as its harness reports them now. Reset times are
-/// read in `local_zone`, the machine's.
-pub fn read(account: &AccountDef, env: &Env, local_zone: Option<&str>, now: u64) -> Result<Vec<Quota>, ReadError> {
+/// The harness an account's quotas can be read from: its own, when that's a
+/// built-in one. A custom harness has no way to report usage.
+pub fn readable(account: &AccountDef) -> Option<BuiltIn> {
+    match account.harness {
+        Some(Harness::BuiltIn(harness)) => Some(harness),
+        Some(Harness::Custom(_)) | None => None,
+    }
+}
+
+/// The account's quotas, as `harness`, the one `readable` gives, reports them
+/// now. Reset times are read in `local_zone`, the machine's.
+pub fn read(
+    account: &AccountDef,
+    harness: BuiltIn,
+    env: &Env,
+    local_zone: Option<&str>,
+    now: u64,
+) -> Result<Vec<Quota>, ReadError> {
     let Resolved { env, args, .. } = account.resolve(env).map_err(ReadError::Unset)?;
-    harness_quotas(account.harness.as_ref(), env, args, local_zone, now).map_err(ReadError::Failed)
+    harness_quotas(harness, env, args, local_zone, now).map_err(ReadError::Failed)
 }
 
 fn harness_quotas(
-    harness: Option<&Harness>,
+    harness: BuiltIn,
     env: Vec<(String, String)>,
     args: Vec<String>,
     local_zone: Option<&str>,
     now: u64,
 ) -> Result<Vec<Quota>, String> {
+    let program = harness.name();
     match harness {
-        Some(Harness::Claude) => {
-            let out = output(Command::new("claude").args(["-p", "/usage"]).args(&args).envs(env))?;
+        BuiltIn::Claude => {
+            let out = output(Command::new(program).args(["-p", "/usage"]).args(&args).envs(env))?;
             let quotas = claude_quotas(&out, local_zone, now);
             // A login with no subscription, or none at all, prints no windows.
             if quotas.is_empty() {
@@ -50,17 +66,16 @@ fn harness_quotas(
             }
             Ok(quotas)
         }
-        Some(Harness::Agy) => {
+        BuiltIn::Agy => {
             let out = output(
-                Command::new("agy")
+                Command::new(program)
                     .args(["--print=/usage", "--output-format", "json"])
                     .args(&args)
                     .envs(env),
             )?;
             agy_quotas(&out)
         }
-        Some(Harness::Codex) => codex_quotas(&codex_rate_limits(&args, env)?),
-        _ => Err("has no harness brigade can read usage from".into()),
+        BuiltIn::Codex => codex_quotas(&codex_rate_limits(program, &args, env)?),
     }
 }
 
@@ -205,8 +220,8 @@ fn agy_quotas(text: &str) -> Result<Vec<Quota>, String> {
 }
 
 /// Asks the Codex app server for the account's rate limits.
-fn codex_rate_limits(args: &[String], env: Vec<(String, String)>) -> Result<Value, String> {
-    let mut child = Command::new("codex")
+fn codex_rate_limits(program: &str, args: &[String], env: Vec<(String, String)>) -> Result<Value, String> {
+    let mut child = Command::new(program)
         .arg("app-server")
         .args(args)
         .envs(env)
@@ -214,7 +229,7 @@ fn codex_rate_limits(args: &[String], env: Vec<(String, String)>) -> Result<Valu
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("can't run `codex app-server`: {e}"))?;
+        .map_err(|e| format!("can't run `{program} app-server`: {e}"))?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let requests = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",

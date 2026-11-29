@@ -7,7 +7,7 @@ mod custom;
 
 use crate::access::Access;
 use crate::effort::Effort;
-use crate::harness::Harness;
+use crate::harness::{BuiltIn, Harness};
 use crate::time::{local_date, local_epoch, next_local};
 use crate::vars::Resolved;
 use crate::worktree::Worktree;
@@ -73,7 +73,7 @@ pub fn build(req: Request, run_dir: &Path) -> Invocation {
                 stdin = Some(prompt);
             }
         }
-        Harness::Claude => {
+        Harness::BuiltIn(BuiltIn::Claude) => {
             args.extend(strings(&["-p", "--model", model]));
             if let Some(effort) = effort {
                 args.extend(strings(&["--effort", effort]));
@@ -93,7 +93,7 @@ pub fn build(req: Request, run_dir: &Path) -> Invocation {
             args.extend_from_slice(extra);
             stdin = Some(prompt);
         }
-        Harness::Codex => {
+        Harness::BuiltIn(BuiltIn::Codex) => {
             let cwd = req.cwd.to_string_lossy();
             let file = run_dir.join("last-message.txt");
             args.extend(strings(&["exec", "-m", model]));
@@ -122,7 +122,7 @@ pub fn build(req: Request, run_dir: &Path) -> Invocation {
             stdin = Some(prompt);
             last_message = Some(file);
         }
-        Harness::Agy => {
+        Harness::BuiltIn(BuiltIn::Agy) => {
             // agy has no stdin prompt, and a bare `-p <prompt>` is rejected when
             // the prompt starts with a dash.
             args.push(format!("--print={prompt}"));
@@ -271,8 +271,8 @@ type Read = (Result<Reply, ParseFailure>, Option<String>);
 /// the machine's.
 pub fn parse(harness: &Harness, output: &Output, now: u64, zone: Option<&str>) -> Parsed {
     let usage = match harness {
-        Harness::Claude => claude_usage(&output.stdout),
-        Harness::Codex | Harness::Agy | Harness::Custom(_) => None,
+        Harness::BuiltIn(BuiltIn::Claude) => claude_usage(&output.stdout),
+        Harness::BuiltIn(BuiltIn::Codex | BuiltIn::Agy) | Harness::Custom(_) => None,
     };
     let limited = |message: String| {
         ParseFailure::Limited(HarnessLimit {
@@ -283,9 +283,9 @@ pub fn parse(harness: &Harness, output: &Output, now: u64, zone: Option<&str>) -
     };
     let (result, session) = match harness {
         Harness::Custom(harness) => custom::reply(harness, output, limited),
-        Harness::Claude => claude_reply(&output.stdout, limited),
-        Harness::Codex => codex_reply(output, limited),
-        Harness::Agy => agy_reply(output, limited),
+        Harness::BuiltIn(BuiltIn::Claude) => claude_reply(&output.stdout, limited),
+        Harness::BuiltIn(BuiltIn::Codex) => codex_reply(output, limited),
+        Harness::BuiltIn(BuiltIn::Agy) => agy_reply(output, limited),
     };
     Parsed { result, session, usage }
 }
@@ -297,12 +297,12 @@ pub fn parse(harness: &Harness, output: &Output, now: u64, zone: Option<&str>) -
 /// harness's limit is taken to be the model's.
 fn scope(harness: &Harness, message: &str, usage: Option<&RunUsage>) -> LimitScope {
     let spans_account = match harness {
-        Harness::Claude => usage.is_some_and(|usage| {
+        Harness::BuiltIn(BuiltIn::Claude) => usage.is_some_and(|usage| {
             usage.status == UsageStatus::Rejected
                 && matches!(usage.window, Some(UsageWindow::FiveHour | UsageWindow::SevenDay))
         }),
-        Harness::Codex => !message.contains("usage limit for"),
-        Harness::Agy | Harness::Custom(_) => false,
+        Harness::BuiltIn(BuiltIn::Codex) => !message.contains("usage limit for"),
+        Harness::BuiltIn(BuiltIn::Agy) | Harness::Custom(_) => false,
     };
     if spans_account {
         LimitScope::Account
@@ -317,19 +317,19 @@ fn scope(harness: &Harness, message: &str, usage: Option<&RunUsage>) -> LimitSco
 /// the harness's, is no reset time at all.
 fn resets_at(harness: &Harness, message: &str, usage: Option<&RunUsage>, now: u64, zone: Option<&str>) -> Option<u64> {
     let at = match harness {
-        Harness::Claude => usage
+        Harness::BuiltIn(BuiltIn::Claude) => usage
             .filter(|usage| usage.status == UsageStatus::Rejected)
             .and_then(|usage| usage.resets_at)
             .or_else(|| claude_reset(message.rsplit_once("resets ")?.1, now, zone)),
-        Harness::Codex => codex_reset(message, now),
-        Harness::Agy | Harness::Custom(_) => None,
+        Harness::BuiltIn(BuiltIn::Codex) => codex_reset(message, now),
+        Harness::BuiltIn(BuiltIn::Agy) | Harness::Custom(_) => None,
     };
     at.filter(|at| *at > now)
 }
 
 /// Claude Code's stream-json, read for its final `result` event, which
 /// carries what `--output-format json` would have printed.
-fn claude_reply(stdout: &str, limited: impl FnOnce(String) -> ParseFailure) -> Read {
+fn claude_reply(stdout: &str, limited: impl Fn(String) -> ParseFailure) -> Read {
     let events: Vec<Value> = events(stdout).collect();
     let result = events.iter().rfind(|v| v["type"] == "result");
     // A run cut short before its result named its session in earlier events.
@@ -367,7 +367,7 @@ fn claude_reply(stdout: &str, limited: impl FnOnce(String) -> ParseFailure) -> R
     (result, session)
 }
 
-fn codex_reply(output: &Output, limited: impl FnOnce(String) -> ParseFailure) -> Read {
+fn codex_reply(output: &Output, limited: impl Fn(String) -> ParseFailure) -> Read {
     let mut session = None;
     let mut completed = false;
     let mut failure = None;
@@ -417,7 +417,7 @@ fn codex_reply(output: &Output, limited: impl FnOnce(String) -> ParseFailure) ->
     (result, session)
 }
 
-fn agy_reply(output: &Output, limited: impl FnOnce(String) -> ParseFailure) -> Read {
+fn agy_reply(output: &Output, limited: impl Fn(String) -> ParseFailure) -> Read {
     let Ok(v) = serde_json::from_str::<Value>(output.stdout.trim()) else {
         return (
             Err(ParseFailure::NoResult(
@@ -605,6 +605,10 @@ mod tests {
     /// Before every reset time the fixtures give.
     const NOW: u64 = 1_800_000_000;
 
+    const CLAUDE: Harness = Harness::BuiltIn(BuiltIn::Claude);
+    const CODEX: Harness = Harness::BuiltIn(BuiltIn::Codex);
+    const AGY: Harness = Harness::BuiltIn(BuiltIn::Agy);
+
     struct Route {
         harness: Harness,
         model: String,
@@ -675,7 +679,7 @@ mod tests {
 
     #[test]
     fn codex_read_only_runs_in_the_read_only_sandbox() {
-        let inv = invocation(&route(Harness::Codex, "example-model"), Access::ReadOnly, None);
+        let inv = invocation(&route(CODEX, "example-model"), Access::ReadOnly, None);
         assert!(has_pair(&inv.args, "-s", "read-only"));
         assert!(!inv.args.iter().any(|a| a.contains("bypass")));
         assert!(has_pair(&inv.args, "-c", "model_reasoning_effort=high"));
@@ -684,7 +688,7 @@ mod tests {
 
     #[test]
     fn codex_write_bypasses_the_sandbox_and_sends_the_task_unchanged() {
-        let inv = invocation(&route(Harness::Codex, "example-model"), Access::Write, None);
+        let inv = invocation(&route(CODEX, "example-model"), Access::Write, None);
         assert!(
             inv.args
                 .contains(&"--dangerously-bypass-approvals-and-sandbox".to_string())
@@ -695,7 +699,7 @@ mod tests {
 
     #[test]
     fn codex_writes_its_final_message_to_a_file_in_the_run_dir() {
-        let inv = invocation(&route(Harness::Codex, "example-model"), Access::Write, None);
+        let inv = invocation(&route(CODEX, "example-model"), Access::Write, None);
         let file = Path::new("/runs/r/last-message.txt");
         assert!(has_pair(&inv.args, "-o", &file.to_string_lossy()));
         assert_eq!(inv.last_message.as_deref(), Some(file));
@@ -703,7 +707,7 @@ mod tests {
 
     #[test]
     fn codex_resume_comes_after_exec_flags_and_before_the_stdin_prompt() {
-        let inv = invocation(&route(Harness::Codex, "example-model"), Access::Write, Some("thread-1"));
+        let inv = invocation(&route(CODEX, "example-model"), Access::Write, Some("thread-1"));
         let n = inv.args.len();
         assert_eq!(&inv.args[n - 3..], ["resume", "thread-1", "-"]);
         let resume_at = n - 3;
@@ -715,7 +719,7 @@ mod tests {
 
     #[test]
     fn claude_read_only_removes_the_edit_tools_alongside_agent_args() {
-        let mut a = route(Harness::Claude, "example-model");
+        let mut a = route(CLAUDE, "example-model");
         a.args = vec!["--disallowedTools".into(), "WebSearch".into()];
         let inv = invocation(&a, Access::ReadOnly, Some("s-1"));
         assert!(has_pair(&inv.args, "--disallowedTools", CLAUDE_EDIT_TOOLS));
@@ -727,26 +731,26 @@ mod tests {
 
     #[test]
     fn claude_write_keeps_the_edit_tools() {
-        let inv = invocation(&route(Harness::Claude, "example-model"), Access::Write, None);
+        let inv = invocation(&route(CLAUDE, "example-model"), Access::Write, None);
         assert!(!inv.args.contains(&"--disallowedTools".to_string()));
     }
 
     #[test]
     fn agy_takes_the_prompt_in_the_print_flag_and_denies_writes_when_read_only() {
-        let inv = invocation(&route(Harness::Agy, "example-model"), Access::ReadOnly, Some("c-1"));
+        let inv = invocation(&route(AGY, "example-model"), Access::ReadOnly, Some("c-1"));
         assert_eq!(inv.args[0], format!("--print={READ_ONLY_NOTE}do it"));
         assert!(has_pair(&inv.args, "--settings", AGY_READ_ONLY_SETTINGS));
         assert!(has_pair(&inv.args, "--conversation", "c-1"));
         assert!(has_pair(&inv.args, "--effort", "high"));
         assert_eq!(inv.stdin, None);
 
-        let write = invocation(&route(Harness::Agy, "example-model"), Access::Write, None);
+        let write = invocation(&route(AGY, "example-model"), Access::Write, None);
         assert!(!write.args.contains(&"--settings".to_string()));
     }
 
     #[test]
     fn parses_claude_success_and_error() {
-        let ok = parsed(&Harness::Claude, include_str!("../tests/fixtures/claude/reply.stdout"));
+        let ok = parsed(&CLAUDE, include_str!("../tests/fixtures/claude/reply.stdout"));
         assert_eq!(
             (ok.result, ok.session.as_deref()),
             (
@@ -758,14 +762,14 @@ mod tests {
         );
         let err = include_str!("../tests/fixtures/claude/error.stdout");
         assert_eq!(
-            parsed(&Harness::Claude, err).result,
+            parsed(&CLAUDE, err).result,
             Err(ParseFailure::Reported("Claude Code ended with error_max_turns".into()))
         );
     }
 
     #[test]
     fn claude_reports_its_usage_window_by_name() {
-        let ok = parsed(&Harness::Claude, include_str!("../tests/fixtures/claude/reply.stdout"));
+        let ok = parsed(&CLAUDE, include_str!("../tests/fixtures/claude/reply.stdout"));
         assert_eq!(
             ok.usage,
             Some(RunUsage {
@@ -784,7 +788,7 @@ mod tests {
             last_message: Some("from file\n".into()),
             ..output(stdout)
         };
-        let from_file = parse(&Harness::Codex, &from_file, NOW, None);
+        let from_file = parse(&CODEX, &from_file, NOW, None);
         assert_eq!(
             (from_file.result, from_file.session.as_deref()),
             (
@@ -794,21 +798,21 @@ mod tests {
                 Some("codex-thread")
             )
         );
-        assert_eq!(parsed(&Harness::Codex, stdout).result.unwrap().message, "from stream");
+        assert_eq!(parsed(&CODEX, stdout).result.unwrap().message, "from stream");
     }
 
     #[test]
     fn codex_without_a_completed_turn_is_a_failure() {
         let out = include_str!("../tests/fixtures/codex/error.stdout");
         assert_eq!(
-            parsed(&Harness::Codex, out).result,
+            parsed(&CODEX, out).result,
             Err(ParseFailure::Reported("model not found".into()))
         );
     }
 
     #[test]
     fn parses_agy_success_and_error() {
-        let ok = parsed(&Harness::Agy, include_str!("../tests/fixtures/agy/reply.stdout"));
+        let ok = parsed(&AGY, include_str!("../tests/fixtures/agy/reply.stdout"));
         assert_eq!(
             (ok.result, ok.session.as_deref()),
             (
@@ -820,14 +824,14 @@ mod tests {
         );
         let err = include_str!("../tests/fixtures/agy/error.stdout");
         assert_eq!(
-            parsed(&Harness::Agy, err).result,
+            parsed(&AGY, err).result,
             Err(ParseFailure::Reported("model not available".into()))
         );
     }
 
     #[test]
     fn without_an_effort_no_harness_gets_an_effort_flag() {
-        for harness in [Harness::Claude, Harness::Codex, Harness::Agy] {
+        for harness in [CLAUDE, CODEX, AGY] {
             let a = route(harness.clone(), "override-model");
             let req = Request {
                 effort: None,
@@ -842,7 +846,7 @@ mod tests {
                 "{harness}: {:?}",
                 inv.args
             );
-            let flag = if harness == Harness::Codex { "-m" } else { "--model" };
+            let flag = if harness == CODEX { "-m" } else { "--model" };
             assert!(has_pair(&inv.args, flag, "override-model"), "{harness}: {:?}", inv.args);
         }
     }
@@ -852,13 +856,13 @@ mod tests {
     fn usage_limits_are_told_apart_from_other_failures() {
         let claude = include_str!("../tests/fixtures/claude/limited.stdout");
         assert_eq!(
-            limit(&Harness::Claude, claude).message,
+            limit(&CLAUDE, claude).message,
             "You've hit your session limit · resets 1am (America/New_York)"
         );
 
         let codex = include_str!("../tests/fixtures/codex/limited.stdout");
         let codex_limit = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.";
-        assert_eq!(limit(&Harness::Codex, codex).message, codex_limit);
+        assert_eq!(limit(&CODEX, codex).message, codex_limit);
 
         let agy = include_str!("../tests/fixtures/agy/limited.stdout");
         let agy_stderr = include_str!("../tests/fixtures/agy/limited.stderr");
@@ -867,7 +871,7 @@ mod tests {
             ..output(agy)
         };
         assert_eq!(
-            parse(&Harness::Agy, &with_status, NOW, None).result,
+            parse(&AGY, &with_status, NOW, None).result,
             Err(ParseFailure::Limited(HarnessLimit {
                 message: "Your AI credits balance is too low to continue.".into(),
                 scope: LimitScope::Model,
@@ -879,7 +883,7 @@ mod tests {
             ..output(agy)
         };
         assert_eq!(
-            parse(&Harness::Agy, &without_status, NOW, None).result,
+            parse(&AGY, &without_status, NOW, None).result,
             Err(ParseFailure::Reported(
                 "Your AI credits balance is too low to continue.".into()
             ))
@@ -889,9 +893,9 @@ mod tests {
     #[test]
     fn a_codex_plan_limit_spans_the_account_and_a_per_model_limit_doesnt() {
         let plan = include_str!("../tests/fixtures/codex/limited.stdout");
-        assert_eq!(limit(&Harness::Codex, plan).scope, LimitScope::Account);
+        assert_eq!(limit(&CODEX, plan).scope, LimitScope::Account);
         let one_model = include_str!("../tests/fixtures/codex/model-limited.stdout");
-        assert_eq!(limit(&Harness::Codex, one_model).scope, LimitScope::Model);
+        assert_eq!(limit(&CODEX, one_model).scope, LimitScope::Model);
     }
 
     #[test]
@@ -918,7 +922,7 @@ mod tests {
                 LimitScope::Model,
             ),
         ] {
-            assert_eq!(limit(&Harness::Claude, stdout).scope, scope, "{case}");
+            assert_eq!(limit(&CLAUDE, stdout).scope, scope, "{case}");
         }
     }
 
@@ -926,20 +930,20 @@ mod tests {
     fn a_reset_named_only_in_the_message_is_used_when_no_event_carries_one() {
         let codex = include_str!("../tests/fixtures/codex/limited.stdout");
         assert_eq!(
-            limit(&Harness::Codex, codex).resets_at,
+            limit(&CODEX, codex).resets_at,
             Some(local_epoch_for_tests(2030, 10, 14, 7, 50))
         );
 
         let zone = Some("America/New_York");
         let event = include_str!("../tests/fixtures/claude/limited.stdout");
         assert_eq!(
-            limit_at(&Harness::Claude, event, NOW, zone).resets_at,
+            limit_at(&CLAUDE, event, NOW, zone).resets_at,
             Some(1_900_000_000),
             "the rejected window's time comes first"
         );
         let message_only = include_str!("../tests/fixtures/claude/message-limited.stdout");
         assert_eq!(
-            limit_at(&Harness::Claude, message_only, NOW, zone).resets_at,
+            limit_at(&CLAUDE, message_only, NOW, zone).resets_at,
             next_local(1, 0, NOW)
         );
     }
@@ -948,13 +952,13 @@ mod tests {
     fn a_reset_time_already_past_is_no_reset_time() {
         let claude = include_str!("../tests/fixtures/claude/limited.stdout");
         assert_eq!(
-            limit_at(&Harness::Claude, claude, 1_900_000_000, Some("America/New_York")).resets_at,
+            limit_at(&CLAUDE, claude, 1_900_000_000, Some("America/New_York")).resets_at,
             None,
             "the window's own time is past, so its message's is no better"
         );
         let codex = include_str!("../tests/fixtures/codex/limited.stdout");
         let after = local_epoch_for_tests(2030, 10, 14, 7, 51);
-        assert_eq!(limit_at(&Harness::Codex, codex, after, None).resets_at, None);
+        assert_eq!(limit_at(&CODEX, codex, after, None).resets_at, None);
     }
 
     #[test]
@@ -962,22 +966,22 @@ mod tests {
         let muse = Harness::Custom(Box::new(muse(OutputSpec::Json(pointers()))));
         for (harness, stdout, session) in [
             (
-                &Harness::Claude,
+                &CLAUDE,
                 include_str!("../tests/fixtures/claude/error.stdout"),
                 "claude-session",
             ),
             (
-                &Harness::Claude,
+                &CLAUDE,
                 include_str!("../tests/fixtures/claude/cut-short.stdout"),
                 "claude-session",
             ),
             (
-                &Harness::Codex,
+                &CODEX,
                 include_str!("../tests/fixtures/codex/limited.stdout"),
                 "codex-thread",
             ),
             (
-                &Harness::Agy,
+                &AGY,
                 include_str!("../tests/fixtures/agy/error.stdout"),
                 "agy-conversation",
             ),
@@ -1009,18 +1013,9 @@ mod tests {
             ..output(stdout)
         };
         for (harness, output) in [
-            (
-                Harness::Claude,
-                output(include_str!("../tests/fixtures/claude/no-reply.stdout")),
-            ),
-            (
-                Harness::Codex,
-                codex(include_str!("../tests/fixtures/codex/no-reply.stdout")),
-            ),
-            (
-                Harness::Agy,
-                output(include_str!("../tests/fixtures/agy/no-reply.stdout")),
-            ),
+            (CLAUDE, output(include_str!("../tests/fixtures/claude/no-reply.stdout"))),
+            (CODEX, codex(include_str!("../tests/fixtures/codex/no-reply.stdout"))),
+            (AGY, output(include_str!("../tests/fixtures/agy/no-reply.stdout"))),
         ] {
             assert!(
                 matches!(
@@ -1034,11 +1029,11 @@ mod tests {
         // An empty reply is still a reply.
         let empty = || Ok(Reply { message: String::new() });
         let claude = include_str!("../tests/fixtures/claude/empty-reply.stdout");
-        assert_eq!(parsed(&Harness::Claude, claude).result, empty());
+        assert_eq!(parsed(&CLAUDE, claude).result, empty());
         let agy = include_str!("../tests/fixtures/agy/empty-reply.stdout");
-        assert_eq!(parsed(&Harness::Agy, agy).result, empty());
+        assert_eq!(parsed(&AGY, agy).result, empty());
         let codex = codex(include_str!("../tests/fixtures/codex/empty-reply.stdout"));
-        assert_eq!(parse(&Harness::Codex, &codex, NOW, None).result, empty());
+        assert_eq!(parse(&CODEX, &codex, NOW, None).result, empty());
     }
 
     #[test]

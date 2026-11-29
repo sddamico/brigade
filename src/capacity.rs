@@ -397,15 +397,19 @@ impl fmt::Display for RefreshFailure {
 /// server lists, all at once since each read takes a few seconds, and records
 /// them. Returns what it couldn't read or record.
 pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFailure> {
-    let readable: Vec<_> = roster.accounts().iter().filter(|a| a.harness.is_some()).collect();
+    let readable: Vec<_> = roster
+        .accounts()
+        .iter()
+        .filter_map(|account| Some((account, usage::readable(account)?)))
+        .collect();
     let results: Vec<(String, Result<Vec<Quota>, ReadError>)> = std::thread::scope(|scope| {
         let reads: Vec<_> = readable
             .iter()
-            .map(|account| {
+            .map(|&(account, harness)| {
                 scope.spawn(move || {
                     (
                         account.name.clone(),
-                        usage::read(account, &settings.env, settings.local_zone.as_deref(), now),
+                        usage::read(account, harness, &settings.env, settings.local_zone.as_deref(), now),
                     )
                 })
             })

@@ -1,4 +1,4 @@
-use crate::harness::Harness;
+use crate::harness::{BuiltIn, Host};
 use crate::time::Clock;
 use crate::vars::{Env, NeededBy, UnsetVar};
 use std::path::PathBuf;
@@ -121,14 +121,13 @@ impl Settings {
 
     /// Where `host` finds the user's own subagents. A custom harness names its
     /// own directory, where `~/` and `$VAR` expand.
-    pub fn agents_dir(&self, host: &Harness) -> Result<PathBuf, UnsetVar> {
+    pub fn agents_dir(&self, host: &Host) -> Result<PathBuf, UnsetVar> {
         Ok(match host {
-            Harness::Claude => self.claude_agents_dir.clone(),
-            Harness::Codex => self.codex_agents_dir.clone(),
-            Harness::Agy => self.agy_agents_dir.clone(),
-            Harness::Custom(custom) => {
-                let dir = custom.host.as_ref().map(|h| h.agents_dir.as_str()).unwrap_or_default();
-                let dir = NeededBy::Harness(custom.name.clone()).expand(dir, &self.env)?;
+            Host::BuiltIn(BuiltIn::Claude) => self.claude_agents_dir.clone(),
+            Host::BuiltIn(BuiltIn::Codex) => self.codex_agents_dir.clone(),
+            Host::BuiltIn(BuiltIn::Agy) => self.agy_agents_dir.clone(),
+            Host::Custom { name, spec } => {
+                let dir = NeededBy::Harness(name.clone()).expand(&spec.agents_dir, &self.env)?;
                 match dir.strip_prefix("~/") {
                     Some(rest) => self.home.join(rest),
                     None => PathBuf::from(dir),

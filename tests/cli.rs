@@ -2098,6 +2098,21 @@ fn a_refresh_names_the_account_an_unset_variable_stops_once() {
 }
 
 #[test]
+fn refresh_reads_only_accounts_whose_harness_reports_usage() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(MUSE_ROSTER);
+    let refreshed = sandbox.brigade(&["capacity", "--refresh"]);
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+    assert_eq!(stderr(&refreshed), "", "a custom harness has no usage to read");
+    assert_eq!(calls(&sandbox, "muse-code"), 0);
+    assert!(
+        stdout(&refreshed).contains("  Current week (all models): 37% used"),
+        "the built-in accounts are still read: {}",
+        stdout(&refreshed)
+    );
+}
+
+#[test]
 fn every_route_a_run_leaves_behind_gets_its_own_line() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(

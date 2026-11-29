@@ -5,6 +5,7 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 ## Layout
 
 - `roster.toml`: the built-in roster, embedded into the binary
+- `src/harness.rs`: `Harness`, a built-in harness (`BuiltIn`, with `ALL`) or a custom one, and `Host`, a harness forwarders go into: every built-in one, and a custom one with a host section (`Roster::hosts`). `BuiltIn::host_facts` is how each built-in host takes forwarders: where the plugin keeps them, their format, its shell tool and the forwarder's model. render.rs builds every built-in host's forwarder from it
 - `src/invocation.rs` holds every harness quirk: it builds command lines, names the files a harness writes, and reads an attempt's reply, session (on a failure too), usage and, for a usage limit, its scope and reset time
 - `src/vars.rs`: `Env`, the snapshot of environment variables `main.rs` takes at startup, and the one rule for expanding `$VAR` in roster templates and naming what needs a variable that isn't set
 - `src/settings.rs`: `Settings`, what brigade reads from that snapshot, the Codex sandbox probe and the machine's zone, all taken by `main.rs`, and the clock every time rule reads through `settings.now()`
@@ -19,13 +20,13 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/worker_log.rs`: `note`, a timestamped line in worker.log, the worker's stderr
 - `src/process.rs` traps signals, stops harness process trees and tracks waiter lineage so orphaned waiters stop renewing leases
 - `src/accounts.rs` stores limits, reset times and usage in a versioned state file per account. `update` is how it changes: it locks, loads, runs the change and saves. `clear` alone also replaces a file that can't be read. `AccountState::availability` is the shared rule for whether an account can take a run, and `LimitInEffect` is what a limit or used-up quota holding runs back looks like to everything else. Brigade drops state files from other versions
-- `src/usage.rs`: reads an account's quotas from its harness without spending a run: Claude Code's and agy's `/usage`, and the Codex app server's rate limits
+- `src/usage.rs`: reads an account's quotas from its harness without spending a run: Claude Code's and agy's `/usage`, and the Codex app server's rate limits. `readable` is the one rule for which accounts it can read: those on a built-in harness
 - `src/capacity.rs`: what each account and route can take now, for `brigade capacity` and `brigade agents`, with the types `--json` shows a limit and a state through (`LimitView`, `RouteState`, `AccountAvailability`), so the stored limit never reaches stdout. Also `refresh` and `clear`
 - `src/events.rs`: the event log (`events.jsonl` in the state directory): runs append `run_finished` as they end; `reconcile` appends `limit_hit` and `limit_lifted` from the accounts' state
 - `src/mcp.rs`: `brigade mcp`, the MCP server on stdio. Its tools run the CLI itself; it renews the leases of runs it started, and serves the event log as tools and as the MCP Events extension. It speaks 2026-07-28 (`server/discover`) and the `initialize` handshake before it
 - `src/lock.rs` provides file locks and atomic writes for state files
 - `src/custom.rs`: custom harnesses as the user roster declares them: command-line templates, the output spec (`OutputSpec`, whose JSON formats require a reply pointer) and the checks on both. `src/invocation/custom.rs` runs one: it fills the templates and reads the output by the spec
-- `src/install.rs`: `brigade install-agents`, which writes forwarders for the user's own agents into each harness's user-level agents directory, marked so it only touches its own files
+- `src/install.rs`: `brigade install-agents`, which writes the forwarders `render::installed_forwarders` gives each host into its user-level agents directory, marked so it only touches its own files
 - `src/render.rs`: renders everything under `plugin/` (and `.claude-plugin/marketplace.json`) from the roster. A host only gets forwarders for agents from other harnesses; its own family stays on its ordinary subagents
 - `plugin/skills/brigade/SKILL.md`: hand-written, except the roster table between the markers
 - `tests/fixtures/`: harness stdout and stderr cases shared by the fake CLI and parser tests

@@ -14,7 +14,7 @@
 
 **Agent**: a named intelligence a task can go to, like opus or sol: a catalog entry, or an account's own agent with its model, harness and optionally an effort and extra environment and CLI arguments. With no effort in the roster or on the call, the harness's own default effort applies.
 
-**Harness**: a CLI an agent runs in: Claude Code (`claude`), Codex (`codex`) or Antigravity (`agy`), or a custom harness.
+**Harness**: a CLI an agent runs in: one of the built-in harnesses, Claude Code (`claude`), Codex (`codex`) and Antigravity (`agy`), which brigade handles in code, or a custom harness.
 
 **Effort**: a reasoning level a harness accepts. An agent can narrow the harness's levels with `efforts` in the roster. A configured `effort` or a run's `--effort` must be one of the agent's available levels.
 
@@ -54,7 +54,7 @@
 
 **Account**: credentials runs draw on, and so share usage limits and slots with: a Claude subscription, a ChatGPT plan, an agy login, a local model server. It names its harness, the catalog agents it offers and agents of its own, `max_runs`, and environment and arguments for every run on it.
 
-**Quota**: a usage window a set of models on an account share, as the harness reports it when brigade reads it (`capacity --refresh`): Claude Code's weekly windows, agy's model groups, Codex's five-hour and weekly limits. brigade keeps the harness's name for it and its window (a length in minutes, or the harness's own word such as "weekly"), and shows the two together, as in "codex, 5-hour". A used-up quota holds back every model it covers until it resets.
+**Quota**: a usage window a set of models on an account share, as the harness reports it when brigade reads it (`capacity --refresh`): Claude Code's weekly windows, agy's model groups, Codex's five-hour and weekly limits. Only the built-in harnesses report quotas; an account on a custom harness has none brigade can read. brigade keeps the harness's name for it and its window (a length in minutes, or the harness's own word such as "weekly"), and shows the two together, as in "codex, 5-hour". A used-up quota holds back every model it covers until it resets.
 
 **Capacity**: whether an account can take another run now: not while it's limited or a probe is trying its limit, or while it has its `max_runs` running.
 
