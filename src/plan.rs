@@ -11,7 +11,7 @@ use crate::report::listing;
 use crate::roster::{Agent, FallbackError, Roster, Route};
 use crate::runs::{NewRun, StoredRoute, Task};
 use crate::settings::{MAX_DEPTH, Settings};
-use crate::vars::{Env, UnsetVar};
+use crate::vars::{Env, UnsetVar, is_blank};
 use crate::worktree::{self, CantBranch};
 use std::fmt;
 use std::path::PathBuf;
@@ -101,6 +101,8 @@ pub enum PlanError {
         error: FallbackError,
     },
     UnsetVar(Box<Unset>),
+    /// The call names a model that says nothing.
+    BlankModel,
     WorktreeNeedsWrite,
     WorktreeWithResume,
     /// The run asked for a worktree where there is nothing to make one from.
@@ -169,6 +171,7 @@ impl Kinded for PlanError {
                 ..
             } => "no_such_fallback",
             PlanError::UnsetVar(_) => "unset_var",
+            PlanError::BlankModel => "blank_model",
             PlanError::WorktreeNeedsWrite => "worktree_needs_write",
             PlanError::WorktreeWithResume => "worktree_with_resume",
             PlanError::Worktree(cant) => cant.kind(),
@@ -240,6 +243,10 @@ impl Kinded for PlanError {
             }
             PlanError::Fallback { agent, error } => format!("{agent} {error}"),
             PlanError::UnsetVar(unset) => unset.message_for(mcp_host),
+            PlanError::BlankModel => format!(
+                "{} is blank; leave it out to run the agent's own model",
+                option(RunOption::Model)
+            ),
             PlanError::WorktreeNeedsWrite => format!(
                 "{} needs {}: brigade commits the run's changes on the worktree's branch",
                 option(RunOption::Worktree),
@@ -323,6 +330,9 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
     }
     if settings.depth >= MAX_DEPTH {
         return Err(PlanError::TooDeep { depth: settings.depth });
+    }
+    if request.model.as_deref().is_some_and(is_blank) {
+        return Err(PlanError::BlankModel);
     }
     if request.worktree && request.access != Access::Write {
         return Err(PlanError::WorktreeNeedsWrite);
@@ -485,7 +495,7 @@ mod tests {
     use super::*;
     use crate::harness::BuiltIn;
     use crate::settings::test_settings;
-    use crate::vars::NeededBy;
+    use crate::vars::{NeededBy, VarGap};
     use std::path::Path;
 
     /// reader runs on two accounts, and falls back to writer, which falls
@@ -624,6 +634,24 @@ mod tests {
             "the model is one of claude's, which the agy route can't run"
         );
         assert_eq!(run.asked_model.as_deref(), Some("example-model-90b"));
+    }
+
+    #[test]
+    fn a_blank_model_the_call_names_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = test_settings(dir.path());
+        let roster = Roster::from_test_toml(ROSTER);
+        for blank in ["", " "] {
+            let refused = plan(
+                &roster,
+                &settings,
+                RunRequest {
+                    model: Some(blank.into()),
+                    ..request("reader", dir.path())
+                },
+            );
+            assert_eq!(refused.unwrap_err(), PlanError::BlankModel, "{blank:?}");
+        }
     }
 
     #[test]
@@ -928,7 +956,7 @@ mod tests {
                 var: UnsetVar {
                     name: "LAB_MODEL".into(),
                     needed_by: NeededBy::route("lab", "second"),
-                    gap: crate::vars::VarGap::Unset,
+                    gap: VarGap::Unset,
                 },
                 role,
             }))
@@ -979,6 +1007,7 @@ mod tests {
             }),
             unset(fallback(NamedBy::Call)),
             unset(fallback(NamedBy::Roster)),
+            PlanError::BlankModel,
             PlanError::WorktreeNeedsWrite,
             PlanError::WorktreeWithResume,
             PlanError::Worktree(CantBranch::NotInARepo { cwd: "/work".into() }),
@@ -1003,6 +1032,13 @@ mod tests {
             (
                 "--worktree needs --write: brigade commits the run's changes on the worktree's branch".into(),
                 "`worktree` needs `write`: brigade commits the run's changes on the worktree's branch".into()
+            )
+        );
+        assert_eq!(
+            both(&PlanError::BlankModel),
+            (
+                "--model is blank; leave it out to run the agent's own model".into(),
+                "`model` is blank; leave it out to run the agent's own model".into()
             )
         );
         assert_eq!(

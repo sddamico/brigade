@@ -15,7 +15,6 @@ use brigade::time::{DAY_SECS, SystemClock, system_zone};
 use brigade::vars::Env;
 use brigade::views::{self, CancelStatus, CancelView, Standing};
 use brigade::worker;
-use clap::builder::NonEmptyStringValueParser;
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
@@ -106,7 +105,7 @@ struct RunArgs {
     /// A roster agent, e.g. sol or neon (see `brigade agents`)
     agent: String,
     /// Model to use instead of the agent's own, passed to its harness as written
-    #[arg(long, value_parser = NonEmptyStringValueParser::new())]
+    #[arg(long)]
     model: Option<String>,
     /// Reasoning effort; defaults to the agent's roster effort, or else the harness's own default
     #[arg(long, value_enum)]

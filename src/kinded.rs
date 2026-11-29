@@ -25,6 +25,7 @@ pub trait Kinded: fmt::Display {
 pub enum RunOption {
     Account,
     Fallback,
+    Model,
     NoFallback,
     Resume,
     Worktree,
@@ -38,6 +39,7 @@ impl RunOption {
         match self {
             RunOption::Account => "account",
             RunOption::Fallback => "fallback",
+            RunOption::Model => "model",
             RunOption::NoFallback => "no_fallback",
             RunOption::Resume => "resume",
             RunOption::Worktree => "worktree",

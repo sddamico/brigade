@@ -331,11 +331,15 @@ fn a_model_the_call_names_reaches_the_harness_as_written() {
 }
 
 #[test]
-fn an_empty_model_is_refused_on_the_call() {
+fn a_blank_model_is_refused_on_the_call() {
     let sandbox = Sandbox::new();
-    let refused = sandbox.brigade(&["run", "sol", "--model", "", "hello"]);
-    assert_eq!(refused.status.code(), Some(2), "{}", stderr(&refused));
-    assert!(stderr(&refused).contains("--model"), "{}", stderr(&refused));
+    for blank in ["", " "] {
+        let refused = sandbox.brigade(&["run", "sol", "--model", blank, "hello"]);
+        assert_eq!(
+            stderr(&refused),
+            "brigade: --model is blank; leave it out to run the agent's own model\n"
+        );
+    }
     assert_eq!(calls(&sandbox, "codex"), 0);
 }
 
