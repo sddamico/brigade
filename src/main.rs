@@ -3,15 +3,16 @@ use brigade::capacity;
 use brigade::effort::Effort;
 use brigade::events;
 use brigade::install::{self, Change};
+use brigade::plan::{self, FallbackChoice, RunRequest, plan};
 use brigade::process::{self, Lineage, SignalTrap};
 use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
-use brigade::roster::{Roster, Route};
+use brigade::roster::Roster;
 use brigade::run_id::RunId;
 use brigade::run_status::RunStatus;
-use brigade::runs::{self, CancelOutcome, CancelReason, NewRun, Outcome, RunDir, RunRecord, State, StoredRoute};
-use brigade::settings::{MAX_DEPTH, Probes, Settings};
+use brigade::runs::{self, CancelOutcome, CancelReason, Outcome, RunDir, RunRecord, State};
+use brigade::settings::{Probes, Settings};
 use brigade::time::{SystemClock, system_zone};
-use brigade::vars::{Env, NeededBy, UnsetVar};
+use brigade::vars::Env;
 use brigade::views::{CancelStatus, CancelView, RunRow, RunView};
 use brigade::worker::{self, Hold};
 use clap::{Args, Parser, Subcommand};
@@ -117,7 +118,7 @@ struct RunArgs {
     cwd: Option<PathBuf>,
     /// Run in a new git worktree on its own branch, made from the HEAD of the cwd's repo. Needs --write;
     /// brigade commits the run's changes on that branch when it finishes
-    #[arg(long, conflicts_with = "resume", requires = "write")]
+    #[arg(long)]
     worktree: bool,
     /// Continue the session a previous run printed
     #[arg(long, value_name = "SESSION")]
@@ -126,7 +127,7 @@ struct RunArgs {
     #[arg(long, value_name = "ACCOUNT")]
     account: Option<String>,
     /// Agent to hand the task to if this one hits its harness's usage limit, in place of the roster's fallback
-    #[arg(long, value_name = "AGENT", conflicts_with_all = ["resume", "no_fallback"])]
+    #[arg(long, value_name = "AGENT")]
     fallback: Option<String>,
     /// Don't switch to the roster's fallback agent on a usage limit
     #[arg(long)]
@@ -301,137 +302,27 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
 }
 
 fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
-    if settings.in_codex_sandbox {
-        return Err(
-            "can't start a run inside Codex's sandbox, where a run ends with the shell call that started it \
-                    and the agent's CLI may not reach its API. Run brigade with `sandbox_permissions: \
-                    \"require_escalated\"`, or outside the sandbox"
-                .into(),
-        );
-    }
-    if settings.depth >= MAX_DEPTH {
-        return Err(format!(
-            "this is already a depth-{} brigade worker, and runs nest at most {MAX_DEPTH} deep",
-            settings.depth
-        ));
-    }
     let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
-    let agent = roster.agent(&args.agent).ok_or_else(|| {
-        format!(
-            "no agent `{}` in the roster; try one of: {}",
-            args.agent,
-            roster.names().join(", ")
-        )
-    })?;
-    let mut routes = roster.routes(&agent.name);
-    if let Some(account) = &args.account {
-        routes.retain(|route| &route.account == account);
-        if routes.is_empty() {
-            return Err(format!("the {account} account doesn't offer {}", args.agent));
-        }
-    }
-    if args.resume.is_some() && args.account.is_none() && routes.len() > 1 {
-        let accounts: Vec<&str> = routes.iter().map(|route| route.account.as_str()).collect();
-        return Err(format!(
-            "{} is offered by the {} accounts; say which one the session is on with --account",
-            args.agent,
-            report::listing(&accounts, "and")
-        ));
-    }
-    // A chosen model, or a session to continue, belongs to one route's harness.
-    if args.model.is_some() || args.resume.is_some() {
-        routes.truncate(1);
-    }
-    if let Some(effort) = args.effort {
-        let takers: Vec<&Route> = routes
-            .iter()
-            .copied()
-            .filter(|route| route.efforts().supports(effort))
-            .collect();
-        if takers.is_empty() {
-            let first = routes[0];
-            return Err(format!(
-                "{} runs in {}, which takes {}",
-                agent.name,
-                first.harness,
-                first.efforts()
-            ));
-        }
-        routes = takers;
-    }
-    let first_account = routes[0].account.clone();
-    let mut routes = routes
-        .into_iter()
-        .enumerate()
-        .map(|(i, route)| match (i, stored(settings, &roster, route)) {
-            (1.., Err(error)) => Err(format!("{error}; --account {first_account} runs without that route")),
-            (_, result) => result,
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    // Expanded now, like the route's own model, so the record and the
-    // account's limits name the model the harness gets.
-    let asked_model = args
-        .model
-        .map(|template| NeededBy::AskedModel.expand(&template, &settings.env))
-        .transpose()
-        .map_err(|e| unset(settings, e))?;
-    if args.resume.is_some() && !routes[0].harness.can_resume() {
-        return Err(format!(
-            "{} runs in {}, which can't continue a session: its harness has no resume_args",
-            args.agent, routes[0].harness
-        ));
-    }
-    // A resumed session lives in its own harness, where no other agent can pick it up.
-    let fallback = match (&args.fallback, args.no_fallback || args.resume.is_some()) {
-        (Some(name), _) => Some(name.clone()),
-        (None, false) => agent.fallback.clone(),
-        (None, true) => None,
-    };
-    if let Some(name) = &fallback {
-        if name == &args.agent {
-            return Err(format!("{name} can't fall back to itself"));
-        }
-        let fallback_routes = roster.routes(name);
-        if fallback_routes.is_empty() {
-            return Err(format!(
-                "no agent `{name}` to fall back to; try one of: {}",
-                roster.names().join(", ")
-            ));
-        }
-        for route in fallback_routes {
-            let skip = if args.fallback.is_some() {
-                "leave out --fallback to run without it"
-            } else {
-                "--no-fallback runs without it"
-            };
-            let fallback = stored(settings, &roster, route)
-                .map_err(|error| format!("{error}; it's {}'s fallback, so {skip}", args.agent))?;
-            routes.push(fallback);
-        }
-    }
-    let task = read_task(&args.task)?;
-    let cwd = args
-        .cwd
-        .map(Ok)
-        .unwrap_or_else(std::env::current_dir)
-        .map_err(|e| format!("no cwd: {e}"))?;
-    let cwd = cwd
-        .canonicalize()
-        .map_err(|e| format!("can't use {} as the cwd: {e}", cwd.display()))?;
-    if !cwd.is_dir() {
-        return Err(format!("can't use {} as the cwd: it isn't a directory", cwd.display()));
-    }
-    let new_run = NewRun {
+    let request = RunRequest {
+        fallback: FallbackChoice::from_options(args.fallback, args.no_fallback).map_err(|e| e.to_string())?,
+        cwd: args
+            .cwd
+            .map(Ok)
+            .unwrap_or_else(std::env::current_dir)
+            .map_err(|e| format!("no cwd: {e}"))?,
         agent: args.agent,
-        routes,
-        asked_model,
-        asked_effort: args.effort,
+        model: args.model,
+        effort: args.effort,
         access: if args.write { Access::Write } else { Access::ReadOnly },
-        cwd,
         worktree: args.worktree,
         resume: args.resume,
+        account: args.account,
         wait: args.wait,
     };
+    let new_run = plan(&roster, settings, request).map_err(|e| e.to_string())?;
+    // Read once the run is known to be one that can start, so a refusal
+    // doesn't wait for stdin to close.
+    let task = plan::task(&read_task(&args.task)?).map_err(|e| e.to_string())?;
     if args.detach {
         let (record, dir, _) = runs::start(settings, new_run, &task, &runs::spawn_worker)?;
         if args.json {
@@ -469,26 +360,6 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         None => code,
         Some(signal) => ExitCode::from(128 + signal as u8),
     })
-}
-
-/// The route as the run keeps it, with its model's variables expanded, so a
-/// missing variable is reported before anything starts and the record names
-/// the model the harness really gets.
-fn stored(settings: &Settings, roster: &Roster, route: &Route) -> Result<StoredRoute, String> {
-    let resolved = route.resolve(&settings.env).map_err(|e| unset(settings, e))?;
-    Ok(StoredRoute {
-        model: resolved.model,
-        ..StoredRoute::from((route, roster.account_of(route)))
-    })
-}
-
-/// An MCP host may start brigade with fewer variables than the user's shell
-/// has, so the error says whose environment lacked it.
-fn unset(settings: &Settings, error: UnsetVar) -> String {
-    match &settings.mcp_host {
-        Some(host) => format!("{error} in the environment {host} gave brigade's MCP server"),
-        None => error.to_string(),
-    }
 }
 
 /// What holds a waiting run back now.
@@ -577,7 +448,7 @@ fn exit_code(state: &State) -> ExitCode {
 }
 
 fn read_task(words: &[String]) -> Result<String, String> {
-    let task = if words.is_empty() || words == ["-"] {
+    if words.is_empty() || words == ["-"] {
         let mut stdin = std::io::stdin();
         if stdin.is_terminal() {
             return Err("give the task as arguments or on stdin".into());
@@ -586,13 +457,8 @@ fn read_task(words: &[String]) -> Result<String, String> {
         stdin
             .read_to_string(&mut task)
             .map_err(|e| format!("can't read the task from stdin: {e}"))?;
-        task
+        Ok(task)
     } else {
-        words.join(" ")
-    };
-    let task = task.trim().to_string();
-    if task.is_empty() {
-        return Err("the task is empty".into());
+        Ok(words.join(" "))
     }
-    Ok(task)
 }

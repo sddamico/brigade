@@ -4,6 +4,7 @@
 use crate::run_id::RunId;
 use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -73,18 +74,43 @@ pub enum WorktreeState {
     Kept,
 }
 
+/// Why a directory has nothing to make a worktree from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CantBranch {
+    NotInARepo { cwd: PathBuf },
+    NoCommit { repo: PathBuf },
+}
+
+impl fmt::Display for CantBranch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CantBranch::NotInARepo { cwd } => {
+                write!(f, "--worktree needs a git repo, and {} isn't in one", cwd.display())
+            }
+            CantBranch::NoCommit { repo } => write!(
+                f,
+                "--worktree needs a commit to branch from, and {} has none yet",
+                repo.display()
+            ),
+        }
+    }
+}
+
+/// The checkout containing `cwd`, when a worktree can be made from it: a git
+/// repo with a commit to branch from.
+pub fn branchable(cwd: &Path) -> Result<PathBuf, CantBranch> {
+    let root = toplevel(cwd).ok_or_else(|| CantBranch::NotInARepo { cwd: cwd.to_path_buf() })?;
+    if git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+        return Err(CantBranch::NoCommit { repo: root });
+    }
+    Ok(root)
+}
+
 /// Creates a worktree on a new `brigade/<run id>` branch from the HEAD of the
 /// repo containing `cwd`, and returns it with the directory to run in: the same
 /// subdirectory of the worktree that `cwd` is of the repo.
 pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktree, PathBuf), String> {
-    let root =
-        toplevel(cwd).ok_or_else(|| format!("--worktree needs a git repo, and {} isn't in one", cwd.display()))?;
-    if git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
-        return Err(format!(
-            "--worktree needs a commit to branch from, and {} has none yet",
-            root.display()
-        ));
-    }
+    let root = branchable(cwd).map_err(|e| e.to_string())?;
     let prefix = git(cwd, &["rev-parse", "--show-prefix"])?.trim().to_string();
     let left_out_uncommitted = !git(&root, &["status", "--porcelain"])?.trim().is_empty();
     let repo = main_checkout(&root)?;

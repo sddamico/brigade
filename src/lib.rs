@@ -10,6 +10,7 @@ pub mod invocation;
 pub mod lock;
 pub mod mcp;
 pub mod names;
+pub mod plan;
 pub mod process;
 pub mod render;
 pub mod report;

@@ -191,6 +191,27 @@ pub enum RosterError {
     },
 }
 
+/// Why one agent can't be another's fallback.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FallbackError {
+    ItSelf,
+    NoSuchAgent { name: String, known: Vec<String> },
+}
+
+/// Reads on after the agent's name: "sol can't fall back to itself".
+impl fmt::Display for FallbackError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FallbackError::ItSelf => f.write_str("can't fall back to itself"),
+            FallbackError::NoSuchAgent { name, known } => write!(
+                f,
+                "can't fall back to `{name}`, which isn't in the roster; try one of: {}",
+                known.join(", ")
+            ),
+        }
+    }
+}
+
 /// What in a roster a problem is with, by its name there.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Subject {
@@ -478,20 +499,29 @@ impl Roster {
     fn set_fallbacks(&mut self, fallbacks: &BTreeMap<&str, Sourced<'_, String>>) -> Result<(), RosterError> {
         for (&name, &(fallback, origin)) in fallbacks {
             let invalid = problem_with(origin, Subject::Agent(name.to_string()));
-            if name == fallback.as_str() {
-                return Err(invalid("falls back to itself".into()));
-            }
-            if self.agent(fallback).is_none() {
-                return Err(invalid(format!(
-                    "falls back to `{fallback}`, which isn't in the roster"
-                )));
-            }
+            self.check_fallback(name, fallback)
+                .map_err(|error| invalid(error.to_string()))?;
             let agent = self
                 .agents
                 .iter_mut()
                 .find(|agent| agent.name == name)
                 .ok_or_else(|| invalid("has a fallback, but isn't in the roster".into()))?;
             agent.fallback = Some(fallback.clone());
+        }
+        Ok(())
+    }
+
+    /// Whether `fallback` can take over runs of `agent`, as the roster's
+    /// `[fallbacks]` or a call may ask.
+    pub fn check_fallback(&self, agent: &str, fallback: &str) -> Result<(), FallbackError> {
+        if agent == fallback {
+            return Err(FallbackError::ItSelf);
+        }
+        if self.agent(fallback).is_none() {
+            return Err(FallbackError::NoSuchAgent {
+                name: fallback.to_string(),
+                known: self.names().into_iter().map(String::from).collect(),
+            });
         }
         Ok(())
     }
@@ -1231,13 +1261,20 @@ mod tests {
     #[test]
     fn a_fallback_is_between_two_agents_of_the_roster() {
         for (fallbacks, problem) in [
-            ("sol = \"sol\"", "falls back to itself"),
-            ("sol = \"nope\"", "falls back to `nope`, which isn't in the roster"),
-            ("nope = \"sol\"", "has a fallback, but isn't in the roster"),
+            ("sol = \"sol\"", FallbackError::ItSelf.to_string()),
+            (
+                "sol = \"nope\"",
+                FallbackError::NoSuchAgent {
+                    name: "nope".into(),
+                    known: Roster::built_in().names().into_iter().map(String::from).collect(),
+                }
+                .to_string(),
+            ),
+            ("nope = \"sol\"", "has a fallback, but isn't in the roster".to_string()),
         ] {
             let (subject, found) = invalid(&format!("[fallbacks]\n{fallbacks}\n"));
             let agent = fallbacks.split(' ').next().unwrap();
-            assert_eq!((subject, found.as_str()), (Subject::Agent(agent.into()), problem));
+            assert_eq!((subject, found), (Subject::Agent(agent.into()), problem));
         }
     }
 }

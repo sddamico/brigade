@@ -50,7 +50,7 @@
 
 **Usage limit**: the harness's account running out of usage, such as Claude Code's session or weekly limit, Codex's usage limit or agy's quota. A run that hits one ends as limited, with exit code 4, apart from other failures, because retrying it before the limit resets fails the same way.
 
-**Fallback**: the agent a run switches to when no route of its agent can take it, chosen ahead of time in the user roster's `[fallbacks]` table or with `--fallback` on the call. The fallback gets the same task, in the same directory or worktree, on its own model and effort. Its routes follow the agent's among the run's candidates, so a run that looks again goes back to an agent's route that freed up. A fallback's own fallback is never followed, and a resumed session never falls back.
+**Fallback**: the agent a run switches to when no route of its agent can take it, chosen ahead of time in the user roster's `[fallbacks]` table or with `--fallback` on the call. The fallback gets the same task, in the same directory or worktree, on its own model, and at the effort asked for if it takes it, otherwise its own. Its routes follow the agent's among the run's candidates, so a run that looks again goes back to an agent's route that freed up. A fallback's own fallback is never followed, and a resumed session never falls back.
 
 **Account**: credentials runs draw on, and so share usage limits and slots with: a Claude subscription, a ChatGPT plan, an agy login, a local model server. It names its harness, the catalog agents it offers and agents of its own, `max_runs`, and environment and arguments for every run on it.
 

@@ -446,6 +446,77 @@ fn a_limited_run_switches_to_its_fallback() {
 }
 
 #[test]
+fn a_run_falls_back_to_one_agent_and_no_further() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster("[fallbacks]\nsol = \"opus\"\nopus = \"neon\"\n");
+
+    let output = sandbox
+        .command(&["run", "sol", "go"])
+        .env("FAKE_LIMIT", "codex claude")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+    let err = stderr(&output);
+    assert!(
+        err.contains("[brigade] sol hit a usage limit on the codex account: ")
+            && err.contains("[brigade] opus hit a usage limit in Claude Code: "),
+        "{err}"
+    );
+    assert_eq!(calls(&sandbox, "agy"), 0, "opus's fallback, neon, isn't sol's");
+
+    let opus = sandbox
+        .command(&["run", "opus", "go"])
+        .env("FAKE_LIMIT", "claude")
+        .output()
+        .unwrap();
+    assert!(
+        stdout(&opus).starts_with("agy reply\n"),
+        "opus's own runs fall back to neon: {}",
+        stderr(&opus)
+    );
+}
+
+#[test]
+fn an_asked_effort_runs_only_on_the_routes_that_take_it() {
+    let sandbox = Sandbox::new();
+    // The catalog's opus takes low to high in agy, and max in Claude Code.
+    sandbox.user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\n");
+
+    let max = sandbox
+        .command(&["run", "opus", "--effort", "max", "go"])
+        .env("FAKE_LIMIT", "claude")
+        .output()
+        .unwrap();
+    assert_eq!(
+        max.status.code(),
+        Some(4),
+        "the agy route doesn't take max, so the run has nowhere else to go: {}",
+        stderr(&max)
+    );
+    assert_eq!(calls(&sandbox, "agy"), 0);
+
+    let high = sandbox
+        .command(&["run", "opus", "--effort", "high", "go"])
+        .env("FAKE_LIMIT", "claude")
+        .output()
+        .unwrap();
+    assert!(high.status.success(), "{}", stderr(&high));
+    assert!(stdout(&high).starts_with("agy reply\n"), "{}", stdout(&high));
+    let args = sandbox.args("agy");
+    assert!(args.windows(2).any(|pair| pair == ["--effort", "high"]), "{args:?}");
+
+    let ultra = sandbox.brigade(&["run", "opus", "--effort", "ultra", "go"]);
+    assert!(
+        stderr(&ultra).contains(
+            "brigade: opus runs in claude on the claude account, which takes effort low, medium, high, xhigh, max; \
+             and in agy on the agy account, which takes effort low, medium, high"
+        ),
+        "{}",
+        stderr(&ultra)
+    );
+}
+
+#[test]
 fn a_call_can_pick_or_refuse_the_fallback() {
     let sandbox = Sandbox::new();
     sandbox.user_roster("[fallbacks]\nsol = \"opus\"\n");
@@ -564,8 +635,12 @@ fn a_write_run_in_a_worktree_commits_its_changes_on_its_branch() {
 fn a_worktree_needs_a_write_run_and_a_commit_to_start_from() {
     let sandbox = Sandbox::new();
     let read_only = sandbox.brigade(&["run", "neon", "--worktree", "look"]);
-    assert_eq!(read_only.status.code(), Some(2));
-    assert!(stderr(&read_only).contains("--write"), "{}", stderr(&read_only));
+    assert_eq!(read_only.status.code(), Some(1));
+    assert!(
+        stderr(&read_only).contains("brigade: --worktree needs --write"),
+        "{}",
+        stderr(&read_only)
+    );
 
     sandbox.git_in(&sandbox.work(), &["init", "-q", "-b", "main"]);
     let empty = sandbox.brigade(&["run", "neon", "--write", "--worktree", "go"]);
@@ -659,6 +734,30 @@ fn unknown_agents_and_unsupported_efforts_are_rejected() {
     assert!(
         effort.contains("neon runs in agy, which takes effort low, medium, high, xhigh"),
         "{effort}"
+    );
+}
+
+#[test]
+fn a_refused_run_doesnt_wait_for_its_task() {
+    let sandbox = Sandbox::new();
+    let mut refused = sandbox
+        .command(&["run", "gpt"])
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Held open: the task would only end when this closes.
+    let stdin = refused.stdin.take().unwrap();
+    assert!(
+        eventually(Duration::from_secs(10), || refused.try_wait().unwrap().is_some()),
+        "the refusal waited for the task on stdin"
+    );
+    drop(stdin);
+    let output = refused.wait_with_output().unwrap();
+    assert!(
+        stderr(&output).contains("no agent `gpt` in the roster"),
+        "{}",
+        stderr(&output)
     );
 }
 
