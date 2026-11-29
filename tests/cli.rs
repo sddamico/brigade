@@ -3723,11 +3723,12 @@ fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
 fn limits_come_as_events_when_they_hit_and_when_they_lift() {
     let sandbox = Sandbox::new();
     let limited = sandbox
-        .command(&["run", "neon", "--model", "example-model", "go"])
+        .command(&["run", "neon", "--model", "example-model", "--json", "go"])
         .env("FAKE_LIMIT", "agy")
         .output()
         .unwrap();
     assert_eq!(limited.status.code(), Some(4));
+    let limited: serde_json::Value = serde_json::from_slice(&limited.stdout).unwrap();
     let mut mcp = Mcp::start(sandbox.command(&[]));
 
     let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": "0", "timeout": 5 }));
@@ -3735,9 +3736,11 @@ fn limits_come_as_events_when_they_hit_and_when_they_lift() {
     let names: Vec<&str> = events.iter().map(|e| e["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["run_finished", "limit_hit"], "{next}");
     assert_eq!(events[0]["data"]["state"], "limited");
+    assert!(limited["retry_at"].is_u64(), "{limited}");
     assert_eq!(
         events[1]["data"],
-        serde_json::json!({ "account": "agy", "model": "example-model", "message": events[1]["data"]["message"] })
+        serde_json::json!({ "account": "agy", "model": "example-model", "message": limited["error"],
+            "retry_at": limited["retry_at"] })
     );
     let cursor = next["cursor"].as_str().unwrap().to_string();
 

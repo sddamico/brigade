@@ -271,16 +271,6 @@ pub enum Lifts {
     Probe(RunId),
 }
 
-impl Lifts {
-    /// The harness's reset time, if it gave one.
-    pub fn until(&self) -> Option<u64> {
-        match self {
-            Lifts::Until(at) => Some(*at),
-            Lifts::RetryAt(_) | Lifts::Probe(_) => None,
-        }
-    }
-}
-
 /// How many limits and used-up quotas a clear forgot.
 #[derive(Debug, PartialEq)]
 pub struct Forgot {

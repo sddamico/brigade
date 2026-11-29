@@ -5,7 +5,7 @@
 //! when their reset time passes, so `reconcile` appends `limit_hit` and
 //! `limit_lifted` by comparing the accounts' state with what the log last said.
 
-use crate::accounts::{self, Cause, LimitInEffect, Scope};
+use crate::accounts::{self, Cause, Lifts, LimitInEffect, Scope};
 use crate::lock::write_atomic;
 use crate::roster::Roster;
 use crate::run_id::RunId;
@@ -39,15 +39,15 @@ pub enum Kind {
         account: String,
         state: RunStatus,
     },
-    /// A usage limit took effect: on one model, or with no model on the whole
-    /// account.
+    /// A usage limit took effect, on one model or with no model on the whole
+    /// account, or changed while in effect.
     LimitHit {
         account: String,
         #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account")]
         scope: Scope,
-        /// When it resets, if the harness said.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        until: Option<u64>,
+        /// One of `until`, `retry_at` and `probe`.
+        #[serde(flatten)]
+        lifts: Lifts,
         /// The harness's `message` about it, or the `quota` that is used up.
         #[serde(flatten)]
         cause: Cause,
@@ -234,35 +234,37 @@ pub fn run_finished(
     append(&settings.state_dir, &all(settings), vec![kind], settings.now())
 }
 
-/// Appends a `limit_hit` for each limit in effect that the log doesn't have,
-/// and a `limit_lifted` for each the log has that's no longer in effect. A
-/// limit a run is probing is in effect: `alive` says whether a probe run is
-/// still going.
+/// Appends a `limit_hit` for each limit in effect that the log doesn't have
+/// as it is now, and a `limit_lifted` for each the log has that's no longer
+/// in effect. A limit a run is probing is in effect: `alive` says whether a
+/// probe run is still going.
 pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Result<(), String> {
     let _lock = lock(&settings.state_dir)?;
     let log = all(settings);
-    let mut logged: BTreeMap<LimitKey, bool> = BTreeMap::new();
+    let mut latest: BTreeMap<LimitKey, &Kind> = BTreeMap::new();
     for event in &log {
-        match &event.kind {
-            Kind::LimitHit { account, scope, .. } => logged.insert((account.clone(), scope.clone()), true),
-            Kind::LimitLifted { account, scope } => logged.insert((account.clone(), scope.clone()), false),
-            Kind::RunFinished { .. } => None,
-        };
+        if let Kind::LimitHit { account, scope, .. } | Kind::LimitLifted { account, scope } = &event.kind {
+            latest.insert((account.clone(), scope.clone()), &event.kind);
+        }
     }
     let current = limits(settings, roster, now, alive)?;
     let mut kinds = Vec::new();
     for (key, limit) in &current {
-        if logged.get(key) != Some(&true) {
-            kinds.push(Kind::LimitHit {
-                account: key.0.clone(),
-                scope: limit.scope.clone(),
-                until: limit.lifts.until(),
-                cause: limit.cause.clone(),
-            });
+        let hit = Kind::LimitHit {
+            account: key.0.clone(),
+            scope: limit.scope.clone(),
+            lifts: limit.lifts.clone(),
+            cause: limit.cause.clone(),
+        };
+        // An orchestrator schedules from the latest `limit_hit`, so a limit
+        // that moves its reset, doubles its backoff, gets a probe or another
+        // cause without lifting is logged again.
+        if latest.get(key) != Some(&&hit) {
+            kinds.push(hit);
         }
     }
-    for (key, active) in logged {
-        if active && !current.contains_key(&key) {
+    for (key, kind) in latest {
+        if matches!(kind, Kind::LimitHit { .. }) && !current.contains_key(&key) {
             let (account, scope) = key;
             kinds.push(Kind::LimitLifted { account, scope });
         }
@@ -473,6 +475,93 @@ mod tests {
         );
     }
 
+    /// The data of each `limit_hit` in the log, oldest first.
+    fn hits(settings: &Settings) -> Vec<serde_json::Value> {
+        all(settings)
+            .iter()
+            .filter(|e| e.kind.name() == EventName::LimitHit)
+            .map(|e| e.kind.data())
+            .collect()
+    }
+
+    #[test]
+    fn a_limit_that_changes_while_in_effect_is_logged_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let roster = Roster::built_in();
+        change(&settings, |state| {
+            state.record_limit(&Scope::Account, "session limit", Some(5_000), 1_000);
+        });
+        reconcile(&settings, &roster, 1_000, &going).unwrap();
+        reconcile(&settings, &roster, 1_100, &going).unwrap();
+        // A run that started before the session limit hits the weekly one.
+        change(&settings, |state| {
+            state.record_limit(&Scope::Account, "weekly limit", Some(90_000), 1_200);
+        });
+        reconcile(&settings, &roster, 1_300, &going).unwrap();
+        reconcile(&settings, &roster, 1_400, &going).unwrap();
+        assert_eq!(
+            hits(&settings),
+            [
+                serde_json::json!({"account": "agy", "until": 5_000, "message": "session limit"}),
+                serde_json::json!({"account": "agy", "until": 90_000, "message": "weekly limit"}),
+            ]
+        );
+        assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitHit]);
+    }
+
+    #[test]
+    fn a_backoff_limits_event_says_when_one_run_may_try_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let ran_out = backoff(&settings);
+        reconcile(&settings, &Roster::built_in(), 1_000, &going).unwrap();
+        assert_eq!(
+            hits(&settings),
+            [serde_json::json!({"account": "agy", "model": NEON, "retry_at": ran_out, "message": "credits too low"})]
+        );
+    }
+
+    #[test]
+    fn a_probed_limits_event_names_the_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let roster = Roster::built_in();
+        let ran_out = backoff(&settings);
+        reconcile(&settings, &roster, 1_000, &going).unwrap();
+        change(&settings, |state| state.claim_probe(NEON, &run("neon-000001"), ran_out));
+        reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
+        reconcile(&settings, &roster, ran_out + 600, &going).unwrap();
+        let hits = hits(&settings);
+        assert_eq!(hits.len(), 2, "one probe is one event: {hits:?}");
+        assert_eq!(hits[1]["probe"], "neon-000001");
+        assert!(hits[1].get("retry_at").is_none(), "{}", hits[1]);
+    }
+
+    #[test]
+    fn a_probe_limited_again_logs_the_doubled_backoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let roster = Roster::built_in();
+        let ran_out = probed_limit(&settings);
+        reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
+        let doubled = accounts::update(&settings, "agy", |state| {
+            state
+                .record_limit(&Scope::Model(NEON.into()), "credits too low", None, ran_out + 120)
+                .lifts
+        })
+        .saved()
+        .unwrap();
+        reconcile(&settings, &roster, ran_out + 180, &ended).unwrap();
+        let Lifts::RetryAt(retry_at) = doubled else {
+            panic!("the probe's limit backs off again: {doubled:?}");
+        };
+        let hits = hits(&settings);
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert_eq!(hits[1]["retry_at"], retry_at);
+        assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitHit]);
+    }
+
     #[test]
     fn a_model_limit_isnt_lifted_when_an_account_limit_hits() {
         let dir = tempfile::tempdir().unwrap();
@@ -508,7 +597,7 @@ mod tests {
             serde_json::to_value(Kind::LimitHit {
                 account: "agy".into(),
                 scope,
-                until: None,
+                lifts: Lifts::RetryAt(2_800),
                 cause: Cause::Message("credits too low".into()),
             })
             .unwrap()
@@ -531,7 +620,7 @@ mod tests {
             kind: Kind::LimitHit {
                 account: "codex".into(),
                 scope: Scope::Account,
-                until: Some(9_000),
+                lifts: Lifts::Until(9_000),
                 cause,
             },
         };
@@ -583,7 +672,7 @@ mod tests {
             Kind::LimitHit {
                 account: "agy".into(),
                 scope: Scope::Account,
-                until: None,
+                lifts: Lifts::RetryAt(2_800),
                 cause: Cause::Message("credits too low".into()),
             },
             Kind::LimitLifted {

@@ -846,10 +846,10 @@ impl Tool {
                 "name": self,
                 "title": "Next event",
                 "description": "Waits for something to happen and returns it: run_finished (a run's state: done, \
-                    failed, limited or cancelled), limit_hit (an account or model ran out of usage, until when) or \
-                    limit_lifted (it can take runs again). Pass the `cursor` from the last `run` or `next_event` \
-                    result; without one, it returns a cursor for now at once. `truncated` means events after the \
-                    cursor were dropped from the log before this call.",
+                    failed, limited or cancelled), limit_hit (an account or model ran out of usage, or its limit \
+                    changed, and when it lifts) or limit_lifted (it can take runs again). Pass the `cursor` from the \
+                    last `run` or `next_event` result; without one, it returns a cursor for now at once. \
+                    `truncated` means events after the cursor were dropped from the log before this call.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -889,14 +889,30 @@ fn event_type(name: EventName) -> Value {
             }),
         ),
         EventName::LimitHit => (
-            "An account, or one model on it, ran out of usage. Runs there end as limited until it lifts.",
+            "An account, or one model on it, ran out of usage. Runs there end as limited until it lifts: at its \
+             reset time `until`; at `retry_at`, when its backoff runs out and one run may try it; or when run \
+             `probe`, which is trying it, ends. Logged again when the limit changes before it lifts: a new reset \
+             time or cause, a probe trying it, or a probe limited again, which doubles the backoff.",
             json!({
                 "type": "object",
                 "required": ["account"],
                 "properties": {
                     "account": { "type": "string" },
                     "model": model,
-                    "until": { "type": "integer", "description": "When it resets, in Unix seconds, if the harness said" },
+                    "until": {
+                        "type": "integer",
+                        "description": "When it resets, in Unix seconds, as the harness said",
+                    },
+                    "retry_at": {
+                        "type": "integer",
+                        "description": "With no reset time from the harness, when its backoff runs out and one run \
+                            may try it, in Unix seconds",
+                    },
+                    "probe": {
+                        "type": "string",
+                        "description": "The run trying it now that its backoff ran out; the rest wait until it \
+                            ends",
+                    },
                     "message": { "type": "string", "description": "The harness's message, for a limit a run hit" },
                     "quota": {
                         "type": "object",
@@ -937,7 +953,7 @@ fn event_type(name: EventName) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{Cause, Scope, UsedUp, Window};
+    use crate::accounts::{Cause, Lifts, Scope, UsedUp, Window};
     use crate::events::Kind;
 
     fn keys(object: &Value) -> BTreeSet<&str> {
@@ -1052,13 +1068,19 @@ mod tests {
                 Kind::LimitHit {
                     account: "agy".into(),
                     scope: on_a_model(),
-                    until: Some(9_000),
+                    lifts: Lifts::Until(9_000),
+                    cause: Cause::Message("out of usage".into()),
+                },
+                Kind::LimitHit {
+                    account: "agy".into(),
+                    scope: on_a_model(),
+                    lifts: Lifts::Probe(RunId::parse("neon-000001").unwrap()),
                     cause: Cause::Message("out of usage".into()),
                 },
                 Kind::LimitHit {
                     account: "agy".into(),
                     scope: Scope::Account,
-                    until: None,
+                    lifts: Lifts::RetryAt(2_800),
                     cause: Cause::Quota(UsedUp {
                         name: "example quota".into(),
                         window: Window::Minutes(300),
