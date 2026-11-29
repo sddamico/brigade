@@ -644,7 +644,8 @@ pub fn clear(settings: &Settings, roster: &Roster, account: &str) -> Result<Clea
             accounts: roster.accounts().iter().map(|a| a.name.clone()).collect(),
         });
     }
-    accounts::clear(settings, account, settings.now()).map_err(ClearError::State)
+    let alive = |id: &RunId| runs::is_going(settings, id);
+    accounts::clear(settings, account, settings.now(), &alive).map_err(ClearError::State)
 }
 
 #[cfg(test)]
@@ -1176,7 +1177,10 @@ mod tests {
         .unwrap();
         assert_eq!(
             clear(&settings, &roster, "agy"),
-            Ok(Cleared::Forgot(Forgot { limits: 1, quotas: 0 }))
+            Ok(Cleared::Forgot(Forgot {
+                limits: 1,
+                ..Forgot::default()
+            }))
         );
     }
 }

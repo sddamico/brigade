@@ -2568,7 +2568,11 @@ fn a_usage_report_is_gone_once_its_window_resets_or_the_account_is_cleared() {
     limit(1_900_000_000);
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(capacity.contains(" window: used up, resets 2030-03-17"), "{capacity}");
-    assert!(sandbox.brigade(&["capacity", "--clear", "claude"]).status.success());
+    let cleared = sandbox.brigade(&["capacity", "--clear", "claude"]);
+    assert_eq!(
+        stdout(&cleared),
+        "forgot 1 limit and the used-up usage window on the claude account\n"
+    );
     let claude = account_json(&sandbox, "claude");
     assert_eq!(claude["state"], "free");
     assert!(claude.get("usage").is_none(), "{claude}");
@@ -2581,6 +2585,12 @@ fn a_usage_report_is_gone_once_its_window_resets_or_the_account_is_cleared() {
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(!capacity.contains("used up"), "{capacity}");
     assert!(account_json(&sandbox, "claude").get("usage").is_none());
+    let cleared = sandbox.brigade(&["capacity", "--clear", "claude"]);
+    assert_eq!(
+        stdout(&cleared),
+        "the claude account had no limit or used-up quota to forget\n",
+        "its limit and its usage window had both reset"
+    );
 }
 
 #[test]

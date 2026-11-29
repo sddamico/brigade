@@ -289,11 +289,13 @@ fn lifting_last(held: impl Iterator<Item = LimitInEffect>) -> Option<LimitInEffe
     held.reduce(|last, next| if next.lifts.at() > last.lifts.at() { next } else { last })
 }
 
-/// How many limits and used-up quotas a clear forgot.
-#[derive(Debug, PartialEq)]
+/// What a clear forgot that was holding runs back or reading as used up.
+#[derive(Debug, Default, PartialEq)]
 pub struct Forgot {
     pub limits: usize,
     pub quotas: usize,
+    /// The harness's usage report said its window was used up.
+    pub used_up_window: bool,
 }
 
 /// What `clear` did to an account's stored state.
@@ -566,16 +568,22 @@ impl AccountState {
     }
 
     /// Forgets every limit and every used-up quota still holding runs back,
-    /// for a user who knows they're over, such as agy credits topped up.
-    pub fn clear(&mut self, now: u64) -> Forgot {
-        let limits = usize::from(self.limit.take().is_some()) + self.models.len();
+    /// for a user who knows they're over, such as agy credits topped up. A
+    /// limit that had lapsed goes too, but only what held runs back is
+    /// counted: the rest was over already.
+    pub fn clear(&mut self, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Forgot {
+        let limits = self
+            .limit
+            .iter()
+            .chain(self.models.values())
+            .filter(|limit| limit.lifts(None, now, alive).is_some())
+            .count();
+        self.limit = None;
         self.models.clear();
         // A report that the window is used up is the limit the user says is over.
-        if self
-            .usage
-            .as_ref()
-            .is_some_and(|usage| usage.status == UsageStatus::Rejected)
-        {
+        let used_up = |usage: &Usage| usage.status == UsageStatus::Rejected;
+        let used_up_window = self.current_usage(now).as_ref().is_some_and(used_up);
+        if self.usage.as_ref().is_some_and(used_up) {
             self.usage = None;
         }
         let quotas = self.quotas.as_mut().map_or(0, |reading| {
@@ -584,7 +592,11 @@ impl AccountState {
             reading.quotas.retain(|q| q.lifts(read_at, now).is_none());
             read - reading.quotas.len()
         });
-        Forgot { limits, quotas }
+        Forgot {
+            limits,
+            quotas,
+            used_up_window,
+        }
     }
 }
 
@@ -630,9 +642,20 @@ impl Reset {
 }
 
 impl Limit {
-    /// The limit as it holds a run on `scope` back, if it does: until it
-    /// frees up, and after a backoff runs out, while another run that's
-    /// still going tries it.
+    /// When the limit stops holding the run `asking` back, if it holds it:
+    /// until it frees up, and after a backoff runs out, while another run
+    /// that's still going tries it.
+    fn lifts(&self, asking: Option<&RunId>, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Option<Lifts> {
+        match &self.reset {
+            reset if now < reset.at() => Some(reset.lifts()),
+            Reset::Backoff { probe: Some(probe), .. } if Some(probe) != asking && alive(probe) => {
+                Some(Lifts::Probe(probe.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The limit as it holds a run on `scope` back, if it does.
     fn hold(
         &self,
         scope: Scope,
@@ -640,18 +663,11 @@ impl Limit {
         now: u64,
         alive: &dyn Fn(&RunId) -> bool,
     ) -> Option<LimitInEffect> {
-        let lifts = match &self.reset {
-            reset if now < reset.at() => reset.lifts(),
-            Reset::Backoff { probe: Some(probe), .. } if Some(probe) != asking && alive(probe) => {
-                Lifts::Probe(probe.clone())
-            }
-            _ => return None,
-        };
         Some(LimitInEffect {
             scope,
             since: self.since,
             cause: Cause::Message(self.message.clone()),
-            lifts,
+            lifts: self.lifts(asking, now, alive)?,
         })
     }
 }
@@ -781,10 +797,10 @@ fn change<T>(
 /// `AccountState::clear` on the account's stored state. It's also the way
 /// out for a user whose state file can't be read, so that file is replaced
 /// with a fresh state rather than reported as an error.
-pub fn clear(settings: &Settings, account: &str, now: u64) -> Result<Cleared, String> {
+pub fn clear(settings: &Settings, account: &str, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Result<Cleared, String> {
     let _lock = lock(settings, account)?;
     match load(settings, account) {
-        Ok(state) => change(settings, account, state, |state| state.clear(now))
+        Ok(state) => change(settings, account, state, |state| state.clear(now, alive))
             .saved()
             .map(Cleared::Forgot),
         Err(unreadable) => save(settings, account, &AccountState::default()).map(|()| Cleared::Replaced(unreadable)),
@@ -1271,7 +1287,12 @@ mod tests {
             available(&state, "gemini-4-neon", 2_000),
             Availability::Limited(_)
         ));
-        assert_eq!(state.clear(2_000), Forgot { limits: 1, quotas: 1 });
+        let forgot = |limits, quotas| Forgot {
+            limits,
+            quotas,
+            used_up_window: false,
+        };
+        assert_eq!(state.clear(2_000, &going), forgot(1, 1));
         assert_eq!(available(&state, "gemini-4-neon", 2_000), Availability::Free);
         assert_eq!(available(&state, "gemini-4-hydrogen", 2_000), Availability::Free);
         let kept: Vec<&str> = quotas(&state).iter().map(|q| q.name.as_str()).collect();
@@ -1280,7 +1301,7 @@ mod tests {
             ["Gemini five-hour", "Gemini daily"],
             "quotas with room, or that reset already, hold nothing"
         );
-        assert_eq!(state.clear(2_000), Forgot { limits: 0, quotas: 0 });
+        assert_eq!(state.clear(2_000, &going), forgot(0, 0));
     }
 
     fn usage(status: UsageStatus, resets_at: Option<u64>) -> Option<Usage> {
@@ -1319,7 +1340,7 @@ mod tests {
             usage: usage(UsageStatus::Rejected, Some(5_000)),
             ..AccountState::default()
         };
-        state.clear(2_000);
+        assert!(state.clear(2_000, &going).used_up_window);
         assert_eq!(state.usage, None);
 
         let close = usage(UsageStatus::AllowedWarning, Some(5_000));
@@ -1327,8 +1348,47 @@ mod tests {
             usage: close.clone(),
             ..AccountState::default()
         };
-        state.clear(2_000);
+        assert_eq!(state.clear(2_000, &going), Forgot::default());
         assert_eq!(state.usage, close, "a reading with room left holds nothing to forget");
+    }
+
+    #[test]
+    fn clear_counts_only_what_was_holding_runs_back() {
+        let lapsed = || AccountState {
+            limit: Some(Limit {
+                since: 0,
+                message: "out of usage".into(),
+                reset: Reset::At(5_000),
+            }),
+            models: BTreeMap::from([("gemini-4-neon".to_string(), backoff(5_000, Some("neon-000001")))]),
+            usage: usage(UsageStatus::Rejected, Some(5_000)),
+            ..AccountState::default()
+        };
+
+        let mut state = lapsed();
+        assert_eq!(
+            state.clear(4_999, &ended),
+            Forgot {
+                limits: 2,
+                quotas: 0,
+                used_up_window: true
+            }
+        );
+
+        let mut state = lapsed();
+        assert_eq!(
+            state.clear(5_000, &ended),
+            Forgot::default(),
+            "each reset has passed, so the account was free already"
+        );
+        assert_eq!(state, AccountState::default(), "what had lapsed is gone all the same");
+
+        let mut state = lapsed();
+        assert_eq!(
+            state.clear(5_000, &going).limits,
+            1,
+            "a run still probing neon's limit holds the others back"
+        );
     }
 
     #[test]
@@ -1468,14 +1528,14 @@ mod tests {
         let (settings, _) = settings(dir.path());
         let (file, _) = unparseable_state(&settings);
 
-        let Ok(Cleared::Replaced(unreadable)) = clear(&settings, "agy", 2_000) else {
+        let Ok(Cleared::Replaced(unreadable)) = clear(&settings, "agy", 2_000, &going) else {
             panic!("clear is the way out of a state file brigade can't read")
         };
         assert_eq!(unreadable.file, file);
         assert_eq!(load(&settings, "agy"), Ok(AccountState::default()));
         assert_eq!(
-            clear(&settings, "agy", 2_000),
-            Ok(Cleared::Forgot(Forgot { limits: 0, quotas: 0 }))
+            clear(&settings, "agy", 2_000, &going),
+            Ok(Cleared::Forgot(Forgot::default()))
         );
     }
 
@@ -1501,8 +1561,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         assert_eq!(
-            update(&settings, "agy", |state| state.clear(1_000)),
-            Update::Saved(Forgot { limits: 0, quotas: 0 })
+            update(&settings, "agy", |state| state.clear(1_000, &going)),
+            Update::Saved(Forgot::default())
         );
         assert!(
             !state_file(&settings, "agy").exists(),

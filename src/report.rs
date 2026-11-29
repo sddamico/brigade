@@ -700,10 +700,14 @@ pub fn cleared(account: &str, cleared: &Cleared) -> String {
         1 => Some(format!("1 {what}")),
         n => Some(format!("{n} {what}s")),
     };
-    let forgot: Vec<String> = [counted(forgot.limits, "limit"), counted(forgot.quotas, "used-up quota")]
-        .into_iter()
-        .flatten()
-        .collect();
+    let forgot: Vec<String> = [
+        counted(forgot.limits, "limit"),
+        counted(forgot.quotas, "used-up quota"),
+        forgot.used_up_window.then(|| "the used-up usage window".to_string()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     if forgot.is_empty() {
         return format!("the {account} account had no limit or used-up quota to forget");
     }
@@ -1134,10 +1138,27 @@ mod tests {
 
     #[test]
     fn clear_counts_what_it_forgot() {
-        let forgot = |limits, quotas| cleared("agy", &Cleared::Forgot(Forgot { limits, quotas }));
-        assert_eq!(forgot(2, 1), "forgot 2 limits and 1 used-up quota on the agy account");
-        assert_eq!(forgot(0, 3), "forgot 3 used-up quotas on the agy account");
-        assert_eq!(forgot(0, 0), "the agy account had no limit or used-up quota to forget");
+        let forgot = |limits, quotas, used_up_window| {
+            let forgot = Forgot {
+                limits,
+                quotas,
+                used_up_window,
+            };
+            cleared("agy", &Cleared::Forgot(forgot))
+        };
+        assert_eq!(
+            forgot(2, 1, false),
+            "forgot 2 limits and 1 used-up quota on the agy account"
+        );
+        assert_eq!(forgot(0, 3, false), "forgot 3 used-up quotas on the agy account");
+        assert_eq!(
+            forgot(1, 0, true),
+            "forgot 1 limit and the used-up usage window on the agy account"
+        );
+        assert_eq!(
+            forgot(0, 0, false),
+            "the agy account had no limit or used-up quota to forget"
+        );
     }
 
     #[test]
