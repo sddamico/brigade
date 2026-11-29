@@ -347,8 +347,17 @@ fn claude_reply(stdout: &str, limited: impl Fn(String) -> ParseFailure) -> Read 
     let reply = v["result"].as_str();
     let subtype = v["subtype"].as_str().unwrap_or("no result");
     if v["is_error"].as_bool() == Some(true) || subtype != "success" {
+        // A run that fails before the model answers, such as one resuming a
+        // session that doesn't exist, says why only in `errors`.
+        let errors: Vec<&str> = v["errors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
         let error = match reply {
             Some(reply) if !reply.is_empty() => reply.to_string(),
+            _ if !errors.is_empty() => errors.join("; "),
             _ => format!("Claude Code ended with {subtype}"),
         };
         let failure = if v["api_error"] == "rate_limit" {
@@ -768,6 +777,20 @@ mod tests {
     }
 
     #[test]
+    fn a_claude_failure_with_no_result_text_reports_its_errors() {
+        let failed = parsed(
+            &CLAUDE,
+            include_str!("../tests/fixtures/claude/error-during-execution.stdout"),
+        );
+        assert_eq!(
+            failed.result,
+            Err(ParseFailure::Reported(
+                "No conversation found with session ID: claude-session".into()
+            ))
+        );
+    }
+
+    #[test]
     fn claude_reports_its_usage_window_by_name() {
         let ok = parsed(&CLAUDE, include_str!("../tests/fixtures/claude/reply.stdout"));
         assert_eq!(
@@ -1012,14 +1035,22 @@ mod tests {
             last_message: Some(String::new()),
             ..output(stdout)
         };
+        let muse = Harness::Custom(Box::new(muse(OutputSpec::Json(pointers()))));
         for (harness, output) in [
-            (CLAUDE, output(include_str!("../tests/fixtures/claude/no-reply.stdout"))),
-            (CODEX, codex(include_str!("../tests/fixtures/codex/no-reply.stdout"))),
-            (AGY, output(include_str!("../tests/fixtures/agy/no-reply.stdout"))),
+            (
+                &CLAUDE,
+                output(include_str!("../tests/fixtures/claude/no-reply.stdout")),
+            ),
+            (&CODEX, codex(include_str!("../tests/fixtures/codex/no-reply.stdout"))),
+            (&AGY, output(include_str!("../tests/fixtures/agy/no-reply.stdout"))),
+            (
+                &muse,
+                output(include_str!("../tests/fixtures/muse-code/no-reply.stdout")),
+            ),
         ] {
             assert!(
                 matches!(
-                    parse(&harness, &output, NOW, None).result,
+                    parse(harness, &output, NOW, None).result,
                     Err(ParseFailure::NoResult(_))
                 ),
                 "{harness}: {output:?}"
@@ -1034,6 +1065,8 @@ mod tests {
         assert_eq!(parsed(&AGY, agy).result, empty());
         let codex = codex(include_str!("../tests/fixtures/codex/empty-reply.stdout"));
         assert_eq!(parse(&CODEX, &codex, NOW, None).result, empty());
+        let custom = include_str!("../tests/fixtures/muse-code/empty-reply.stdout");
+        assert_eq!(parsed(&muse, custom).result, empty());
     }
 
     #[test]

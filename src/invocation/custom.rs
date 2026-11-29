@@ -70,9 +70,11 @@ pub(super) fn reply(harness: &CustomHarness, output: &Output, limited: impl Fn(S
                 .collect(),
         ),
     };
-    let first = |pointer: &str| events.iter().find_map(|v| v.pointer(pointer).and_then(text));
-    let last = |pointer: &str| events.iter().rev().find_map(|v| v.pointer(pointer).and_then(text));
-    let result = match (pointers.error.as_deref().and_then(last), last(&pointers.reply)) {
+    let last = |pointer: &str, read: fn(&Value) -> Option<String>| {
+        events.iter().rev().find_map(|v| v.pointer(pointer).and_then(read))
+    };
+    let error = pointers.error.as_deref().and_then(|pointer| last(pointer, said));
+    let result = match (error, last(&pointers.reply, text)) {
         (Some(error), _) if signs.iter().any(|s| error.contains(s) || stderr.contains(s)) => Err(limited(error)),
         (Some(error), _) => Err(ParseFailure::Reported(error)),
         (None, Some(message)) => Ok(Reply {
@@ -80,17 +82,28 @@ pub(super) fn reply(harness: &CustomHarness, output: &Output, limited: impl Fn(S
         }),
         (None, None) => Err(no_result(format!("`{program}` printed no reply at {}", pointers.reply))),
     };
-    (result, pointers.session.as_deref().and_then(first))
+    let session = pointers
+        .session
+        .as_deref()
+        .and_then(|pointer| events.iter().find_map(|v| v.pointer(pointer).and_then(said)));
+    (result, session)
 }
 
-/// A JSON value as text; null, false and empty strings say nothing.
+/// A JSON value as text; null and false say nothing. An empty string is a
+/// reply, as a built-in harness's empty reply is.
 fn text(value: &Value) -> Option<String> {
     match value {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
         Value::Object(_) | Value::Array(_) => Some(value.to_string()),
         _ => None,
     }
+}
+
+/// A JSON value as text, where an empty string says nothing: no error, no
+/// session.
+fn said(value: &Value) -> Option<String> {
+    text(value).filter(|s| !s.is_empty())
 }
 
 /// The last stderr line with a limit sign in it, which says what the limit was.

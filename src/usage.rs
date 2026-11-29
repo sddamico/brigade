@@ -10,7 +10,8 @@ use crate::time::utc_epoch;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::process::{Command, Stdio};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -55,7 +56,10 @@ fn harness_quotas(
     let program = harness.name();
     match harness {
         BuiltIn::Claude => {
-            let out = output(Command::new(program).args(["-p", "/usage"]).args(&args).envs(env))?;
+            let out = output(
+                Command::new(program).args(["-p", "/usage"]).args(&args).envs(env),
+                READ_TIMEOUT,
+            )?;
             let quotas = claude_quotas(&out, local_zone, now);
             // A login with no subscription, or none at all, prints no windows.
             if quotas.is_empty() {
@@ -72,10 +76,13 @@ fn harness_quotas(
                     .args(["--print=/usage", "--output-format", "json"])
                     .args(&args)
                     .envs(env),
+                READ_TIMEOUT,
             )?;
             agy_quotas(&out)
         }
-        BuiltIn::Codex => codex_quotas(&codex_rate_limits(program, &args, env)?),
+        BuiltIn::Codex => codex_quotas(&codex_rate_limits(
+            Command::new(program).arg("app-server").args(&args).envs(env),
+        )?),
     }
 }
 
@@ -89,7 +96,10 @@ pub fn served_models(account: &str, url: &str, env: &Env) -> Result<Vec<String>,
 }
 
 fn listed_models(url: &str) -> Result<Vec<String>, String> {
-    let out = output(Command::new("curl").args(["--silent", "--show-error", "--max-time", "10", url]))?;
+    let out = output(
+        Command::new("curl").args(["--silent", "--show-error", "--fail", "--max-time", "10", url]),
+        READ_TIMEOUT,
+    )?;
     let v: Value = serde_json::from_str(out.trim()).map_err(|_| format!("{url} didn't list models as JSON"))?;
     let ids: Vec<String> = v["data"]
         .as_array()
@@ -103,25 +113,23 @@ fn listed_models(url: &str) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-fn output(command: &mut Command) -> Result<String, String> {
+fn output(command: &mut Command, timeout: Duration) -> Result<String, String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("can't run `{program}`: {e}"))?;
-    let deadline = Instant::now() + READ_TIMEOUT;
+    let deadline = Instant::now() + timeout;
     loop {
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
             _ => {
-                let _ = child.kill();
-                return Err(format!(
-                    "`{program}` didn't report usage within {}s",
-                    READ_TIMEOUT.as_secs()
-                ));
+                stop_group(&mut child);
+                return Err(format!("`{program}` didn't report usage within {}s", timeout.as_secs()));
             }
         }
     }
@@ -139,6 +147,17 @@ fn output(command: &mut Command) -> Result<String, String> {
         return Err(format!("`{program}` failed: {}", said.trim()));
     }
     Ok(stdout)
+}
+
+/// Stops a harness started in a process group of its own, and everything it
+/// started, which a kill of the harness alone would leave running.
+fn stop_group(child: &mut Child) {
+    // SAFETY: killpg only sends a signal. The group is the child's own, and
+    // its id can't be reused before the child is reaped below.
+    unsafe {
+        libc::killpg(child.id() as i32, libc::SIGKILL);
+    }
+    let _ = child.wait();
 }
 
 /// Claude Code's `/usage` text: "Current week (all models): 37% used · resets
@@ -205,7 +224,8 @@ fn agy_quotas(text: &str) -> Result<Vec<Quota>, String> {
                 window: bucket["window"]
                     .as_str()
                     .map_or(Window::Unnamed, |window| Window::Named(window.to_string())),
-                used: 1.0 - remaining,
+                // Rounded, so 0.93 remaining reads as 0.07 used, not 0.06999999999999995.
+                used: ((1.0 - remaining) * 10_000.0).round() / 10_000.0,
                 // A window with no reset comes with the epoch itself.
                 resets_at: bucket["reset_time"].as_str().and_then(utc_epoch).filter(|&at| at > 0),
                 covers: if models.is_empty() {
@@ -219,17 +239,16 @@ fn agy_quotas(text: &str) -> Result<Vec<Quota>, String> {
     Ok(quotas)
 }
 
-/// Asks the Codex app server for the account's rate limits.
-fn codex_rate_limits(program: &str, args: &[String], env: Vec<(String, String)>) -> Result<Value, String> {
-    let mut child = Command::new(program)
-        .arg("app-server")
-        .args(args)
-        .envs(env)
+/// Asks the Codex app server `server` starts for the account's rate limits.
+fn codex_rate_limits(server: &mut Command) -> Result<Value, String> {
+    let program = server.get_program().to_string_lossy().into_owned();
+    let mut child = server
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
+        .process_group(0)
         .spawn()
-        .map_err(|e| format!("can't run `{program} app-server`: {e}"))?;
+        .map_err(|e| format!("can't run `{program}`: {e}"))?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let requests = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -254,8 +273,7 @@ fn codex_rate_limits(program: &str, args: &[String], env: Vec<(String, String)>)
     });
     let reply = rx.recv_timeout(READ_TIMEOUT);
     drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
+    stop_group(&mut child);
     let reply = reply.map_err(|_| "the Codex app server didn't report rate limits".to_string())?;
     match reply.get("result") {
         Some(result) => Ok(result.clone()),
@@ -297,10 +315,28 @@ fn codex_quotas(result: &Value) -> Result<Vec<Quota>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::is_alive;
     use crate::time::{local_epoch_for_tests, local_time};
+    use std::fs;
+    use std::io::Read;
+    use std::net::TcpListener;
 
     fn models(names: &[&str]) -> Covers {
         Covers::Models(names.iter().map(|name| name.to_string()).collect())
+    }
+
+    /// Whether the process whose pid is in `file` is gone, waiting a little
+    /// for its new parent to reap it.
+    fn gone(file: &std::path::Path) -> bool {
+        let pid: i32 = fs::read_to_string(file).unwrap().trim().parse().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while is_alive(pid) {
+            if Instant::now() > deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        true
     }
 
     #[test]
@@ -335,6 +371,52 @@ mod tests {
             models(&["gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"])
         );
         assert_eq!(quotas[1].covers, models(&["claude-opus-5.5"]));
+    }
+
+    #[test]
+    fn agy_usage_is_what_isnt_remaining_without_float_noise() {
+        let quotas = agy_quotas(include_str!("../tests/fixtures/agy/usage.stdout")).unwrap();
+        assert_eq!(quotas[1].used, 0.07, "0.93 remaining");
+    }
+
+    #[test]
+    fn a_usage_read_that_times_out_stops_the_harnesss_whole_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = dir.path().join("child");
+        let mut harness = Command::new("sh");
+        harness.args(["-c", r#"sleep 30 & echo $! > "$0"; wait"#]).arg(&child);
+        let read = output(&mut harness, Duration::from_secs(1));
+        assert_eq!(read, Err("`sh` didn't report usage within 1s".to_string()));
+        assert!(gone(&child), "the harness's child is still running");
+    }
+
+    #[test]
+    fn reading_codexs_rate_limits_stops_everything_the_app_server_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let child = dir.path().join("child");
+        let mut server = Command::new("sh");
+        server
+            .args([
+                "-c",
+                r#"sleep 30 & echo $! > "$0"; head -n 3 > /dev/null; echo '{"id":2,"result":{}}'; wait"#,
+            ])
+            .arg(&child);
+        assert_eq!(codex_rate_limits(&mut server), Ok(json!({})));
+        assert!(gone(&child), "the app server's child is still running");
+    }
+
+    #[test]
+    fn a_models_url_that_answers_with_an_error_status_says_so() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/models", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let _ =
+                stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found");
+        });
+        let read = listed_models(&url).unwrap_err();
+        assert!(read.contains("`curl` failed") && read.contains("404"), "{read}");
     }
 
     #[test]
