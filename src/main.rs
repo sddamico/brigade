@@ -77,7 +77,7 @@ enum Command {
         #[arg(long, conflicts_with = "clear", help = REFRESH_HELP)]
         refresh: bool,
         /// Print the result as JSON
-        #[arg(long, conflicts_with = "clear")]
+        #[arg(long)]
         json: bool,
     },
     /// List runs, oldest first
@@ -235,14 +235,19 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                     print_text(run, 0);
                 }
                 CancelStatus::StillStopping => print!("{}", report::still_stopping(run.record)),
-            })?;
+            })
+            .map_err(|e| e.to_string())?;
             Ok(code)
         }
         Command::Capacity { clear, refresh, json } => {
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
             if let Some(account) = clear {
                 let cleared = capacity::clear(&settings, &roster, &account).map_err(|e| e.to_string())?;
-                println!("{}", report::cleared(&account, &cleared));
+                if json {
+                    print_json(&capacity::cleared_report(&settings, &roster, account, cleared, None)?);
+                } else {
+                    println!("{}", report::cleared(&account, &cleared));
+                }
                 return Ok(ExitCode::SUCCESS);
             }
             let report = capacity::capacity_report(&settings, &roster, refresh, None)?;
@@ -440,6 +445,7 @@ fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, wai
             print_text(run, waited);
         }
     })
+    .map_err(|e| e.to_string())
 }
 
 /// `waited` is how long the caller has waited on the run, in seconds.

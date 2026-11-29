@@ -1,7 +1,9 @@
 //! What each account and agent can take right now, for `brigade capacity`,
 //! `brigade agents` and the orchestrators that read them.
 
-use crate::accounts::{self, AccountState, Availability, Cause, Cleared, Lifts, LimitInEffect, Quota, Scope, Usage};
+use crate::accounts::{
+    self, AccountState, Availability, Cause, Cleared, Lifts, LimitInEffect, Quota, Scope, Unreadable, Usage,
+};
 use crate::effort::Effort;
 use crate::kinded::Kinded;
 use crate::roster::{Account, Benchmark, Roster, Route, Source};
@@ -13,6 +15,7 @@ use crate::vars::{UnsetVar, VarGap};
 use crate::worker::{self, Holds, Look};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::fmt;
 
 /// A limit or used-up quota holding runs back, as `--json` shows it.
@@ -232,7 +235,7 @@ pub struct AgentCapacity {
 
 /// Every account of the roster, in the order runs try them. State brigade
 /// holds for an account the roster no longer has is left alone.
-pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<AccountCapacity>, String> {
+pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<AccountCapacity>, Unreadable> {
     let (running, waiting) = (runs::running(settings), waiting(settings)?);
     let alive = |id: &RunId| runs::is_going(settings, id);
     roster
@@ -332,7 +335,7 @@ pub struct RouteView {
 }
 
 /// The waiting runs on each account, each on the route holding it.
-fn waiting(settings: &Settings) -> Result<BTreeMap<String, usize>, String> {
+fn waiting(settings: &Settings) -> Result<BTreeMap<String, usize>, Unreadable> {
     let mut waiting: BTreeMap<String, usize> = BTreeMap::new();
     for run in runs::list(settings).iter().filter(|run| run.state == State::Waiting) {
         *waiting
@@ -343,7 +346,7 @@ fn waiting(settings: &Settings) -> Result<BTreeMap<String, usize>, String> {
 }
 
 /// Every agent, in roster order, with its routes in account order.
-pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<AgentView>, String> {
+pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<AgentView>, Unreadable> {
     let running = runs::running(settings);
     let mut by_agent: BTreeMap<&str, Vec<RouteView>> = BTreeMap::new();
     for account in roster.accounts() {
@@ -370,11 +373,11 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Agen
             .as_deref()
             .map_or(&[][..], |name| by_agent[name].as_slice());
         let planned: Vec<&RouteState> = own.iter().chain(fallback).map(|route| &route.state).collect();
-        let look = worker::look_over(own.len(), planned.len(), |route, _| {
+        let Ok(look) = worker::look_over::<_, Infallible>(own.len(), planned.len(), |route, _| {
             Ok(Some(planned[route])
                 .filter(|state| **state != RouteState::Free)
                 .cloned())
-        })?;
+        });
         if matches!(look, Look::Free) {
             starts_now.insert(&agent.name);
         }
@@ -620,6 +623,22 @@ pub struct CapacityReport {
     pub refresh_failures: Vec<RefreshFailureView>,
 }
 
+/// What `brigade capacity --clear` reports, as `--json` and the MCP tool print
+/// it: what the clear did, then every account as it stands after it.
+#[derive(Debug, Serialize)]
+pub struct ClearedReport {
+    pub cleared: ClearedView,
+    #[serde(flatten)]
+    pub report: CapacityReport,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ClearedView {
+    pub account: String,
+    #[serde(flatten)]
+    pub cleared: Cleared,
+}
+
 /// Every agent as it stands now, after reading every account's quotas when
 /// `refresh` asks. `mcp_host` is the host of the session the report is for,
 /// when it's for one.
@@ -628,7 +647,7 @@ pub fn agents_report(
     roster: &Roster,
     refresh: bool,
     mcp_host: Option<&str>,
-) -> Result<AgentsReport, String> {
+) -> Result<AgentsReport, Unreadable> {
     let refresh_failures = refreshed(settings, roster, refresh, mcp_host);
     Ok(AgentsReport {
         agents: agents(settings, roster, settings.now())?,
@@ -643,11 +662,25 @@ pub fn capacity_report(
     roster: &Roster,
     refresh: bool,
     mcp_host: Option<&str>,
-) -> Result<CapacityReport, String> {
+) -> Result<CapacityReport, Unreadable> {
     let refresh_failures = refreshed(settings, roster, refresh, mcp_host);
     Ok(CapacityReport {
         accounts: capacity(settings, roster, settings.now())?,
         refresh_failures,
+    })
+}
+
+/// What clearing `account` did, then every account as it stands after it.
+pub fn cleared_report(
+    settings: &Settings,
+    roster: &Roster,
+    account: String,
+    cleared: Cleared,
+    mcp_host: Option<&str>,
+) -> Result<ClearedReport, Unreadable> {
+    Ok(ClearedReport {
+        report: capacity_report(settings, roster, false, mcp_host)?,
+        cleared: ClearedView { account, cleared },
     })
 }
 
@@ -673,6 +706,15 @@ pub enum ClearError {
     NoSuchAccount { account: String, accounts: Vec<String> },
     /// The account's state couldn't be locked or saved.
     State(String),
+}
+
+impl Kinded for ClearError {
+    fn kind(&self) -> &'static str {
+        match self {
+            ClearError::NoSuchAccount { .. } => "no_such_account",
+            ClearError::State(_) => "state",
+        }
+    }
 }
 
 /// Forgets every limit and used-up quota on `account`, one of the roster's.
@@ -870,10 +912,10 @@ mod tests {
         // An agent's own routes, then its fallback's one free route.
         let starts_now = |own: Vec<RouteState>| {
             let planned: Vec<RouteState> = own.iter().cloned().chain([RouteState::Free]).collect();
-            let look = worker::look_over(own.len(), planned.len(), |route, _| {
+            let Ok(look) = worker::look_over::<_, Infallible>(own.len(), planned.len(), |route, _| {
                 Ok(Some(planned[route].clone()).filter(|state| *state != RouteState::Free))
             });
-            matches!(look, Ok(Look::Free))
+            matches!(look, Look::Free)
         };
         assert!(starts_now(vec![limited(), limited()]));
         assert!(!starts_now(vec![limited(), full()]), "the run waits for the slot");

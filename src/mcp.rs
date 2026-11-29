@@ -153,6 +153,7 @@ impl Kinded for InvalidArguments {
 enum Tool {
     Agents,
     Capacity,
+    ClearLimits,
     Run,
     Wait,
     Cancel,
@@ -161,9 +162,10 @@ enum Tool {
 }
 
 impl Tool {
-    const ALL: [Tool; 7] = [
+    const ALL: [Tool; 8] = [
         Tool::Agents,
         Tool::Capacity,
+        Tool::ClearLimits,
         Tool::Run,
         Tool::Wait,
         Tool::Cancel,
@@ -183,6 +185,13 @@ impl Tool {
 struct RefreshToolArgs {
     #[serde(default)]
     refresh: bool,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(deny_unknown_fields)]
+struct ClearLimitsToolArgs {
+    account: String,
 }
 
 #[derive(Deserialize)]
@@ -483,6 +492,7 @@ impl Server {
         let done = match tool {
             Tool::Agents => arguments(&given).and_then(|args| self.agents(args)),
             Tool::Capacity => arguments(&given).and_then(|args| self.capacity(args)),
+            Tool::ClearLimits => arguments(&given).and_then(|args| self.clear_limits(args)),
             Tool::Run => arguments(&given).and_then(|args| self.run(args)),
             Tool::Wait => arguments(&given).and_then(|args| self.wait(args, id)),
             Tool::Cancel => arguments(&given).and_then(|args| self.cancel(args)),
@@ -511,14 +521,21 @@ impl Server {
 
     fn agents(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host();
-        let report = capacity::agents_report(&self.settings, &self.roster()?, args.refresh, Some(&host));
-        Ok(to_json(&report.map_err(StateError)?))
+        let report = capacity::agents_report(&self.settings, &self.roster()?, args.refresh, Some(&host))?;
+        Ok(to_json(&report))
     }
 
     fn capacity(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host();
-        let report = capacity::capacity_report(&self.settings, &self.roster()?, args.refresh, Some(&host));
-        Ok(to_json(&report.map_err(StateError)?))
+        let report = capacity::capacity_report(&self.settings, &self.roster()?, args.refresh, Some(&host))?;
+        Ok(to_json(&report))
+    }
+
+    fn clear_limits(&self, args: ClearLimitsToolArgs) -> Result<Value, ToolError> {
+        let roster = self.roster()?;
+        let cleared = capacity::clear(&self.settings, &roster, &args.account)?;
+        let report = capacity::cleared_report(&self.settings, &roster, args.account, cleared, Some(&self.host()))?;
+        Ok(to_json(&report))
     }
 
     fn run(&self, args: RunToolArgs) -> Result<Value, ToolError> {
@@ -573,7 +590,7 @@ impl Server {
 
     fn runs(&self, args: RunsToolArgs) -> Result<Value, ToolError> {
         let runs = runs::list_in(&self.settings, args.state);
-        let rows = views::rows(&self.settings, &runs).map_err(StateError)?;
+        let rows = views::rows(&self.settings, &runs)?;
         Ok(to_json(&rows))
     }
 
@@ -585,7 +602,7 @@ impl Server {
             }),
             None => to_json(&run.view()),
         });
-        Ok(view.map_err(StateError)?)
+        Ok(view?)
     }
 
     fn hold_leases(&self) {
@@ -865,6 +882,25 @@ impl Tool {
                 "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
                 "annotations": { "readOnlyHint": true },
             }),
+            Tool::ClearLimits => json!({
+                "name": self,
+                "title": "Clear an account's limits",
+                "description": "Forgets the limits and used-up quotas brigade recorded for an account, so runs \
+                    start on it again. Call it only when the user asks (say, \
+                    once credits are topped up) or when an error says the account's state can't be read, which \
+                    it replaces: a limit that still holds ends the next run on it. Returns `cleared`, with the \
+                    `account` and the `outcome`: forgot (with the number of `limits` and used-up `quotas` it \
+                    forgot, and `used_up_window`) or replaced (the state brigade couldn't read, with its `file` \
+                    and `error`); then every account in `accounts`, as `capacity` gives them.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["account"],
+                    "properties": {
+                        "account": { "type": "string", "description": "The account, as `capacity` names it" },
+                    },
+                },
+                "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true },
+            }),
             Tool::Run => json!({
                 "name": self,
                 "title": "Start a run",
@@ -1112,6 +1148,9 @@ mod tests {
         let run = || "sol-000001".to_string();
         match tool {
             Tool::Agents | Tool::Capacity => to_json(&RefreshToolArgs { refresh: true }),
+            Tool::ClearLimits => to_json(&ClearLimitsToolArgs {
+                account: "codex".into(),
+            }),
             Tool::Run => to_json(&RunToolArgs {
                 agent: "sol".into(),
                 task: "go".into(),
@@ -1144,6 +1183,7 @@ mod tests {
     fn takes(tool: Tool, given: &Value) -> bool {
         match tool {
             Tool::Agents | Tool::Capacity => arguments::<RefreshToolArgs>(given).is_ok(),
+            Tool::ClearLimits => arguments::<ClearLimitsToolArgs>(given).is_ok(),
             Tool::Run => arguments::<RunToolArgs>(given).is_ok(),
             Tool::Wait => arguments::<WaitToolArgs>(given).is_ok(),
             Tool::Cancel => arguments::<CancelToolArgs>(given).is_ok(),

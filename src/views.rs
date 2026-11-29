@@ -3,18 +3,21 @@
 //! (which may hold credentials) and the worker's bookkeeping stay out of them.
 
 use crate::access::Access;
-use crate::accounts::{self, Scope};
+use crate::accounts::{self, Scope, Unreadable};
 use crate::capacity::LimitHold;
 use crate::effort::Effort;
+use crate::kinded::Kinded;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::runs::{
-    self, CancelOutcome, LeftBehind, Limited, Outcome, Run, RunDir, RunRecord, State, StoredRoute, Waited, Why,
+    self, CancelOutcome, LeftBehind, Limited, OpenError, Outcome, Run, RunDir, RunRecord, State, StoredRoute, Waited,
+    Why,
 };
 use crate::settings::Settings;
 use crate::worker::{self, Held, Hold};
 use crate::worktree::{AgentBranch, CheckoutChange, WorktreeReport, WorktreeState};
 use serde::Serialize;
+use std::fmt;
 use std::path::Path;
 
 /// A run where it stands, with everything there is to say about it.
@@ -38,6 +41,36 @@ impl<'a> Standing<'a> {
     }
 }
 
+/// Why a run's standing couldn't be read.
+#[derive(Debug)]
+pub enum StandingError {
+    Record(OpenError),
+    /// The state of an account holding a waiting run back.
+    Account(Unreadable),
+}
+
+impl Kinded for StandingError {
+    fn kind(&self) -> &'static str {
+        match self {
+            StandingError::Record(error) => error.kind(),
+            StandingError::Account(error) => error.kind(),
+        }
+    }
+
+    fn message_for(&self, mcp_host: Option<&str>) -> String {
+        match self {
+            StandingError::Record(error) => error.message_for(mcp_host),
+            StandingError::Account(error) => error.message_for(mcp_host),
+        }
+    }
+}
+
+impl fmt::Display for StandingError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message_for(None))
+    }
+}
+
 /// Shows `then` the run in `dir` as it stands in `state`. The record is read
 /// afresh, since a run that fell back now names its fallback's route.
 pub fn standing<T>(
@@ -45,10 +78,10 @@ pub fn standing<T>(
     dir: &RunDir,
     state: &State,
     then: impl FnOnce(&Standing) -> T,
-) -> Result<T, String> {
-    let record = dir.record().map_err(|e| e.to_string())?;
+) -> Result<T, StandingError> {
+    let record = dir.record().map_err(StandingError::Record)?;
     let worktree = dir.worktree_report();
-    let hold = worker::hold(settings, &record, state)?;
+    let hold = worker::hold(settings, &record, state).map_err(StandingError::Account)?;
     Ok(then(&Standing {
         record: &record,
         state,
@@ -100,7 +133,7 @@ pub fn started<T>(settings: &Settings, record: &RunRecord, dir: &RunDir, then: i
 }
 
 /// Each run as a listing shows it, on the route it's listed under.
-pub fn rows<'a>(settings: &Settings, runs: &'a [Run]) -> Result<Vec<RunRow<'a>>, String> {
+pub fn rows<'a>(settings: &Settings, runs: &'a [Run]) -> Result<Vec<RunRow<'a>>, Unreadable> {
     runs.iter()
         .map(|run| Ok(RunRow::new(run, worker::listed_on(settings, run)?)))
         .collect()

@@ -2,6 +2,7 @@
 //! limited and until when, and how close the harness last said it was to a
 //! limit. Runs on a limited account end or wait without spending a call.
 
+use crate::kinded::Kinded;
 use crate::lock::{FileLock, write_atomic};
 use crate::run_id::RunId;
 use crate::settings::Settings;
@@ -323,7 +324,7 @@ fn lifting_last_on_each_scope(held: Vec<LimitInEffect>) -> Vec<LimitInEffect> {
 }
 
 /// What a clear forgot that was holding runs back or reading as used up.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Serialize)]
 pub struct Forgot {
     pub limits: usize,
     pub quotas: usize,
@@ -332,7 +333,8 @@ pub struct Forgot {
 }
 
 /// What `clear` did to an account's stored state.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Cleared {
     Forgot(Forgot),
     /// The state couldn't be read, so a fresh one took its place.
@@ -340,22 +342,39 @@ pub enum Cleared {
 }
 
 /// An account's state file that can't be used as it is.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Serialize)]
 pub struct Unreadable {
+    /// A clear's report names the account whatever the outcome.
+    #[serde(skip)]
     pub account: String,
     pub file: PathBuf,
     pub error: String,
 }
 
-impl fmt::Display for Unreadable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl Kinded for Unreadable {
+    fn kind(&self) -> &'static str {
+        "state"
+    }
+
+    /// Names the way out its reader can take: the command line's flag, or
+    /// the MCP tool's argument.
+    fn message_for(&self, mcp_host: Option<&str>) -> String {
         let Unreadable { account, file, error } = self;
-        write!(
-            f,
-            "can't read the {account} account's state in {}: {error}. `brigade capacity --clear {account}` \
-             replaces it, forgetting the account's limits",
+        let clear = match mcp_host {
+            Some(_) => format!("The `clear_limits` tool with `\"account\": \"{account}\"`"),
+            None => format!("`brigade capacity --clear {account}`"),
+        };
+        format!(
+            "can't read the {account} account's state in {}: {error}. {clear} replaces it, forgetting the \
+             account's limits",
             file.display()
         )
+    }
+}
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message_for(None))
     }
 }
 
@@ -1727,6 +1746,24 @@ mod tests {
             "a change would overwrite what the file holds"
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), broken);
+    }
+
+    #[test]
+    fn an_unreadable_state_names_the_clear_its_reader_can_make() {
+        let unreadable = Unreadable {
+            account: "agy".into(),
+            file: "/state/agy.json".into(),
+            error: "expected value".into(),
+        };
+        let cli = "can't read the agy account's state in /state/agy.json: expected value. \
+                   `brigade capacity --clear agy` replaces it, forgetting the account's limits";
+        assert_eq!(unreadable.message_for(None), cli);
+        assert_eq!(unreadable.to_string(), cli);
+        assert_eq!(
+            unreadable.message_for(Some("Codex")),
+            "can't read the agy account's state in /state/agy.json: expected value. The `clear_limits` tool \
+             with `\"account\": \"agy\"` replaces it, forgetting the account's limits"
+        );
     }
 
     #[test]

@@ -491,7 +491,15 @@ fn a_detached_run_whose_hold_cant_be_read_still_returns_its_id() {
     let output = sandbox.brigade(&["run", "sonnet", "--detach", "--json", "go"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let id = json_of(&output)["run"]["id"].as_str().unwrap().to_string();
-    assert_eq!(run_rows(&sandbox)[0]["id"], id.as_str(), "the run it started");
+    // Not `runs`: while the run waits, listing it reads the account's state
+    // for its hold, and fails as every command that needs that state does.
+    let waited = sandbox.brigade(&["wait", &id]);
+    assert_eq!(waited.status.code(), Some(1), "{}", stderr(&waited));
+    assert!(
+        stderr(&waited).contains("can't read the claude account's state"),
+        "the run it started ended on the state it couldn't read: {}",
+        stderr(&waited)
+    );
 }
 
 #[test]
@@ -3278,21 +3286,69 @@ fn clear_replaces_a_state_file_brigade_cant_read() {
 }
 
 #[test]
-fn json_is_refused_with_clear_and_with_prune() {
+fn the_mcp_clear_limits_tool_is_the_way_out_of_a_state_file_brigade_cant_read() {
+    let sandbox = Sandbox::with_agy();
+    let file = sandbox.root().join("state/brigade/accounts/agy.json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let break_state = || {
+        let state = serde_json::json!({"version": AccountState::default().version, "limit": {"since": 1}});
+        fs::write(&file, state.to_string()).unwrap();
+    };
+    break_state();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    mcp.request(
+        "initialize",
+        serde_json::json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "codex-mcp-client", "title": "Codex" } }),
+    );
+
+    let (unreadable, failed) = mcp.call("agents", serde_json::json!({}));
+    assert!(failed, "{unreadable}");
+    assert_eq!(unreadable["error"]["kind"], "state");
+    let message = unreadable["error"]["message"].as_str().unwrap();
+    assert!(
+        message.ends_with(
+            "The `clear_limits` tool with `\"account\": \"agy\"` replaces it, forgetting the account's limits"
+        ),
+        "the error names the way out a tool call can take: {message}"
+    );
+
+    let (unknown, failed) = mcp.call("clear_limits", serde_json::json!({ "account": "nope" }));
+    assert!(failed, "{unknown}");
+    assert_eq!(unknown["error"]["kind"], "no_such_account");
+    assert_eq!(
+        format!("brigade: {}\n", unknown["error"]["message"].as_str().unwrap()),
+        stderr(&sandbox.brigade(&["capacity", "--clear", "nope"])),
+        "the tool refuses an unknown account as the command does"
+    );
+
+    let (cleared, failed) = mcp.call("clear_limits", serde_json::json!({ "account": "agy" }));
+    assert!(!failed, "{cleared}");
+    assert_eq!(cleared["cleared"]["outcome"], "replaced");
+    assert_eq!(cleared["cleared"]["file"], file.to_str().unwrap());
+    let (agents, failed) = mcp.call("agents", serde_json::json!({}));
+    assert!(!failed, "{agents}");
+
+    break_state();
+    let by_command = sandbox.brigade(&["capacity", "--clear", "agy", "--json"]);
+    assert!(by_command.status.success(), "{}", stderr(&by_command));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&by_command.stdout).unwrap(),
+        cleared,
+        "the command's --json is what the tool returns"
+    );
+}
+
+#[test]
+fn json_is_refused_with_prune() {
     let sandbox = Sandbox::new();
     assert!(sandbox.brigade(&["run", "sol", "go"]).status.success());
-    for args in [
-        &["capacity", "--clear", "codex", "--json"][..],
-        &["runs", "--prune", "--json"],
-    ] {
-        let refused = sandbox.brigade(args);
-        assert_eq!(refused.status.code(), Some(2), "{args:?}");
-        assert!(
-            stderr(&refused).contains("cannot be used with '--json'"),
-            "{}",
-            stderr(&refused)
-        );
-    }
+    let refused = sandbox.brigade(&["runs", "--prune", "--json"]);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(
+        stderr(&refused).contains("cannot be used with '--json'"),
+        "{}",
+        stderr(&refused)
+    );
     assert_eq!(run_rows(&sandbox).len(), 1, "the refused prune deleted nothing");
     assert_eq!(
         stdout(&sandbox.brigade(&["runs", "--prune"])),

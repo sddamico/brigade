@@ -1,8 +1,8 @@
 //! Takes a slot on the run's account and supervises the harness.
 
 use crate::accounts::{
-    self, AccountState, Availability, Cause, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Update, Usage, UsageStatus,
-    WEEK_MINS, Window,
+    self, AccountState, Availability, Cause, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Unreadable, Update, Usage,
+    UsageStatus, WEEK_MINS, Window,
 };
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::process::{SignalTrap, Tree, signal_name, stop};
@@ -215,11 +215,11 @@ pub(crate) enum Look<H> {
 /// The fallback's routes are looked at only once every own route is limited.
 /// A full route frees a slot when a run on it ends, so the run waits there
 /// rather than hand its task to another agent.
-pub(crate) fn look_over<H: Holds>(
+pub(crate) fn look_over<H: Holds, E>(
     own: usize,
     routes: usize,
-    mut look_at: impl FnMut(usize, &[H]) -> Result<Option<H>, String>,
-) -> Result<Look<H>, String> {
+    mut look_at: impl FnMut(usize, &[H]) -> Result<Option<H>, E>,
+) -> Result<Look<H>, E> {
     let mut looked = Vec::new();
     for route in 0..routes {
         if route == own && looked.iter().any(Holds::is_full) {
@@ -263,20 +263,20 @@ pub struct Hold<'a> {
 
 /// What a waiting run waits on now, by the rule its worker looks by; None when
 /// a route is free and the worker takes it on its next look.
-pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, String> {
+pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, Unreadable> {
     Ok(holding_now(settings, record)?.map(|holding| hold_on(record, holding)))
 }
 
 /// What a run that hasn't taken a slot yet will wait on: None when a route is
 /// free, and also when every route is limited and the run won't wait them out,
 /// since its worker then ends it as limited.
-pub fn will_wait_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, String> {
+pub fn will_wait_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, Unreadable> {
     Ok(holding_now(settings, record)?
         .filter(|holding| holding.waits(record.wait))
         .map(|holding| hold_on(record, holding)))
 }
 
-fn holding_now(settings: &Settings, record: &RunRecord) -> Result<Option<Holding>, String> {
+fn holding_now(settings: &Settings, record: &RunRecord) -> Result<Option<Holding>, Unreadable> {
     let looked = look_over(record.own_routes(), record.routes.len(), |route, _| {
         let state = accounts::load(settings, &record.routes[route].account)?;
         let availability = availability(settings, record, route, &state, settings.now());
@@ -302,7 +302,7 @@ fn hold_on(record: &RunRecord, holding: Holding) -> Hold<'_> {
 }
 
 /// What holds a run in `state` back now: nothing, unless it's waiting.
-pub fn hold<'a>(settings: &Settings, record: &'a RunRecord, state: &State) -> Result<Option<Hold<'a>>, String> {
+pub fn hold<'a>(settings: &Settings, record: &'a RunRecord, state: &State) -> Result<Option<Hold<'a>>, Unreadable> {
     match state {
         State::Waiting => waiting_for(settings, record),
         _ => Ok(None),
@@ -311,7 +311,7 @@ pub fn hold<'a>(settings: &Settings, record: &'a RunRecord, state: &State) -> Re
 
 /// The route a run is counted and listed under: the one holding it while it
 /// waits, otherwise the one it's on.
-pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> Result<&'a StoredRoute, String> {
+pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> Result<&'a StoredRoute, Unreadable> {
     let hold = hold(settings, &run.record, &run.state)?;
     Ok(hold.map_or(run.record.route(), |hold| hold.route))
 }
