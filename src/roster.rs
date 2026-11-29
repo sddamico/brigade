@@ -19,38 +19,74 @@ const BUILT_IN: &str = include_str!("../roster.toml");
 /// take it.
 pub const FORWARD: &str = "forward";
 
-/// One route: an agent as one account offers it, which is everything a run
-/// needs to start it.
+/// A named intelligence a task can go to. Where it runs is its routes' to say.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
     pub name: String,
-    pub harness: Harness,
-    pub model: String,
-    /// None leaves the effort to the harness's own default.
-    pub effort: Option<Effort>,
-    /// The efforts this model takes, where it takes fewer than its harness.
-    pub efforts: Vec<Effort>,
+    /// As the roster writes it.
     pub description: String,
     /// What the agent is best at, for whoever picks agents for tasks.
     pub best_for: Option<String>,
     pub benchmark: Option<Benchmark>,
-    pub env: BTreeMap<String, String>,
-    pub args: Vec<String>,
-    pub account: Account,
+    /// The agent a run switches to when every route of this one is limited.
+    pub fallback: Option<String>,
 }
 
-impl Agent {
+/// The credentials a route's runs draw on, and so share usage limits with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Account {
+    pub name: String,
+    /// The harness its catalog agents run in; an account of only its own
+    /// agents may have none.
+    pub harness: Option<Harness>,
+    /// How many runs the account serves at once; no cap when unset.
+    pub max_runs: Option<u32>,
+    /// An OpenAI-style model list (`/v1/models`) saying which model the
+    /// account's server has loaded.
+    pub models_url: Option<String>,
+    /// For everything brigade starts on the account: its runs, and reading its
+    /// usage.
+    pub env: BTreeMap<String, String>,
+    pub args: Vec<String>,
+    pub source: Source,
+}
+
+impl Account {
+    pub fn resolve(&self, vars: &Env) -> Result<Resolved<()>, UnsetVar> {
+        NeededBy::Account(self.name.clone()).resolve((), &self.env, &self.args, vars)
+    }
+}
+
+/// An agent as one account offers it: what a run on it starts there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Route {
+    pub agent: String,
+    pub account: String,
+    pub harness: Harness,
+    pub model: String,
+    /// None leaves the effort to the harness's own default.
+    pub effort: Option<Effort>,
+    /// The efforts it takes: its model's in its harness.
+    pub efforts: Vec<Effort>,
+    /// The account's, then the agent's own.
+    pub env: BTreeMap<String, String>,
+    pub args: Vec<String>,
+}
+
+impl Route {
     pub fn resolve(&self, vars: &Env) -> Result<Resolved, UnsetVar> {
-        let needed = NeededBy::route(&self.name, &self.account.name);
+        let needed = NeededBy::route(&self.agent, &self.account);
         needed.resolve(needed.expand(&self.model, vars)?, &self.env, &self.args, vars)
     }
 
     pub fn efforts(&self) -> Efforts<'_> {
-        if self.efforts.is_empty() {
-            self.harness.efforts()
-        } else {
-            Efforts(&self.efforts)
-        }
+        Efforts(&self.efforts)
+    }
+
+    /// The model as a listing names it. A listing keeps the template when its
+    /// environment lacks a variable that may be set by the time a run starts.
+    pub fn listed_model(&self, vars: &Env) -> String {
+        expand(&self.model, vars).unwrap_or_else(|_| self.model.clone())
     }
 }
 
@@ -85,44 +121,12 @@ pub struct BenchmarkSource {
 
 /// What a local server's model is, for an account that serves whichever model
 /// is loaded: matched by the id the server reports.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ServedModel {
     pub id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub best_for: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub benchmark: Option<Benchmark>,
-}
-
-/// The credentials a route's runs draw on, and so share usage limits with.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Account {
-    pub name: String,
-    /// How many runs the account serves at once; no cap when unset.
-    pub max_runs: Option<u32>,
-}
-
-/// An account as the roster declares it, for reading its usage.
-#[derive(Clone, Debug)]
-pub struct AccountDef {
-    pub name: String,
-    /// An OpenAI-style model list (`/v1/models`) saying which model the
-    /// account's server has loaded.
-    pub models_url: Option<String>,
-    /// The harness its catalog agents run in; an account of only its own
-    /// agents may have none.
-    pub harness: Option<Harness>,
-    pub env: BTreeMap<String, String>,
-    pub args: Vec<String>,
-    pub source: Source,
-}
-
-impl AccountDef {
-    pub fn resolve(&self, vars: &Env) -> Result<Resolved<()>, UnsetVar> {
-        NeededBy::Account(self.name.clone()).resolve((), &self.env, &self.args, vars)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -132,22 +136,40 @@ pub enum Source {
     User,
 }
 
-#[derive(Clone, Debug)]
-pub struct Entry {
-    pub agent: Agent,
-    pub source: Source,
-    /// The agent a run switches to when every route of this one is limited.
-    pub fallback: Option<String>,
+/// The roster file something was read from, for saying where a problem is.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Origin {
+    BuiltIn,
+    User(PathBuf),
+}
+
+impl Origin {
+    fn source(&self) -> Source {
+        match self {
+            Origin::BuiltIn => Source::BuiltIn,
+            Origin::User(_) => Source::User,
+        }
+    }
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Origin::BuiltIn => f.write_str("built-in roster"),
+            Origin::User(path) => write!(f, "{}", path.display()),
+        }
+    }
 }
 
 #[derive(Debug)]
 pub struct Roster {
-    /// Every route, in account order.
-    entries: Vec<Entry>,
+    /// In the order their first routes come.
+    agents: Vec<Agent>,
+    accounts: Vec<Account>,
+    /// In account order.
+    routes: Vec<Route>,
     served_models: Vec<ServedModel>,
-    accounts: Vec<AccountDef>,
-    /// The harnesses the user roster declares.
-    harnesses: Vec<CustomHarness>,
+    hosts: Vec<Host>,
 }
 
 #[derive(Debug)]
@@ -156,30 +178,39 @@ pub enum RosterError {
         path: PathBuf,
         error: std::io::Error,
     },
+    /// The file isn't TOML, or not a roster's tables and keys.
     Parse {
-        origin: String,
+        origin: Origin,
         message: String,
     },
+    /// The file reads as a roster, and one thing in it can't work.
     Invalid {
-        origin: String,
-        agent: String,
+        origin: Origin,
+        subject: Subject,
         problem: String,
     },
-    InvalidAccount {
-        origin: String,
-        account: String,
-        problem: String,
-    },
-    InvalidServedModel {
-        origin: String,
-        model: String,
-        problem: String,
-    },
-    InvalidHarness {
-        origin: String,
-        harness: String,
-        problem: String,
-    },
+}
+
+/// What in a roster a problem is with, by its name there.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Subject {
+    Agent(String),
+    Account(String),
+    ServedModel(String),
+    Harness(String),
+    BenchmarkSource(String),
+}
+
+impl fmt::Display for Subject {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Subject::Agent(name) => write!(f, "agent `{name}`"),
+            Subject::Account(name) => write!(f, "account `{name}`"),
+            Subject::ServedModel(id) => write!(f, "served model `{id}`"),
+            Subject::Harness(name) => write!(f, "harness `{name}`"),
+            Subject::BenchmarkSource(key) => write!(f, "benchmark source `{key}`"),
+        }
+    }
 }
 
 impl fmt::Display for RosterError {
@@ -187,23 +218,26 @@ impl fmt::Display for RosterError {
         match self {
             RosterError::Read { path, error } => write!(f, "can't read {}: {error}", path.display()),
             RosterError::Parse { origin, message } => write!(f, "{origin}: {message}"),
-            RosterError::Invalid { origin, agent, problem } => write!(f, "{origin}: agent `{agent}` {problem}"),
-            RosterError::InvalidAccount {
+            RosterError::Invalid {
                 origin,
-                account,
+                subject,
                 problem,
-            } => write!(f, "{origin}: account `{account}` {problem}"),
-            RosterError::InvalidServedModel { origin, model, problem } => {
-                write!(f, "{origin}: served model `{model}` {problem}")
-            }
-            RosterError::InvalidHarness {
-                origin,
-                harness,
-                problem,
-            } => write!(f, "{origin}: harness `{harness}` {problem}"),
+            } => write!(f, "{origin}: {subject} {problem}"),
         }
     }
 }
+
+/// Builds the error for one subject of one roster file from what's wrong
+/// with it.
+fn problem_with<'a>(origin: &'a Origin, subject: Subject) -> impl Fn(String) -> RosterError + 'a {
+    move |problem| RosterError::Invalid {
+        origin: origin.clone(),
+        subject: subject.clone(),
+        problem,
+    }
+}
+
+const NAME_RULE: &str = "needs a name of lowercase letters, digits and hyphens";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -223,7 +257,7 @@ struct RosterFile {
     fallbacks: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SourceEntry {
     name: String,
@@ -232,7 +266,7 @@ struct SourceEntry {
 }
 
 /// A benchmark as the roster file writes it: its source by key.
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BenchmarkEntry {
     source: String,
@@ -245,7 +279,7 @@ struct BenchmarkEntry {
     effort: Option<Effort>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ServedModelEntry {
     id: String,
@@ -258,7 +292,7 @@ struct ServedModelEntry {
 }
 
 /// An agent any account can opt into: its model in each harness that has it.
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CatalogEntry {
     name: String,
@@ -275,7 +309,7 @@ struct CatalogEntry {
     efforts: BTreeMap<String, Vec<Effort>>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AccountEntry {
     name: String,
@@ -301,7 +335,7 @@ struct AccountEntry {
     args: Vec<String>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OwnAgent {
     name: String,
@@ -311,6 +345,7 @@ struct OwnAgent {
     model: String,
     #[serde(default)]
     effort: Option<Effort>,
+    /// The efforts its model takes, where fewer than its harness's own.
     #[serde(default)]
     efforts: Vec<Effort>,
     description: String,
@@ -324,30 +359,101 @@ struct OwnAgent {
     args: Vec<String>,
 }
 
-impl Roster {
-    pub fn built_in() -> Roster {
-        Roster::build(
-            parse(BUILT_IN, "built-in roster").expect("the built-in roster parses"),
-            None,
-        )
-        .unwrap_or_else(|e| panic!("the built-in roster is invalid: {e}"))
+/// A roster file as read, and which one it is.
+struct Loaded {
+    file: RosterFile,
+    origin: Origin,
+}
+
+/// An entry of a roster file, with the file it's from.
+type Sourced<'a, T> = (&'a T, &'a Origin);
+
+/// The built-in roster with the user's laid over it, each entry still as its
+/// file wrote it.
+#[derive(Default)]
+struct Merged<'a> {
+    benchmark_sources: BTreeMap<&'a str, Sourced<'a, SourceEntry>>,
+    harnesses: Vec<Sourced<'a, CustomHarness>>,
+    catalog: Vec<Sourced<'a, CatalogEntry>>,
+    served_models: Vec<Sourced<'a, ServedModelEntry>>,
+    accounts: Vec<Sourced<'a, AccountEntry>>,
+    fallbacks: BTreeMap<&'a str, Sourced<'a, String>>,
+}
+
+/// What accounts draw on, checked and resolved once: the harnesses, the
+/// benchmark sources, the catalog's agents and the served models.
+struct Catalog<'a> {
+    harnesses: Vec<&'a CustomHarness>,
+    benchmark_sources: BTreeMap<&'a str, BenchmarkSource>,
+    agents: Vec<CatalogAgent<'a>>,
+    served_models: Vec<ServedModel>,
+}
+
+struct CatalogAgent<'a> {
+    entry: &'a CatalogEntry,
+    benchmark: Option<Benchmark>,
+}
+
+impl Catalog<'_> {
+    fn harness(&self, name: &str) -> Option<Harness> {
+        BuiltIn::parse(name).map(Harness::BuiltIn).or_else(|| {
+            self.harnesses
+                .iter()
+                .find(|h| h.name == name)
+                .map(|h| Harness::Custom(Box::new((*h).clone())))
+        })
     }
 
+    fn agent(&self, name: &str) -> Option<&CatalogAgent<'_>> {
+        self.agents.iter().find(|agent| agent.entry.name == name)
+    }
+
+    /// The benchmark an entry writes, with its source in full, or what's wrong
+    /// with it.
+    fn benchmark(&self, entry: Option<&BenchmarkEntry>) -> Result<Option<Benchmark>, String> {
+        let Some(entry) = entry else { return Ok(None) };
+        let source = self.benchmark_sources.get(entry.source.as_str()).ok_or_else(|| {
+            format!(
+                "has a benchmark from `{}`, which isn't a benchmark source",
+                entry.source
+            )
+        })?;
+        if !(0.0..=100.0).contains(&entry.intelligence) {
+            return Err(format!("scores {}, outside 0 to 100", entry.intelligence));
+        }
+        if entry.cost_per_task.is_some_and(|c| c < 0.0) || entry.minutes_per_task.is_some_and(|m| m < 0.0) {
+            return Err("has a negative cost or time per task".into());
+        }
+        Ok(Some(Benchmark {
+            source: source.clone(),
+            intelligence: entry.intelligence,
+            cost_per_task: entry.cost_per_task,
+            minutes_per_task: entry.minutes_per_task,
+            effort: entry.effort,
+        }))
+    }
+}
+
+impl Roster {
+    pub fn built_in() -> Roster {
+        let built_in =
+            parse(BUILT_IN, Origin::BuiltIn).unwrap_or_else(|e| panic!("the built-in roster doesn't parse: {e}"));
+        Roster::build(&built_in, None).unwrap_or_else(|e| panic!("the built-in roster is invalid: {e}"))
+    }
+
+    /// `text` alone, standing in for the built-in roster.
     #[cfg(test)]
     pub(crate) fn from_test_toml(text: &str) -> Roster {
-        Roster::build(parse(text, "test roster").unwrap(), None).unwrap()
+        Roster::build(&parse(text, Origin::BuiltIn).unwrap(), None).unwrap()
     }
 
     /// The built-in roster with the user roster at `user_file` laid over it:
     /// its catalog entries and accounts replace the built-in ones of the same
     /// name and add the rest. A missing user roster is not an error.
     pub fn load(user_file: &Path) -> Result<Roster, RosterError> {
-        let built_in = parse(BUILT_IN, "built-in roster")?;
+        let built_in = parse(BUILT_IN, Origin::BuiltIn)?;
         let user = match std::fs::read_to_string(user_file) {
-            Ok(text) => {
-                let origin = user_file.display().to_string();
-                Some((parse(&text, &origin)?, origin))
-            }
+            Ok(text) => Some(parse(&text, Origin::User(user_file.to_path_buf()))?),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
                 return Err(RosterError::Read {
@@ -356,304 +462,46 @@ impl Roster {
                 });
             }
         };
-        Roster::build(built_in, user)
+        Roster::build(&built_in, user.as_ref())
     }
 
-    fn build(built_in: RosterFile, user: Option<(RosterFile, String)>) -> Result<Roster, RosterError> {
-        const BUILT_IN_ORIGIN: &str = "built-in roster";
-        let mut catalog: Vec<(CatalogEntry, &str)> =
-            built_in.catalog.into_iter().map(|c| (c, BUILT_IN_ORIGIN)).collect();
-        let mut accounts: Vec<(AccountEntry, Source)> =
-            built_in.account.into_iter().map(|a| (a, Source::BuiltIn)).collect();
-        let mut sources = built_in.benchmark_sources.clone();
-        let mut served: Vec<(ServedModelEntry, &str)> = Vec::new();
-        if let Some((file, origin)) = &user {
-            sources.extend(file.benchmark_sources.clone());
-            served = file.served_model.iter().map(|m| (m.clone(), origin.as_str())).collect();
-            check_unique(file.account.iter().map(|a| a.name.as_str()), origin, "account")?;
-            check_unique(file.catalog.iter().map(|c| c.name.as_str()), origin, "catalog agent")?;
-            check_unique(file.served_model.iter().map(|m| m.id.as_str()), origin, "served model")?;
-        }
-        for (key, source) in &sources {
-            if !is_date(&source.read) {
-                let origin = match &user {
-                    Some((file, origin)) if file.benchmark_sources.contains_key(key) => origin.as_str(),
-                    _ => BUILT_IN_ORIGIN,
-                };
-                return Err(RosterError::Parse {
-                    origin: origin.to_string(),
-                    message: format!(
-                        "benchmark source `{key}` was read on `{}`, which isn't a YYYY-MM-DD date",
-                        source.read
-                    ),
-                });
-            }
-        }
-        // `invalid` says whose benchmark it is: an agent's or a served model's.
-        let benchmark = |entry: &Option<BenchmarkEntry>,
-                         invalid: &dyn Fn(String) -> RosterError|
-         -> Result<Option<Benchmark>, RosterError> {
-            let Some(entry) = entry else { return Ok(None) };
-            let source = sources.get(&entry.source).ok_or_else(|| {
-                invalid(format!(
-                    "has a benchmark from `{}`, which isn't a benchmark source",
-                    entry.source
-                ))
-            })?;
-            if !(0.0..=100.0).contains(&entry.intelligence) {
-                return Err(invalid(format!("scores {}, outside 0 to 100", entry.intelligence)));
-            }
-            if entry.cost_per_task.is_some_and(|c| c < 0.0) || entry.minutes_per_task.is_some_and(|m| m < 0.0) {
-                return Err(invalid("has a negative cost or time per task".into()));
-            }
-            Ok(Some(Benchmark {
-                source: BenchmarkSource {
-                    key: entry.source.clone(),
-                    name: source.name.clone(),
-                    url: source.url.clone(),
-                    read: source.read.clone(),
-                },
-                intelligence: entry.intelligence,
-                cost_per_task: entry.cost_per_task,
-                minutes_per_task: entry.minutes_per_task,
-                effort: entry.effort,
-            }))
-        };
-        let served_models = served
-            .iter()
-            .map(|(m, origin)| {
-                Ok(ServedModel {
-                    id: m.id.clone(),
-                    description: m.description.clone(),
-                    best_for: m.best_for.clone(),
-                    benchmark: benchmark(&m.benchmark, &|problem| RosterError::InvalidServedModel {
-                        origin: origin.to_string(),
-                        model: m.id.clone(),
-                        problem,
-                    })?,
-                })
-            })
-            .collect::<Result<Vec<_>, RosterError>>()?;
-        let (harnesses, fallbacks, user_origin) = match &user {
-            Some((file, origin)) => (file.harness.clone(), file.fallbacks.clone(), origin.as_str()),
-            None => (Vec::new(), BTreeMap::new(), BUILT_IN_ORIGIN),
-        };
-        if let Some((file, origin)) = &user {
-            check_harnesses(&file.harness, origin)?;
-            for entry in &file.catalog {
-                match catalog.iter_mut().find(|(c, _)| c.name == entry.name) {
-                    Some(existing) => *existing = (entry.clone(), origin),
-                    None => catalog.push((entry.clone(), origin)),
-                }
-            }
-            for account in &file.account {
-                match accounts.iter_mut().find(|(a, _)| a.name == account.name) {
-                    Some(existing) => *existing = (account.clone(), Source::User),
-                    None => accounts.push((account.clone(), Source::User)),
-                }
-            }
-        }
-        let harness_named = |name: &str| {
-            BuiltIn::parse(name).map(Harness::BuiltIn).or_else(|| {
-                harnesses
-                    .iter()
-                    .find(|h| h.name == name)
-                    .map(|h| Harness::Custom(Box::new(h.clone())))
-            })
-        };
-        for (entry, origin) in &catalog {
-            check_agent_name(&entry.name, origin)?;
-            let invalid = |problem: String| RosterError::Invalid {
-                origin: origin.to_string(),
-                agent: entry.name.clone(),
-                problem,
-            };
-            for harness in entry.models.keys().chain(entry.efforts.keys()) {
-                if harness_named(harness).is_none() {
-                    return Err(invalid(format!(
-                        "names `{harness}`, which isn't a harness brigade knows"
-                    )));
-                }
-            }
-            benchmark(&entry.benchmark, &|problem| RosterError::Invalid {
-                origin: origin.to_string(),
-                agent: entry.name.clone(),
-                problem,
-            })?;
-            for (name, efforts) in &entry.efforts {
-                let harness = harness_named(name).expect("checked above");
-                check_efforts(efforts, &harness)
-                    .map_err(|effort| invalid(unsupported_harness_effort(effort, &harness)))?;
-            }
-        }
-
-        let mut entries = Vec::new();
-        let mut defs = Vec::new();
-        let mut seen_accounts = HashSet::new();
-        for (account, source) in accounts {
-            let origin = match source {
-                Source::BuiltIn => BUILT_IN_ORIGIN,
-                Source::User => user_origin,
-            };
-            let invalid = |problem: String| RosterError::InvalidAccount {
-                origin: origin.to_string(),
-                account: account.name.clone(),
-                problem,
-            };
-            if !is_valid_name(&account.name) {
-                return Err(invalid("needs a name of lowercase letters, digits and hyphens".into()));
-            }
-            if !seen_accounts.insert(account.name.clone()) {
-                return Err(invalid("is defined twice".into()));
-            }
-            if account.max_runs == Some(0) {
-                return Err(invalid("has max_runs 0, so it could never run anything".into()));
-            }
-            let harness = match &account.harness {
-                Some(name) => Some(
-                    harness_named(name)
-                        .ok_or_else(|| invalid(format!("runs in `{name}`, which isn't a harness brigade knows")))?,
-                ),
-                None => None,
-            };
-            let reference = Account {
-                name: account.name.clone(),
-                max_runs: account.max_runs,
-            };
-            let mut names = HashSet::new();
-            for name in &account.agents {
-                let harness = harness
-                    .clone()
-                    .ok_or_else(|| invalid(format!("offers `{name}` but names no harness to run it in")))?;
-                let (entry, _) = catalog
-                    .iter()
-                    .find(|(c, _)| &c.name == name)
-                    .ok_or_else(|| invalid(format!("offers `{name}`, which isn't in the catalog")))?;
-                let model = entry
-                    .models
-                    .get(harness.name())
-                    .ok_or_else(|| invalid(format!("offers `{name}`, which the catalog has no {harness} model for")))?;
-                if !names.insert(name.clone()) {
-                    return Err(invalid(format!("offers `{name}` twice")));
-                }
-                entries.push(Entry {
-                    agent: Agent {
-                        name: name.clone(),
-                        description: format!("{} in {}", entry.description, harness.product()),
-                        efforts: entry.efforts.get(harness.name()).cloned().unwrap_or_default(),
-                        harness,
-                        model: model.clone(),
-                        effort: None,
-                        best_for: entry.best_for.clone(),
-                        benchmark: benchmark(&entry.benchmark, &|problem| RosterError::Invalid {
-                            origin: origin.to_string(),
-                            agent: name.to_string(),
-                            problem,
-                        })?,
-                        env: account.env.clone(),
-                        args: account.args.clone(),
-                        account: reference.clone(),
-                    },
-                    source,
-                    fallback: None,
-                });
-            }
-            for own in &account.agent {
-                check_agent_name(&own.name, origin)?;
-                let invalid = |problem: String| RosterError::Invalid {
-                    origin: origin.to_string(),
-                    agent: own.name.clone(),
-                    problem,
-                };
-                if catalog.iter().any(|(c, _)| c.name == own.name) {
-                    return Err(invalid(format!(
-                        "has a catalog agent's name; offer that agent with `agents = [\"{}\"]` on account `{}`",
-                        own.name, account.name
-                    )));
-                }
-                let harness = match own.harness.as_deref().or(account.harness.as_deref()) {
-                    Some(name) => harness_named(name)
-                        .ok_or_else(|| invalid(format!("runs in `{name}`, which isn't a harness brigade knows")))?,
-                    None => return Err(invalid("names no harness, and its account doesn't either".into())),
-                };
-                if !names.insert(own.name.clone()) {
-                    return Err(invalid(format!("is offered twice by account `{}`", account.name)));
-                }
-                check_efforts(&own.efforts, &harness)
-                    .map_err(|effort| invalid(unsupported_harness_effort(effort, &harness)))?;
-                let mut env = account.env.clone();
-                env.extend(own.env.clone());
-                let agent = Agent {
-                    name: own.name.clone(),
-                    harness,
-                    model: own.model.clone(),
-                    effort: own.effort,
-                    efforts: own.efforts.clone(),
-                    description: own.description.clone(),
-                    best_for: own.best_for.clone(),
-                    benchmark: benchmark(&own.benchmark, &|problem| RosterError::Invalid {
-                        origin: origin.to_string(),
-                        agent: own.name.clone(),
-                        problem,
-                    })?,
-                    env,
-                    args: account.args.iter().chain(&own.args).cloned().collect(),
-                    account: reference.clone(),
-                };
-                if let Some(effort) = own.effort.filter(|e| !agent.efforts().supports(*e)) {
-                    return Err(invalid(format!("has effort `{effort}`, but takes {}", agent.efforts())));
-                }
-                entries.push(Entry {
-                    agent,
-                    source,
-                    fallback: None,
-                });
-            }
-            defs.push(AccountDef {
-                name: account.name.clone(),
-                models_url: account.models_url.clone(),
-                harness,
-                env: account.env.clone(),
-                args: account.args.clone(),
-                source,
-            });
-        }
-
-        let mut roster = Roster {
-            entries,
-            served_models,
-            accounts: defs,
-            harnesses,
-        };
-        roster.set_fallbacks(fallbacks, user_origin)?;
+    fn build(built_in: &Loaded, user: Option<&Loaded>) -> Result<Roster, RosterError> {
+        let merged = merge(built_in, user)?;
+        let catalog = resolve_catalog(&merged)?;
+        let mut roster = build_routes(&merged, catalog)?;
+        roster.set_fallbacks(&merged.fallbacks)?;
         Ok(roster)
     }
 
     /// Fallbacks name agents from the whole roster, built-in ones included, so
     /// they're checked once every account is in.
-    fn set_fallbacks(&mut self, fallbacks: BTreeMap<String, String>, origin: &str) -> Result<(), RosterError> {
-        for (name, fallback) in fallbacks {
-            let invalid = |problem: String| RosterError::Invalid {
-                origin: format!("{origin} [fallbacks]"),
-                agent: name.clone(),
-                problem,
-            };
-            if name == fallback {
+    fn set_fallbacks(&mut self, fallbacks: &BTreeMap<&str, Sourced<'_, String>>) -> Result<(), RosterError> {
+        for (&name, &(fallback, origin)) in fallbacks {
+            let invalid = problem_with(origin, Subject::Agent(name.to_string()));
+            if name == fallback.as_str() {
                 return Err(invalid("falls back to itself".into()));
             }
-            if self.get(&fallback).is_none() {
+            if self.agent(fallback).is_none() {
                 return Err(invalid(format!(
                     "falls back to `{fallback}`, which isn't in the roster"
                 )));
             }
-            if self.get(&name).is_none() {
-                return Err(invalid("isn't in the roster".into()));
-            }
-            for entry in self.entries.iter_mut().filter(|e| e.agent.name == name) {
-                entry.fallback = Some(fallback.clone());
-            }
+            let agent = self
+                .agents
+                .iter_mut()
+                .find(|agent| agent.name == name)
+                .ok_or_else(|| invalid("has a fallback, but isn't in the roster".into()))?;
+            agent.fallback = Some(fallback.clone());
         }
         Ok(())
+    }
+
+    /// Adds a route, and its agent if this is the first route of it.
+    fn add_route(&mut self, route: Route, agent: impl FnOnce() -> Agent) {
+        if self.agent(&route.agent).is_none() {
+            self.agents.push(agent());
+        }
+        self.routes.push(route);
     }
 
     /// What the roster knows about the model a server reports it's serving.
@@ -663,104 +511,299 @@ impl Roster {
 
     /// The harnesses brigade agents can be tagged in from: every built-in one,
     /// and each custom one with a `host` section.
-    pub fn hosts(&self) -> Vec<Host> {
-        BuiltIn::ALL
-            .into_iter()
-            .map(Host::BuiltIn)
-            .chain(self.harnesses.iter().filter_map(Host::custom))
-            .collect()
+    pub fn hosts(&self) -> &[Host] {
+        &self.hosts
     }
 
-    pub fn accounts(&self) -> &[AccountDef] {
-        &self.accounts
+    /// Every agent an account offers, in the order their first routes come.
+    pub fn agents(&self) -> &[Agent] {
+        &self.agents
     }
 
-    /// Route models in account order. Listings keep the template when their
-    /// environment lacks a variable that may be available when a run starts.
-    pub fn models_by_account(&self, vars: &Env) -> impl Iterator<Item = (&Account, Vec<(&Entry, String)>)> {
-        self.entries
-            .chunk_by(|a, b| a.agent.account.name == b.agent.account.name)
-            .map(|entries| {
-                let models = entries
-                    .iter()
-                    .map(|entry| {
-                        let template = &entry.agent.model;
-                        (entry, expand(template, vars).unwrap_or_else(|_| template.clone()))
-                    })
-                    .collect();
-                (&entries[0].agent.account, models)
-            })
-    }
-
-    /// The agent's routes, in account order.
-    pub fn routes(&self, name: &str) -> Vec<&Entry> {
-        self.entries.iter().filter(|e| e.agent.name == name).collect()
-    }
-
-    /// The agent's first route.
-    pub fn get(&self, name: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.agent.name == name)
-    }
-
-    /// Every route.
-    pub fn entries(&self) -> &[Entry] {
-        &self.entries
-    }
-
-    /// Each agent's first route, in the order the agents first appear.
-    pub fn agents(&self) -> Vec<&Entry> {
-        let mut seen = HashSet::new();
-        self.entries
-            .iter()
-            .filter(|e| seen.insert(e.agent.name.as_str()))
-            .collect()
+    pub fn agent(&self, name: &str) -> Option<&Agent> {
+        self.agents.iter().find(|agent| agent.name == name)
     }
 
     pub fn names(&self) -> Vec<&str> {
-        self.agents().into_iter().map(|e| e.agent.name.as_str()).collect()
+        self.agents.iter().map(|agent| agent.name.as_str()).collect()
+    }
+
+    /// Every account, in the order runs try them.
+    pub fn accounts(&self) -> &[Account] {
+        &self.accounts
+    }
+
+    pub fn account(&self, name: &str) -> Option<&Account> {
+        self.accounts.iter().find(|account| account.name == name)
+    }
+
+    /// The account a route of this roster runs on.
+    pub fn account_of(&self, route: &Route) -> &Account {
+        self.account(&route.account)
+            .expect("a route is built from an account of its roster")
+    }
+
+    /// The agent's routes, in account order: at least one for an agent of the
+    /// roster.
+    pub fn routes(&self, agent: &str) -> Vec<&Route> {
+        self.routes.iter().filter(|route| route.agent == agent).collect()
+    }
+
+    /// The routes through an account, in the order it offers its agents.
+    pub fn routes_on(&self, account: &str) -> Vec<&Route> {
+        self.routes.iter().filter(|route| route.account == account).collect()
     }
 }
 
-fn parse(text: &str, origin: &str) -> Result<RosterFile, RosterError> {
-    toml::from_str(text).map_err(|e| RosterError::Parse {
-        origin: origin.to_string(),
-        message: e.to_string(),
-    })
+fn parse(text: &str, origin: Origin) -> Result<Loaded, RosterError> {
+    match toml::from_str(text) {
+        Ok(file) => Ok(Loaded { file, origin }),
+        Err(error) => Err(RosterError::Parse {
+            origin,
+            message: error.to_string(),
+        }),
+    }
 }
 
-fn check_harnesses(harnesses: &[CustomHarness], origin: &str) -> Result<(), RosterError> {
+/// Lays the user's roster over the built-in one: an entry replaces the one of
+/// the same name, in its place, and the rest are added. A file that names one
+/// thing twice is invalid.
+fn merge<'a>(built_in: &'a Loaded, user: Option<&'a Loaded>) -> Result<Merged<'a>, RosterError> {
+    let mut merged = Merged::default();
+    for Loaded { file, origin } in std::iter::once(built_in).chain(user) {
+        for (key, source) in &file.benchmark_sources {
+            merged.benchmark_sources.insert(key.as_str(), (source, origin));
+        }
+        lay_over(&mut merged.harnesses, &file.harness, origin, Subject::Harness, |h| {
+            &h.name
+        })?;
+        lay_over(&mut merged.catalog, &file.catalog, origin, Subject::Agent, |c| &c.name)?;
+        lay_over(
+            &mut merged.served_models,
+            &file.served_model,
+            origin,
+            Subject::ServedModel,
+            |m| &m.id,
+        )?;
+        lay_over(&mut merged.accounts, &file.account, origin, Subject::Account, |a| {
+            &a.name
+        })?;
+        for (agent, fallback) in &file.fallbacks {
+            merged.fallbacks.insert(agent.as_str(), (fallback, origin));
+        }
+    }
+    Ok(merged)
+}
+
+fn lay_over<'a, T>(
+    merged: &mut Vec<Sourced<'a, T>>,
+    entries: &'a [T],
+    origin: &'a Origin,
+    subject: fn(String) -> Subject,
+    name: fn(&T) -> &String,
+) -> Result<(), RosterError> {
     let mut seen = HashSet::new();
-    for harness in harnesses {
-        let invalid = |problem: String| RosterError::InvalidHarness {
-            origin: origin.to_string(),
-            harness: harness.name.clone(),
-            problem,
-        };
+    for entry in entries {
+        if !seen.insert(name(entry)) {
+            return Err(problem_with(origin, subject(name(entry).to_string()))(
+                "is defined twice".into(),
+            ));
+        }
+        match merged.iter_mut().find(|(existing, _)| name(existing) == name(entry)) {
+            Some(existing) => *existing = (entry, origin),
+            None => merged.push((entry, origin)),
+        }
+    }
+    Ok(())
+}
+
+fn resolve_catalog<'a>(merged: &Merged<'a>) -> Result<Catalog<'a>, RosterError> {
+    let mut catalog = Catalog {
+        harnesses: Vec::new(),
+        benchmark_sources: BTreeMap::new(),
+        agents: Vec::new(),
+        served_models: Vec::new(),
+    };
+    for (&key, &(source, origin)) in &merged.benchmark_sources {
+        if !is_date(&source.read) {
+            return Err(problem_with(origin, Subject::BenchmarkSource(key.to_string()))(
+                format!("was read on `{}`, which isn't a YYYY-MM-DD date", source.read),
+            ));
+        }
+        catalog.benchmark_sources.insert(
+            key,
+            BenchmarkSource {
+                key: key.to_string(),
+                name: source.name.clone(),
+                url: source.url.clone(),
+                read: source.read.clone(),
+            },
+        );
+    }
+    for &(harness, origin) in &merged.harnesses {
+        let invalid = problem_with(origin, Subject::Harness(harness.name.clone()));
         if !is_valid_name(&harness.name) {
-            return Err(invalid("needs a name of lowercase letters, digits and hyphens".into()));
+            return Err(invalid(NAME_RULE.into()));
         }
         if BuiltIn::parse(&harness.name).is_some() {
             return Err(invalid("has a built-in harness's name".into()));
         }
-        if !seen.insert(harness.name.as_str()) {
-            return Err(invalid("is defined twice".into()));
-        }
         harness.check().map_err(invalid)?;
+        catalog.harnesses.push(harness);
     }
-    Ok(())
+    for &(model, origin) in &merged.served_models {
+        let benchmark = catalog
+            .benchmark(model.benchmark.as_ref())
+            .map_err(problem_with(origin, Subject::ServedModel(model.id.clone())))?;
+        catalog.served_models.push(ServedModel {
+            id: model.id.clone(),
+            description: model.description.clone(),
+            best_for: model.best_for.clone(),
+            benchmark,
+        });
+    }
+    for &(entry, origin) in &merged.catalog {
+        let invalid = problem_with(origin, Subject::Agent(entry.name.clone()));
+        check_agent_name(&entry.name).map_err(&invalid)?;
+        for name in entry.models.keys() {
+            catalog.harness(name).ok_or_else(|| unknown_harness(&invalid, name))?;
+        }
+        for (name, efforts) in &entry.efforts {
+            let harness = catalog.harness(name).ok_or_else(|| unknown_harness(&invalid, name))?;
+            check_efforts(efforts, &harness).map_err(&invalid)?;
+        }
+        let benchmark = catalog.benchmark(entry.benchmark.as_ref()).map_err(&invalid)?;
+        catalog.agents.push(CatalogAgent { entry, benchmark });
+    }
+    Ok(catalog)
 }
 
-fn check_unique<'a>(names: impl Iterator<Item = &'a str>, origin: &str, what: &str) -> Result<(), RosterError> {
-    let mut seen = HashSet::new();
-    for name in names {
-        if !seen.insert(name) {
-            return Err(RosterError::Parse {
-                origin: origin.to_string(),
-                message: format!("{what} `{name}` is defined twice"),
-            });
+fn unknown_harness(invalid: &impl Fn(String) -> RosterError, name: &str) -> RosterError {
+    invalid(format!("names `{name}`, which isn't a harness brigade knows"))
+}
+
+/// The accounts, each one's routes, and the agents those routes are of. An
+/// agent more than one account defines keeps what the first says of it.
+fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, RosterError> {
+    let mut roster = Roster {
+        agents: Vec::new(),
+        accounts: Vec::new(),
+        routes: Vec::new(),
+        served_models: Vec::new(),
+        hosts: BuiltIn::ALL
+            .into_iter()
+            .map(Host::BuiltIn)
+            .chain(catalog.harnesses.iter().filter_map(|harness| Host::custom(harness)))
+            .collect(),
+    };
+    for &(account, origin) in &merged.accounts {
+        let invalid = problem_with(origin, Subject::Account(account.name.clone()));
+        let runs_in = |name: &str| {
+            catalog
+                .harness(name)
+                .ok_or_else(|| format!("runs in `{name}`, which isn't a harness brigade knows"))
+        };
+        if !is_valid_name(&account.name) {
+            return Err(invalid(NAME_RULE.into()));
         }
+        if account.max_runs == Some(0) {
+            return Err(invalid("has max_runs 0, so it could never run anything".into()));
+        }
+        let harness = account.harness.as_deref().map(runs_in).transpose().map_err(&invalid)?;
+        let mut offered = HashSet::new();
+        for name in &account.agents {
+            let harness = harness
+                .clone()
+                .ok_or_else(|| invalid(format!("offers `{name}` but names no harness to run it in")))?;
+            let CatalogAgent { entry, benchmark } = catalog
+                .agent(name)
+                .ok_or_else(|| invalid(format!("offers `{name}`, which isn't in the catalog")))?;
+            let model = entry
+                .models
+                .get(harness.name())
+                .ok_or_else(|| invalid(format!("offers `{name}`, which the catalog has no {harness} model for")))?;
+            if !offered.insert(name.as_str()) {
+                return Err(invalid(format!("offers `{name}` twice")));
+            }
+            roster.add_route(
+                Route {
+                    agent: name.clone(),
+                    account: account.name.clone(),
+                    efforts: efforts_in(&harness, entry.efforts.get(harness.name()).map_or(&[], Vec::as_slice)),
+                    harness,
+                    model: model.clone(),
+                    effort: None,
+                    env: account.env.clone(),
+                    args: account.args.clone(),
+                },
+                || Agent {
+                    name: name.clone(),
+                    description: entry.description.clone(),
+                    best_for: entry.best_for.clone(),
+                    benchmark: benchmark.clone(),
+                    fallback: None,
+                },
+            );
+        }
+        for own in &account.agent {
+            let invalid = problem_with(origin, Subject::Agent(own.name.clone()));
+            check_agent_name(&own.name).map_err(&invalid)?;
+            if catalog.agent(&own.name).is_some() {
+                return Err(invalid(format!(
+                    "has a catalog agent's name; offer that agent with `agents = [\"{}\"]` on account `{}`",
+                    own.name, account.name
+                )));
+            }
+            let harness = match own.harness.as_deref().or(account.harness.as_deref()) {
+                Some(name) => runs_in(name).map_err(&invalid)?,
+                None => return Err(invalid("names no harness, and its account doesn't either".into())),
+            };
+            if !offered.insert(own.name.as_str()) {
+                return Err(invalid(format!("is offered twice by account `{}`", account.name)));
+            }
+            check_efforts(&own.efforts, &harness).map_err(&invalid)?;
+            let efforts = efforts_in(&harness, &own.efforts);
+            if let Some(effort) = own.effort.filter(|effort| !Efforts(&efforts).supports(*effort)) {
+                return Err(invalid(format!(
+                    "has effort `{effort}`, but takes {}",
+                    Efforts(&efforts)
+                )));
+            }
+            let benchmark = catalog.benchmark(own.benchmark.as_ref()).map_err(&invalid)?;
+            let mut env = account.env.clone();
+            env.extend(own.env.clone());
+            roster.add_route(
+                Route {
+                    agent: own.name.clone(),
+                    account: account.name.clone(),
+                    harness,
+                    model: own.model.clone(),
+                    effort: own.effort,
+                    efforts,
+                    env,
+                    args: account.args.iter().chain(&own.args).cloned().collect(),
+                },
+                || Agent {
+                    name: own.name.clone(),
+                    description: own.description.clone(),
+                    best_for: own.best_for.clone(),
+                    benchmark,
+                    fallback: None,
+                },
+            );
+        }
+        roster.accounts.push(Account {
+            name: account.name.clone(),
+            harness,
+            max_runs: account.max_runs,
+            models_url: account.models_url.clone(),
+            env: account.env.clone(),
+            args: account.args.clone(),
+            source: origin.source(),
+        });
     }
-    Ok(())
+    roster.served_models = catalog.served_models;
+    Ok(roster)
 }
 
 fn is_date(text: &str) -> bool {
@@ -784,43 +827,40 @@ fn is_date(text: &str) -> bool {
     (1..=days).contains(&day)
 }
 
-fn check_agent_name(name: &str, origin: &str) -> Result<(), RosterError> {
-    let invalid = |problem: String| RosterError::Invalid {
-        origin: origin.to_string(),
-        agent: name.to_string(),
-        problem,
-    };
+/// What's wrong with an agent's name, if anything.
+fn check_agent_name(name: &str) -> Result<(), String> {
     if !is_valid_name(name) {
-        return Err(invalid("needs a name of lowercase letters, digits and hyphens".into()));
+        return Err(NAME_RULE.into());
     }
     if name == FORWARD {
-        return Err(invalid(format!(
-            "can't be called `{FORWARD}`, the generic forwarder's name"
-        )));
+        return Err(format!("can't be called `{FORWARD}`, the generic forwarder's name"));
     }
     Ok(())
 }
 
-fn check_efforts(listed: &[Effort], harness: &Harness) -> Result<(), Effort> {
+/// The efforts a model takes in `harness`: the ones listed for it, or every
+/// one of the harness's when none is.
+fn efforts_in(harness: &Harness, listed: &[Effort]) -> Vec<Effort> {
+    match listed {
+        [] => harness.efforts().as_slice().to_vec(),
+        listed => listed.to_vec(),
+    }
+}
+
+/// What's wrong with the efforts a model is listed as taking in `harness`: the
+/// first its harness doesn't take.
+fn check_efforts(listed: &[Effort], harness: &Harness) -> Result<(), String> {
     let supported = harness.efforts();
-    for &effort in listed {
-        if !supported.supports(effort) {
-            return Err(effort);
-        }
+    match listed.iter().find(|effort| !supported.supports(**effort)) {
+        Some(effort) => Err(format!("takes effort `{effort}` in {harness}, which takes {supported}")),
+        None => Ok(()),
     }
-    Ok(())
-}
-
-fn unsupported_harness_effort(effort: Effort, harness: &Harness) -> String {
-    format!(
-        "takes effort `{effort}` in {harness}, which takes {}",
-        harness.efforts()
-    )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::is_date;
+    use super::*;
+    use std::io::Write;
 
     #[test]
     fn a_read_date_has_to_be_on_the_calendar() {
@@ -834,9 +874,6 @@ mod tests {
         assert!(!is_date("yesterday"));
     }
 
-    use super::*;
-    use std::io::Write;
-
     fn user_roster(text: &str) -> tempfile::NamedTempFile {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         file.write_all(text.as_bytes()).unwrap();
@@ -844,15 +881,11 @@ mod tests {
     }
 
     fn route_accounts<'a>(roster: &'a Roster, name: &str) -> Vec<&'a str> {
-        roster
-            .routes(name)
-            .iter()
-            .map(|e| e.agent.account.name.as_str())
-            .collect()
+        roster.routes(name).iter().map(|r| r.account.as_str()).collect()
     }
 
     #[test]
-    fn an_agent_offered_by_two_accounts_gets_a_route_through_each_in_account_order() {
+    fn an_agent_two_accounts_offer_is_one_agent_with_a_route_through_each() {
         let file = user_roster(
             r#"
             [[catalog]]
@@ -869,20 +902,54 @@ mod tests {
             "#,
         );
         let roster = Roster::load(file.path()).unwrap();
-        assert_eq!(route_accounts(&roster, "opus"), ["claude", "agy"]);
-        let via_agy = &roster.routes("opus")[1].agent;
-        assert_eq!(via_agy.model, "example-agy-model");
-        assert_eq!(via_agy.description, "A test agent in Antigravity");
-        assert_eq!(
-            via_agy.efforts().as_slice(),
-            [Effort::Low, Effort::Medium, Effort::High]
-        );
-        assert_eq!(
-            via_agy.benchmark.as_ref().map(|b| b.intelligence),
-            Some(42.0),
-            "a route carries its agent's figures"
-        );
         assert_eq!(roster.names().iter().filter(|n| **n == "opus").count(), 1);
+        let opus = roster.agent("opus").unwrap();
+        assert_eq!(opus.description, "A test agent", "as the catalog writes it");
+        assert_eq!(opus.benchmark.as_ref().map(|b| b.intelligence), Some(42.0));
+
+        assert_eq!(route_accounts(&roster, "opus"), ["claude", "agy"], "in account order");
+        let [via_claude, via_agy] = roster.routes("opus")[..] else {
+            panic!("two routes")
+        };
+        assert_eq!(via_claude.model, "example-claude-model");
+        assert_eq!(via_claude.efforts, BuiltIn::Claude.efforts().as_slice());
+        assert_eq!(via_agy.model, "example-agy-model");
+        assert_eq!(via_agy.harness, Harness::BuiltIn(BuiltIn::Agy));
+        assert_eq!(via_agy.efforts, [Effort::Low, Effort::Medium, Effort::High]);
+    }
+
+    #[test]
+    fn an_agent_two_accounts_define_is_what_the_first_says_it_is() {
+        let roster = Roster::from_test_toml(
+            r#"
+            [[account]]
+            name = "first"
+            harness = "claude"
+            [[account.agent]]
+            name = "reader"
+            model = "example-model-30b"
+            description = "The first account's words"
+            best_for = "reading"
+
+            [[account]]
+            name = "second"
+            harness = "codex"
+            [[account.agent]]
+            name = "reader"
+            model = "example-model-70b"
+            description = "The second account's words"
+            best_for = "writing"
+            "#,
+        );
+        let [reader] = roster.agents() else { panic!("one agent") };
+        assert_eq!(reader.description, "The first account's words");
+        assert_eq!(reader.best_for.as_deref(), Some("reading"));
+        let models: Vec<&str> = roster.routes("reader").iter().map(|r| r.model.as_str()).collect();
+        assert_eq!(
+            models,
+            ["example-model-30b", "example-model-70b"],
+            "each route keeps its own model"
+        );
     }
 
     #[test]
@@ -896,34 +963,69 @@ mod tests {
 
             [[account]]
             name = "local"
-            max_runs = 2
 
             [[account.agent]]
             name = "lab-claude"
             harness = "claude"
             model = "$LAB_MODEL"
             effort = "medium"
-            description = "Claude Code on a local model"
+            description = "A lab model"
             env = { ANTHROPIC_BASE_URL = "$LAB_SERVER" }
 
             [[account.agent]]
             name = "lab-codex"
             harness = "codex"
             model = "$LAB_MODEL"
-            description = "Codex on a local model"
+            description = "A lab model"
             "#,
         );
         let roster = Roster::load(file.path()).unwrap();
         assert!(
-            roster.get("sonnet").is_none(),
+            roster.agent("sonnet").is_none(),
             "the user's claude account leaves sonnet out"
         );
-        let local = roster.get("lab-claude").unwrap();
-        assert_eq!(local.source, Source::User);
-        assert_eq!(local.agent.env["ANTHROPIC_BASE_URL"], "$LAB_SERVER");
-        assert_eq!(local.agent.account.max_runs, Some(2));
-        assert_eq!(roster.get("lab-codex").unwrap().agent.account.name, "local");
-        assert_eq!(roster.get("sol").unwrap().source, Source::BuiltIn);
+        assert_eq!(route_accounts(&roster, "lab-claude"), ["local"]);
+        let lab_claude = roster.routes("lab-claude")[0];
+        assert_eq!(lab_claude.env["ANTHROPIC_BASE_URL"], "$LAB_SERVER");
+        assert_eq!(lab_claude.effort, Some(Effort::Medium));
+        assert_eq!(route_accounts(&roster, "lab-codex"), ["local"]);
+        assert_eq!(roster.account("local").unwrap().source, Source::User);
+        assert_eq!(roster.account("codex").unwrap().source, Source::BuiltIn);
+        let names: Vec<&str> = roster.accounts().iter().map(|a| a.name.as_str()).collect();
+        let built_in = Roster::built_in();
+        let mut expected: Vec<&str> = built_in.accounts().iter().map(|a| a.name.as_str()).collect();
+        expected.push("local");
+        assert_eq!(
+            names, expected,
+            "an account that replaces a built-in one keeps its place, and the rest follow"
+        );
+    }
+
+    #[test]
+    fn an_accounts_max_runs_is_read_from_the_account() {
+        let roster = Roster::from_test_toml(
+            r#"
+            [[account]]
+            name = "local"
+            harness = "claude"
+            max_runs = 2
+            [[account.agent]]
+            name = "reader"
+            model = "example-model-30b"
+            description = "A test agent"
+
+            [[account]]
+            name = "idle"
+            max_runs = 3
+            "#,
+        );
+        let reader = roster.routes("reader")[0];
+        assert_eq!(roster.account_of(reader).max_runs, Some(2));
+        assert_eq!(
+            roster.account("idle").unwrap().max_runs,
+            Some(3),
+            "an account has its cap whether or not it offers an agent"
+        );
     }
 
     #[test]
@@ -1016,6 +1118,67 @@ mod tests {
         assert!(matches!(Roster::load(file.path()), Err(RosterError::Parse { .. })));
     }
 
+    /// The subject and problem of the error a user roster doesn't load with,
+    /// which has to be about that file.
+    fn invalid(text: &str) -> (Subject, String) {
+        let file = user_roster(text);
+        match Roster::load(file.path()) {
+            Err(RosterError::Invalid {
+                origin,
+                subject,
+                problem,
+            }) => {
+                assert_eq!(origin, Origin::User(file.path().to_path_buf()));
+                (subject, problem)
+            }
+            other => panic!("not invalid: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_duplicate_account_is_invalid_not_a_parse_error() {
+        let account = "[[account]]\nname = \"x\"\n";
+        assert_eq!(
+            invalid(&format!("{account}{account}")),
+            (Subject::Account("x".into()), "is defined twice".into())
+        );
+        let entry = "[[catalog]]\nname = \"example\"\ndescription = \"A test agent\"\nmodels = { claude = \"m\" }\n";
+        assert_eq!(
+            invalid(&format!("{entry}{entry}")),
+            (Subject::Agent("example".into()), "is defined twice".into())
+        );
+        let model = "[[served_model]]\nid = \"example-model-30b\"\n";
+        assert_eq!(
+            invalid(&format!("{model}{model}")),
+            (
+                Subject::ServedModel("example-model-30b".into()),
+                "is defined twice".into()
+            )
+        );
+    }
+
+    #[test]
+    fn a_bad_benchmark_date_names_the_source() {
+        let text =
+            "[benchmark_sources.mine]\nname = \"My runs\"\nurl = \"https://example.com\"\nread = \"last week\"\n";
+        assert_eq!(
+            invalid(text),
+            (
+                Subject::BenchmarkSource("mine".into()),
+                "was read on `last week`, which isn't a YYYY-MM-DD date".into()
+            )
+        );
+        let file = user_roster(text);
+        let error = Roster::load(file.path()).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!(
+                "{}: benchmark source `mine` was read on `last week`, which isn't a YYYY-MM-DD date",
+                file.path().display()
+            )
+        );
+    }
+
     fn harness_with_output(output: &str) -> String {
         format!(
             "[[harness]]\nname = \"muse\"\nprogram = \"muse-code\"\nargs = [\"{{model}}\"]\n\n[harness.output]\n{output}"
@@ -1041,7 +1204,7 @@ mod tests {
     }
 
     #[test]
-    fn fallbacks_name_agents_from_the_whole_roster() {
+    fn a_fallback_belongs_to_the_agent_not_to_each_route() {
         let file = user_roster(
             r#"
             [[account]]
@@ -1055,26 +1218,26 @@ mod tests {
             "#,
         );
         let roster = Roster::load(file.path()).unwrap();
-        assert_eq!(roster.get("sol").unwrap().fallback.as_deref(), Some("opus"));
-        assert!(
-            roster
-                .routes("opus")
-                .iter()
-                .all(|e| e.fallback.as_deref() == Some("sol"))
+        assert_eq!(route_accounts(&roster, "opus"), ["claude", "agy"]);
+        assert_eq!(roster.agent("opus").unwrap().fallback.as_deref(), Some("sol"));
+        assert_eq!(
+            roster.agent("sol").unwrap().fallback.as_deref(),
+            Some("opus"),
+            "a fallback can name a built-in account's agent"
         );
-        assert_eq!(roster.get("neon").unwrap().fallback, None);
+        assert_eq!(roster.agent("neon").unwrap().fallback, None);
+    }
 
+    #[test]
+    fn a_fallback_is_between_two_agents_of_the_roster() {
         for (fallbacks, problem) in [
-            ("sol = \"sol\"", "agent `sol` falls back to itself"),
-            (
-                "sol = \"nope\"",
-                "agent `sol` falls back to `nope`, which isn't in the roster",
-            ),
-            ("nope = \"sol\"", "agent `nope` isn't in the roster"),
+            ("sol = \"sol\"", "falls back to itself"),
+            ("sol = \"nope\"", "falls back to `nope`, which isn't in the roster"),
+            ("nope = \"sol\"", "has a fallback, but isn't in the roster"),
         ] {
-            let file = user_roster(&format!("[fallbacks]\n{fallbacks}\n"));
-            let error = Roster::load(file.path()).unwrap_err().to_string();
-            assert!(error.contains(problem), "{error}");
+            let (subject, found) = invalid(&format!("[fallbacks]\n{fallbacks}\n"));
+            let agent = fallbacks.split(' ').next().unwrap();
+            assert_eq!((subject, found.as_str()), (Subject::Agent(agent.into()), problem));
         }
     }
 }

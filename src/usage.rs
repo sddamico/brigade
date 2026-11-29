@@ -5,7 +5,7 @@
 use crate::accounts::{Covers, Quota, Window};
 use crate::harness::{BuiltIn, Harness};
 use crate::invocation::claude_reset;
-use crate::roster::AccountDef;
+use crate::roster::Account;
 use crate::time::utc_epoch;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ pub enum ReadError {
 
 /// The harness an account's quotas can be read from: its own, when that's a
 /// built-in one. A custom harness has no way to report usage.
-pub fn readable(account: &AccountDef) -> Option<BuiltIn> {
+pub fn readable(account: &Account) -> Option<BuiltIn> {
     match account.harness {
         Some(Harness::BuiltIn(harness)) => Some(harness),
         Some(Harness::Custom(_)) | None => None,
@@ -35,7 +35,7 @@ pub fn readable(account: &AccountDef) -> Option<BuiltIn> {
 /// The account's quotas, as `harness`, the one `readable` gives, reports them
 /// now. Reset times are read in `local_zone`, the machine's.
 pub fn read(
-    account: &AccountDef,
+    account: &Account,
     harness: BuiltIn,
     env: &Env,
     local_zone: Option<&str>,

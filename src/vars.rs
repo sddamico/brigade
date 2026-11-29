@@ -166,7 +166,7 @@ mod tests {
     fn a_routes_model_env_and_args_expand_from_the_environment() {
         let roster = Roster::from_test_toml(ROSTER);
         let vars = Env::from_pairs([("MODEL", "example-model"), ("SERVER", "https://example.org")]);
-        let route = roster.get("reader").unwrap().agent.resolve(&vars).unwrap();
+        let route = roster.routes("reader")[0].resolve(&vars).unwrap();
         assert_eq!(route.model, "example-model");
         assert_eq!(route.env, [("ENDPOINT".into(), "https://example.org/v1".into())]);
         assert_eq!(route.args, ["--endpoint=https://example.org"]);
@@ -176,7 +176,7 @@ mod tests {
     fn an_unset_variable_is_named_with_the_route_or_account_that_needs_it() {
         let roster = Roster::from_test_toml(ROSTER);
         let vars = Env::from_pairs([("MODEL", "example-model")]);
-        let route = roster.get("reader").unwrap().agent.resolve(&vars).unwrap_err();
+        let route = roster.routes("reader")[0].resolve(&vars).unwrap_err();
         assert_eq!(
             route.to_string(),
             "`reader` on the lab account needs $SERVER, which isn't set"

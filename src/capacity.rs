@@ -3,7 +3,7 @@
 
 use crate::accounts::{self, AccountState, Availability, Cause, Cleared, Lifts, LimitInEffect, Quota, Scope, Usage};
 use crate::effort::Effort;
-use crate::roster::{Benchmark, Entry, Roster, Source};
+use crate::roster::{Account, Benchmark, Roster, Route, Source};
 use crate::run_id::RunId;
 use crate::runs::{self, State};
 use crate::settings::Settings;
@@ -11,7 +11,7 @@ use crate::usage::{self, ReadError};
 use crate::vars::UnsetVar;
 use crate::worker;
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 /// A limit or used-up quota holding runs back, as `--json` shows it.
@@ -159,30 +159,32 @@ pub struct AgentCapacity {
     pub state: RouteState,
 }
 
-/// Every account the roster's agents use, plus any brigade has state for.
+/// Every account of the roster, plus any brigade has state for, by name.
 pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<AccountCapacity>, String> {
-    let mut accounts: BTreeMap<_, _> = roster
-        .models_by_account(&settings.env)
-        .map(|(account, routes)| (account.name.clone(), (routes, account.max_runs)))
+    let names: BTreeSet<String> = roster
+        .accounts()
+        .iter()
+        .map(|account| account.name.clone())
+        .chain(accounts::known(settings))
         .collect();
-    for name in accounts::known(settings) {
-        accounts.entry(name).or_default();
-    }
     let (running, waiting) = (runs::running(settings), waiting(settings)?);
     let alive = |id: &RunId| runs::is_going(settings, id);
-    accounts
+    names
         .into_iter()
-        .map(|(account, (agents, max_runs))| {
+        .map(|account| {
+            let max_runs = roster.account(&account).and_then(|account| account.max_runs);
             let running = running.get(&account).copied().unwrap_or(0);
             let waiting = waiting.get(&account).copied().unwrap_or(0);
             let state = accounts::load(settings, &account)?;
-            let agents: Vec<AgentCapacity> = agents
+            let agents: Vec<AgentCapacity> = roster
+                .routes_on(&account)
                 .into_iter()
-                .map(|(entry, model)| {
+                .map(|route| {
+                    let model = route.listed_model(&settings.env);
                     let availability = state.availability(&model, None, &|| running, max_runs, now, &alive);
                     AgentCapacity {
                         state: RouteState::of(availability),
-                        name: entry.agent.name.clone(),
+                        name: route.agent.clone(),
                         model,
                     }
                 })
@@ -208,12 +210,15 @@ pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Ac
 #[derive(Debug, Serialize)]
 pub struct AgentView {
     pub name: String,
+    /// What it is, as the roster writes it, or as the served model's entry
+    /// does. Each route says which product it runs in.
+    pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub best_for: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub benchmark: Option<Benchmark>,
     /// The model its server reports serving, when the roster knows that model,
-    /// which then gives the best-for and benchmark.
+    /// which then gives the description, best-for and benchmark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub served_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -227,11 +232,13 @@ pub struct AgentView {
 pub struct RouteView {
     pub account: String,
     pub harness: String,
+    /// What replies call the harness, e.g. Claude Code.
+    pub product: String,
     pub model: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
     pub efforts: Vec<Effort>,
-    pub description: String,
+    /// The roster the route's account is from.
     pub source: Source,
     /// With the `limit` holding it back, which may be on the whole account.
     #[serde(flatten)]
@@ -264,20 +271,19 @@ fn waiting(settings: &Settings) -> Result<BTreeMap<String, usize>, String> {
 pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<AgentView>, String> {
     let running = runs::running(settings);
     let mut by_agent: BTreeMap<&str, Vec<RouteView>> = BTreeMap::new();
-    for (account, routes) in roster.models_by_account(&settings.env) {
+    for account in roster.accounts() {
         let state = accounts::load(settings, &account.name)?;
-        for (entry, model) in routes {
+        for on_account in roster.routes_on(&account.name) {
             by_agent
-                .entry(&entry.agent.name)
+                .entry(&on_account.agent)
                 .or_default()
-                .push(route(settings, entry, &state, &running, now, model));
+                .push(route(settings, on_account, account, &state, &running, now));
         }
     }
     let agents = roster
         .agents()
-        .into_iter()
-        .map(|first| {
-            let agent = &first.agent;
+        .iter()
+        .map(|agent| {
             let routes = by_agent.remove(agent.name.as_str()).expect("each agent has a route");
             // A server listing several models may list every one it can load, so
             // the list doesn't say which one runs.
@@ -287,6 +293,9 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Agen
             });
             AgentView {
                 name: agent.name.clone(),
+                description: served
+                    .and_then(|m| m.description.clone())
+                    .unwrap_or_else(|| agent.description.clone()),
                 best_for: served
                     .and_then(|m| m.best_for.clone())
                     .or_else(|| agent.best_for.clone()),
@@ -295,7 +304,7 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Agen
                     None => agent.benchmark.clone(),
                 },
                 served_model: served.map(|m| m.id.clone()),
-                fallback: first.fallback.clone(),
+                fallback: agent.fallback.clone(),
                 free: routes.iter().any(|r| r.state == RouteState::Free),
                 routes,
             }
@@ -306,32 +315,32 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Agen
 
 fn route(
     settings: &Settings,
-    entry: &Entry,
+    route: &Route,
+    account: &Account,
     state: &AccountState,
     running: &BTreeMap<String, usize>,
     now: u64,
-    model: String,
 ) -> RouteView {
-    let agent = &entry.agent;
-    let running = running.get(&agent.account.name).copied().unwrap_or(0);
+    let model = route.listed_model(&settings.env);
+    let running = running.get(&account.name).copied().unwrap_or(0);
     let quotas: Vec<Quota> = state
         .current_quotas(now)
         .into_iter()
         .filter(|q| q.covers.includes(&model))
         .collect();
-    let availability = state.availability(&model, None, &|| running, agent.account.max_runs, now, &|id| {
+    let availability = state.availability(&model, None, &|| running, account.max_runs, now, &|id| {
         runs::is_going(settings, id)
     });
     RouteView {
-        account: agent.account.name.clone(),
-        harness: agent.harness.name().to_string(),
-        effort: agent.effort,
-        efforts: agent.efforts().as_slice().to_vec(),
-        description: agent.description.clone(),
-        source: entry.source,
+        account: account.name.clone(),
+        harness: route.harness.name().to_string(),
+        product: route.harness.product().to_string(),
+        effort: route.effort,
+        efforts: route.efforts.clone(),
+        source: account.source,
         state: RouteState::of(availability),
         running,
-        max_runs: agent.account.max_runs,
+        max_runs: account.max_runs,
         quotas_read_at: state
             .quotas
             .as_ref()
@@ -531,6 +540,68 @@ mod tests {
         assert_eq!(
             agents(&set, &roster, 0).unwrap()[0].routes[0].model,
             "example-model-30b"
+        );
+    }
+
+    #[test]
+    fn capacity_lists_each_roster_account_once_with_its_routes() {
+        let roster = Roster::from_test_toml(
+            r#"
+            [[catalog]]
+            name = "reader"
+            description = "A test agent"
+            models = { claude = "example-model-30b", codex = "example-model-70b" }
+
+            [[account]]
+            name = "work"
+            harness = "claude"
+            max_runs = 2
+            agents = ["reader"]
+
+            [[account]]
+            name = "home"
+            harness = "codex"
+            agents = ["reader"]
+            [[account.agent]]
+            name = "writer"
+            model = "example-model-9b"
+            description = "A test agent"
+
+            [[account]]
+            name = "idle"
+            max_runs = 1
+        "#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = test_settings(dir.path());
+        let accounts = capacity(&settings, &roster, 0).unwrap();
+        let listed: Vec<_> = accounts
+            .iter()
+            .map(|account| {
+                let agents: Vec<_> = account
+                    .agents
+                    .iter()
+                    .map(|agent| (agent.name.as_str(), agent.model.as_str()))
+                    .collect();
+                (account.account.as_str(), account.max_runs, agents)
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (
+                    "home",
+                    None,
+                    vec![("reader", "example-model-70b"), ("writer", "example-model-9b")]
+                ),
+                ("idle", Some(1), vec![]),
+                ("work", Some(2), vec![("reader", "example-model-30b")]),
+            ]
+        );
+        assert_eq!(
+            accounts[1].state,
+            AccountAvailability::NoAgents,
+            "an account that offers nothing is still the roster's"
         );
     }
 

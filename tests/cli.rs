@@ -211,7 +211,7 @@ fn run_from_json(output: &Output) -> Started {
 fn read_only_codex_run_prints_the_reply_and_how_to_continue() {
     let sandbox = Sandbox::new();
     let roster = Roster::built_in();
-    let model = &roster.get("sol").unwrap().agent.model;
+    let model = &roster.routes("sol")[0].model;
     let output = sandbox.brigade(&["run", "sol", "--effort", "high", "find", "the", "bug"]);
     assert!(output.status.success(), "{}", stderr(&output));
 
@@ -267,14 +267,14 @@ fn user_roster_agents_get_their_env_expanded() {
         harness = "claude"
         model = "local"
         effort = "medium"
-        description = "Claude Code on a local model"
+        description = "A local model"
         env = { ANTHROPIC_BASE_URL = "$LAB_SERVER" }
         "#,
     );
 
     let listed = stdout(&sandbox.brigade(&["agents"]));
     assert!(
-        listed.contains("lab-claude\n  local account: Claude Code on a local model (local, effort medium, from "),
+        listed.contains("lab-claude: A local model\n  local account: Claude Code (local, effort medium, from "),
         "{listed}"
     );
 
@@ -990,7 +990,7 @@ name = "local"
 name = "lab-claude"
 harness = "claude"
 model = "local"
-description = "Claude Code on the local model"
+description = "The local model"
 "#;
     sandbox.user_roster(roster);
     let home = sandbox.root();
@@ -1080,7 +1080,7 @@ harness = "muse"
 [[account.agent]]
 name = "muse"
 model = "muse-2"
-description = "Muse Code's own model"
+description = "Muse 2"
 "#;
 
 #[test]
@@ -1149,8 +1149,8 @@ fn a_custom_harness_with_a_host_section_gets_forwarders_for_every_other_agent() 
     assert!(installed.status.success(), "{}", stderr(&installed));
 
     let dir = sandbox.root().join(".muse/agents");
-    for entry in Roster::built_in().agents() {
-        let name = &entry.agent.name;
+    for agent in Roster::built_in().agents() {
+        let name = &agent.name;
         let forwarder = fs::read_to_string(dir.join(format!("{name}.md"))).unwrap();
         assert!(
             forwarder.starts_with("---\n# Written by `brigade install-agents`"),
@@ -1158,7 +1158,7 @@ fn a_custom_harness_with_a_host_section_gets_forwarders_for_every_other_agent() 
         );
         assert!(forwarder.contains(&format!("\nname: {name}\n")), "{forwarder}");
         assert!(
-            forwarder.contains(&format!("description: \"{}", entry.agent.description)),
+            forwarder.contains(&format!("description: \"{} in ", agent.description)),
             "{forwarder}"
         );
         assert!(forwarder.contains(&format!("brigade run {name}")), "{forwarder}");
@@ -1192,10 +1192,9 @@ fn calls(sandbox: &Sandbox, cli: &str) -> usize {
 
 fn built_in_account_agents(account: &str) -> String {
     Roster::built_in()
-        .entries()
+        .routes_on(account)
         .iter()
-        .filter(|entry| entry.agent.account.name == account)
-        .map(|entry| entry.agent.name.as_str())
+        .map(|route| route.agent.as_str())
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -1300,7 +1299,7 @@ fn wait_and_cancel_refuse_an_id_that_points_outside_the_runs_directory() {
 fn an_agy_limit_is_on_its_model_alone() {
     let sandbox = Sandbox::new();
     let roster = Roster::built_in();
-    let model = &roster.get("neon").unwrap().agent.model;
+    let model = &roster.routes("neon")[0].model;
     let limited = sandbox
         .command(&["run", "neon", "go"])
         .env("FAKE_LIMIT", "agy")
@@ -1356,7 +1355,7 @@ fn stored_reset(sandbox: &Sandbox, account: &str) -> Option<u64> {
 fn a_codex_limit_for_one_model_holds_that_model_alone() {
     let sandbox = Sandbox::new();
     let roster = Roster::built_in();
-    let model = &roster.get("sol").unwrap().agent.model;
+    let model = &roster.routes("sol")[0].model;
     let limited = sandbox
         .command(&["run", "sol", "go"])
         .env("FAKE_CASE", "model-limited")
@@ -1534,11 +1533,15 @@ fn a_full_account_holds_runs_until_a_slot_frees() {
     );
     let agents = stdout(&sandbox.brigade(&["agents"]));
     let roster = Roster::built_in();
-    let sol = &roster.get("sol").unwrap().agent;
+    let (sol, route) = (roster.agent("sol").unwrap(), roster.routes("sol")[0]);
     assert!(
         agents.contains(&format!(
-            "  codex account: {} ({}, the harness's default effort, from ",
-            sol.description, sol.model
+            "sol: {}. Best for {}.",
+            sol.description,
+            sol.best_for.as_deref().unwrap()
+        )) && agents.contains(&format!(
+            "  codex account: Codex ({}, the harness's default effort, from ",
+            route.model
         )),
         "{agents}"
     );
@@ -1623,10 +1626,49 @@ agents = ["neon", "hydrogen", "opus"]
 }
 
 #[test]
+fn agents_json_has_the_description_on_the_agent_and_the_product_on_the_route() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+[[catalog]]
+name = "opus"
+description = "Test agent offered through two harnesses"
+models = { claude = "example-claude-model", agy = "example-agy-model" }
+
+[[account]]
+name = "agy"
+harness = "agy"
+agents = ["neon", "hydrogen", "opus"]
+"#,
+    );
+
+    let opus = agent_json(&sandbox, "opus");
+    assert_eq!(opus["description"], "Test agent offered through two harnesses");
+    let routes = opus["routes"].as_array().unwrap();
+    let products: Vec<_> = routes
+        .iter()
+        .map(|route| (route["account"].as_str().unwrap(), route["product"].as_str().unwrap()))
+        .collect();
+    assert_eq!(products, [("claude", "Claude Code"), ("agy", "Antigravity")]);
+    assert!(
+        routes.iter().all(|route| route.get("description").is_none()),
+        "a route has no description of its own: {opus}"
+    );
+
+    let listed = stdout(&sandbox.brigade(&["agents"]));
+    assert!(
+        listed.contains(
+            "opus: Test agent offered through two harnesses\n  claude account: Claude Code (example-claude-model, "
+        ) && listed.contains("\n  agy account: Antigravity (example-agy-model, "),
+        "{listed}"
+    );
+}
+
+#[test]
 fn capacity_and_agents_show_a_probed_route_as_probing() {
     let sandbox = Sandbox::new();
     let roster = Roster::built_in();
-    let model = &roster.get("neon").unwrap().agent.model;
+    let model = &roster.routes("neon")[0].model;
     let limited = sandbox
         .command(&["run", "neon", "go"])
         .env("FAKE_LIMIT", "agy")
@@ -1721,7 +1763,7 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
 fn capacity_json_has_no_backoff_internals() {
     let sandbox = Sandbox::new();
     let roster = Roster::built_in();
-    let model = &roster.get("neon").unwrap().agent.model;
+    let model = &roster.routes("neon")[0].model;
     let limited = sandbox
         .command(&["run", "neon", "go"])
         .env("FAKE_LIMIT", "agy")
@@ -1867,8 +1909,8 @@ models = { agy = "gemini-4-neon" }
 
     let agents = stdout(&sandbox.brigade(&["agents"]));
     let roster = Roster::built_in();
-    let sol_model = &roster.get("sol").unwrap().agent.model;
-    let opus_model = &roster.get("opus").unwrap().agent.model;
+    let sol_model = &roster.routes("sol")[0].model;
+    let opus_model = &roster.routes("opus")[0].model;
     assert!(
         agents.contains(&format!(
             "({sol_model}, the harness's default effort): limited until 2030-03-17"
@@ -1982,7 +2024,7 @@ fn agent_json(sandbox: &Sandbox, name: &str) -> serde_json::Value {
 }
 
 #[test]
-fn a_local_agent_takes_the_benchmark_of_the_model_its_server_serves() {
+fn a_local_agent_takes_what_the_roster_says_of_the_model_its_server_serves() {
     let sandbox = Sandbox::new();
     let models = sandbox.root().join("models.json");
     fs::write(&models, r#"{"data":[{"id":"lab-model-a","object":"model"}]}"#).unwrap();
@@ -1995,6 +2037,7 @@ read = "2026-11-27"
 
 [[served_model]]
 id = "lab-model-a"
+description = "Lab Model A"
 best_for = "private, simple or high-volume work"
 benchmark = {{ source = "aa-local", intelligence = 28 }}
 
@@ -2006,14 +2049,14 @@ models_url = "file://{}"
 name = "lab-claude"
 harness = "claude"
 model = "local"
-description = "Claude Code on the local model"
+description = "The local model"
 "#,
         models.display()
     ));
 
     let before = stdout(&sandbox.brigade(&["agents"]));
     assert!(
-        before.contains("lab-claude\n  local account:"),
+        before.contains("lab-claude: The local model\n  local account:"),
         "nothing known before a refresh: {before}"
     );
 
@@ -2029,7 +2072,8 @@ description = "Claude Code on the local model"
         "{listed}"
     );
     assert!(
-        listed.contains("lab-claude: Best for private, simple or high-volume work. Scores 28 (aa-local).\n"),
+        listed
+            .contains("lab-claude: Lab Model A. Best for private, simple or high-volume work. Scores 28 (aa-local).\n"),
         "{listed}"
     );
     assert!(
@@ -2039,6 +2083,7 @@ description = "Claude Code on the local model"
     assert!(listed.contains(", serving lab-model-a): free\n"), "{listed}");
     let local = agent_json(&sandbox, "lab-claude");
     assert_eq!(local["served_model"], "lab-model-a");
+    assert_eq!(local["description"], "Lab Model A");
     assert_eq!(local["benchmark"]["intelligence"], 28.0);
     assert_eq!(local["benchmark"]["source"]["key"], "aa-local");
     assert_eq!(local["routes"][0]["serving"][0], "lab-model-a");
@@ -2047,8 +2092,8 @@ description = "Claude Code on the local model"
     sandbox.brigade(&["capacity", "--refresh"]);
     let switched = stdout(&sandbox.brigade(&["agents"]));
     assert!(
-        switched.contains("lab-claude\n"),
-        "a model with no entry says nothing: {switched}"
+        switched.contains("lab-claude: The local model\n"),
+        "a model with no entry leaves the agent as the roster has it: {switched}"
     );
     assert!(switched.contains(", serving lab-model-b)"), "{switched}");
 
@@ -2056,7 +2101,7 @@ description = "Claude Code on the local model"
     fs::write(&models, r#"{"data":[{"id":"lab-model-b"},{"id":"lab-model-a"}]}"#).unwrap();
     sandbox.brigade(&["capacity", "--refresh"]);
     let several = stdout(&sandbox.brigade(&["agents"]));
-    assert!(several.contains("lab-claude\n"), "{several}");
+    assert!(several.contains("lab-claude: The local model\n"), "{several}");
     assert!(several.contains(", serving lab-model-b, lab-model-a)"), "{several}");
 
     // A failed read forgets what the server served before.
@@ -2070,7 +2115,7 @@ description = "Claude Code on the local model"
         stderr(&failed)
     );
     let forgotten = stdout(&sandbox.brigade(&["agents"]));
-    assert!(forgotten.contains("lab-claude\n"), "{forgotten}");
+    assert!(forgotten.contains("lab-claude: The local model\n"), "{forgotten}");
     assert!(!forgotten.contains("serving"), "{forgotten}");
 }
 
@@ -2949,7 +2994,7 @@ args = ["--account-flag", "account-arg-secret"]
 name = "local-claude"
 harness = "claude"
 model = "example-model-30b"
-description = "Claude Code on a model server"
+description = "A model on its own server"
 env = { ANTHROPIC_BASE_URL = "http://example.invalid:8000", ANTHROPIC_AUTH_TOKEN = "env-secret" }
 args = ["--agent-flag", "agent-arg-secret"]
 

@@ -221,12 +221,14 @@ fn limits(
     now: u64,
     alive: &dyn Fn(&RunId) -> bool,
 ) -> Result<BTreeMap<LimitKey, LimitInEffect>, String> {
-    let mut models: BTreeMap<_, Vec<_>> = roster
-        .models_by_account(&settings.env)
-        .map(|(account, routes)| {
+    let mut models: BTreeMap<String, Vec<String>> = roster
+        .accounts()
+        .iter()
+        .map(|account| {
+            let routes = roster.routes_on(&account.name);
             (
                 account.name.clone(),
-                routes.into_iter().map(|(_, model)| model).collect(),
+                routes.iter().map(|route| route.listed_model(&settings.env)).collect(),
             )
         })
         .collect();

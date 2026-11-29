@@ -10,13 +10,13 @@ A brigade agent is a named worker that runs in one harness's CLI on one model. Y
 <!-- roster: generated from roster.toml -->
 | Agent | Runs in | Model | Effort | What it is |
 |---|---|---|---|---|
-| `fable` | Claude Code | `fable` | harness default | Claude Fable in Claude Code |
-| `opus` | Claude Code | `opus` | harness default | Claude Opus in Claude Code |
-| `sonnet` | Claude Code | `sonnet` | harness default | Claude Sonnet in Claude Code |
-| `sol` | Codex | `gpt-6.2-sol` | harness default | GPT-6.2 Sol in Codex |
-| `astra` | Codex | `gpt-6.2-astra` | harness default | GPT-6.2 Astra in Codex |
-| `neon` | Antigravity | `gemini-4-neon` | harness default | Gemini 4 Neon in Antigravity |
-| `hydrogen` | Antigravity | `gemini-4-hydrogen` | harness default | Gemini 4 Hydrogen in Antigravity |
+| `fable` | Claude Code | `fable` | harness default | Claude Fable |
+| `opus` | Claude Code | `opus` | harness default | Claude Opus |
+| `sonnet` | Claude Code | `sonnet` | harness default | Claude Sonnet |
+| `sol` | Codex | `gpt-6.2-sol` | harness default | GPT-6.2 Sol |
+| `astra` | Codex | `gpt-6.2-astra` | harness default | GPT-6.2 Astra |
+| `neon` | Antigravity | `gemini-4-neon` | harness default | Gemini 4 Neon |
+| `hydrogen` | Antigravity | `gemini-4-hydrogen` | harness default | Gemini 4 Hydrogen |
 <!-- /roster -->
 
 ## Briefing an agent
@@ -31,7 +31,7 @@ Runs are read-only unless the task has to change files. Ask for a write run only
 
 "You have the full brigade available to you", or words like it, means the user leaves choosing agents to you: split the work and give each piece to whichever agent fits, without waiting to be told which.
 
-1. Run `brigade agents --refresh --json` once at the start, and `brigade agents --json` before each later round of runs (or call brigade's MCP tool `agents`, with `refresh` the first time). Each agent has `best_for`, a `benchmark` (an intelligence score out of 100, and where known the cost and minutes of one benchmark task) and its `routes`. A route's `state` is `free`, `full` (its account is running all the runs it takes, so a run waits for a slot), `limited`, with `limit.until` (or `limit.retry_at` when the reset time isn't known), or `probing` (run `limit.probe` is trying a limit whose backoff ran out; treat it as limited until it ends). `limit.model` names the model the limit is on, and is left out when the limit covers the whole account. A limit has the harness's `message`, or the `quota` that is used up. Its `quotas` say how much of each usage window is used
+1. Run `brigade agents --refresh --json` once at the start, and `brigade agents --json` before each later round of runs (or call brigade's MCP tool `agents`, with `refresh` the first time). Each agent has a `description` (what it is), `best_for`, a `benchmark` (an intelligence score out of 100, and where known the cost and minutes of one benchmark task) and its `routes`. A route has the `product` it runs in on that account. Its `state` is `free`, `full` (its account is running all the runs it takes, so a run waits for a slot), `limited`, with `limit.until` (or `limit.retry_at` when the reset time isn't known), or `probing` (run `limit.probe` is trying a limit whose backoff ran out; treat it as limited until it ends). `limit.model` names the model the limit is on, and is left out when the limit covers the whole account. A limit has the harness's `message`, or the `quota` that is used up. Its `quotas` say how much of each usage window is used
 2. Give each task the cheapest agent that can do it well. Save the highest scorers for work that needs them: hard debugging, design, ambiguous problems. Well-scoped edits, searches, summaries and high-volume work go to cheaper agents, or to agents on the user's own hardware, which spend no account's usage. Between two that fit, pick the one whose quotas have more room
 3. Start agents from your own family as your ordinary subagents. Start the rest with brigade's MCP tool `run` when you have it (give `cwd` as an absolute path), otherwise as the next section says for your harness. `run` returns at once with the run's id and a `cursor`: `next_event` with that cursor waits for runs to finish (and for limits to hit or lift), and `wait` returns a run's reply. Start independent tasks in the same turn, and follow the Teams rules for worktrees and team size
 4. When a run hits a usage limit, give its task to another free agent that fits it, and tell the user about the switch. Wait for a limited agent only when no other fits

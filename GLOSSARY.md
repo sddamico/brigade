@@ -8,11 +8,11 @@
 
 **Benchmark source**: where benchmark figures come from and when they were read, under a key that each benchmark names (`aa` for the built-in Artificial Analysis figures).
 
-**Served model**: the model a server that switches models has loaded, as its `/v1/models` reports it to `capacity --refresh`. When the server lists exactly one model, an account with `models_url` gives its agents the matching `[[served_model]]` entry's best-for and benchmark.
+**Served model**: the model a server that switches models has loaded, as its `/v1/models` reports it to `capacity --refresh`. When the server lists exactly one model, an account with `models_url` gives its agents the matching `[[served_model]]` entry's description, best-for and benchmark.
 
 **Route**: an agent as one account offers it: the harness, model and account a run on it uses. An agent several accounts offer has a route through each, and a run takes the first route with capacity, in account order. A route the run passed over, limited or full, stays a candidate: the run looks at every route each time, so it takes that one later if it frees up first. `brigade agents` shows each route's state: free, full (its account is running its `max_runs`), limited, or probing (a run is trying a limit whose backoff ran out, and the rest wait for it).
 
-**Agent**: a named intelligence a task can go to, like opus or sol: a catalog entry, or an account's own agent with its model, harness and optionally an effort and extra environment and CLI arguments. With no effort in the roster or on the call, the harness's own default effort applies.
+**Agent**: a named intelligence a task can go to, like opus or sol, with a description, what it's best for, a benchmark and optionally a fallback. It comes from a catalog entry, or from an account's own agent, which also says how it runs on that account: its model, harness and optionally an effort and extra environment and CLI arguments. Own agents of one name in several accounts are one agent, described by the first account. The description says what the agent is, not where it runs: each route says that, and a forwarder's description adds the harness of the agent's first route ("Claude Opus in Claude Code"). With no effort in the roster or on the call, the harness's own default effort applies.
 
 **Harness**: a CLI an agent runs in: one of the built-in harnesses, Claude Code (`claude`), Codex (`codex`) and Antigravity (`agy`), which brigade handles in code, or a custom harness.
 

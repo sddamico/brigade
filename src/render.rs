@@ -7,7 +7,7 @@ use crate::custom;
 use crate::effort::Effort;
 use crate::harness::{BuiltIn, Format, Frontmatter, Host, HostFacts, ToolList};
 use crate::report::WAIT_SLICE_SECS;
-use crate::roster::{Agent, FORWARD, Roster, Source};
+use crate::roster::{Agent, FORWARD, Roster, Route};
 use serde::Serialize;
 use serde_json::json;
 use std::path::PathBuf;
@@ -38,19 +38,44 @@ pub fn generated_dirs() -> Vec<PathBuf> {
 pub const INSTALLED_MARK: &str =
     "Written by `brigade install-agents` from your brigade roster, which rewrites or removes it.";
 
+/// An agent as a host's session sees it: on its first route, the one a run
+/// tries first, whose harness says which family the agent is of.
+#[derive(Clone, Copy)]
+struct Listed<'a> {
+    agent: &'a Agent,
+    route: &'a Route,
+}
+
+impl<'a> Listed<'a> {
+    fn name(self) -> &'a str {
+        &self.agent.name
+    }
+}
+
+fn listed(roster: &Roster) -> Vec<Listed<'_>> {
+    roster
+        .agents()
+        .iter()
+        .map(|agent| {
+            let route = *roster.routes(&agent.name).first().expect("each agent has a route");
+            Listed { agent, route }
+        })
+        .collect()
+}
+
 /// Whether `host` gets a brigade forwarder for `agent`. An agent from the host's
 /// own family runs on the host's ordinary subagents instead, so brigade never
 /// stands in for them.
-fn forwards(host: &Host, agent: &Agent) -> bool {
-    agent.harness.name() != host.name()
+fn forwards(host: &Host, agent: Listed) -> bool {
+    agent.route.harness.name() != host.name()
 }
 
-fn forwarded<'a>(host: &Host, agents: &[&'a Agent]) -> Vec<&'a Agent> {
-    agents.iter().copied().filter(|a| forwards(host, a)).collect()
+fn forwarded<'a>(host: &Host, agents: &[Listed<'a>]) -> Vec<Listed<'a>> {
+    agents.iter().copied().filter(|a| forwards(host, *a)).collect()
 }
 
 pub fn plugin_files(roster: &Roster, version: &str, skill_template: &str) -> Result<Vec<(PathBuf, String)>, String> {
-    let agents: Vec<&Agent> = roster.agents().iter().map(|e| &e.agent).collect();
+    let agents = listed(roster);
     let mut files = vec![
         (PathBuf::from(".claude-plugin/marketplace.json"), marketplace(version)),
         (
@@ -65,7 +90,7 @@ pub fn plugin_files(roster: &Roster, version: &str, skill_template: &str) -> Res
     for host in BuiltIn::ALL {
         for agent in forwarded(&Host::BuiltIn(host), &agents) {
             files.push((
-                plugin_file(host, &agent.name),
+                plugin_file(host, agent.name()),
                 agent_forwarder(host, agent, &agents, None),
             ));
         }
@@ -92,22 +117,22 @@ pub struct InstalledFile {
 /// Every host of the roster is listed, with no files when it gets none, so
 /// the ones brigade wrote there earlier can be removed.
 pub fn installed_forwarders(roster: &Roster, built_in_roster: &Roster) -> Vec<(Host, Vec<InstalledFile>)> {
-    let agents: Vec<&Agent> = roster.agents().iter().map(|e| &e.agent).collect();
-    let own: Vec<&Agent> = roster
-        .agents()
-        .into_iter()
-        .filter(|entry| entry.source == Source::User && built_in_roster.get(&entry.agent.name).is_none())
-        .map(|entry| &entry.agent)
+    let agents = listed(roster);
+    // The plugin ships a forwarder for every agent of the built-in roster.
+    let own: Vec<Listed> = agents
+        .iter()
+        .copied()
+        .filter(|listed| built_in_roster.agent(listed.name()).is_none())
         .collect();
     roster
         .hosts()
-        .into_iter()
+        .iter()
         .map(|host| {
-            let files = match &host {
+            let files = match host {
                 Host::BuiltIn(built_in) => own
                     .iter()
-                    .map(|agent| InstalledFile {
-                        file: file_name(*built_in, &agent.name),
+                    .map(|&agent| InstalledFile {
+                        file: file_name(*built_in, agent.name()),
                         contents: agent_forwarder(*built_in, agent, &agents, Some(INSTALLED_MARK)),
                     })
                     .collect(),
@@ -124,24 +149,24 @@ pub fn installed_forwarders(roster: &Roster, built_in_roster: &Roster) -> Vec<(H
                             ],
                         ),
                     };
-                    forwarded(&host, &agents)
+                    forwarded(host, &agents)
                         .into_iter()
                         .map(|agent| {
                             file(
-                                &agent.name,
-                                forwarder_description(agent, &host),
-                                forwarder_body(Some(agent), &host, &agents),
+                                agent.name(),
+                                forwarder_description(agent, host),
+                                forwarder_body(Some(agent), host, &agents),
                             )
                         })
                         .chain([file(
                             FORWARD,
-                            forward_description(&host, &agents),
-                            forwarder_body(None, &host, &agents),
+                            forward_description(host, &agents),
+                            forwarder_body(None, host, &agents),
                         )])
                         .collect()
                 }
             };
-            (host, files)
+            (host.clone(), files)
         })
         .collect()
 }
@@ -185,10 +210,10 @@ fn marketplace(version: &str) -> String {
     }))
 }
 
-fn claude_manifest(version: &str, agents: &[&Agent]) -> String {
+fn claude_manifest(version: &str, agents: &[Listed]) -> String {
     let files: Vec<String> = forwarded(&Host::BuiltIn(BuiltIn::Claude), agents)
         .iter()
-        .map(|a| a.name.as_str())
+        .map(|a| a.name())
         .chain([FORWARD])
         .map(|name| format!("./{}", plugin_rel(BuiltIn::Claude, name)))
         .collect();
@@ -270,17 +295,18 @@ fn asks_for(name: &str) -> String {
     )
 }
 
-fn forwarder_description(agent: &Agent, host: &Host) -> String {
+fn forwarder_description(Listed { agent, route }: Listed, host: &Host) -> String {
     let best_for = agent
         .best_for
         .as_deref()
         .map(|b| format!(" (best for {b})"))
         .unwrap_or_default();
     format!(
-        "{}{best_for}, run in its own CLI through brigade. {} Write the prompt as the agent's own task; its reply comes \
-         back with the [brigade] lines without asking. Say in the prompt if the task should change files, \
+        "{} in {}{best_for}, run in its own CLI through brigade. {} Write the prompt as the agent's own task; its reply \
+         comes back with the [brigade] lines without asking. Say in the prompt if the task should change files, \
          which model or effort to use, which session to continue, or which agent to fall back to on a usage limit.{}",
         agent.description,
+        route.harness.product(),
         asks_for(&agent.name),
         worktree_hint(host),
     )
@@ -297,21 +323,21 @@ fn worktree_hint(host: &Host) -> &'static str {
 /// brigade doesn't know whether a custom host's subagents can pick a model, so
 /// its forwarders cover its own family too, as agy's do (neon from a session
 /// on another model).
-fn native_family<'a>(host: &Host, agents: &[&'a Agent]) -> Option<(BuiltIn, Vec<&'a str>, &'static str)> {
+fn native_family<'a>(host: &Host, agents: &[Listed<'a>]) -> Option<(BuiltIn, Vec<&'a str>, &'static str)> {
     let Host::BuiltIn(built_in) = host else { return None };
     let how = built_in.host_facts().native_how?;
     Some((*built_in, own_family(host, agents), how))
 }
 
-fn own_family<'a>(host: &Host, agents: &[&'a Agent]) -> Vec<&'a str> {
+fn own_family<'a>(host: &Host, agents: &[Listed<'a>]) -> Vec<&'a str> {
     agents
         .iter()
-        .filter(|a| !forwards(host, a))
-        .map(|a| a.name.as_str())
+        .filter(|a| !forwards(host, **a))
+        .map(|a| a.name())
         .collect()
 }
 
-fn forward_description(host: &Host, agents: &[&Agent]) -> String {
+fn forward_description(host: &Host, agents: &[Listed]) -> String {
     let mut description = "Hands a task to a brigade agent that has no subagent of its own here, such as one from \
         the user's roster (~/.config/brigade/roster.toml). Start the prompt with `agent: <name>`; \
         `brigade agents` shows the roster."
@@ -336,16 +362,16 @@ fn forward_description(host: &Host, agents: &[&Agent]) -> String {
 
 /// The instructions every forwarder follows. `agent` is None for the generic
 /// forwarder, which reads the agent's name from the request.
-fn forwarder_body(agent: Option<&Agent>, host: &Host, agents: &[&Agent]) -> String {
+fn forwarder_body(agent: Option<Listed>, host: &Host, agents: &[Listed]) -> String {
     let shell_tool = host.shell_tool();
     let (intro, name, effort) = match agent {
-        Some(agent) => {
-            let levels: Vec<&str> = agent.efforts().as_slice().iter().map(|e| e.as_str()).collect();
+        Some(Listed { agent, route }) => {
+            let levels: Vec<&str> = route.efforts.iter().map(|e| e.as_str()).collect();
             (
                 format!(
                     "You hand one task to the brigade agent `{}`, which runs in {}, and pass back its reply.",
                     agent.name,
-                    agent.harness.product(),
+                    route.harness.product(),
                 ),
                 agent.name.clone(),
                 format!(
@@ -448,18 +474,18 @@ fn yaml_str(value: &str) -> String {
     serde_json::to_string(value).expect("strings serialize")
 }
 
-fn agent_forwarder(host: BuiltIn, agent: &Agent, agents: &[&Agent], marker: Option<&str>) -> String {
+fn agent_forwarder(host: BuiltIn, agent: Listed, agents: &[Listed], marker: Option<&str>) -> String {
     let as_host = Host::BuiltIn(host);
     forwarder_file(
         host,
-        &agent.name,
+        agent.name(),
         &forwarder_description(agent, &as_host),
         &forwarder_body(Some(agent), &as_host, agents),
         marker,
     )
 }
 
-fn generic_forwarder(host: BuiltIn, agents: &[&Agent]) -> String {
+fn generic_forwarder(host: BuiltIn, agents: &[Listed]) -> String {
     let as_host = Host::BuiltIn(host);
     forwarder_file(
         host,
@@ -516,7 +542,7 @@ struct CodexRole<'a> {
     developer_instructions: &'a str,
 }
 
-fn skill(template: &str, agents: &[&Agent]) -> Result<String, String> {
+fn skill(template: &str, agents: &[Listed]) -> Result<String, String> {
     let start = template
         .find(ROSTER_START)
         .ok_or_else(|| format!("{SKILL_FILE} has no `{ROSTER_START}` marker"))?;
@@ -524,13 +550,13 @@ fn skill(template: &str, agents: &[&Agent]) -> Result<String, String> {
         .find(ROSTER_END)
         .ok_or_else(|| format!("{SKILL_FILE} has no `{ROSTER_END}` marker"))?;
     let mut table = String::from("| Agent | Runs in | Model | Effort | What it is |\n|---|---|---|---|---|\n");
-    for agent in agents {
+    for Listed { agent, route } in agents {
         table.push_str(&format!(
             "| `{}` | {} | `{}` | {} | {} |\n",
             agent.name,
-            agent.harness.product(),
-            agent.model,
-            agent.effort.map_or("harness default".to_string(), |e| e.to_string()),
+            route.harness.product(),
+            route.model,
+            route.effort.map_or("harness default".to_string(), |e| e.to_string()),
             agent.description,
         ));
     }

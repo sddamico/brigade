@@ -132,18 +132,18 @@ impl StoredRoute {
     }
 }
 
-impl From<&roster::Agent> for StoredRoute {
-    fn from(agent: &roster::Agent) -> StoredRoute {
+impl From<(&roster::Route, &roster::Account)> for StoredRoute {
+    fn from((route, account): (&roster::Route, &roster::Account)) -> StoredRoute {
         StoredRoute {
-            agent: agent.name.clone(),
-            account: agent.account.name.clone(),
-            max_runs: agent.account.max_runs,
-            harness: agent.harness.clone(),
-            model: agent.model.clone(),
-            effort: agent.effort,
-            efforts: agent.efforts().as_slice().to_vec(),
-            env: agent.env.clone(),
-            args: agent.args.clone(),
+            agent: route.agent.clone(),
+            account: account.name.clone(),
+            max_runs: account.max_runs,
+            harness: route.harness.clone(),
+            model: route.model.clone(),
+            effort: route.effort,
+            efforts: route.efforts.clone(),
+            env: route.env.clone(),
+            args: route.args.clone(),
         }
     }
 }
@@ -1245,7 +1245,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn neon() -> StoredRoute {
-        StoredRoute::from(&Roster::built_in().get("neon").unwrap().agent)
+        let roster = Roster::built_in();
+        let neon = roster.routes("neon")[0];
+        StoredRoute::from((neon, roster.account_of(neon)))
     }
 
     /// `agent` on `account`, taking `efforts` and set to `effort`.

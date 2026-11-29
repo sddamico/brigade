@@ -136,14 +136,14 @@ name = "local-claude"
 harness = "claude"
 model = "$MY_MODEL"
 effort = "medium"   # optional; without it the harness's default applies
-description = "Claude Code on my own model server"
+description = "The model on my own server"   # what it is; its routes say where it runs
 best_for = "private work that mustn't leave the machine"
 env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
 ```
 
 An agent more than one account offers has a route through each. `brigade run opus` takes the first route with capacity, in account order: built-in accounts first, a user account that replaces one keeping its place, then the user's others. A route that's limited or full is passed over without spending a call, but stays a candidate: each time a run looks for a slot it goes through all its routes in order, so a route it passed over is taken later if it frees up first. A run that hits a limit while running looks again the same way, and waits while any of its routes is full. `--account <account>` pins a route. `env` and `args` go to the harness's CLI, and `$VAR` and `${VAR}` expand from brigade's environment. Catalog entries of your own (`[[catalog]]`, as in [roster.toml](roster.toml)) add agents any account can opt into. `brigade agents` shows every agent, what it's best for, how its model scored on a benchmark (by default the Artificial Analysis Intelligence Index score, and the cost and minutes of one of its tasks), and its routes: whether each would take a run now, or is full, limited and until when, or probing, and the quotas covering it. `--json` gives the same for an orchestrator, and `--refresh` reads the quotas first. Each `benchmark = { source = "aa", ... }` names one of the roster's `[benchmark_sources]`, so your own figures stay labelled as yours.
 
-An account on a server that switches models, like a local one, names its model list with `models_url`. `brigade capacity --refresh` asks it which model is loaded, and the account's agents take that model's `[[served_model]]` entry, so switching models needs no roster edit. That takes a server that lists only the model it has loaded: when it lists several, as a router listing every model it can load does, the agents keep their own description. A failed read forgets what the server served before:
+An account on a server that switches models, like a local one, names its model list with `models_url`. `brigade capacity --refresh` asks it which model is loaded, and the account's agents take the description, best-for and benchmark of that model's `[[served_model]]` entry, so switching models needs no roster edit. That takes a server that lists only the model it has loaded: when it lists several, as a router listing every model it can load does, the agents keep their own. A failed read forgets what the server served before:
 
 ```toml
 [benchmark_sources.mine]
@@ -154,6 +154,7 @@ read = "2026-11-27"
 # One entry per model the server can load, by the id its /v1/models reports.
 [[served_model]]
 id = "example-model-30b"
+description = "Example Model 30B"
 best_for = "private, simple or high-volume work"
 benchmark = { source = "mine", intelligence = 30 }
 
@@ -252,7 +253,7 @@ harness = "muse"
 [[account.agent]]
 name = "muse"
 model = "muse-2"
-description = "Muse Code on its own model"
+description = "Muse 2"
 ```
 
 - **Command line**: `args`, which must use `{model}`, then `effort_args` when the run has an effort (one of `efforts`, from brigade's low to ultra), `read_only_args` or `write_args`, `resume_args` for a resumed run, and the agent's own `args`. `{prompt}` in an argument puts the task there instead of on stdin, and `{cwd}` is the run's directory

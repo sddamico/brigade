@@ -372,9 +372,9 @@ pub fn lost(record: &RunRecord, logs: &Path) -> String {
     )
 }
 
-/// One line per agent (what it's best for, its score, its fallback), then one
-/// per route: the account, harness and model it runs on there, and whether it
-/// would take a run now.
+/// One line per agent (what it is, what it's best for, its score, its
+/// fallback), then one per route: the account, product and model it runs on
+/// there, and whether it would take a run now.
 pub fn agents(agents: &[AgentView], user_file: &Path, now: u64) -> String {
     let mut sources: Vec<&BenchmarkSource> = Vec::new();
     for benchmark in agents.iter().filter_map(|a| a.benchmark.as_ref()) {
@@ -404,11 +404,12 @@ pub fn agents(agents: &[AgentView], user_file: &Path, now: u64) -> String {
             None => String::new(),
         };
         let said = format!("{best_for}{score}{fallback}");
-        if said.is_empty() {
-            out.push_str(&format!("{}\n", agent.name));
+        let stop = if said.is_empty() || agent.description.ends_with('.') {
+            ""
         } else {
-            out.push_str(&format!("{}:{said}\n", agent.name));
-        }
+            "."
+        };
+        out.push_str(&format!("{}: {}{stop}{said}\n", agent.name, agent.description));
         for route in &agent.routes {
             out.push_str(&format!("  {}\n", route_line(route, user_file, now)));
         }
@@ -449,7 +450,7 @@ fn route_line(route: &RouteView, user_file: &Path, now: u64) -> String {
     format!(
         "{} account: {} ({}, {}{source}{serves}): {state}{slots}{quotas}",
         route.account,
-        route.description,
+        route.product,
         route.model,
         effort_label(route.effort),
     )
@@ -644,8 +645,39 @@ fn age(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cause, Cleared, Unreadable, Window, cleared, listing, quota_label, said, shell_quote, usage_line};
+    use super::{
+        AgentView, Cause, Cleared, Unreadable, Window, agents, cleared, listing, quota_label, said, shell_quote,
+        usage_line,
+    };
     use crate::accounts::{Forgot, Usage, UsageStatus, UsedUp};
+    use std::path::Path;
+
+    #[test]
+    fn an_agents_line_has_one_period_between_its_description_and_the_rest() {
+        let line = |description: &str, best_for: Option<&str>| {
+            let agent = AgentView {
+                name: "reader".into(),
+                description: description.into(),
+                best_for: best_for.map(String::from),
+                benchmark: None,
+                served_model: None,
+                fallback: None,
+                free: false,
+                routes: Vec::new(),
+            };
+            agents(&[agent], Path::new("roster.toml"), 0)
+        };
+        assert_eq!(
+            line("A test agent", Some("reading")),
+            "reader: A test agent. Best for reading.\n"
+        );
+        assert_eq!(
+            line("A test agent.", Some("reading")),
+            "reader: A test agent. Best for reading.\n",
+            "a description that ends in a period gets no second one"
+        );
+        assert_eq!(line("A test agent", None), "reader: A test agent\n");
+    }
 
     #[test]
     fn a_usage_report_reads_its_window_as_quotas_do_and_its_status_in_words() {

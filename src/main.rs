@@ -5,7 +5,7 @@ use brigade::events;
 use brigade::install::{self, Change};
 use brigade::process::{self, Lineage, SignalTrap};
 use brigade::report;
-use brigade::roster::{Agent, Roster};
+use brigade::roster::{Roster, Route};
 use brigade::run_id::RunId;
 use brigade::run_status::RunStatus;
 use brigade::runs::{self, CancelOutcome, CancelReason, NewRun, Outcome, RunDir, RunRecord, State, StoredRoute};
@@ -320,24 +320,22 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         ));
     }
     let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
-    let routes = roster.routes(&args.agent);
-    let first = routes.first().ok_or_else(|| {
+    let agent = roster.agent(&args.agent).ok_or_else(|| {
         format!(
             "no agent `{}` in the roster; try one of: {}",
             args.agent,
             roster.names().join(", ")
         )
     })?;
-    let fallback_name = first.fallback.clone();
-    let mut routes: Vec<&Agent> = routes.iter().map(|e| &e.agent).collect();
+    let mut routes = roster.routes(&agent.name);
     if let Some(account) = &args.account {
-        routes.retain(|agent| &agent.account.name == account);
+        routes.retain(|route| &route.account == account);
         if routes.is_empty() {
             return Err(format!("the {account} account doesn't offer {}", args.agent));
         }
     }
     if args.resume.is_some() && args.account.is_none() && routes.len() > 1 {
-        let accounts: Vec<&str> = routes.iter().map(|a| a.account.name.as_str()).collect();
+        let accounts: Vec<&str> = routes.iter().map(|route| route.account.as_str()).collect();
         return Err(format!(
             "{} is offered by the {} accounts; say which one the session is on with --account",
             args.agent,
@@ -349,27 +347,27 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         routes.truncate(1);
     }
     if let Some(effort) = args.effort {
-        let takers: Vec<&Agent> = routes
+        let takers: Vec<&Route> = routes
             .iter()
             .copied()
-            .filter(|a| a.efforts().supports(effort))
+            .filter(|route| route.efforts().supports(effort))
             .collect();
         if takers.is_empty() {
-            let agent = routes[0];
+            let first = routes[0];
             return Err(format!(
                 "{} runs in {}, which takes {}",
                 agent.name,
-                agent.harness,
-                agent.efforts()
+                first.harness,
+                first.efforts()
             ));
         }
         routes = takers;
     }
-    let first_account = routes[0].account.name.clone();
+    let first_account = routes[0].account.clone();
     let mut routes = routes
         .into_iter()
         .enumerate()
-        .map(|(i, route)| match (i, stored(settings, route)) {
+        .map(|(i, route)| match (i, stored(settings, &roster, route)) {
             (1.., Err(error)) => Err(format!("{error}; --account {first_account} runs without that route")),
             (_, result) => result,
         })
@@ -390,7 +388,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // A resumed session lives in its own harness, where no other agent can pick it up.
     let fallback = match (&args.fallback, args.no_fallback || args.resume.is_some()) {
         (Some(name), _) => Some(name.clone()),
-        (None, false) => fallback_name,
+        (None, false) => agent.fallback.clone(),
         (None, true) => None,
     };
     if let Some(name) = &fallback {
@@ -404,13 +402,13 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
                 roster.names().join(", ")
             ));
         }
-        for entry in fallback_routes {
+        for route in fallback_routes {
             let skip = if args.fallback.is_some() {
                 "leave out --fallback to run without it"
             } else {
                 "--no-fallback runs without it"
             };
-            let fallback = stored(settings, &entry.agent)
+            let fallback = stored(settings, &roster, route)
                 .map_err(|error| format!("{error}; it's {}'s fallback, so {skip}", args.agent))?;
             routes.push(fallback);
         }
@@ -480,11 +478,11 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
 /// The route as the run keeps it, with its model's variables expanded, so a
 /// missing variable is reported before anything starts and the record names
 /// the model the harness really gets.
-fn stored(settings: &Settings, agent: &Agent) -> Result<StoredRoute, String> {
-    let resolved = agent.resolve(&settings.env).map_err(|e| unset(settings, e))?;
+fn stored(settings: &Settings, roster: &Roster, route: &Route) -> Result<StoredRoute, String> {
+    let resolved = route.resolve(&settings.env).map_err(|e| unset(settings, e))?;
     Ok(StoredRoute {
         model: resolved.model,
-        ..StoredRoute::from(agent)
+        ..StoredRoute::from((route, roster.account_of(route)))
     })
 }
 

@@ -565,8 +565,9 @@ fn tools() -> Value {
         {
             "name": "agents",
             "title": "Agents",
-            "description": "Every brigade agent: what it's best for, its benchmark (an intelligence score, and the \
-                cost and minutes of one benchmark task), and its routes, each with its `state` (free; full, so a run \
+            "description": "Every brigade agent: its `description` (what it is), what it's best for, its benchmark (an \
+                intelligence score, and the cost and minutes of one benchmark task), and its routes, each with the \
+                `product` it runs in there and its `state` (free; full, so a run \
                 waits for a slot; limited, with `limit.until` or `limit.retry_at`; or probing, while run `limit.probe` \
                 tries a limit whose backoff ran out and other runs wait for it) and the quotas covering it. Start here to pick an agent \
                 for a task.",
