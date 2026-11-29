@@ -3,8 +3,9 @@
 //! it writes, where its output keeps the reply and session, and what its limit
 //! messages say about the limit's scope and reset.
 
+mod custom;
+
 use crate::access::Access;
-use crate::custom;
 use crate::effort::Effort;
 use crate::harness::Harness;
 use crate::time::{local_date, local_epoch, next_local};
@@ -52,11 +53,7 @@ pub struct Invocation {
 /// The command line for one attempt. Files the harness is asked to write go
 /// in `run_dir`.
 pub fn build(req: Request, run_dir: &Path) -> Invocation {
-    let Resolved {
-        model,
-        env,
-        args: extra,
-    } = req.resolved;
+    let Resolved { model, args: extra, .. } = &req.resolved;
     let prompt = match (req.access, req.worktree) {
         (Access::ReadOnly, _) => format!("{READ_ONLY_NOTE}{}", req.task),
         (Access::Write, Some(worktree)) => format!("{}{}", worktree_note(worktree), req.task),
@@ -69,24 +66,15 @@ pub fn build(req: Request, run_dir: &Path) -> Invocation {
     let mut last_message = None;
     let effort = req.effort.map(|e| e.as_str());
     match req.harness {
-        Harness::Custom(custom) => {
-            let cwd = req.cwd.to_string_lossy();
-            let call = custom::Args {
-                model: &model,
-                effort: req.effort,
-                access: req.access,
-                resume: req.resume,
-                cwd: &cwd,
-            };
-            let (line, prompt_in_args) = custom.args(&call, &prompt);
-            args.extend(line);
-            args.extend(extra);
-            if !prompt_in_args {
+        Harness::Custom(harness) => {
+            args.extend(custom::args(harness, &req, &prompt));
+            args.extend_from_slice(extra);
+            if !custom::prompt_in_args(harness) {
                 stdin = Some(prompt);
             }
         }
         Harness::Claude => {
-            args.extend(strings(&["-p", "--model", &model]));
+            args.extend(strings(&["-p", "--model", model]));
             if let Some(effort) = effort {
                 args.extend(strings(&["--effort", effort]));
             }
@@ -102,13 +90,13 @@ pub fn build(req: Request, run_dir: &Path) -> Invocation {
             if let Some(session) = req.resume {
                 args.extend(strings(&["--resume", session]));
             }
-            args.extend(extra);
+            args.extend_from_slice(extra);
             stdin = Some(prompt);
         }
         Harness::Codex => {
             let cwd = req.cwd.to_string_lossy();
             let file = run_dir.join("last-message.txt");
-            args.extend(strings(&["exec", "-m", &model]));
+            args.extend(strings(&["exec", "-m", model]));
             if let Some(effort) = effort {
                 args.extend(["-c".to_string(), format!("model_reasoning_effort={effort}")]);
             }
@@ -125,7 +113,7 @@ pub fn build(req: Request, run_dir: &Path) -> Invocation {
             } else {
                 args.push("--dangerously-bypass-approvals-and-sandbox".into());
             }
-            args.extend(extra);
+            args.extend_from_slice(extra);
             // exec's own flags only apply when they come before `resume`.
             if let Some(session) = req.resume {
                 args.extend(strings(&["resume", session]));
@@ -138,7 +126,7 @@ pub fn build(req: Request, run_dir: &Path) -> Invocation {
             // agy has no stdin prompt, and a bare `-p <prompt>` is rejected when
             // the prompt starts with a dash.
             args.push(format!("--print={prompt}"));
-            args.extend(strings(&["--model", &model]));
+            args.extend(strings(&["--model", model]));
             if let Some(effort) = effort {
                 args.extend(strings(&["--effort", effort]));
             }
@@ -149,13 +137,13 @@ pub fn build(req: Request, run_dir: &Path) -> Invocation {
             if let Some(session) = req.resume {
                 args.extend(strings(&["--conversation", session]));
             }
-            args.extend(extra);
+            args.extend_from_slice(extra);
         }
     }
     Invocation {
         program: req.harness.program().to_string(),
         args,
-        env,
+        env: req.resolved.env,
         cwd: req.cwd.to_path_buf(),
         stdin,
         last_message,
@@ -294,7 +282,7 @@ pub fn parse(harness: &Harness, output: &Output, now: u64, zone: Option<&str>) -
         })
     };
     let (result, session) = match harness {
-        Harness::Custom(custom) => custom_reply(custom, output, limited),
+        Harness::Custom(harness) => custom::reply(harness, output, limited),
         Harness::Claude => claude_reply(&output.stdout, limited),
         Harness::Codex => codex_reply(output, limited),
         Harness::Agy => agy_reply(output, limited),
@@ -337,21 +325,6 @@ fn resets_at(harness: &Harness, message: &str, usage: Option<&RunUsage>, now: u6
         Harness::Agy | Harness::Custom(_) => None,
     };
     at.filter(|at| *at > now)
-}
-
-fn custom_reply(
-    harness: &custom::CustomHarness,
-    output: &Output,
-    limited: impl FnOnce(String) -> ParseFailure,
-) -> Read {
-    let (parsed, session) = custom::parse(harness, &output.stdout, &output.stderr, output.succeeded);
-    let result = match parsed {
-        custom::Parsed::Reply(message) => Ok(Reply { message }),
-        custom::Parsed::Limited(message) => Err(limited(message)),
-        custom::Parsed::Failed(error) => Err(ParseFailure::Reported(error)),
-        custom::Parsed::NoResult(error) => Err(ParseFailure::NoResult(error)),
-    };
-    (result, session)
 }
 
 /// Claude Code's stream-json, read for its final `result` event, which
@@ -625,8 +598,8 @@ fn strings(items: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::custom::OutputFormat;
-    use crate::custom::tests::muse;
+    use crate::custom::OutputSpec;
+    use crate::custom::tests::{muse, pointers};
     use crate::time::{local_epoch_for_tests, local_time};
 
     /// Before every reset time the fixtures give.
@@ -986,7 +959,7 @@ mod tests {
 
     #[test]
     fn a_failed_or_limited_run_still_reports_its_session() {
-        let muse = Harness::Custom(Box::new(muse(OutputFormat::Json)));
+        let muse = Harness::Custom(Box::new(muse(OutputSpec::Json(pointers()))));
         for (harness, stdout, session) in [
             (
                 &Harness::Claude,

@@ -24,7 +24,7 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/events.rs`: the event log (`events.jsonl` in the state directory): runs append `run_finished` as they end; `reconcile` appends `limit_hit` and `limit_lifted` from the accounts' state
 - `src/mcp.rs`: `brigade mcp`, the MCP server on stdio. Its tools run the CLI itself; it renews the leases of runs it started, and serves the event log as tools and as the MCP Events extension. It speaks 2026-07-28 (`server/discover`) and the `initialize` handshake before it
 - `src/lock.rs` provides file locks and atomic writes for state files
-- `src/custom.rs`: custom harnesses from the user roster: their command-line templates, output parsing and checks
+- `src/custom.rs`: custom harnesses as the user roster declares them: command-line templates, the output spec (`OutputSpec`, whose JSON formats require a reply pointer) and the checks on both. `src/invocation/custom.rs` runs one: it fills the templates and reads the output by the spec
 - `src/install.rs`: `brigade install-agents`, which writes forwarders for the user's own agents into each harness's user-level agents directory, marked so it only touches its own files
 - `src/render.rs`: renders everything under `plugin/` (and `.claude-plugin/marketplace.json`) from the roster. A host only gets forwarders for agents from other harnesses; its own family stays on its ordinary subagents
 - `plugin/skills/brigade/SKILL.md`: hand-written, except the roster table between the markers

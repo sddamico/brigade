@@ -1010,6 +1010,30 @@ mod tests {
         assert!(matches!(Roster::load(file.path()), Err(RosterError::Parse { .. })));
     }
 
+    fn harness_with_output(output: &str) -> String {
+        format!(
+            "[[harness]]\nname = \"muse\"\nprogram = \"muse-code\"\nargs = [\"{{model}}\"]\n\n[harness.output]\n{output}"
+        )
+    }
+
+    #[test]
+    fn a_json_harness_without_a_reply_pointer_doesnt_load() {
+        let file = user_roster(&harness_with_output("format = \"json\"\nsession = \"/session_id\"\n"));
+        let error = Roster::load(file.path()).unwrap_err().to_string();
+        assert!(error.contains("missing field `reply`"), "{error}");
+    }
+
+    #[test]
+    fn a_text_harness_with_a_reply_pointer_doesnt_load() {
+        let file = user_roster(&harness_with_output("format = \"text\"\nreply = \"/result\"\n"));
+        let error = Roster::load(file.path()).unwrap_err().to_string();
+        assert!(error.contains("unknown field `reply`"), "{error}");
+        let file = user_roster(&harness_with_output(
+            "format = \"text\"\nlimit_signs = [\"usage limit\"]\n",
+        ));
+        assert!(Roster::load(file.path()).is_ok(), "a text harness takes limit signs");
+    }
+
     #[test]
     fn fallbacks_name_agents_from_the_whole_roster() {
         let file = user_roster(
