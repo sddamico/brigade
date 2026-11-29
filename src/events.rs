@@ -8,6 +8,7 @@
 use crate::accounts;
 use crate::lock::write_atomic;
 use crate::roster::Roster;
+use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
 use serde::de::value::StrDeserializer;
@@ -33,7 +34,7 @@ pub struct Event {
 pub enum Kind {
     /// A run recorded its outcome: done, failed, limited or cancelled.
     RunFinished {
-        run: String,
+        run: RunId,
         agent: String,
         account: String,
         state: RunStatus,
@@ -101,7 +102,11 @@ fn lock(state_dir: &Path) -> Result<crate::lock::FileLock, String> {
 }
 
 /// Every event in the log, oldest first.
-pub fn all(state_dir: &Path) -> Vec<Event> {
+pub fn all(settings: &Settings) -> Vec<Event> {
+    read(&settings.state_dir)
+}
+
+fn read(state_dir: &Path) -> Vec<Event> {
     fs::read_to_string(log_file(state_dir))
         .unwrap_or_default()
         .lines()
@@ -110,16 +115,16 @@ pub fn all(state_dir: &Path) -> Vec<Event> {
 }
 
 /// The newest event's id, or 0 before the first.
-pub fn latest(state_dir: &Path) -> u64 {
-    all(state_dir).last().map_or(0, |e| e.id)
+pub fn latest(settings: &Settings) -> u64 {
+    all(settings).last().map_or(0, |e| e.id)
 }
 
 /// Appends events for what happened, leaving out a run already reported.
 fn append(state_dir: &Path, log: &[Event], kinds: Vec<Kind>, now: u64) -> Result<(), String> {
-    let reported: BTreeSet<&str> = log
+    let reported: BTreeSet<&RunId> = log
         .iter()
         .filter_map(|e| match &e.kind {
-            Kind::RunFinished { run, .. } => Some(run.as_str()),
+            Kind::RunFinished { run, .. } => Some(run),
             _ => None,
         })
         .collect();
@@ -127,7 +132,7 @@ fn append(state_dir: &Path, log: &[Event], kinds: Vec<Kind>, now: u64) -> Result
     let mut lines = String::new();
     for kind in kinds {
         if let Kind::RunFinished { run, .. } = &kind
-            && reported.contains(run.as_str())
+            && reported.contains(run)
         {
             continue;
         }
@@ -155,30 +160,29 @@ fn append(state_dir: &Path, log: &[Event], kinds: Vec<Kind>, now: u64) -> Result
 }
 
 pub fn run_finished(
-    state_dir: &Path,
-    run: &str,
+    settings: &Settings,
+    run: &RunId,
     agent: &str,
     account: &str,
     state: RunStatus,
-    now: u64,
 ) -> Result<(), String> {
-    let _lock = lock(state_dir)?;
+    let _lock = lock(&settings.state_dir)?;
     let kind = Kind::RunFinished {
-        run: run.to_string(),
+        run: run.clone(),
         agent: agent.to_string(),
         account: account.to_string(),
         state,
     };
-    append(state_dir, &all(state_dir), vec![kind], now)
+    append(&settings.state_dir, &all(settings), vec![kind], settings.now())
 }
 
 /// Appends a `limit_hit` for each limit in effect that the log doesn't have,
 /// and a `limit_lifted` for each the log has that's no longer in effect. A
 /// limit a run is probing is in effect: `alive` says whether a probe run is
 /// still going.
-pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(&str) -> bool) -> Result<(), String> {
+pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Result<(), String> {
     let _lock = lock(&settings.state_dir)?;
-    let log = all(&settings.state_dir);
+    let log = all(settings);
     let mut logged: BTreeMap<LimitKey, bool> = BTreeMap::new();
     for event in &log {
         match &event.kind {
@@ -213,7 +217,7 @@ fn limits(
     settings: &Settings,
     roster: &Roster,
     now: u64,
-    alive: &dyn Fn(&str) -> bool,
+    alive: &dyn Fn(&RunId) -> bool,
 ) -> BTreeMap<LimitKey, accounts::Limit> {
     let mut models: BTreeMap<_, Vec<_>> = roster
         .models_by_account(&settings.env)
@@ -237,12 +241,21 @@ fn limits(
     limits
 }
 
+/// Prunes the log as a run starts or `runs --prune` asks, and says on stderr
+/// if it couldn't.
+pub fn prune_or_warn(settings: &Settings, keep: Duration) {
+    if let Err(error) = prune(settings, keep) {
+        eprintln!("brigade: couldn't prune the event log: {error}");
+    }
+}
+
 /// Drops events older than `keep`, but never the newest, so ids keep counting
 /// up from it.
-pub fn prune(state_dir: &Path, keep: Duration, now: u64) -> Result<(), String> {
+pub fn prune(settings: &Settings, keep: Duration) -> Result<(), String> {
+    let state_dir = &settings.state_dir;
     let _lock = lock(state_dir)?;
-    let log = all(state_dir);
-    let cutoff = now.saturating_sub(keep.as_secs());
+    let log = read(state_dir);
+    let cutoff = settings.now().saturating_sub(keep.as_secs());
     let last = log.last().map(|e| e.id);
     let kept: Vec<&Event> = log.iter().filter(|e| e.at > cutoff || Some(e.id) == last).collect();
     if kept.len() == log.len() {
@@ -262,16 +275,20 @@ mod tests {
 
     use crate::settings::test_settings as settings;
 
-    fn going(_: &str) -> bool {
+    fn going(_: &RunId) -> bool {
         true
     }
 
-    fn ended(_: &str) -> bool {
+    fn ended(_: &RunId) -> bool {
         false
     }
 
+    fn run(id: &str) -> RunId {
+        RunId::parse(id).unwrap()
+    }
+
     fn limit_events(settings: &Settings) -> Vec<EventName> {
-        all(&settings.state_dir)
+        all(settings)
             .iter()
             .filter(|e| matches!(e.kind, Kind::LimitHit { .. } | Kind::LimitLifted { .. }))
             .map(|e| e.kind.name())
@@ -284,7 +301,7 @@ mod tests {
         let limit =
             accounts::record_limit(settings, "agy", Some("gemini-4-neon"), "credits too low", None, 1_000).unwrap();
         let mut state = accounts::load(settings, "agy");
-        assert!(state.claim_probe("gemini-4-neon", "neon-1", limit.retry_at));
+        assert!(state.claim_probe("gemini-4-neon", &run("neon-000001"), limit.retry_at));
         accounts::save(settings, "agy", &state).unwrap();
         limit.retry_at
     }
@@ -302,7 +319,7 @@ mod tests {
         assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitLifted]);
 
         let mut state = accounts::load(&settings, "agy");
-        state.claim_probe("gemini-4-neon", "neon-1", limit.retry_at);
+        state.claim_probe("gemini-4-neon", &run("neon-000001"), limit.retry_at);
         accounts::save(&settings, "agy", &state).unwrap();
         reconcile(&settings, &roster, limit.retry_at + 60, &going).unwrap();
         reconcile(&settings, &roster, limit.retry_at + 600, &going).unwrap();
@@ -330,7 +347,7 @@ mod tests {
         )
         .unwrap();
         reconcile(&settings, &roster, ran_out + 120, &going).unwrap();
-        let limits: Vec<(EventName, Option<String>)> = all(&settings.state_dir)
+        let limits: Vec<(EventName, Option<String>)> = all(&settings)
             .into_iter()
             .filter_map(|e| match e.kind {
                 Kind::LimitHit { model, .. } => Some((EventName::LimitHit, model)),
@@ -362,7 +379,7 @@ mod tests {
 
     fn finished(run: &str) -> Kind {
         Kind::RunFinished {
-            run: run.into(),
+            run: self::run(run),
             agent: "sol".into(),
             account: "codex".into(),
             state: RunStatus::Done,
@@ -372,7 +389,7 @@ mod tests {
     #[test]
     fn every_event_is_logged_under_its_event_name() {
         let kinds = [
-            finished("a"),
+            finished("sol-00000a"),
             Kind::LimitHit {
                 account: "agy".into(),
                 model: None,
@@ -394,23 +411,29 @@ mod tests {
     #[test]
     fn pruning_keeps_the_newest_event_so_ids_keep_counting_up() {
         let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
         let week = Duration::from_secs(7 * 24 * 60 * 60);
-        run_finished(dir.path(), "a", "sol", "codex", RunStatus::Done, 1_000).unwrap();
-        run_finished(dir.path(), "b", "sol", "codex", RunStatus::Done, 2_000).unwrap();
-        prune(dir.path(), week, 2_000 + week.as_secs() + 1).unwrap();
-        let kept = all(dir.path());
+        clock.set(1_000);
+        run_finished(&settings, &run("sol-00000a"), "sol", "codex", RunStatus::Done).unwrap();
+        clock.set(2_000);
+        run_finished(&settings, &run("sol-00000b"), "sol", "codex", RunStatus::Done).unwrap();
+        clock.set(2_000 + week.as_secs() + 1);
+        prune(&settings, week).unwrap();
+        let kept = all(&settings);
         assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].kind, finished("b"));
+        assert_eq!(kept[0].kind, finished("sol-00000b"));
 
-        run_finished(dir.path(), "c", "sol", "codex", RunStatus::Done, 3_000).unwrap();
-        assert_eq!(latest(dir.path()), 3);
+        clock.set(3_000);
+        run_finished(&settings, &run("sol-00000c"), "sol", "codex", RunStatus::Done).unwrap();
+        assert_eq!(latest(&settings), 3);
     }
 
     #[test]
     fn a_run_is_reported_finished_once() {
         let dir = tempfile::tempdir().unwrap();
-        run_finished(dir.path(), "a", "sol", "codex", RunStatus::Done, 1_000).unwrap();
-        run_finished(dir.path(), "a", "sol", "codex", RunStatus::Failed, 1_001).unwrap();
-        assert_eq!(all(dir.path()).len(), 1);
+        let (settings, _) = settings(dir.path());
+        run_finished(&settings, &run("sol-00000a"), "sol", "codex", RunStatus::Done).unwrap();
+        run_finished(&settings, &run("sol-00000a"), "sol", "codex", RunStatus::Failed).unwrap();
+        assert_eq!(all(&settings).len(), 1);
     }
 }

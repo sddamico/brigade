@@ -7,17 +7,17 @@ use brigade::install::{self, Change};
 use brigade::process::{self, Lineage, SignalTrap};
 use brigade::report;
 use brigade::roster::{Agent, Roster};
+use brigade::run_id::RunId;
 use brigade::run_status::RunStatus;
-use brigade::runs::{self, CancelReason, Outcome, RUN_RECORD_VERSION, RunDir, RunRecord, State, StoredRoute};
+use brigade::runs::{self, CancelOutcome, CancelReason, NewRun, Outcome, RunDir, RunRecord, State, StoredRoute};
 use brigade::settings::{MAX_DEPTH, Probes, Settings};
 use brigade::time::{SystemClock, system_zone};
 use brigade::vars::{Env, NeededBy, UnsetVar};
-use brigade::views::{CancelView, RunRow, RunView};
+use brigade::views::{CancelStatus, CancelView, RunRow, RunView};
 use brigade::worker::{self, Hold};
-use brigade::worktree;
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -55,7 +55,7 @@ enum Command {
     /// Wait for a detached run and print its reply
     Wait {
         /// The run's id, as `brigade run --detach` or `brigade runs` printed it
-        run: String,
+        run: RunId,
         /// Give up after this many seconds and report the run as still running
         #[arg(long, value_name = "SECONDS")]
         timeout: Option<u64>,
@@ -66,7 +66,7 @@ enum Command {
     /// Stop a run and everything its harness started
     Cancel {
         /// The run's id, as `brigade run --detach` or `brigade runs` printed it
-        run: String,
+        run: RunId,
         /// Print the result as JSON
         #[arg(long)]
         json: bool,
@@ -101,7 +101,7 @@ enum Command {
     /// after changing the roster or upgrading brigade
     InstallAgents,
     #[command(name = "__exec", hide = true)]
-    Exec { run: String },
+    Exec { run: RunId },
 }
 
 #[derive(Args)]
@@ -197,34 +197,44 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             let (_, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
             let started = Instant::now();
             let state = dir.wait(timeout.map(Duration::from_secs), &orphan_check());
-            print_state(&settings, &dir, &state, json, started.elapsed().as_secs())
+            print_state(&settings, &dir, &state, json, started.elapsed().as_secs())?;
+            Ok(exit_code(&state))
         }
         Command::Cancel { run, json } => {
             let (_, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
-            let state = dir.state();
-            let already_finished = matches!(state, State::Finished(_));
-            let state = if already_finished {
-                if !json {
-                    eprintln!("[brigade] run {run} had already finished, so there was nothing to cancel");
+            let cancelled = dir.cancel(CancelReason::User, runs::CANCEL_GRACE)?;
+            let status = CancelStatus::of(&cancelled);
+            let (state, code) = match cancelled {
+                // The run ended as the caller wanted.
+                CancelOutcome::Stopped(outcome) => (State::Finished(outcome), ExitCode::SUCCESS),
+                CancelOutcome::AlreadyFinished(outcome) => {
+                    let state = State::Finished(outcome);
+                    let code = exit_code(&state);
+                    (state, code)
                 }
-                state
-            } else {
-                dir.cancel(&CancelReason::User)?
+                CancelOutcome::StillStopping => (dir.state(), ExitCode::from(STILL_RUNNING)),
             };
-            let code = if json {
-                let record = dir.record().map_err(|e| e.to_string())?;
+            let record = dir.record().map_err(|e| e.to_string())?;
+            if json {
                 let report = dir.worktree_report();
                 let hold = waiting_for(&settings, &record, &state);
                 print_json(&CancelView {
                     run: RunView::new(&record, &state, dir.path(), report.as_ref(), hold.as_ref()),
-                    already_finished,
+                    cancel: status,
                 });
-                exit_code(&state)
-            } else {
-                print_state(&settings, &dir, &state, false, 0)?
-            };
-            // A run this cancel stopped ended as the caller wanted.
-            Ok(if already_finished { code } else { ExitCode::SUCCESS })
+                return Ok(code);
+            }
+            match status {
+                CancelStatus::Stopped => {
+                    print_state(&settings, &dir, &state, false, 0)?;
+                }
+                CancelStatus::AlreadyFinished => {
+                    eprintln!("{}", report::already_finished(&record));
+                    print_state(&settings, &dir, &state, false, 0)?;
+                }
+                CancelStatus::StillStopping => print!("{}", report::still_stopping(&record)),
+            }
+            Ok(code)
         }
         Command::Capacity { clear, refresh, json } => {
             if let Some(account) = clear {
@@ -254,7 +264,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         }
         Command::Runs { prune: true, .. } => {
             let pruned = runs::prune(&settings, Duration::ZERO, None);
-            let _ = events::prune(&settings.state_dir, runs::KEEP_RUNS, settings.now());
+            events::prune_or_warn(&settings, runs::KEEP_RUNS);
             println!("deleted {pruned} finished run(s)");
             Ok(ExitCode::SUCCESS)
         }
@@ -424,43 +434,19 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     if !cwd.is_dir() {
         return Err(format!("can't use {} as the cwd: it isn't a directory", cwd.display()));
     }
-    runs::prune(settings, runs::KEEP_RUNS, Some(&cwd));
-    let _ = events::prune(&settings.state_dir, runs::KEEP_RUNS, settings.now());
-
-    let (id, dir) = RunDir::allocate(settings, &args.agent)?;
-    let (worktree, cwd) = if args.worktree {
-        match worktree::create(settings, &cwd, &id) {
-            Ok((worktree, run_cwd)) => (Some(worktree), run_cwd),
-            Err(error) => {
-                dir.discard();
-                return Err(error);
-            }
-        }
-    } else {
-        (worktree::existing(settings, &cwd), cwd)
-    };
-    let record = RunRecord {
-        version: RUN_RECORD_VERSION,
-        id,
-        cwd,
+    let new_run = NewRun {
+        agent: args.agent,
         routes,
-        current: 0,
         asked_model,
         asked_effort: args.effort,
         access: if args.write { Access::Write } else { Access::ReadOnly },
-        worktree,
+        cwd,
+        worktree: args.worktree,
         resume: args.resume,
-        depth: settings.depth + 1,
-        started_at: settings.now(),
-        fell_back_from: Vec::new(),
-        waited: None,
-        harness_session: None,
         wait: args.wait,
     };
-    dir.write_request(&record, &task)?;
-
     if args.detach {
-        runs::spawn_worker(&record, &dir)?;
+        let (record, dir, _) = runs::start(settings, new_run, &task, &runs::spawn_worker)?;
         if args.json {
             print_json(&RunView::new(&record, &State::Running, dir.path(), None, None));
         } else {
@@ -470,21 +456,27 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     }
 
     // The worker sits in a session of its own, so the foreground run passes
-    // these signals on by cancelling it.
+    // these signals on by cancelling it. Trapped before it starts, so one that
+    // comes while it starts cancels it once it has, rather than killing
+    // brigade and leaving the worker unwatched.
     let signals = SignalTrap::install(&[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
-    let mut worker = runs::spawn_worker(&record, &dir)?;
+    let (_, dir, mut worker) = runs::start(settings, new_run, &task, &runs::spawn_worker)?;
     // Reaped here so a worker that dies shows up as gone rather than as a zombie.
     std::thread::spawn(move || worker.wait());
     let orphaned = orphan_check();
     let started = Instant::now();
     let state = match dir.wait(None, &|| signals.signal().is_some() || orphaned()) {
         state @ (State::Running | State::Waiting) => match signals.signal() {
-            Some(signal) => dir.cancel(&CancelReason::Interrupted { signal })?,
+            Some(signal) => match dir.cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE)? {
+                CancelOutcome::Stopped(outcome) | CancelOutcome::AlreadyFinished(outcome) => State::Finished(outcome),
+                CancelOutcome::StillStopping => dir.state(),
+            },
             None => state,
         },
         state => state,
     };
-    let code = print_state(settings, &dir, &state, args.json, started.elapsed().as_secs())?;
+    print_state(settings, &dir, &state, args.json, started.elapsed().as_secs())?;
+    let code = exit_code(&state);
     // A shell's own convention: 128 plus the signal's number.
     Ok(match signals.signal() {
         None => code,
@@ -524,29 +516,45 @@ fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord, state: &State) ->
 /// was killed outright lives on as an orphan, and must stop renewing the lease
 /// so the run is cancelled. It doesn't cancel by itself: a harness's shell
 /// timeout kills the waiter's callers too, and the forwarder then waits again.
+/// A waiter that can't read the process table can't tell, so it keeps the
+/// lease, and says so once.
 fn orphan_check() -> impl Fn() -> bool {
-    let lineage = Lineage::of_self();
+    let cant_tell = |error: String| {
+        eprintln!(
+            "brigade: can't tell when whoever started this wait is gone, so it holds the run until it ends: {error}"
+        );
+    };
+    let lineage = RefCell::new(Lineage::of_self().map_err(cant_tell).ok());
     let checked = Cell::new(Instant::now());
     let broken = Cell::new(false);
     move || {
         // ps is a process per call; every couple of seconds is plenty.
         if !broken.get() && checked.get().elapsed() >= ORPHAN_CHECK_EVERY {
             checked.set(Instant::now());
-            broken.set(lineage.is_broken());
+            let mut lineage = lineage.borrow_mut();
+            if let Some(links) = lineage.as_ref() {
+                match links.is_broken() {
+                    Ok(is_broken) => broken.set(is_broken),
+                    Err(error) => {
+                        cant_tell(error);
+                        *lineage = None;
+                    }
+                }
+            }
         }
         broken.get()
     }
 }
 
 /// Reads the run afresh, since a run that fell back now names its fallback's route.
-fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, waited: u64) -> Result<ExitCode, String> {
+fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, waited: u64) -> Result<(), String> {
     let record = &dir.record().map_err(|e| e.to_string())?;
     let worktree = dir.worktree_report();
     let worktree = worktree.as_ref();
     let hold = waiting_for(settings, record, state);
     if json {
         print_json(&RunView::new(record, state, dir.path(), worktree, hold.as_ref()));
-        return Ok(exit_code(state));
+        return Ok(());
     }
     match state {
         State::Finished(Outcome::Done { session, message }) => {
@@ -565,7 +573,7 @@ fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, wai
         State::Waiting => print!("{}", report::still_waiting(record, hold.as_ref(), waited)),
         State::Lost => eprint!("{}", report::lost(record, dir.path())),
     }
-    Ok(exit_code(state))
+    Ok(())
 }
 
 fn print_json(value: &impl Serialize) {

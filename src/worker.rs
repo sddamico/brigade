@@ -1,17 +1,17 @@
 //! Takes a slot on the run's account and supervises the harness.
 
-use crate::access::Access;
 use crate::accounts::{self, AccountState, Availability, Limit, Usage};
 use crate::harness::Harness;
 use crate::invocation::{self, ParseFailure, Request};
-use crate::lock::write_atomic;
 use crate::process::{SignalTrap, Tree, stop};
+use crate::run_id::RunId;
 use crate::runs::{
-    CancelReason, HarnessSession, LeftBehind, Outcome, POLL, Run, RunDir, RunRecord, State, StoredRoute, TERM_GRACE,
-    Waited, WaitedOn, Why, is_going, note, running,
+    CancelReason, Finish, HarnessSession, LeftBehind, Outcome, POLL, Run, RunDir, RunRecord, State, StoredRoute,
+    TERM_GRACE, Waited, WaitedOn, Why, is_going, running,
 };
 use crate::settings::{DEPTH_VAR, Settings};
-use crate::worktree::{self, WorktreeReport};
+use crate::worker_log::note;
+use crate::worktree;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::CommandExt;
@@ -42,16 +42,8 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
     let outcome = match &task {
         Err(error) => Outcome::Failed { error: error.clone() },
         Ok(task) => loop {
-            let outcome = match (take_slot(settings, &record, dir, lease, &signals), hit.take()) {
-                (Slot::Taken { route, left, waited }, _) => {
-                    record.switch(route, left);
-                    if let Some(waited) = waited {
-                        record.add_wait(waited);
-                    }
-                    // Written before it starts, so a waiter reports the route that runs.
-                    if let Err(error) = dir.write_record(&record) {
-                        break Outcome::Failed { error };
-                    }
+            let outcome = match (take_slot(settings, &mut record, dir, lease, &signals), hit.take()) {
+                (Slot::Taken, _) => {
                     let (outcome, session) = run_harness(settings, &record, dir, task, lease, &signals);
                     if let Some(id) = session.filter(|_| !matches!(outcome, Outcome::Done { .. })) {
                         record.harness_session = Some(HarnessSession {
@@ -89,7 +81,7 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                     let why = Why::Limited { message: error.clone() };
                     let listed = record.leave(LeftBehind::new(record.route(), why));
                     // The run gives up its slot and looks at every route again.
-                    if let Err(error) = dir.write_record(&record).and_then(|_| dir.mark_waiting()) {
+                    if let Err(error) = dir.give_up_slot(&record) {
                         break Outcome::Failed { error };
                     }
                     hit = Some(Hit {
@@ -101,36 +93,19 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
             }
         },
     };
-    let record = &record;
-    // A read-only run in a worktree, such as a review of a team member's work,
-    // leaves whatever is in it alone.
-    if let Some(worktree) = record.worktree.as_ref().filter(|_| record.access == Access::Write) {
-        let state = match &outcome {
-            Outcome::Done { .. } => worktree::commit(
-                worktree,
-                &worktree::commit_message(
-                    task.as_deref().unwrap_or(""),
-                    &record.id,
-                    &record.route().agent,
-                    &record.route().account,
-                ),
+    let finish = match &outcome {
+        Outcome::Done { .. } => Finish::Commit {
+            message: worktree::commit_message(
+                task.as_deref().unwrap_or(""),
+                &record.id,
+                &record.route().agent,
+                &record.route().account,
             ),
-            Outcome::Failed { .. } | Outcome::Limited { .. } | Outcome::Cancelled { .. } => worktree::tidy(worktree),
-        };
-        let report = WorktreeReport {
-            worktree: state,
-            checkout_changed: worktree::checkout_change(worktree),
-        };
-        let _ = write_atomic(
-            &dir.file("worktree.json"),
-            &serde_json::to_vec_pretty(&report).expect("reports serialize"),
-        );
-    }
-    // A `brigade cancel` that gave up on the worker may have recorded the
-    // outcome already.
-    if dir.outcome().is_none()
-        && let Err(error) = dir.write_outcome(&outcome)
-    {
+        },
+        Outcome::Failed { .. } | Outcome::Limited { .. } | Outcome::Cancelled { .. } => Finish::Tidy,
+    };
+    dir.finish_worktree(&record, finish);
+    if let Err(error) = dir.write_outcome(&outcome) {
         return Outcome::Failed { error };
     }
     outcome
@@ -145,13 +120,8 @@ struct Hit {
 }
 
 enum Slot {
-    /// A slot on `routes[route]`, the routes looked at before it and why
-    /// each couldn't take the run, and how long the run waited for it.
-    Taken {
-        route: usize,
-        left: Vec<LeftBehind>,
-        waited: Option<Waited>,
-    },
+    /// The run took a slot; its record names the route it's on.
+    Taken,
     /// Every route is limited and the run won't wait: why each route couldn't
     /// take it, and the limit on the route the run is on.
     Limited {
@@ -179,7 +149,7 @@ pub struct RouteLimit {
     pub model: Option<String>,
     /// The run trying the limit now that its backoff ran out, which holds the
     /// rest until it ends.
-    pub probe: Option<String>,
+    pub probe: Option<RunId>,
 }
 
 impl Held {
@@ -303,7 +273,7 @@ pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> &'a StoredRoute {
 /// Takes a slot on the first route that has capacity, looking at every route
 /// each time. Waits while a route is full, or when the run asked to wait out
 /// its limits.
-fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Slot {
+fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Slot {
     let started = Instant::now();
     let mut next_look = started;
     // What held each route at the last look, once the run has waited.
@@ -313,23 +283,12 @@ fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Durat
             return Slot::Ended(Outcome::Cancelled { reason });
         }
         if Instant::now() >= next_look {
-            let mut looked = Vec::new();
-            for route in 0..record.routes.len() {
-                match claim(settings, record, route, dir) {
-                    Ok(None) => {
-                        return Slot::Taken {
-                            route,
-                            left: left_behind(record, &looked),
-                            waited: last.map(|last| Waited {
-                                secs: started.elapsed().as_secs(),
-                                on: last[route].waited_on(),
-                            }),
-                        };
-                    }
-                    Ok(Some(held)) => looked.push(held),
-                    Err(error) => return Slot::Ended(Outcome::Failed { error }),
-                }
-            }
+            let waited = last.as_deref().map(|last| (last, started.elapsed().as_secs()));
+            let looked = match look(settings, record, dir, waited) {
+                Ok(Look::Took) => return Slot::Taken,
+                Ok(Look::Held(looked)) => looked,
+                Err(error) => return Slot::Ended(Outcome::Failed { error }),
+            };
             if let Holding::Limits(mut limits) = holding(looked.clone())
                 && !record.wait
             {
@@ -343,6 +302,44 @@ fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Durat
         }
         std::thread::sleep(POLL);
     }
+}
+
+enum Look {
+    /// The run took a slot; its record names the route it's on.
+    Took,
+    /// What held each route.
+    Held(Vec<Held>),
+}
+
+/// One look at every route, in order, taking a slot on the first that has
+/// capacity. `waited` is what held each route at the run's last look and how
+/// long it has waited since it started looking.
+fn look(
+    settings: &Settings,
+    record: &mut RunRecord,
+    dir: &RunDir,
+    waited: Option<(&[Held], u64)>,
+) -> Result<Look, String> {
+    let mut looked = Vec::new();
+    for route in 0..record.routes.len() {
+        let left = left_behind(record, &looked);
+        let waited = waited.map(|(last, secs)| Waited {
+            secs,
+            on: last[route].waited_on(),
+        });
+        let taking = |record: &mut RunRecord| {
+            record.switch(route, left);
+            if let Some(waited) = waited {
+                record.add_wait(waited);
+            }
+            dir.take_slot(record)
+        };
+        match claim(settings, record, route, taking)? {
+            None => return Ok(Look::Took),
+            Some(held) => looked.push(held),
+        }
+    }
+    Ok(Look::Held(looked))
 }
 
 /// Why each of the first routes, in order, couldn't take the run.
@@ -366,22 +363,28 @@ fn availability(settings: &Settings, record: &RunRecord, route: usize, state: &A
 
 /// What keeps `routes[route]` from taking the run, read under the account's
 /// lock so two runs can't both take the last slot. None when nothing does:
-/// the run has taken the slot, and become the probe of any backoff on the
-/// route that ran out.
-fn claim(settings: &Settings, record: &RunRecord, route: usize, dir: &RunDir) -> Result<Option<Held>, String> {
+/// the run becomes the probe of any backoff on the route that ran out, and
+/// `taking` moves it to the route and takes the slot, still under the lock,
+/// so a run counting the account's runs next sees this one on it.
+fn claim(
+    settings: &Settings,
+    record: &mut RunRecord,
+    route: usize,
+    taking: impl FnOnce(&mut RunRecord) -> Result<(), String>,
+) -> Result<Option<Held>, String> {
     let now = settings.now();
-    let account = &record.routes[route].account;
-    let _lock = accounts::lock(settings, account)?;
-    let mut state = accounts::load(settings, account);
+    let account = record.routes[route].account.clone();
+    let _lock = accounts::lock(settings, &account)?;
+    let mut state = accounts::load(settings, &account);
     let held = Held::of(
         availability(settings, record, route, &state, now),
         record.routes[route].max_runs,
     );
     if held.is_none() {
         if state.claim_probe(record.model_on(route), &record.id, now) {
-            accounts::save(settings, account, &state)?;
+            accounts::save(settings, &account, &state)?;
         }
-        fs::remove_file(dir.file("waiting")).map_err(|e| format!("can't take a slot: {e}"))?;
+        taking(record)?;
     }
     Ok(held)
 }
@@ -413,7 +416,7 @@ fn run_harness(
     if let Err(error) = accounts::release_probe(settings, &record.route().account, &record.id) {
         note(&format!("couldn't let go of the limits the run was probing: {error}"));
     }
-    let stdout = fs::read_to_string(dir.file("stdout.log")).unwrap_or_default();
+    let stdout = fs::read_to_string(dir.harness_logs().stdout).unwrap_or_default();
     (outcome, invocation::session(&record.route().harness, &stdout))
 }
 
@@ -425,7 +428,7 @@ fn run_harness_once(
     lease: Duration,
     signals: &SignalTrap,
 ) -> Outcome {
-    let last_message_file = dir.file("last-message.txt");
+    let logs = dir.fresh_harness_logs();
     let route = record.route();
     let resolved = match record.resolve(&settings.env) {
         Ok(resolved) => resolved,
@@ -443,7 +446,7 @@ fn run_harness_once(
         cwd: &record.cwd,
         resume: record.resume.as_deref(),
         task,
-        last_message_file: &last_message_file,
+        last_message_file: &logs.last_message,
         worktree: record.worktree.as_ref(),
     });
 
@@ -457,16 +460,7 @@ fn run_harness_once(
             ),
         };
     }
-    let (stdout_path, stderr_path) = (dir.file("stdout.log"), dir.file("stderr.log"));
-    // A run that moved to another route keeps each attempt's logs.
-    if stdout_path.exists() {
-        let attempt = (1..)
-            .find(|n| !dir.file(&format!("stdout.{n}.log")).exists())
-            .expect("a free name");
-        let _ = fs::rename(&stdout_path, dir.file(&format!("stdout.{attempt}.log")));
-        let _ = fs::rename(&stderr_path, dir.file(&format!("stderr.{attempt}.log")));
-    }
-    let (stdout, stderr) = match (fs::File::create(&stdout_path), fs::File::create(&stderr_path)) {
+    let (stdout, stderr) = match (fs::File::create(&logs.stdout), fs::File::create(&logs.stderr)) {
         (Ok(out), Ok(err)) => (out, err),
         (Err(e), _) | (_, Err(e)) => {
             return Outcome::Failed {
@@ -515,7 +509,7 @@ fn run_harness_once(
             };
         }
     };
-    let _ = dir.write_pid("harness.pid", child.id());
+    let _ = dir.save_harness(child.id());
     note(&format!("started `{}` as pid {}", invocation.program, child.id()));
     if let Some(mut stdin) = child.stdin.take() {
         let prompt = invocation.stdin.clone();
@@ -528,11 +522,7 @@ fn run_harness_once(
     let mut next_save = Instant::now();
     let status = loop {
         if Instant::now() >= next_save {
-            let saved = Tree::of(child.id() as i32).saved();
-            let _ = write_atomic(
-                &dir.file("tree.json"),
-                &serde_json::to_vec(&saved).expect("trees serialize"),
-            );
+            let _ = dir.save_tree(&Tree::of(child.id() as i32).saved());
             next_save = Instant::now() + TREE_SAVE;
         }
         match child.try_wait() {
@@ -556,9 +546,9 @@ fn run_harness_once(
     };
     note(&format!("it exited with {status}"));
 
-    let stdout = fs::read_to_string(&stdout_path).unwrap_or_default();
-    let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
-    let last_message = fs::read_to_string(&last_message_file).ok();
+    let stdout = fs::read_to_string(&logs.stdout).unwrap_or_default();
+    let stderr = fs::read_to_string(&logs.stderr).unwrap_or_default();
+    let last_message = fs::read_to_string(&logs.last_message).ok();
     let usage = invocation::usage(&route.harness, &stdout);
     let outcome = match invocation::parse(
         &route.harness,
@@ -674,7 +664,14 @@ fn tail_lines(text: &str, n: usize) -> String {
 mod tests {
     use super::*;
     use crate::runs::State;
-    use crate::runs::tests::{neon, settings, waiting_run};
+    use crate::runs::tests::{neon, settings, waiting_run, waiting_run_on};
+
+    /// Claims the slot on the run's first route as the worker does: what holds
+    /// it back, or None once it has taken the slot.
+    fn claim_first_route(settings: &Settings, dir: &RunDir) -> Option<Held> {
+        let mut record = dir.record().unwrap();
+        claim(settings, &mut record, 0, |record| dir.take_slot(record)).unwrap()
+    }
 
     /// Records a backoff limit on the route's model now, and returns when it runs out.
     fn backoff(settings: &Settings, route: &StoredRoute) -> u64 {
@@ -691,6 +688,54 @@ mod tests {
     }
 
     #[test]
+    fn runs_looking_at_an_accounts_last_slot_at_once_take_it_once() {
+        let one_at_a_time = |account: &str| StoredRoute {
+            account: account.into(),
+            max_runs: Some(1),
+            ..neon()
+        };
+        let (open, elsewhere) = (one_at_a_time("open"), one_at_a_time("elsewhere"));
+        for round in 0..300 {
+            let dir = tempfile::tempdir().unwrap();
+            let (settings, _) = settings(dir.path());
+            let (_, going) = waiting_run(&settings, &elsewhere);
+            going.take_slot(&going.record().unwrap()).unwrap();
+            // Two runs that last ran elsewhere, now full, look at the open
+            // account at once. Each counts elsewhere until its record names
+            // the open account, so that has to happen before the other can
+            // look.
+            let runs: Vec<RunDir> = (0..2)
+                .map(|_| {
+                    let (_, run) = waiting_run_on(&settings, vec![open.clone(), elsewhere.clone()]);
+                    let record = RunRecord {
+                        current: 1,
+                        ..run.record().unwrap()
+                    };
+                    run.give_up_slot(&record).unwrap();
+                    run
+                })
+                .collect();
+            let took = std::thread::scope(|scope| {
+                let looks: Vec<_> = runs
+                    .iter()
+                    .map(|run| {
+                        scope.spawn(|| {
+                            let mut record = run.record().unwrap();
+                            matches!(look(&settings, &mut record, run, None), Ok(Look::Took))
+                        })
+                    })
+                    .collect();
+                looks
+                    .into_iter()
+                    .map(|look| look.join().unwrap())
+                    .filter(|took| *took)
+                    .count()
+            });
+            assert_eq!(took, 1, "round {round}: the open account takes one run at a time");
+        }
+    }
+
+    #[test]
     fn a_run_waits_on_the_first_full_route_before_any_limit() {
         let limited = |probe: Option<&str>| RouteLimit {
             limit: Limit {
@@ -702,7 +747,7 @@ mod tests {
                 probe: None,
             },
             model: None,
-            probe: probe.map(String::from),
+            probe: probe.map(|id| RunId::parse(id).unwrap()),
         };
         assert_eq!(
             holding(vec![
@@ -728,8 +773,8 @@ mod tests {
         let (settings, clock) = settings(dir.path());
         let neon = neon();
         let ran_out = backoff(&settings, &neon);
-        let runs: Vec<(String, RunDir)> = (0..3).map(|_| waiting_run(&settings, &neon)).collect();
-        let try_claim = |(_, dir): &(String, RunDir)| claim(&settings, &dir.record().unwrap(), 0, dir).unwrap();
+        let runs: Vec<(RunId, RunDir)> = (0..3).map(|_| waiting_run(&settings, &neon)).collect();
+        let try_claim = |(_, dir): &(RunId, RunDir)| claim_first_route(&settings, dir);
         let backed_off = |held: Option<Held>| matches!(held, Some(Held::Limited(RouteLimit { probe: None, .. })));
 
         clock.set(ran_out - 1);
@@ -768,13 +813,10 @@ mod tests {
         neon.max_runs = Some(1);
         clock.set(backoff(&settings, &neon));
         let (_, going) = waiting_run(&settings, &neon);
-        fs::remove_file(going.file("waiting")).unwrap();
+        going.take_slot(&going.record().unwrap()).unwrap();
         let (_, run_dir) = waiting_run(&settings, &neon);
 
-        assert_eq!(
-            claim(&settings, &run_dir.record().unwrap(), 0, &run_dir),
-            Ok(Some(Held::Full { max_runs: 1 }))
-        );
+        assert_eq!(claim_first_route(&settings, &run_dir), Some(Held::Full { max_runs: 1 }));
         let state = accounts::load(&settings, &neon.account);
         assert_eq!(state.models[&neon.model].probe, None);
     }

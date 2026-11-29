@@ -8,6 +8,7 @@
 
 use crate::events::{self, Event, EventName};
 use crate::roster::Roster;
+use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::runs::{self, RunDir, State};
 use crate::settings::{MCP_HOST_VAR, Settings};
@@ -77,7 +78,7 @@ struct Server {
     cwd: PathBuf,
     out: Mutex<io::Stdout>,
     /// The runs this server started, whose leases it renews.
-    held: Mutex<BTreeSet<String>>,
+    held: Mutex<BTreeSet<RunId>>,
     /// Requests the client cancelled, by their id.
     cancelled: Mutex<HashSet<String>>,
     closed: AtomicBool,
@@ -222,6 +223,7 @@ impl Server {
         let text = |key: &str| args[key].as_str().filter(|s| !s.is_empty());
         let flag = |key: &str| args[key].as_bool().unwrap_or(false);
         let required = |key: &str| text(key).ok_or_else(|| Failure::invalid(format!("`{name}` needs `{key}`")));
+        let run_id = || RunId::parse(required("run")?).map_err(|e| Failure::invalid(e.to_string()));
         let wait_secs = || {
             args["timeout"]
                 .as_u64()
@@ -261,14 +263,14 @@ impl Server {
                 cli.push(agent.to_string());
             }
             "wait" => {
-                let run = required("run")?;
-                cli.extend(["wait".into(), run.into(), "--json".into()]);
+                let run = run_id()?;
+                cli.extend(["wait".into(), run.to_string(), "--json".into()]);
                 cli.extend(["--timeout".into(), wait_secs().to_string()]);
             }
             "cancel" => {
-                let run = required("run")?;
-                self.held.lock().expect("held lock").remove(run);
-                cli.extend(["cancel".into(), run.into(), "--json".into()]);
+                let run = run_id()?;
+                self.held.lock().expect("held lock").remove(&run);
+                cli.extend(["cancel".into(), run.to_string(), "--json".into()]);
             }
             "runs" => {
                 cli.extend(["runs".into(), "--json".into()]);
@@ -279,17 +281,17 @@ impl Server {
             "next_event" => return self.next_event(text("cursor"), wait_secs()),
             _ => return Err(Failure::invalid(format!("brigade has no tool {name}"))),
         }
-        let cursor = (name == "run").then(|| events::latest(&self.settings.state_dir));
+        let cursor = (name == "run").then(|| events::latest(&self.settings));
         let output = self.brigade(&cli, task.as_deref());
         let mut value = match output {
             Ok(value) => value,
             Err(error) => return Ok(tool_result(json!(error), true)),
         };
         if let Some(cursor) = cursor
-            && let Some(run) = value["run"]["id"].as_str()
+            && let Some(run) = value["run"]["id"].as_str().and_then(|id| RunId::parse(id).ok())
         {
-            self.held.lock().expect("held lock").insert(run.to_string());
-            renew(&self.settings, run);
+            renew(&self.settings, &run);
+            self.held.lock().expect("held lock").insert(run);
             // Passing it to next_event catches the run finishing, however soon.
             value["cursor"] = json!(cursor.to_string());
         }
@@ -326,7 +328,7 @@ impl Server {
 
     fn hold_leases(&self) {
         while !self.closed.load(Ordering::SeqCst) {
-            let held: Vec<String> = self.held.lock().expect("held lock").iter().cloned().collect();
+            let held: Vec<RunId> = self.held.lock().expect("held lock").iter().cloned().collect();
             for run in held {
                 if !renew(&self.settings, &run) {
                     self.held.lock().expect("held lock").remove(&run);
@@ -361,7 +363,7 @@ impl Server {
     fn next_event(&self, cursor: Option<&str>, wait_secs: u64) -> Result<Value, Failure> {
         self.reconcile();
         let Some(cursor) = cursor else {
-            let latest = events::latest(&self.settings.state_dir);
+            let latest = events::latest(&self.settings);
             return Ok(tool_result(
                 json!({ "events": [], "cursor": latest.to_string() }),
                 false,
@@ -370,7 +372,7 @@ impl Server {
         let mut cursor = parse_cursor(cursor)?;
         let deadline = Instant::now() + Duration::from_secs(wait_secs);
         loop {
-            let found: Vec<Event> = events::all(&self.settings.state_dir)
+            let found: Vec<Event> = events::all(&self.settings)
                 .into_iter()
                 .filter(|e| e.id > cursor)
                 .take(MAX_EVENTS)
@@ -393,7 +395,7 @@ impl Server {
         let Some(cursor) = params["cursor"].as_str() else {
             return Ok(json!({
                 "events": [],
-                "cursor": events::latest(&self.settings.state_dir).to_string(),
+                "cursor": events::latest(&self.settings).to_string(),
                 "truncated": false,
                 "hasMore": false,
                 "nextPollMs": 5_000,
@@ -402,7 +404,7 @@ impl Server {
         let cursor = parse_cursor(cursor)?;
         let max_events = params["maxEvents"].as_u64().map_or(MAX_EVENTS, |n| n as usize).max(1);
         self.reconcile();
-        let log = events::all(&self.settings.state_dir);
+        let log = events::all(&self.settings);
         let (mut found, truncated) = matching(&log, name, cursor, max_age(params), self.settings.now());
         let has_more = found.len() > max_events;
         found.truncate(max_events);
@@ -424,16 +426,15 @@ impl Server {
     /// request or goes away.
     fn stream(&self, params: &Value, id: &Value) -> Result<(), Failure> {
         let name = event_name(params)?;
-        let state_dir = &self.settings.state_dir;
         let mut cursor = match params["cursor"].as_str() {
             Some(cursor) => parse_cursor(cursor)?,
-            None => events::latest(state_dir),
+            None => events::latest(&self.settings),
         };
         let (low, default, high) = HEARTBEAT_MS;
         let heartbeat_ms = params["heartbeatMs"].as_u64().unwrap_or(default).clamp(low, high);
         let meta = json!({ SUBSCRIPTION_ID: id });
         self.reconcile();
-        let log = events::all(state_dir);
+        let log = events::all(&self.settings);
         let (mut pending, truncated) = matching(&log, name, cursor, max_age(params), self.settings.now());
         self.notify(
             "notifications/events/active",
@@ -468,7 +469,7 @@ impl Server {
             }
             std::thread::sleep(EVENT_POLL);
             self.reconcile();
-            let log = events::all(state_dir);
+            let log = events::all(&self.settings);
             seen = log.last().map_or(cursor, |e| e.id.max(cursor));
             pending = matching(&log, name, cursor, None, self.settings.now()).0;
         }
@@ -476,7 +477,7 @@ impl Server {
 }
 
 /// Renews a run's lease while it's waiting or running. False once it isn't.
-fn renew(settings: &Settings, run: &str) -> bool {
+fn renew(settings: &Settings, run: &RunId) -> bool {
     match RunDir::open(settings, run) {
         Ok((_, dir)) if matches!(dir.state(), State::Running | State::Waiting) => dir.renew_lease().is_ok(),
         _ => false,
@@ -623,7 +624,7 @@ fn tools() -> Value {
         {
             "name": "cancel",
             "title": "Cancel a run",
-            "description": "Stops a run and everything its agent started.",
+            "description": "Stops a run and everything its agent started. `cancel: \"still_stopping\"` means the run is still ending; `wait` gives its outcome.",
             "inputSchema": { "type": "object", "required": ["run"], "properties": { "run": run } },
             "annotations": { "destructiveHint": true },
         },

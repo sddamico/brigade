@@ -15,7 +15,8 @@ pub enum RunStatus {
     Failed,
     Limited,
     Cancelled,
-    /// The worker process is gone and never wrote an outcome.
+    /// The worker process is gone and never wrote an outcome, or the run never
+    /// got one.
     Lost,
 }
 

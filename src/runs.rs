@@ -15,10 +15,14 @@ use crate::harness::Harness;
 use crate::lock::write_atomic;
 use crate::process::{Tree, is_alive};
 use crate::roster;
+use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
-use crate::time::{Clock, SystemClock, local_timestamp};
+
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
+use crate::worker_log::note;
+#[cfg(test)]
+use crate::worktree::WorktreeState;
 use crate::worktree::{self, Worktree, WorktreeReport};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -29,18 +33,20 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const POLL: Duration = Duration::from_millis(500);
 /// Finished runs older than this are deleted when a new run starts.
 pub const KEEP_RUNS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-/// A line in worker.log, which is the worker's stderr.
-pub(crate) fn note(line: &str) {
-    eprintln!("{} {line}", local_timestamp(SystemClock.now()));
-}
 /// How long a harness gets to exit after SIGTERM before it is killed.
 pub(crate) const TERM_GRACE: Duration = Duration::from_secs(5);
+/// How long a cancel waits for the worker to stop the harness and tidy up
+/// before it reports the run as still stopping.
+pub const CANCEL_GRACE: Duration = Duration::from_secs(15);
+/// How long whoever starts a run has, from writing its request to recording
+/// its worker, which takes milliseconds. A run with no worker after that
+/// lost its starter before it got one.
+const START_WINDOW: Duration = Duration::from_secs(30);
 
 /// The format of run.json. A run another version wrote is dropped, not read,
 /// so this goes up whenever the record changes.
@@ -51,7 +57,7 @@ pub const RUN_RECORD_VERSION: u32 = 1;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunRecord {
     pub version: u32,
-    pub id: String,
+    pub id: RunId,
     /// Every route the run may take, in order: the agent's routes, then its
     /// fallback's. Each look for a slot goes through all of them, so a route
     /// the run passed over is taken later if it frees up first.
@@ -199,7 +205,7 @@ pub enum WaitedOn {
     /// A usage limit to reset.
     LimitReset,
     /// The run trying a limit whose backoff ran out, which holds the rest.
-    Probe { run: String },
+    Probe { run: RunId },
 }
 
 /// Why a run was cancelled. The `cancel` file holds it for the worker.
@@ -222,6 +228,13 @@ impl RunRecord {
     pub fn resolve(&self, env: &Env) -> Result<Resolved, UnsetVar> {
         let route = self.route();
         NeededBy::route(&route.agent, &route.account).resolve(self.model().to_string(), &route.env, &route.args, env)
+    }
+
+    /// The worktree the run commits to or tidies when it ends: a write run's.
+    /// A read-only run in a worktree, such as a review of a team member's
+    /// work, leaves whatever is in it alone.
+    pub fn owned_worktree(&self) -> Option<&Worktree> {
+        self.worktree.as_ref().filter(|_| self.access == Access::Write)
     }
 
     /// The route the run is on.
@@ -308,7 +321,7 @@ pub enum Outcome {
         /// The run trying the limit now that its backoff ran out, which holds
         /// this one back until it ends.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        probe: Option<String>,
+        probe: Option<RunId>,
     },
     Cancelled {
         reason: CancelReason,
@@ -332,7 +345,8 @@ pub enum State {
     /// Accepted, but held until its account has capacity.
     Waiting,
     Running,
-    /// The worker process is gone and never wrote an outcome.
+    /// The worker process is gone and never wrote an outcome, or the run never
+    /// got one.
     Lost,
 }
 
@@ -375,27 +389,57 @@ impl fmt::Display for OpenError {
 
 pub struct RunDir {
     path: PathBuf,
-    clock: Arc<dyn Clock>,
+    /// The settings it was opened with, for the state dir its events go to
+    /// and the clock its lease is read by.
+    settings: Settings,
+}
+
+/// What `RunDir::cancel` came to.
+#[derive(Debug, PartialEq)]
+pub enum CancelOutcome {
+    /// The run stopped; usually cancelled, though it may have finished first.
+    Stopped(Outcome),
+    /// It had ended before the cancel, as it says.
+    AlreadyFinished(Outcome),
+    /// Its worker is alive but hasn't stopped within the grace period, as
+    /// when it's still tidying a large worktree. It stops on its own.
+    StillStopping,
+}
+
+/// How a run's worktree is left once the run ends.
+pub enum Finish {
+    /// Its changes are committed on its branch.
+    Commit { message: String },
+    /// It's removed if the run left nothing in it.
+    Tidy,
+}
+
+/// Where one harness attempt writes.
+pub(crate) struct HarnessLogs {
+    pub(crate) stdout: PathBuf,
+    pub(crate) stderr: PathBuf,
+    /// Where a harness that writes its last message to a file puts it.
+    pub(crate) last_message: PathBuf,
 }
 
 impl RunDir {
     fn at(settings: &Settings, path: PathBuf) -> RunDir {
         RunDir {
             path,
-            clock: Arc::clone(&settings.clock),
+            settings: settings.clone(),
         }
     }
 
     /// Claims a fresh run id for `agent` and creates its directory.
     /// Run dirs hold the task and the harness's whole transcript, so only the
     /// user can read them.
-    pub fn allocate(settings: &Settings, agent: &str) -> Result<(String, RunDir), String> {
+    pub fn allocate(settings: &Settings, agent: &str) -> Result<(RunId, RunDir), String> {
         let runs = settings.runs_dir();
         fs::create_dir_all(&runs).map_err(|e| format!("can't create {}: {e}", runs.display()))?;
         let _ = fs::set_permissions(&runs, fs::Permissions::from_mode(0o700));
         loop {
-            let id = format!("{agent}-{}", short_token());
-            let path = runs.join(&id);
+            let id = RunId::new(agent, short_token());
+            let path = runs.join(id.as_str());
             match fs::DirBuilder::new().mode(0o700).create(&path) {
                 Ok(()) => return Ok((id, RunDir::at(settings, path))),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
@@ -404,8 +448,8 @@ impl RunDir {
         }
     }
 
-    pub fn open(settings: &Settings, id: &str) -> Result<(RunRecord, RunDir), OpenError> {
-        let dir = RunDir::at(settings, settings.runs_dir().join(id));
+    pub fn open(settings: &Settings, id: &RunId) -> Result<(RunRecord, RunDir), OpenError> {
+        let dir = RunDir::at(settings, settings.runs_dir().join(id.as_str()));
         let record = dir.record()?;
         Ok((record, dir))
     }
@@ -439,8 +483,19 @@ impl RunDir {
         &self.path
     }
 
+    /// How long ago the run's directory was made or last had a file added.
+    fn age(&self) -> Duration {
+        let made = fs::metadata(&self.path)
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|made| made.duration_since(UNIX_EPOCH).ok());
+        made.map_or(Duration::ZERO, |made| {
+            Duration::from_secs(self.settings.now().saturating_sub(made.as_secs()))
+        })
+    }
+
     /// Drops a run that never started.
-    pub fn discard(self) {
+    fn discard(self) {
         let _ = fs::remove_dir_all(&self.path);
     }
 
@@ -449,20 +504,30 @@ impl RunDir {
         serde_json::from_str(&text).ok()
     }
 
-    pub fn file(&self, name: &str) -> PathBuf {
+    fn file(&self, name: &str) -> PathBuf {
         self.path.join(name)
     }
 
     /// A new run waits until its worker takes a slot on the account, so it
     /// isn't counted against the account's runs before then.
-    pub fn write_request(&self, record: &RunRecord, task: &str) -> Result<(), String> {
+    fn write_request(&self, record: &RunRecord, task: &str) -> Result<(), String> {
         self.renew_lease()?;
-        self.mark_waiting()?;
+        write_atomic(&self.file("waiting"), b"")?;
         write_atomic(&self.file("task.txt"), task.as_bytes())?;
         self.write_record(record)
     }
 
-    pub(crate) fn mark_waiting(&self) -> Result<(), String> {
+    /// Moves the run from waiting to running, with `record` naming the route
+    /// it takes. The record is written first, so whoever counts an account's
+    /// runs never sees the run running under its earlier route.
+    pub(crate) fn take_slot(&self, record: &RunRecord) -> Result<(), String> {
+        self.write_record(record)?;
+        fs::remove_file(self.file("waiting")).map_err(|e| format!("can't take a slot: {e}"))
+    }
+
+    /// Gives up the run's slot to wait for one again, as `record` stands.
+    pub(crate) fn give_up_slot(&self, record: &RunRecord) -> Result<(), String> {
+        self.write_record(record)?;
         write_atomic(&self.file("waiting"), b"")
     }
 
@@ -481,8 +546,44 @@ impl RunDir {
         fs::read_to_string(self.file("task.txt")).map_err(|e| format!("can't read the run's task: {e}"))
     }
 
-    pub(crate) fn write_pid(&self, name: &str, pid: u32) -> Result<(), String> {
-        write_atomic(&self.file(name), pid.to_string().as_bytes())
+    /// The current attempt's logs.
+    pub(crate) fn harness_logs(&self) -> HarnessLogs {
+        HarnessLogs {
+            stdout: self.file("stdout.log"),
+            stderr: self.file("stderr.log"),
+            last_message: self.file("last-message.txt"),
+        }
+    }
+
+    /// Logs for a new attempt. A run that moved to another route keeps each
+    /// earlier attempt's logs, numbered.
+    pub(crate) fn fresh_harness_logs(&self) -> HarnessLogs {
+        let logs = self.harness_logs();
+        if logs.stdout.exists() {
+            let attempt = (1..)
+                .find(|n| !self.file(&format!("stdout.{n}.log")).exists())
+                .expect("a free name");
+            let _ = fs::rename(&logs.stdout, self.file(&format!("stdout.{attempt}.log")));
+            let _ = fs::rename(&logs.stderr, self.file(&format!("stderr.{attempt}.log")));
+        }
+        logs
+    }
+
+    /// The harness process the worker started, whose group a reaper stops.
+    pub(crate) fn save_harness(&self, pid: u32) -> Result<(), String> {
+        write_atomic(&self.file("harness.pid"), pid.to_string().as_bytes())
+    }
+
+    /// The harness's process tree, for a reaper to stop if the worker dies.
+    pub(crate) fn save_tree(&self, saved: &[(i32, String)]) -> Result<(), String> {
+        write_atomic(
+            &self.file("tree.json"),
+            &serde_json::to_vec(saved).expect("trees serialize"),
+        )
+    }
+
+    fn write_pid(&self, pid: u32) -> Result<(), String> {
+        write_atomic(&self.file("pid"), pid.to_string().as_bytes())
     }
 
     fn pid(&self, name: &str) -> Option<i32> {
@@ -494,16 +595,13 @@ impl RunDir {
             &self.file("result.json"),
             &serde_json::to_vec_pretty(outcome).expect("outcomes serialize"),
         )?;
-        // The run's directory is <state>/runs/<id>.
         if let Ok(record) = self.record()
-            && let Some(state_dir) = self.path.parent().and_then(Path::parent)
             && let Err(error) = events::run_finished(
-                state_dir,
+                &self.settings,
                 &record.id,
                 &record.route().agent,
                 &record.route().account,
                 outcome.status(),
-                self.clock.now(),
             )
         {
             note(&format!("couldn't log the run's outcome as an event: {error}"));
@@ -516,8 +614,28 @@ impl RunDir {
         serde_json::from_str(&text).ok()
     }
 
+    /// Commits or tidies the run's worktree, if it owns one, and records what
+    /// became of it.
+    pub(crate) fn finish_worktree(&self, record: &RunRecord, finish: Finish) {
+        let Some(worktree) = record.owned_worktree() else {
+            return;
+        };
+        let state = match finish {
+            Finish::Commit { message } => worktree::commit(worktree, &message),
+            Finish::Tidy => worktree::tidy(worktree),
+        };
+        let report = WorktreeReport {
+            worktree: state,
+            checkout_changed: worktree::checkout_change(worktree),
+        };
+        let _ = write_atomic(
+            &self.file("worktree.json"),
+            &serde_json::to_vec_pretty(&report).expect("reports serialize"),
+        );
+    }
+
     pub fn renew_lease(&self) -> Result<(), String> {
-        write_atomic(&self.file("lease"), self.clock.now().to_string().as_bytes())
+        write_atomic(&self.file("lease"), self.settings.now().to_string().as_bytes())
     }
 
     /// Whether nobody renewed the lease for longer than `lease`. One renewed
@@ -529,13 +647,21 @@ impl RunDir {
         let Some(renewed) = renewed else {
             return true;
         };
-        let now = self.clock.now();
+        let now = self.settings.now();
         if renewed > now {
             // Set back to now, so an abandoned run doesn't also live out the
             // clock's step.
             let _ = self.renew_lease();
         }
         Duration::from_secs(now.saturating_sub(renewed)) > lease
+    }
+
+    /// Asks the worker to stop the run, for `reason`.
+    fn request_cancel(&self, reason: &CancelReason) -> Result<(), String> {
+        write_atomic(
+            &self.file("cancel"),
+            &serde_json::to_vec(reason).expect("cancel reasons serialize"),
+        )
     }
 
     pub(crate) fn cancel_reason(&self) -> Option<CancelReason> {
@@ -552,10 +678,18 @@ impl RunDir {
                 Some(outcome) => State::Finished(outcome),
                 None => State::Lost,
             },
+            None if self.never_got_a_worker() => State::Lost,
             // No pid yet means the starter hasn't recorded its worker yet.
             _ if self.is_waiting() => State::Waiting,
             _ => State::Running,
         }
+    }
+
+    /// Whether the run's start window has passed with no worker recorded.
+    fn never_got_a_worker(&self) -> bool {
+        self.record().is_ok_and(|record| {
+            Duration::from_secs(self.settings.now().saturating_sub(record.started_at)) > START_WINDOW
+        })
     }
 
     /// Waits for the run to finish, renewing its lease meanwhile. Returns
@@ -566,7 +700,7 @@ impl RunDir {
         loop {
             let _ = self.renew_lease();
             let state = match self.state() {
-                State::Lost => self.reap_lost().unwrap_or(State::Lost),
+                State::Lost => self.reap_lost().map_or(State::Lost, State::Finished),
                 state => state,
             };
             let going = matches!(state, State::Running | State::Waiting);
@@ -577,74 +711,159 @@ impl RunDir {
         }
     }
 
-    /// Asks the worker to stop the run, and waits for it to say it has. A run
-    /// whose worker is already gone has its harness stopped here instead.
-    pub fn cancel(&self, reason: &CancelReason) -> Result<State, String> {
+    /// Asks the worker to stop the run, and waits up to `grace` for it to say
+    /// it has. A run whose worker is gone has its harness stopped here instead;
+    /// one whose worker is alive is left to it.
+    pub fn cancel(&self, reason: CancelReason, grace: Duration) -> Result<CancelOutcome, String> {
         if let State::Finished(outcome) = self.state() {
-            return Ok(State::Finished(outcome));
+            return Ok(CancelOutcome::AlreadyFinished(outcome));
         }
-        write_atomic(
-            &self.file("cancel"),
-            &serde_json::to_vec(reason).expect("cancel reasons serialize"),
-        )?;
-        let deadline = Instant::now() + TERM_GRACE * 3;
-        while Instant::now() < deadline {
+        self.request_cancel(&reason)?;
+        let deadline = Instant::now() + grace;
+        loop {
             match self.state() {
+                State::Finished(outcome) => return Ok(CancelOutcome::Stopped(outcome)),
+                State::Lost => return self.reap_lost().map(CancelOutcome::Stopped),
+                State::Running | State::Waiting if Instant::now() >= deadline => {
+                    return Ok(CancelOutcome::StillStopping);
+                }
                 State::Running | State::Waiting => std::thread::sleep(POLL),
-                State::Lost => break,
-                finished => return Ok(finished),
             }
         }
-        self.reap_lost()
     }
 
     /// For a run whose worker died without recording an outcome: stops the
     /// processes the harness had started that are still running (an agent's
     /// commands run in sessions of their own, so they outlive the harness),
-    /// tidies its worktree, and records the run as failed.
-    pub fn reap_lost(&self) -> Result<State, String> {
+    /// tidies its worktree, and records the run as failed. Returns the run's
+    /// outcome, which is the worker's if it wrote one after all.
+    pub fn reap_lost(&self) -> Result<Outcome, String> {
+        // Another reaper got here first, and finished the worktree.
+        if let Some(outcome) = self.outcome() {
+            return Ok(outcome);
+        }
         let saved: Vec<(i32, String)> = fs::read_to_string(self.file("tree.json"))
             .ok()
             .and_then(|text| serde_json::from_str(&text).ok())
             .unwrap_or_default();
-        let mut stopped = Tree::kill_saved(&saved);
-        // Its process group catches what started in it after the last save.
-        if let Some(harness) = self.pid("harness.pid") {
-            stopped += Tree::kill_saved_group(&saved, harness);
-        }
-        if let Ok(record) = self.record()
-            && let Some(worktree) = record.worktree.as_ref().filter(|_| record.access == Access::Write)
-        {
-            let report = WorktreeReport {
-                worktree: worktree::tidy(worktree),
-                checkout_changed: worktree::checkout_change(worktree),
-            };
-            let _ = write_atomic(
-                &self.file("worktree.json"),
-                &serde_json::to_vec_pretty(&report).expect("reports serialize"),
-            );
+        let stopped = Tree::kill_saved(&saved).and_then(|stopped| match self.pid("harness.pid") {
+            // Its process group catches what started in it after the last save.
+            Some(harness) => Ok(stopped + Tree::kill_saved_group(&saved, harness)?),
+            None => Ok(stopped),
+        });
+        if let Ok(record) = self.record() {
+            self.finish_worktree(&record, Finish::Tidy);
         }
         let outcome = Outcome::Failed {
-            error: format!(
-                "brigade's worker process died before the run finished; brigade stopped the {stopped} \
-                 process(es) the harness had left running"
-            ),
+            error: match stopped {
+                _ if self.pid("pid").is_none() => {
+                    "brigade never started the run's worker: whatever started the run stopped first".to_string()
+                }
+                Ok(stopped) => format!(
+                    "brigade's worker process died before the run finished; brigade stopped the {stopped} \
+                     process(es) the harness had left running"
+                ),
+                Err(error) => format!(
+                    "brigade's worker process died before the run finished, and brigade couldn't stop what the \
+                     harness left running: {error}"
+                ),
+            },
         };
-        if self.outcome().is_none() {
-            self.write_outcome(&outcome)?;
+        self.write_outcome(&outcome)?;
+        Ok(outcome)
+    }
+}
+
+/// What the caller decides about a new run; `start` adds its id, its worktree
+/// and when it started.
+pub struct NewRun {
+    pub agent: String,
+    pub routes: Vec<StoredRoute>,
+    pub asked_model: Option<String>,
+    pub asked_effort: Option<Effort>,
+    pub access: Access,
+    pub cwd: PathBuf,
+    /// Make the run a worktree of its own, from the HEAD of `cwd`'s repo.
+    pub worktree: bool,
+    pub resume: Option<String>,
+    pub wait: bool,
+}
+
+/// Starts a run: prunes old runs, allocates its directory, makes its worktree
+/// if it asked for one, writes the request and starts its worker with `spawn`.
+/// A run that can't start leaves nothing behind: no directory, and no worktree
+/// of its own.
+pub fn start(
+    settings: &Settings,
+    run: NewRun,
+    task: &str,
+    spawn: &dyn Fn(&RunRecord, &RunDir) -> Result<Child, String>,
+) -> Result<(RunRecord, RunDir, Child), String> {
+    prune(settings, KEEP_RUNS, Some(&run.cwd));
+    events::prune_or_warn(settings, KEEP_RUNS);
+    let (id, dir) = RunDir::allocate(settings, &run.agent)?;
+    let made_worktree = run.worktree;
+    let (worktree, cwd) = if made_worktree {
+        match worktree::create(settings, &run.cwd, &id) {
+            Ok((worktree, cwd)) => (Some(worktree), cwd),
+            Err(error) => {
+                dir.discard();
+                return Err(error);
+            }
         }
-        Ok(self.state())
+    } else {
+        (worktree::existing(settings, &run.cwd), run.cwd)
+    };
+    let record = RunRecord {
+        version: RUN_RECORD_VERSION,
+        id,
+        routes: run.routes,
+        current: 0,
+        asked_model: run.asked_model,
+        asked_effort: run.asked_effort,
+        access: run.access,
+        cwd,
+        worktree,
+        resume: run.resume,
+        depth: settings.depth + 1,
+        started_at: settings.now(),
+        fell_back_from: Vec::new(),
+        waited: None,
+        harness_session: None,
+        wait: run.wait,
+    };
+    let started = dir.write_request(&record, task).and_then(|_| {
+        let mut child = spawn(&record, &dir)?;
+        match dir.write_pid(child.id()) {
+            Ok(()) => Ok(child),
+            Err(error) => {
+                // A worker nobody can find would run unwatched until its lease lapses.
+                let _ = child.kill();
+                let _ = child.wait();
+                Err(error)
+            }
+        }
+    });
+    match started {
+        Ok(child) => Ok((record, dir, child)),
+        Err(error) => {
+            if let Some(worktree) = record.worktree.as_ref().filter(|_| made_worktree) {
+                worktree::remove_if_clean(worktree, &worktree.base);
+            }
+            dir.discard();
+            Err(error)
+        }
     }
 }
 
 /// Starts the worker for a run in a session of its own, so it outlives the
-/// shell call that started it.
+/// shell call that started it. `start` records its pid.
 pub fn spawn_worker(record: &RunRecord, dir: &RunDir) -> Result<Child, String> {
     let exe = std::env::current_exe().map_err(|e| format!("can't find the brigade binary: {e}"))?;
     let log = fs::File::create(dir.file("worker.log")).map_err(|e| format!("can't create the worker log: {e}"))?;
     let mut command = Command::new(exe);
     command
-        .args(["__exec", &record.id])
+        .args(["__exec", record.id.as_str()])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(log);
@@ -655,9 +874,7 @@ pub fn spawn_worker(record: &RunRecord, dir: &RunDir) -> Result<Child, String> {
             Ok(())
         });
     }
-    let child = command.spawn().map_err(|e| format!("can't start the worker: {e}"))?;
-    dir.write_pid("pid", child.id())?;
-    Ok(child)
+    command.spawn().map_err(|e| format!("can't start the worker: {e}"))
 }
 
 /// How many runs are running on each account, each on its current route.
@@ -670,7 +887,7 @@ pub fn running(settings: &Settings) -> BTreeMap<String, usize> {
 }
 
 /// Whether the run `id` is running or waiting.
-pub fn is_going(settings: &Settings, id: &str) -> bool {
+pub fn is_going(settings: &Settings, id: &RunId) -> bool {
     RunDir::open(settings, id).is_ok_and(|(_, dir)| matches!(dir.state(), State::Running | State::Waiting))
 }
 
@@ -731,9 +948,7 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
         .filter(|run| {
             if let Some(worktree) = run
                 .record
-                .worktree
-                .as_ref()
-                .filter(|_| run.record.access == Access::Write)
+                .owned_worktree()
                 .filter(|w| !in_use.contains(&w.path.as_path()))
                 .filter(|w| starting_in.is_none_or(|cwd| !cwd.starts_with(&w.path)))
             {
@@ -743,14 +958,15 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
         })
         .count();
     // brigade can't wait on, cancel or count a run another version wrote. A
-    // directory with no record yet is a run being started, so it stays.
+    // directory with no record yet is a run being started, which can take as
+    // long as checking out its worktree, so it stays as long as a finished
+    // run would, whatever `keep` says.
     let unreadable = dirs(settings)
         .into_iter()
-        .filter(|dir| {
-            matches!(
-                dir.record(),
-                Err(OpenError::OtherVersion { .. } | OpenError::Unreadable { .. })
-            )
+        .filter(|dir| match dir.record() {
+            Err(OpenError::OtherVersion { .. } | OpenError::Unreadable { .. }) => true,
+            Err(OpenError::NoSuchRun { .. }) => dir.age() > KEEP_RUNS,
+            Ok(_) => false,
         })
         .filter(|dir| !dir.pid("pid").is_some_and(is_alive))
         .filter(|dir| fs::remove_dir_all(dir.path()).is_ok())
@@ -758,12 +974,12 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
     pruned + unreadable
 }
 
-fn short_token() -> String {
+fn short_token() -> u32 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or_default();
-    format!("{:06x}", (nanos ^ std::process::id().rotate_left(13)) & 0xff_ffff)
+    nanos ^ std::process::id().rotate_left(13)
 }
 
 #[cfg(test)]
@@ -777,7 +993,7 @@ pub(crate) mod tests {
     pub(crate) fn record(id: &str, routes: Vec<StoredRoute>) -> RunRecord {
         RunRecord {
             version: RUN_RECORD_VERSION,
-            id: id.to_string(),
+            id: RunId::parse(id).unwrap(),
             routes,
             current: 0,
             asked_model: None,
@@ -795,15 +1011,194 @@ pub(crate) mod tests {
         }
     }
 
-    /// A run brigade accepted for `route` now, waiting for a slot.
-    pub(crate) fn waiting_run(settings: &Settings, route: &StoredRoute) -> (String, RunDir) {
-        let (id, dir) = RunDir::allocate(settings, &route.agent).unwrap();
+    /// A run brigade accepted for `route` now, waiting for a slot, with this
+    /// test process standing in as its worker.
+    pub(crate) fn waiting_run(settings: &Settings, route: &StoredRoute) -> (RunId, RunDir) {
+        waiting_run_on(settings, vec![route.clone()])
+    }
+
+    /// The same, on `routes`.
+    pub(crate) fn waiting_run_on(settings: &Settings, routes: Vec<StoredRoute>) -> (RunId, RunDir) {
+        let (id, dir) = RunDir::allocate(settings, &routes[0].agent).unwrap();
         let record = RunRecord {
             started_at: settings.now(),
-            ..record(&id, vec![route.clone()])
+            ..record(id.as_str(), routes)
         };
         dir.write_request(&record, "go").unwrap();
+        dir.write_pid(std::process::id()).unwrap();
         (id, dir)
+    }
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[test]
+    fn a_run_whose_worker_cant_start_leaves_no_run_and_no_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("file.txt"), "v1\n").unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-q", "-m", "start"]);
+        let run = NewRun {
+            agent: "neon".into(),
+            routes: vec![neon()],
+            asked_model: None,
+            asked_effort: None,
+            access: Access::Write,
+            cwd: repo.canonicalize().unwrap(),
+            worktree: true,
+            resume: None,
+            wait: false,
+        };
+        let cant_fork = |_: &RunRecord, _: &RunDir| Err("can't start the worker: out of processes".to_string());
+
+        let started = start(&settings, run, "go", &cant_fork);
+        assert_eq!(
+            started.err(),
+            Some("can't start the worker: out of processes".to_string())
+        );
+        assert_eq!(
+            fs::read_dir(settings.runs_dir()).unwrap().count(),
+            0,
+            "no run left waiting"
+        );
+        assert_eq!(git(&repo, &["worktree", "list"]).lines().count(), 1, "no worktree");
+        assert_eq!(git(&repo, &["branch", "--list", "brigade/*"]), "", "no branch");
+    }
+
+    #[test]
+    fn a_worker_start_cant_record_is_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let run = NewRun {
+            agent: "neon".into(),
+            routes: vec![neon()],
+            asked_model: None,
+            asked_effort: None,
+            access: Access::ReadOnly,
+            cwd: dir.path().to_path_buf(),
+            worktree: false,
+            resume: None,
+            wait: false,
+        };
+        let worker = std::cell::Cell::new(0);
+        let unrecorded = |_: &RunRecord, dir: &RunDir| {
+            let child = Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())?;
+            worker.set(child.id() as i32);
+            // Its pid can't be written now.
+            fs::remove_dir_all(dir.path()).unwrap();
+            Ok(child)
+        };
+
+        assert!(start(&settings, run, "go", &unrecorded).is_err());
+        assert!(
+            !is_alive(worker.get()),
+            "a worker nobody could find again runs on unwatched"
+        );
+    }
+
+    #[test]
+    fn a_run_whose_starter_died_before_it_got_a_worker_is_lost_and_cancel_reaps_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        clock.set(1_000);
+        let (_, run) = waiting_run(&settings, &neon());
+        fs::remove_file(run.file("pid")).unwrap();
+        assert_eq!(
+            run.state(),
+            State::Waiting,
+            "its starter may still be recording its worker"
+        );
+
+        clock.set(1_001 + START_WINDOW.as_secs());
+        assert_eq!(run.state(), State::Lost);
+        match run.cancel(CancelReason::User, Duration::from_millis(100)) {
+            Ok(CancelOutcome::Stopped(Outcome::Failed { error })) => {
+                assert!(error.contains("never started the run's worker"), "{error}")
+            }
+            other => panic!("cancel should reap it: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_second_reaper_leaves_what_the_first_one_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (id, run) = RunDir::allocate(&settings, "neon").unwrap();
+        let gone = dir.path().join("gone");
+        let worktree = Worktree {
+            path: gone.clone(),
+            branch: format!("brigade/{id}"),
+            repo: gone.clone(),
+            base: "0".repeat(40),
+            left_out_uncommitted: false,
+            reused: false,
+            checkout: gone,
+            checkout_head: "0".repeat(40),
+            checkout_branch: Some("main".into()),
+        };
+        let record = RunRecord {
+            access: Access::Write,
+            worktree: Some(worktree),
+            ..record(id.as_str(), vec![neon()])
+        };
+        run.write_request(&record, "go").unwrap();
+        let mut worker = Command::new("true").spawn().unwrap();
+        worker.wait().unwrap();
+        run.write_pid(worker.id()).unwrap();
+        // The first reaper removed the worktree, and recorded that and the outcome.
+        let removed = WorktreeReport {
+            worktree: WorktreeState::Removed,
+            checkout_changed: None,
+        };
+        write_atomic(&run.file("worktree.json"), &serde_json::to_vec(&removed).unwrap()).unwrap();
+        let failed = Outcome::Failed {
+            error: "brigade's worker process died before the run finished".into(),
+        };
+        run.write_outcome(&failed).unwrap();
+
+        assert_eq!(run.reap_lost(), Ok(failed));
+        assert_eq!(run.worktree_report(), Some(removed));
+    }
+
+    #[test]
+    fn cancel_doesnt_reap_a_worker_that_is_still_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        // Its worker is alive but slow to stop, as when it's tidying a large
+        // worktree.
+        let (_, run) = waiting_run(&settings, &neon());
+        run.take_slot(&run.record().unwrap()).unwrap();
+
+        assert_eq!(
+            run.cancel(CancelReason::User, Duration::from_millis(600)),
+            Ok(CancelOutcome::StillStopping)
+        );
+        assert_eq!(run.outcome(), None, "the worker records the outcome itself");
+        assert_eq!(run.cancel_reason(), Some(CancelReason::User), "and has the request");
     }
 
     pub(crate) fn neon() -> StoredRoute {
@@ -935,17 +1330,17 @@ pub(crate) mod tests {
         fs::write(run_dir.file("run.json"), record.to_string()).unwrap();
         assert_eq!(
             RunDir::open(&settings, &id).err(),
-            Some(OpenError::OtherVersion { run: id.clone() })
+            Some(OpenError::OtherVersion { run: id.to_string() })
         );
         // Records from before the version field have none.
         record.as_object_mut().unwrap().remove("version");
         fs::write(run_dir.file("run.json"), record.to_string()).unwrap();
         assert_eq!(
             RunDir::open(&settings, &id).err(),
-            Some(OpenError::OtherVersion { run: id.clone() })
+            Some(OpenError::OtherVersion { run: id.to_string() })
         );
         assert_eq!(
-            RunDir::open(&settings, "neon-000000").err(),
+            RunDir::open(&settings, &RunId::parse("neon-000000").unwrap()).err(),
             Some(OpenError::NoSuchRun {
                 run: "neon-000000".into()
             })
@@ -1004,6 +1399,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn prune_drops_a_run_dir_left_without_a_record_once_a_finished_run_would_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        let (_, starting) = RunDir::allocate(&settings, "neon").unwrap();
+        let made = fs::metadata(starting.path())
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+
+        clock.set(made + KEEP_RUNS.as_secs());
+        assert_eq!(prune(&settings, Duration::ZERO, None), 0, "runs --prune too");
+        assert!(
+            starting.path().exists(),
+            "its starter may still be checking out a large worktree"
+        );
+        clock.set(made + KEEP_RUNS.as_secs() + 1);
+        assert_eq!(prune(&settings, KEEP_RUNS, None), 1);
+        assert!(!starting.path().exists(), "whoever started it is gone");
+    }
+
+    #[test]
     fn prune_drops_an_unreadable_run_once_its_worker_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
@@ -1012,7 +1431,7 @@ pub(crate) mod tests {
         let other_version = |worker: u32| {
             let (_, run_dir) = waiting_run(&settings, &neon());
             fs::write(run_dir.file("run.json"), r#"{"id": "neon-1", "agent": {}}"#).unwrap();
-            run_dir.write_pid("pid", worker).unwrap();
+            run_dir.write_pid(worker).unwrap();
             run_dir
         };
         let finished = other_version(gone.id());

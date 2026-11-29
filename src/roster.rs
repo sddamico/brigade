@@ -6,6 +6,7 @@
 use crate::custom::CustomHarness;
 use crate::effort::{Effort, Efforts};
 use crate::harness::{BUILT_IN_NAMES, Harness};
+use crate::names::is_valid_name;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, expand};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -809,12 +810,6 @@ fn unsupported_harness_effort(effort: Effort, harness: &Harness) -> String {
         "takes effort `{effort}` in {harness}, which takes {}",
         harness.efforts()
     )
-}
-
-fn is_valid_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c.is_ascii_lowercase())
-        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
 #[cfg(test)]

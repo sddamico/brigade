@@ -30,9 +30,9 @@
 
 **Forwarder**: a subagent definition whose only job is to start a run through the brigade CLI and return the reply. A host gets one for each agent from another harness. Forwarders run on a small model of the host's: sonnet in Claude Code and gpt-6.1-terra in Codex. In agy they run on the session's own model, since agy's small tiers are all Gemini, whose allowance runs out apart from its Claude one. `forward` is the generic forwarder, which takes the agent's name from the request and covers user-roster agents. `brigade install-agents` gives each user-roster agent a forwarder of its own, in each harness's user-level agents directory.
 
-**Run**: one task handed to one agent through the brigade CLI. Each run has an id (`<agent>-<hex>`, naming the agent asked for, which stays the id after a fallback) and a private directory under `~/.local/state/brigade/runs/` holding the request, the harness's logs (one set per route it tried) and the outcome. Finished runs are deleted after a week.
+**Run**: one task handed to one agent through the brigade CLI. Each run has an id (`<agent>-<6 hex digits>`, naming the agent asked for, which stays the id after a fallback; brigade takes nothing else as a run id) and a private directory under `~/.local/state/brigade/runs/` holding the request, the harness's logs (one set per route it tried) and the outcome. Finished runs are deleted after a week.
 
-**Run state**: where a run stands: waiting, running, lost (its worker died without recording an outcome), or finished as done, failed, limited or cancelled. A run's `--json` output calls it `status`; `brigade runs` and the `run_finished` event call it `state`.
+**Run state**: where a run stands: waiting, running, lost (its worker died without recording an outcome, or whoever started it stopped before it got a worker), or finished as done, failed, limited or cancelled. A run's `--json` output calls it `status`; `brigade runs` and the `run_finished` event call it `state`.
 
 **Read-only run**: the default. The harness's file-edit tools are removed and the task says not to change files; Codex also sandboxes its shell read-only.
 
@@ -46,7 +46,7 @@
 
 **Lease**: a run's claim to stay alive, renewed by whoever waits on it. A worker whose lease lapses (90 seconds by default, `BRIGADE_LEASE_SECS`) cancels its run.
 
-**Cancelled run**: a run stopped by `brigade cancel`, by Ctrl-C on a foreground run, or by its lease lapsing.
+**Cancelled run**: a run stopped by `brigade cancel`, by Ctrl-C on a foreground run, or by its lease lapsing. Its worker stops the harness and tidies the run's worktree; a cancel that's still waiting on that after 15 seconds says the run is still stopping and leaves the worker to finish.
 
 **Usage limit**: the harness's account running out of usage, such as Claude Code's session or weekly limit, Codex's usage limit or agy's quota. A run that hits one ends as limited, with exit code 4, apart from other failures, because retrying it before the limit resets fails the same way.
 

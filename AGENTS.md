@@ -10,10 +10,13 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/settings.rs`: `Settings`, what brigade reads from that snapshot, the Codex sandbox probe and the machine's zone, all taken by `main.rs`, and the clock every time rule reads through `settings.now()`
 - `src/access.rs` and `src/effort.rs` define the access modes and effort levels shared by the built-in and custom harnesses
 - `src/time.rs`: the `Clock` (`SystemClock`, and `FixedClock` for unit tests), the machine's zone, the next-day rule for clock times, and conversions between epoch seconds and local or UTC times
-- `src/runs.rs` manages run directories, leases, waiting, cancellation and worker startup. run.json stores a versioned `RunRecord` with unexpanded env and args in each `StoredRoute`. Brigade drops records from other versions
+- `src/runs.rs` manages run directories, leases, waiting, cancellation and worker startup. `start` makes a run, or leaves nothing behind when it can't. `RunDir` keeps its file names to itself and owns the run's transitions: `take_slot`, `give_up_slot`, `cancel` and `reap_lost`. run.json stores a versioned `RunRecord` with unexpanded env and args in each `StoredRoute`. Brigade drops records from other versions
+- `src/run_id.rs`: `RunId`, `<agent name>-<6 hex digits>`, parsed wherever an id comes in from outside, so one never names a directory outside the runs directory
+- `src/names.rs`: the rule for agent, account and harness names, which run ids start with
 - `src/worker.rs` claims account slots, looking at every route a run has each time, and supervises harness attempts. `waiting_for` tells what holds a waiting run back by the same rule, and `listed_on` the route it's counted and listed under
 - `src/run_status.rs`: `RunStatus`, the states a run can be in, as `runs --state`, the views and the event log name them
 - `src/views.rs`: what `--json` and the MCP tools print about runs (`RunView`, `CancelView`, `RunRow`). Output goes through these, never through run.json's record, so a route's env and args never reach stdout
+- `src/worker_log.rs`: `note`, a timestamped line in worker.log, the worker's stderr
 - `src/process.rs` traps signals, stops harness process trees and tracks waiter lineage so orphaned waiters stop renewing leases
 - `src/accounts.rs` stores limits, reset times and usage under a lock per account. `AccountState::availability` is the shared rule for whether an account can take a run
 - `src/usage.rs`: reads an account's quotas from its harness without spending a run: Claude Code's and agy's `/usage`, and the Codex app server's rate limits

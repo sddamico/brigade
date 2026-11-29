@@ -772,6 +772,44 @@ fn ctrl_c_on_a_foreground_run_cancels_it() {
 }
 
 #[test]
+fn ctrl_c_while_a_run_starts_cancels_it_once_it_has() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    // A git that's slow to add the worktree, and says when it starts to.
+    let real_git = Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
+    let real_git = String::from_utf8(real_git.stdout).unwrap();
+    let adding = sandbox.root().join("adding");
+    let git = sandbox.root().join("bin/git");
+    fs::write(
+        &git,
+        format!(
+            "#!/bin/sh\nif [ \"$3\" = worktree ]; then touch '{}'; sleep 2; fi\nexec {} \"$@\"\n",
+            adding.display(),
+            real_git.trim()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let child = sandbox
+        .command(&["run", "sol", "--write", "--worktree", "job"])
+        .env("FAKE_SLEEP", "30")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(eventually(Duration::from_secs(10), || adding.exists()));
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT);
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+    let rows = run_rows(&sandbox);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["state"], "cancelled", "{rows:?}");
+}
+
+#[test]
 fn the_call_can_choose_the_model_and_otherwise_leaves_effort_to_the_harness() {
     let sandbox = Sandbox::new();
     let output = sandbox.brigade(&["run", "sol", "--model", "example-model", "go"]);
@@ -1214,6 +1252,46 @@ fn a_limited_account_is_remembered_so_the_next_run_spends_no_call() {
         stderr(&traversal)
     );
     assert!(!sandbox.root().join("state/victim.json").exists());
+}
+
+#[test]
+fn wait_and_cancel_refuse_an_id_that_points_outside_the_runs_directory() {
+    let sandbox = Sandbox::new();
+    let done = sandbox.brigade(&["run", "neon", "--json", "go"]);
+    let id = json_of(&done)["run"]["id"].as_str().unwrap().to_string();
+    // A run directory outside the runs directory, that a reaper would write to.
+    let elsewhere = sandbox.root().join("elsewhere/copy");
+    fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    let copied = Command::new("cp")
+        .arg("-r")
+        .arg(sandbox.run_dir(&id))
+        .arg(&elsewhere)
+        .status()
+        .unwrap();
+    assert!(copied.success());
+    fs::remove_file(elsewhere.join("result.json")).unwrap();
+    let relative = "../../../elsewhere/copy".to_string();
+    let absolute = elsewhere.display().to_string();
+
+    for args in [
+        ["wait", relative.as_str()],
+        ["wait", absolute.as_str()],
+        ["cancel", relative.as_str()],
+    ] {
+        let refused = sandbox.brigade(&args);
+        assert_eq!(refused.status.code(), Some(2), "{args:?}");
+        assert!(stderr(&refused).contains("isn't a run id"), "{}", stderr(&refused));
+    }
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    for tool in ["wait", "cancel"] {
+        let refused = mcp.request(
+            "tools/call",
+            serde_json::json!({ "name": tool, "arguments": { "run": relative } }),
+        );
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    }
+    assert!(!elsewhere.join("result.json").exists(), "nothing reaped the copy");
+    assert!(!elsewhere.join("cancel").exists());
 }
 
 #[test]
@@ -2395,18 +2473,38 @@ fn a_run_that_falls_back_keeps_each_harnesss_logs() {
 }
 
 #[test]
-fn cancelling_a_finished_run_says_so() {
+fn cancelling_a_finished_run_says_so_and_exits_with_its_outcome() {
     let sandbox = Sandbox::new();
     let done = sandbox.brigade(&["run", "opus", "--json", "job"]);
-    let value: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
-    let id = value["run"]["id"].as_str().unwrap();
-    let output = sandbox.brigade(&["cancel", id]);
+    let id = json_of(&done)["run"]["id"].as_str().unwrap().to_string();
+    let output = sandbox.brigade(&["cancel", &id]);
+    assert_eq!(output.status.code(), Some(0));
     assert!(
         stderr(&output).contains("had already finished, so there was nothing to cancel"),
         "{}",
         stderr(&output)
     );
     assert!(stdout(&output).starts_with("claude reply"));
+
+    let limited = sandbox
+        .command(&["run", "neon", "--json", "job"])
+        .env("FAKE_LIMIT", "agy")
+        .output()
+        .unwrap();
+    let id = json_of(&limited)["run"]["id"].as_str().unwrap().to_string();
+    let output = sandbox.brigade(&["cancel", &id]);
+    assert_eq!(output.status.code(), Some(4), "a limited run's own exit code");
+    assert!(
+        stderr(&output).contains("[brigade] neon hit a usage limit"),
+        "{}",
+        stderr(&output)
+    );
+    let view = json_of(&sandbox.brigade(&["cancel", &id, "--json"]));
+    assert_eq!(
+        (&view["cancel"], &view["status"]),
+        (&"already_finished".into(), &"limited".into()),
+        "{view}"
+    );
 }
 
 #[test]
@@ -2626,17 +2724,6 @@ fn pruning_reaps_a_lost_run_nobody_waits_on() {
     );
 }
 
-#[test]
-fn cancel_json_on_a_finished_run_says_it_had_finished() {
-    let sandbox = Sandbox::new();
-    let done = sandbox.brigade(&["run", "opus", "--json", "job"]);
-    let value: serde_json::Value = serde_json::from_slice(&done.stdout).unwrap();
-    let cancelled = sandbox.brigade(&["cancel", value["run"]["id"].as_str().unwrap(), "--json"]);
-    let value: serde_json::Value = serde_json::from_slice(&cancelled.stdout).unwrap();
-    assert_eq!(value["already_finished"], true);
-    assert_eq!(value["status"], "done");
-}
-
 /// sol falls back to an agent whose env and args, and its account's, hold
 /// literal secrets.
 const SECRET_ROSTER: &str = r#"
@@ -2699,8 +2786,8 @@ fn no_run_output_carries_a_routes_env_or_args() {
     let view = json_of(&cancelled);
     assert_eq!(view["run"]["id"], finished.as_str(), "{view}");
     assert_eq!(
-        (&view["status"], &view["already_finished"]),
-        (&"done".into(), &true.into())
+        (&view["status"], &view["cancel"]),
+        (&"done".into(), &"already_finished".into())
     );
     carries_no_secret("cancel --json on a finished run", &stdout(&cancelled));
 
@@ -2734,8 +2821,8 @@ fn no_run_output_carries_a_routes_env_or_args() {
     let view = json_of(&cancelled);
     assert_eq!(view["run"]["id"], going.as_str(), "{view}");
     assert_eq!(
-        (&view["status"], &view["already_finished"]),
-        (&"cancelled".into(), &false.into())
+        (&view["status"], &view["cancel"]),
+        (&"cancelled".into(), &"stopped".into())
     );
     carries_no_secret("cancel --json", &stdout(&cancelled));
 
@@ -2786,8 +2873,8 @@ fn no_mcp_result_or_event_carries_a_routes_env_or_args() {
     assert!(!failed, "{cancelled}");
     assert_eq!(cancelled["run"]["id"], stopped.as_str(), "{cancelled}");
     assert_eq!(
-        (&cancelled["status"], &cancelled["already_finished"]),
-        (&"cancelled".into(), &false.into())
+        (&cancelled["status"], &cancelled["cancel"]),
+        (&"cancelled".into(), &"stopped".into())
     );
     carries_no_secret("the cancel tool", &cancelled.to_string());
 

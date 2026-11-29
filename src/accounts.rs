@@ -3,6 +3,7 @@
 //! limit. Runs on a limited account end or wait without spending a call.
 
 use crate::lock::{FileLock, write_atomic};
+use crate::run_id::RunId;
 use crate::settings::Settings;
 use crate::time::{local_date, local_epoch, next_local};
 use serde::{Deserialize, Serialize};
@@ -115,7 +116,7 @@ pub enum Availability {
         limit: Limit,
         #[serde(skip)]
         model: Option<String>,
-        probe: String,
+        probe: RunId,
     },
 }
 
@@ -147,11 +148,11 @@ impl AccountState {
     pub fn availability(
         &self,
         model: &str,
-        asking: Option<&str>,
+        asking: Option<&RunId>,
         running: &dyn Fn() -> usize,
         max_runs: Option<u32>,
         now: u64,
-        alive: &dyn Fn(&str) -> bool,
+        alive: &dyn Fn(&RunId) -> bool,
     ) -> Availability {
         let limits = [(self.limit.as_ref(), None), (self.models.get(model), Some(model))];
         limits
@@ -166,7 +167,7 @@ impl AccountState {
 
     /// The same, for the account as a whole: its own limit or a used-up quota
     /// on every model. Never `Full`, which depends on the route's runs.
-    pub fn account_availability(&self, now: u64, alive: &dyn Fn(&str) -> bool) -> Availability {
+    pub fn account_availability(&self, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Availability {
         self.limit
             .as_ref()
             .and_then(|limit| limit.hold(None, None, now, alive))
@@ -177,11 +178,11 @@ impl AccountState {
     /// Marks `run` as the probe of each backoff limit on `model` or the
     /// account that has run out, so other runs wait for how it goes. For a
     /// caller that got `Free` and starts. Says whether anything changed.
-    pub fn claim_probe(&mut self, model: &str, run: &str, now: u64) -> bool {
+    pub fn claim_probe(&mut self, model: &str, run: &RunId, now: u64) -> bool {
         let mut changed = false;
         for limit in self.limit.iter_mut().chain(self.models.get_mut(model)) {
-            if limit.until.is_none() && now >= limit.retry_at && limit.probe.as_deref() != Some(run) {
-                limit.probe = Some(run.to_string());
+            if limit.until.is_none() && now >= limit.retry_at && limit.probe.as_ref() != Some(run) {
+                limit.probe = Some(run.clone());
                 changed = true;
             }
         }
@@ -190,10 +191,10 @@ impl AccountState {
 
     /// Lets go of every limit `run` was probing, once its attempt has ended,
     /// so the next run may try them. Says whether anything changed.
-    pub fn release_probe(&mut self, run: &str) -> bool {
+    pub fn release_probe(&mut self, run: &RunId) -> bool {
         let mut changed = false;
         for limit in self.limit.iter_mut().chain(self.models.values_mut()) {
-            if limit.probe.as_deref() == Some(run) {
+            if limit.probe.as_ref() == Some(run) {
                 limit.probe = None;
                 changed = true;
             }
@@ -210,7 +211,7 @@ impl AccountState {
         &self,
         models: impl IntoIterator<Item = &'a str>,
         now: u64,
-        alive: &dyn Fn(&str) -> bool,
+        alive: &dyn Fn(&RunId) -> bool,
     ) -> Vec<(Option<String>, Limit)> {
         let limits = std::iter::once((None, self.limit.as_ref())).chain(
             self.models
@@ -289,7 +290,7 @@ pub struct Limit {
     pub message: String,
     /// The one run let through to try the limit once its backoff ran out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub probe: Option<String>,
+    pub probe: Option<RunId>,
 }
 
 impl Limit {
@@ -304,9 +305,9 @@ impl Limit {
     fn hold(
         &self,
         model: Option<&str>,
-        asking: Option<&str>,
+        asking: Option<&RunId>,
         now: u64,
-        alive: &dyn Fn(&str) -> bool,
+        alive: &dyn Fn(&RunId) -> bool,
     ) -> Option<Availability> {
         let model = model.map(String::from);
         if now < self.free_at() {
@@ -317,12 +318,12 @@ impl Limit {
         }
         let probe = self
             .probe
-            .as_deref()
+            .as_ref()
             .filter(|probe| self.until.is_none() && Some(*probe) != asking && alive(probe))?;
         Some(Availability::Probing {
             limit: self.clone(),
             model,
-            probe: probe.to_string(),
+            probe: probe.clone(),
         })
     }
 }
@@ -442,7 +443,7 @@ pub fn record_success(settings: &Settings, account: &str, model: &str) -> Result
 }
 
 /// `AccountState::release_probe` on the account's stored state.
-pub fn release_probe(settings: &Settings, account: &str, run: &str) -> Result<(), String> {
+pub fn release_probe(settings: &Settings, account: &str, run: &RunId) -> Result<(), String> {
     let _lock = lock(settings, account)?;
     let mut state = load(settings, account);
     if state.release_probe(run) {
@@ -605,12 +606,18 @@ mod tests {
         assert_eq!(local_time(tomorrow)[..16], *"2026-11-27 01:26");
     }
 
-    fn going(_: &str) -> bool {
+    fn going(_: &RunId) -> bool {
         true
     }
 
-    fn ended(_: &str) -> bool {
+    fn ended(_: &RunId) -> bool {
         false
+    }
+
+    /// `neon-1` as the run id `neon-000001`.
+    fn run(short: &str) -> RunId {
+        let (agent, n) = short.rsplit_once('-').unwrap();
+        RunId::parse(&format!("{agent}-{n:0>6}")).unwrap()
     }
 
     fn backoff(retry_at: u64, probe: Option<&str>) -> Limit {
@@ -620,7 +627,7 @@ mod tests {
             retry_at,
             backoff_secs: FIRST_BACKOFF_SECS,
             message: "credits too low".into(),
-            probe: probe.map(String::from),
+            probe: probe.map(run),
         }
     }
 
@@ -703,10 +710,10 @@ mod tests {
         let probing = Availability::Probing {
             limit: backoff(1_000, Some("neon-1")),
             model: Some("neon".into()),
-            probe: "neon-1".into(),
+            probe: run("neon-1"),
         };
         assert_eq!(
-            state.availability("neon", Some("neon-2"), &|| 0, None, 2_000, &going),
+            state.availability("neon", Some(&run("neon-2")), &|| 0, None, 2_000, &going),
             probing
         );
         assert_eq!(
@@ -715,12 +722,12 @@ mod tests {
             "a reader that isn't a run sees the probe too"
         );
         assert_eq!(
-            state.availability("neon", Some("neon-1"), &|| 0, None, 2_000, &going),
+            state.availability("neon", Some(&run("neon-1")), &|| 0, None, 2_000, &going),
             Availability::Free,
             "the probe itself goes ahead"
         );
         assert_eq!(
-            state.availability("neon", Some("neon-2"), &|| 0, None, 2_000, &ended),
+            state.availability("neon", Some(&run("neon-2")), &|| 0, None, 2_000, &ended),
             Availability::Free,
             "a probe that ended without saying how it went holds nothing"
         );
@@ -757,15 +764,18 @@ mod tests {
             ]),
             ..AccountState::default()
         };
-        assert!(state.claim_probe("neon", "neon-1", 2_000));
-        assert_eq!(state.models["neon"].probe.as_deref(), Some("neon-1"));
+        assert!(state.claim_probe("neon", &run("neon-1"), 2_000));
+        assert_eq!(state.models["neon"].probe, Some(run("neon-1")));
         assert_eq!(
             state.limit.as_ref().unwrap().probe,
             None,
             "a limit with a reset time has no probe"
         );
-        assert!(!state.claim_probe("neon", "neon-1", 2_000), "it's already the probe");
-        assert!(!state.claim_probe("hydrogen", "hydrogen-1", 2_000));
+        assert!(
+            !state.claim_probe("neon", &run("neon-1"), 2_000),
+            "it's already the probe"
+        );
+        assert!(!state.claim_probe("hydrogen", &run("hydrogen-1"), 2_000));
         assert_eq!(state.models["hydrogen"].probe, None, "its backoff hasn't run out");
     }
 
@@ -788,17 +798,17 @@ mod tests {
             ]),
             ..AccountState::default()
         };
-        assert!(state.release_probe("sol-1"));
+        assert!(state.release_probe(&run("sol-1")));
         assert_eq!(state.limit.as_ref().unwrap().probe, None);
         assert_eq!(state.models["gpt-6.2-sol"].probe, None);
         assert_eq!(
-            state.models["gpt-6.1-astra"].probe.as_deref(),
-            Some("astra-1"),
+            state.models["gpt-6.1-astra"].probe,
+            Some(run("astra-1")),
             "another run's probe stays"
         );
-        assert!(!state.release_probe("sol-1"));
+        assert!(!state.release_probe(&run("sol-1")));
         assert_eq!(
-            state.availability("gpt-6.2-sol", Some("astra-2"), &|| 0, None, 2_000, &going),
+            state.availability("gpt-6.2-sol", Some(&run("astra-2")), &|| 0, None, 2_000, &going),
             Availability::Free,
             "the next run may try the limits"
         );

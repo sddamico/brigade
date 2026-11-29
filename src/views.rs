@@ -5,8 +5,9 @@
 use crate::access::Access;
 use crate::accounts::Limit;
 use crate::effort::Effort;
+use crate::run_id::RunId;
 use crate::run_status::RunStatus;
-use crate::runs::{LeftBehind, Outcome, Run, RunRecord, State, StoredRoute, Waited, Why};
+use crate::runs::{CancelOutcome, LeftBehind, Outcome, Run, RunRecord, State, StoredRoute, Waited, Why};
 use crate::worker::{Held, Hold, RouteLimit};
 use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState};
 use serde::Serialize;
@@ -31,7 +32,7 @@ pub struct RunView<'a> {
 /// The run itself, on the route it took last.
 #[derive(Debug, Serialize)]
 pub struct RunSummary<'a> {
-    pub id: &'a str,
+    pub id: &'a RunId,
     pub agent: &'a str,
     pub account: &'a str,
     pub harness: &'a str,
@@ -107,7 +108,7 @@ pub struct WaitingView<'a> {
 pub enum HeldView<'a> {
     Full { max_runs: u32 },
     Limited { limit: &'a Limit },
-    Probing { limit: &'a Limit, probe: &'a str },
+    Probing { limit: &'a Limit, probe: &'a RunId },
 }
 
 impl<'a> HeldView<'a> {
@@ -129,14 +130,34 @@ impl<'a> HeldView<'a> {
 pub struct CancelView<'a> {
     #[serde(flatten)]
     pub run: RunView<'a>,
+    pub cancel: CancelStatus,
+}
+
+/// What a cancel came to.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CancelStatus {
+    Stopped,
     /// The run had ended before the cancel, so it ended as it says.
-    pub already_finished: bool,
+    AlreadyFinished,
+    /// Its worker hasn't stopped yet, and stops on its own.
+    StillStopping,
+}
+
+impl CancelStatus {
+    pub fn of(outcome: &CancelOutcome) -> CancelStatus {
+        match outcome {
+            CancelOutcome::Stopped(_) => CancelStatus::Stopped,
+            CancelOutcome::AlreadyFinished(_) => CancelStatus::AlreadyFinished,
+            CancelOutcome::StillStopping => CancelStatus::StillStopping,
+        }
+    }
 }
 
 /// A run as `runs --json` and the MCP `runs` tool list it.
 #[derive(Debug, Serialize)]
 pub struct RunRow<'a> {
-    pub id: &'a str,
+    pub id: &'a RunId,
     pub agent: &'a str,
     pub account: &'a str,
     pub state: RunStatus,

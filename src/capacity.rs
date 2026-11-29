@@ -4,6 +4,7 @@
 use crate::accounts::{self, AccountState, Availability, Limit, Quota, Usage};
 use crate::effort::Effort;
 use crate::roster::{Benchmark, Entry, Roster, Source};
+use crate::run_id::RunId;
 use crate::runs::{self, State};
 use crate::settings::Settings;
 use crate::usage::{self, ReadError};
@@ -25,7 +26,7 @@ pub struct AccountCapacity {
     /// The run trying the account's limit now that its backoff ran out; the
     /// account holds other runs until it ends.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub probe: Option<String>,
+    pub probe: Option<RunId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     /// The quotas the harness reported when last asked, by `capacity --refresh`.
@@ -62,7 +63,7 @@ pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Vec<AccountCa
         accounts.entry(name).or_default();
     }
     let (running, waiting) = (runs::running(settings), waiting(settings));
-    let alive = |id: &str| runs::is_going(settings, id);
+    let alive = |id: &RunId| runs::is_going(settings, id);
     accounts
         .into_iter()
         .map(|(account, (agents, max_runs))| {

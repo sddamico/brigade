@@ -6,11 +6,12 @@ use crate::accounts::{Availability, Cleared, Limit};
 use crate::capacity::{AccountCapacity, AgentCapacity, AgentView, RouteView};
 use crate::effort::Effort;
 use crate::roster::{Benchmark, BenchmarkSource, Source};
+use crate::run_id::RunId;
 use crate::runs::{CancelReason, Outcome, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
 use crate::views::RunRow;
 use crate::worker::{Held, Hold, RouteLimit};
-use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState};
+use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState, short_sha};
 use std::path::Path;
 
 /// A detached run's wait slice. It stays under the 2 minute default timeout of
@@ -280,10 +281,9 @@ fn checkout_change(change: &CheckoutChange) -> String {
         Some(branch) => format!("branch {branch}"),
         None => "a detached HEAD".to_string(),
     };
-    let short = |sha: &str| sha.chars().take(7).collect::<String>();
     match change {
         CheckoutChange::Branch { was, now } => format!("it's on {} now, not {}", on(now), on(was)),
-        CheckoutChange::Head { was, now } => format!("its HEAD moved from {} to {}", short(was), short(now)),
+        CheckoutChange::Head { was, now } => format!("its HEAD moved from {} to {}", short_sha(was), short_sha(now)),
     }
 }
 
@@ -317,6 +317,23 @@ pub fn still_running(record: &RunRecord, waited: u64) -> String {
     format!(
         "[brigade] run {id} is still running after {waited}s. Wait again with: brigade wait {id} --timeout \
          {WAIT_SLICE_SECS}\n",
+        id = record.id,
+    )
+}
+
+pub fn already_finished(record: &RunRecord) -> String {
+    format!(
+        "[brigade] run {} had already finished, so there was nothing to cancel",
+        record.id
+    )
+}
+
+/// For a cancel whose worker is alive but hasn't stopped within the grace
+/// period, such as one still tidying a large worktree.
+pub fn still_stopping(record: &RunRecord) -> String {
+    format!(
+        "[brigade] run {id} is still stopping: its worker has the cancel and is tidying up. See how it ended with: \
+         brigade wait {id} --timeout {WAIT_SLICE_SECS}\n",
         id = record.id,
     )
 }
@@ -541,7 +558,7 @@ fn limited_until(limit: &Limit) -> String {
 
 /// The limit on an agent's model alone holding it back, and the run trying it
 /// if one is. A limit on the whole account is the account's to show.
-fn on_model(agent: &AgentCapacity) -> Option<(&Limit, Option<&str>)> {
+fn on_model(agent: &AgentCapacity) -> Option<(&Limit, Option<&RunId>)> {
     match &agent.availability {
         Availability::Limited { limit, model: Some(_) } => Some((limit, None)),
         Availability::Probing {
@@ -553,7 +570,7 @@ fn on_model(agent: &AgentCapacity) -> Option<(&Limit, Option<&str>)> {
     }
 }
 
-fn probing(probe: &str) -> String {
+fn probing(probe: &RunId) -> String {
     format!("probing, run {probe} is trying it now")
 }
 

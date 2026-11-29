@@ -7,10 +7,10 @@
 //! the moment the harness exits. So the process tree is listed before any
 //! signal goes out, and every process and process group in it is signalled.
 
-use crate::time::{Clock, SystemClock, local_timestamp};
+use crate::worker_log::note;
 use std::collections::{BTreeSet, HashMap};
 use std::process::{Child, Command};
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Default)]
@@ -23,9 +23,19 @@ pub struct Tree {
 }
 
 impl Tree {
-    /// `root` and its descendants as `ps` sees them now.
+    /// `root` and its descendants as `ps` sees them now. When `ps` can't be
+    /// read, the tree is only the root's process group, and the worker's log
+    /// says so the first time.
     pub fn of(root: i32) -> Tree {
-        let table = process_table();
+        static NOTED: AtomicBool = AtomicBool::new(false);
+        let table = process_table().unwrap_or_else(|error| {
+            if !NOTED.swap(true, Ordering::SeqCst) {
+                note(&format!(
+                    "can't list the harness's processes, so only its process group is stopped: {error}"
+                ));
+            }
+            Vec::new()
+        });
         let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
         let mut group_of = HashMap::new();
         let mut start_of = HashMap::new();
@@ -69,27 +79,27 @@ impl Tree {
     /// SIGKILLs process group `group`, the harness's own, unless its pid now
     /// belongs to a process other than the saved one (a pid isn't reused while
     /// its group has members). Returns how many processes the group had.
-    pub fn kill_saved_group(saved: &[(i32, String)], group: i32) -> usize {
-        let table = process_table();
+    pub fn kill_saved_group(saved: &[(i32, String)], group: i32) -> Result<usize, String> {
+        let table = process_table()?;
         let reused = table
             .iter()
             .find(|row| row.pid == group)
             .is_some_and(|row| !saved.iter().any(|(pid, start)| *pid == group && *start == row.start));
         let members = table.iter().filter(|row| row.pgid == group).count();
         if reused || members == 0 {
-            return 0;
+            return Ok(0);
         }
         // SAFETY: killpg only sends a signal, to a group just checked to be the harness's.
         unsafe {
             libc::killpg(group, libc::SIGKILL);
         }
-        members
+        Ok(members)
     }
 
     /// SIGKILLs the processes in a saved tree that are still the same
     /// processes, and returns how many it found.
-    pub fn kill_saved(saved: &[(i32, String)]) -> usize {
-        let live: HashMap<i32, String> = process_table().into_iter().map(|row| (row.pid, row.start)).collect();
+    pub fn kill_saved(saved: &[(i32, String)]) -> Result<usize, String> {
+        let live: HashMap<i32, String> = process_table()?.into_iter().map(|row| (row.pid, row.start)).collect();
         let mut killed = 0;
         for (pid, start) in saved {
             if live.get(pid) == Some(start) {
@@ -101,7 +111,7 @@ impl Tree {
                 killed += 1;
             }
         }
-        killed
+        Ok(killed)
     }
 
     pub fn signal(&self, signal: libc::c_int) {
@@ -137,7 +147,7 @@ pub fn stop(child: &mut Child, grace: Duration) {
     } else {
         "it was still running after SIGTERM, so it got SIGKILL"
     };
-    eprintln!("{} {reason}", local_timestamp(SystemClock.now()));
+    note(reason);
     // Whatever the harness started while it was shutting down.
     tree.merge(Tree::of(pid));
     tree.signal(libc::SIGKILL);
@@ -190,8 +200,8 @@ pub struct Lineage {
 const LINEAGE_DEPTH: usize = 3;
 
 impl Lineage {
-    pub fn of_self() -> Lineage {
-        let parents: HashMap<i32, i32> = process_table().into_iter().map(|row| (row.pid, row.ppid)).collect();
+    pub fn of_self() -> Result<Lineage, String> {
+        let parents = parents()?;
         let mut links = Vec::new();
         let mut pid = std::process::id() as i32;
         while links.len() < LINEAGE_DEPTH {
@@ -203,13 +213,17 @@ impl Lineage {
                 _ => break,
             }
         }
-        Lineage { links }
+        Ok(Lineage { links })
     }
 
-    pub fn is_broken(&self) -> bool {
-        let parents: HashMap<i32, i32> = process_table().into_iter().map(|row| (row.pid, row.ppid)).collect();
-        self.links.iter().any(|(pid, ppid)| parents.get(pid) != Some(ppid))
+    pub fn is_broken(&self) -> Result<bool, String> {
+        let parents = parents()?;
+        Ok(self.links.iter().any(|(pid, ppid)| parents.get(pid) != Some(ppid)))
     }
+}
+
+fn parents() -> Result<HashMap<i32, i32>, String> {
+    Ok(process_table()?.into_iter().map(|row| (row.pid, row.ppid)).collect())
 }
 
 struct Row {
@@ -231,14 +245,15 @@ pub fn in_codex_linux_sandbox() -> bool {
     })
 }
 
-fn process_table() -> Vec<Row> {
-    let Ok(output) = Command::new("ps")
+fn process_table() -> Result<Vec<Row>, String> {
+    let output = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,pgid=,lstart="])
         .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&output.stdout)
+        .map_err(|e| format!("can't run ps: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("ps failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
@@ -247,5 +262,5 @@ fn process_table() -> Vec<Row> {
             let start = fields.collect::<Vec<_>>().join(" ");
             Some(Row { pid, ppid, pgid, start })
         })
-        .collect()
+        .collect())
 }
