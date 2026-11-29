@@ -257,8 +257,8 @@ pub fn run_finished(
 
 /// Appends a `limit_hit` for each limit in effect that the log doesn't have
 /// as it is now, and a `limit_lifted` for each the log has that's no longer
-/// in effect. A limit a run is probing is in effect: `alive` says whether a
-/// probe run is still going.
+/// in effect, on the roster's accounts. A limit a run is probing is in
+/// effect: `alive` says whether a probe run is still going.
 pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Result<(), String> {
     let _lock = lock(&settings.state_dir)?;
     let log = read(&settings.state_dir);
@@ -285,7 +285,10 @@ pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(
         }
     }
     for (key, kind) in latest {
-        if matches!(kind, Kind::LimitHit { .. }) && !current.contains_key(&key) {
+        // brigade no longer reads an account that left the roster, so it
+        // can't tell whether its limit lifted, and says nothing.
+        let watched = roster.account(&key.0).is_some();
+        if watched && matches!(kind, Kind::LimitHit { .. }) && !current.contains_key(&key) {
             let (account, scope) = key;
             kinds.push(Kind::LimitLifted { account, scope });
         }
@@ -559,6 +562,29 @@ mod tests {
             ]
         );
         assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitHit]);
+    }
+
+    #[test]
+    fn an_account_that_left_the_roster_logs_nothing_for_its_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        writeln!(
+            file,
+            "[[account]]\nname = \"a-second-agy\"\nharness = \"agy\"\nagents = [\"neon\"]"
+        )
+        .unwrap();
+        let with_it = Roster::load(file.path()).unwrap();
+        accounts::update(&settings, "a-second-agy", |state| {
+            state.record_limit(&Scope::Account, "credits too low", Some(90_000), 1_000);
+        })
+        .saved()
+        .unwrap();
+        reconcile(&settings, &with_it, 1_000, &going).unwrap();
+        assert_eq!(limit_events(&settings), [EventName::LimitHit]);
+
+        reconcile(&settings, &Roster::built_in(), 1_100, &going).unwrap();
+        assert_eq!(limit_events(&settings), [EventName::LimitHit], "its limit never lifted");
     }
 
     #[test]
