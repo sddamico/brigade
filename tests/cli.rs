@@ -1173,6 +1173,7 @@ name = "lab-claude"
 harness = "claude"
 model = "local"
 description = "The local model"
+env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
 "#;
     sandbox.user_roster(roster);
     let home = sandbox.root();
@@ -1215,12 +1216,65 @@ description = "The local model"
     assert_eq!(stdout(&removed).matches("removed ").count(), 3, "{}", stdout(&removed));
     assert!(files.iter().all(|file| !home.join(file).exists()));
     assert!(theirs.exists(), "the user's own agents stay");
+    assert_eq!(
+        stdout(&sandbox.brigade(&["install-agents"])),
+        "your roster has no agents of its own, so there are no subagents to install\n"
+    );
 
     fs::write(home.join(files[0]), "someone else's").unwrap();
     sandbox.user_roster(roster);
     let kept = sandbox.brigade(&["install-agents"]);
     assert!(stderr(&kept).contains("brigade didn't write it"), "{}", stderr(&kept));
     assert_eq!(fs::read_to_string(home.join(files[0])).unwrap(), "someone else's");
+}
+
+#[test]
+fn install_agents_writes_nothing_when_a_hosts_directory_needs_an_unset_variable() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(&MUSE_ROSTER.replace("~/.muse/agents", "$MUSE_HOME/agents"));
+    let output = sandbox.brigade(&["install-agents"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("needs $MUSE_HOME, which isn't set"),
+        "{}",
+        stderr(&output)
+    );
+    for dir in [".claude", ".codex", ".gemini"] {
+        assert!(!sandbox.root().join(dir).exists(), "{dir}");
+    }
+}
+
+#[test]
+fn install_agents_reports_what_it_wrote_before_a_write_failed() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+[[account]]
+name = "local"
+
+[[account.agent]]
+name = "lab-claude"
+harness = "claude"
+model = "local"
+description = "The local model"
+env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
+"#,
+    );
+    let home = sandbox.root();
+    let blocked = home.join(".codex/agents/lab-claude.toml");
+    fs::create_dir_all(&blocked).unwrap();
+
+    let output = sandbox.brigade(&["install-agents"]);
+    assert!(!output.status.success());
+    assert_eq!(
+        stdout(&output),
+        format!("wrote {}\n", home.join(".claude/agents/lab-claude.md").display())
+    );
+    assert!(
+        stderr(&output).contains(&format!("can't write {}", blocked.display())),
+        "{}",
+        stderr(&output)
+    );
 }
 
 const MUSE_ROSTER: &str = r#"

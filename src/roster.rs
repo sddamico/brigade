@@ -7,7 +7,7 @@ use crate::custom::CustomHarness;
 use crate::effort::{Effort, Efforts};
 use crate::harness::{BuiltIn, Harness, Host};
 use crate::kinded::Kinded;
-use crate::names::is_valid_name;
+use crate::names::{NAME_RULE, is_valid_name};
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, expand};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -269,7 +269,15 @@ fn problem_with<'a>(origin: &'a Origin, subject: Subject) -> impl Fn(String) -> 
     }
 }
 
-const NAME_RULE: &str = "needs a name of lowercase letters, digits and hyphens";
+fn name_rule() -> String {
+    format!("needs a name that {NAME_RULE}")
+}
+
+/// `problem` with the names that would work in place of the one it's about.
+fn with_choices<'a>(problem: String, known: impl IntoIterator<Item = &'a str>) -> String {
+    let known: Vec<&str> = known.into_iter().collect();
+    format!("{problem}; try one of: {}", known.join(", "))
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -423,6 +431,7 @@ struct Catalog<'a> {
 
 struct CatalogAgent<'a> {
     entry: &'a CatalogEntry,
+    origin: &'a Origin,
     benchmark: Option<Benchmark>,
 }
 
@@ -436,6 +445,19 @@ impl Catalog<'_> {
         })
     }
 
+    /// The harness `name` names, or what's wrong with the name, to follow
+    /// "names" or "runs in".
+    fn known_harness(&self, name: &str) -> Result<Harness, String> {
+        self.harness(name).ok_or_else(|| {
+            let custom = self.harnesses.iter().map(|harness| harness.name.as_str());
+            let built_in = BuiltIn::ALL.into_iter().map(|harness| -> &str { harness.name() });
+            with_choices(
+                format!("`{name}`, which isn't a harness brigade knows"),
+                built_in.chain(custom),
+            )
+        })
+    }
+
     fn agent(&self, name: &str) -> Option<&CatalogAgent<'_>> {
         self.agents.iter().find(|agent| agent.entry.name == name)
     }
@@ -445,9 +467,12 @@ impl Catalog<'_> {
     fn benchmark(&self, entry: Option<&BenchmarkEntry>) -> Result<Option<Benchmark>, String> {
         let Some(entry) = entry else { return Ok(None) };
         let source = self.benchmark_sources.get(entry.source.as_str()).ok_or_else(|| {
-            format!(
-                "has a benchmark from `{}`, which isn't a benchmark source",
-                entry.source
+            with_choices(
+                format!(
+                    "has a benchmark from `{}`, which isn't a benchmark source",
+                    entry.source
+                ),
+                self.benchmark_sources.keys().copied(),
             )
         })?;
         if !(0.0..=100.0).contains(&entry.intelligence) {
@@ -684,7 +709,7 @@ fn resolve_catalog<'a>(merged: &Merged<'a>) -> Result<Catalog<'a>, RosterError> 
     for &(harness, origin) in &merged.harnesses {
         let invalid = problem_with(origin, Subject::Harness(harness.name.clone()));
         if !is_valid_name(&harness.name) {
-            return Err(invalid(NAME_RULE.into()));
+            return Err(invalid(name_rule()));
         }
         if BuiltIn::parse(&harness.name).is_some() {
             return Err(invalid("has a built-in harness's name".into()));
@@ -706,21 +731,24 @@ fn resolve_catalog<'a>(merged: &Merged<'a>) -> Result<Catalog<'a>, RosterError> 
     for &(entry, origin) in &merged.catalog {
         let invalid = problem_with(origin, Subject::Agent(entry.name.clone()));
         check_agent_name(&entry.name).map_err(&invalid)?;
-        for name in entry.models.keys() {
-            catalog.harness(name).ok_or_else(|| unknown_harness(&invalid, name))?;
+        let names_harness = |name: &str| catalog.known_harness(name).map_err(|e| invalid(format!("names {e}")));
+        for (name, model) in &entry.models {
+            names_harness(name)?;
+            if model.is_empty() {
+                return Err(invalid(format!("needs a model for {name}")));
+            }
         }
         for (name, efforts) in &entry.efforts {
-            let harness = catalog.harness(name).ok_or_else(|| unknown_harness(&invalid, name))?;
-            check_efforts(efforts, &harness).map_err(&invalid)?;
+            check_efforts(efforts, &names_harness(name)?).map_err(&invalid)?;
         }
         let benchmark = catalog.benchmark(entry.benchmark.as_ref()).map_err(&invalid)?;
-        catalog.agents.push(CatalogAgent { entry, benchmark });
+        catalog.agents.push(CatalogAgent {
+            entry,
+            origin,
+            benchmark,
+        });
     }
     Ok(catalog)
-}
-
-fn unknown_harness(invalid: &impl Fn(String) -> RosterError, name: &str) -> RosterError {
-    invalid(format!("names `{name}`, which isn't a harness brigade knows"))
 }
 
 /// The accounts, each one's routes, and the agents those routes are of. An
@@ -739,13 +767,9 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
     };
     for &(account, origin) in &merged.accounts {
         let invalid = problem_with(origin, Subject::Account(account.name.clone()));
-        let runs_in = |name: &str| {
-            catalog
-                .harness(name)
-                .ok_or_else(|| format!("runs in `{name}`, which isn't a harness brigade knows"))
-        };
+        let runs_in = |name: &str| catalog.known_harness(name).map_err(|e| format!("runs in {e}"));
         if !is_valid_name(&account.name) {
-            return Err(invalid(NAME_RULE.into()));
+            return Err(invalid(name_rule()));
         }
         if account.max_runs == Some(0) {
             return Err(invalid("has max_runs 0, so it could never run anything".into()));
@@ -756,13 +780,29 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
             let harness = harness
                 .clone()
                 .ok_or_else(|| invalid(format!("offers `{name}` but names no harness to run it in")))?;
-            let CatalogAgent { entry, benchmark } = catalog
-                .agent(name)
-                .ok_or_else(|| invalid(format!("offers `{name}`, which isn't in the catalog")))?;
+            let CatalogAgent {
+                entry,
+                origin: entry_origin,
+                benchmark,
+            } = catalog.agent(name).ok_or_else(|| {
+                invalid(with_choices(
+                    format!("offers `{name}`, which isn't in the catalog"),
+                    catalog.agents.iter().map(|agent| agent.entry.name.as_str()),
+                ))
+            })?;
             let model = entry
                 .models
                 .get(harness.name())
-                .ok_or_else(|| invalid(format!("offers `{name}`, which the catalog has no {harness} model for")))?;
+                .ok_or_else(|| match (origin, entry_origin) {
+                    // The user's entry dropped the model a built-in account runs it on.
+                    (Origin::BuiltIn, Origin::User(_)) => {
+                        problem_with(entry_origin, Subject::Agent(name.clone()))(format!(
+                            "has no {harness} model, but account `{}` of the built-in roster offers it",
+                            account.name
+                        ))
+                    }
+                    _ => invalid(format!("offers `{name}`, which the catalog has no {harness} model for")),
+                })?;
             if !offered.insert(name.as_str()) {
                 return Err(invalid(format!("offers `{name}` twice")));
             }
@@ -789,6 +829,9 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         for own in &account.agent {
             let invalid = problem_with(origin, Subject::Agent(own.name.clone()));
             check_agent_name(&own.name).map_err(&invalid)?;
+            if own.model.is_empty() {
+                return Err(invalid("needs a model".into()));
+            }
             if catalog.agent(&own.name).is_some() {
                 return Err(invalid(format!(
                     "has a catalog agent's name; offer that agent with `agents = [\"{}\"]` on account `{}`",
@@ -871,7 +914,7 @@ fn is_date(text: &str) -> bool {
 /// What's wrong with an agent's name, if anything.
 fn check_agent_name(name: &str) -> Result<(), String> {
     if !is_valid_name(name) {
-        return Err(NAME_RULE.into());
+        return Err(name_rule());
     }
     if name == FORWARD {
         return Err(format!("can't be called `{FORWARD}`, the generic forwarder's name"));
@@ -1102,11 +1145,81 @@ mod tests {
                 "[[account]]\nname = \"x\"\nmax_runs = 0\n",
                 "account `x` has max_runs 0",
             ),
+            (
+                "[[account]]\nname = \"x\"\nharness = \"claude\"\n[[account.agent]]\nname = \"n\"\nmodel = \"\"\ndescription = \"x\"\n",
+                "agent `n` needs a model",
+            ),
+            (
+                "[[catalog]]\nname = \"z\"\ndescription = \"z\"\nmodels = { claude = \"m\", agy = \"\" }\n",
+                "agent `z` needs a model for agy",
+            ),
+            (
+                "[[account]]\nname = \"1lab\"\n",
+                "account `1lab` needs a name that starts with a lowercase letter and has only lowercase letters, digits and hyphens",
+            ),
         ] {
             let file = user_roster(text);
             let error = Roster::load(file.path()).unwrap_err().to_string();
             assert!(error.contains(problem), "{error}");
         }
+    }
+
+    #[test]
+    fn a_name_that_isnt_in_the_roster_is_refused_with_the_ones_that_are() {
+        let muse = "[[harness]]\nname = \"muse\"\nprogram = \"muse-code\"\nargs = [\"{model}\"]\n[harness.output]\nformat = \"text\"\n";
+        let mine =
+            "[benchmark_sources.mine]\nname = \"My runs\"\nurl = \"https://example.com\"\nread = \"2026-11-27\"\n";
+        let example = "[[catalog]]\nname = \"example\"\ndescription = \"A test agent\"\nmodels = { muse = \"m\" }\n";
+        for (text, problem) in [
+            (
+                format!("{muse}[[account]]\nname = \"x\"\nharness = \"nope\"\n"),
+                "runs in `nope`, which isn't a harness brigade knows; try one of: claude, codex, agy, muse",
+            ),
+            (
+                format!("{muse}[[catalog]]\nname = \"z\"\ndescription = \"z\"\nmodels = {{ nope = \"m\" }}\n"),
+                "names `nope`, which isn't a harness brigade knows; try one of: claude, codex, agy, muse",
+            ),
+            (
+                format!(
+                    "{mine}[[catalog]]\nname = \"z\"\ndescription = \"z\"\nmodels = {{ agy = \"m\" }}\nbenchmark = {{ source = \"nope\", intelligence = 1 }}\n"
+                ),
+                "has a benchmark from `nope`, which isn't a benchmark source; try one of: aa, mine",
+            ),
+        ] {
+            let (_, found) = invalid(&text);
+            assert!(found.ends_with(problem), "{found}");
+        }
+        let (_, found) = invalid(&format!(
+            "{muse}{example}[[account]]\nname = \"x\"\nharness = \"muse\"\nagents = [\"nope\"]\n"
+        ));
+        assert!(
+            found.starts_with("offers `nope`, which isn't in the catalog; try one of: ")
+                && found.ends_with(", example"),
+            "the built-in catalog, then the user's: {found}"
+        );
+    }
+
+    #[test]
+    fn a_user_catalog_entry_that_drops_a_built_in_accounts_model_is_at_fault_itself() {
+        let entry =
+            "[[catalog]]\nname = \"opus\"\ndescription = \"My opus\"\nmodels = { agy = \"example-agy-model\" }\n";
+        assert_eq!(
+            invalid(entry),
+            (
+                Subject::Agent("opus".into()),
+                "has no claude model, but account `claude` of the built-in roster offers it".into()
+            )
+        );
+        assert_eq!(
+            invalid(&format!(
+                "{entry}[[account]]\nname = \"claude\"\nharness = \"claude\"\nagents = [\"opus\"]\n"
+            )),
+            (
+                Subject::Account("claude".into()),
+                "offers `opus`, which the catalog has no claude model for".into()
+            ),
+            "an account of the user's own is at fault for what it offers"
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@ use brigade::access::Access;
 use brigade::capacity::{self, RefreshFailureView};
 use brigade::effort::Effort;
 use brigade::events;
-use brigade::install::{self, Change};
+use brigade::install::{self, Change, Failed, Installed};
 use brigade::plan::{self, FallbackChoice, RunRequest, plan};
 use brigade::process::{self, Lineage, SignalTrap};
 use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
@@ -268,17 +268,26 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         }
         Command::InstallAgents => {
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
-            let changes = install::install(&roster, &settings)?;
-            if changes.is_empty() {
-                println!("the subagents for your roster's agents are up to date");
-            }
-            for change in changes {
-                match change {
-                    Change::Wrote(path) => println!("wrote {}", path.display()),
-                    Change::Removed(path) => println!("removed {}", path.display()),
-                    Change::NotOurs(path) => {
-                        eprintln!("left {} alone: brigade didn't write it", path.display())
+            let print = |changes: Vec<Change>| {
+                for change in changes {
+                    match change {
+                        Change::Wrote(path) => println!("wrote {}", path.display()),
+                        Change::Removed(path) => println!("removed {}", path.display()),
+                        Change::NotOurs(path) => {
+                            eprintln!("left {} alone: brigade didn't write it", path.display())
+                        }
                     }
+                }
+            };
+            match install::install(&roster, &settings) {
+                Ok(Installed::Changed(changes)) => print(changes),
+                Ok(Installed::UpToDate) => println!("the subagents for your roster's agents are up to date"),
+                Ok(Installed::NoneToInstall) => {
+                    println!("your roster has no agents of its own, so there are no subagents to install")
+                }
+                Err(Failed { done, error }) => {
+                    print(done);
+                    return Err(error);
                 }
             }
             Ok(ExitCode::SUCCESS)

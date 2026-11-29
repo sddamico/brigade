@@ -105,9 +105,11 @@ fn listed(roster: &Roster) -> Vec<Listed<'_>> {
 
 /// Whether `host` gets a brigade forwarder for `agent`. An agent from the host's
 /// own family runs on the host's ordinary subagents instead, so brigade never
-/// stands in for them.
+/// stands in for them, unless env or args of its own set it apart: an ordinary
+/// subagent runs with the session's login and model server.
 fn forwards(host: &Host, agent: &Listed) -> bool {
-    agent.family_route().harness.name() != host.name()
+    let route = agent.family_route();
+    route.harness.name() != host.name() || !route.env.is_empty() || !route.args.is_empty()
 }
 
 fn forwarded<'a, 'b>(host: &Host, agents: &'b [Listed<'a>]) -> Vec<&'b Listed<'a>> {
@@ -194,12 +196,11 @@ pub struct InstalledFile {
 
 /// The forwarders the published plugin can't ship, because they come from the
 /// user's roster:
-/// - in the built-in hosts, one for each of the user's own agents. Every host
-///   gets one, since an agent's env and args set it apart from the host's own
-///   subagents. A user entry that replaces a built-in agent keeps the plugin's
+/// - in the built-in hosts, one for each of the user's own agents the host
+///   forwards. A user entry that replaces a built-in agent keeps the plugin's
 ///   forwarder
-/// - in a custom harness that can host, one for each agent from another
-///   harness, plus `forward`, as the plugin gives the built-in hosts
+/// - in a custom harness that can host, one for each agent it forwards, plus
+///   `forward`, as the plugin gives the built-in hosts
 ///
 /// Every host of the roster is listed, with no files when it gets none, so
 /// the ones brigade wrote there earlier can be removed.
@@ -217,6 +218,7 @@ pub fn installed_forwarders(roster: &Roster, built_in_roster: &Roster) -> Vec<(H
             let files = match host {
                 Host::BuiltIn(built_in) => own
                     .iter()
+                    .filter(|agent| forwards(host, agent))
                     .map(|agent| InstalledFile {
                         file: file_name(*built_in, agent.name()),
                         contents: agent_forwarder(*built_in, agent, &agents, Some(INSTALLED_MARK)),
@@ -798,6 +800,83 @@ description = "Test agent for agy"
                 "./claude/agents/codex-b.md",
                 "./claude/agents/forward.md",
             ]
+        );
+    }
+
+    /// The files `install-agents` gives a built-in host, by agent name.
+    fn installed_in(roster: &Roster, host: BuiltIn) -> Vec<String> {
+        let built_in = Roster::from_test_toml("");
+        let (_, files) = installed_forwarders(roster, &built_in)
+            .into_iter()
+            .find(|(h, _)| *h == Host::BuiltIn(host))
+            .unwrap();
+        files
+            .iter()
+            .map(|f| f.file.rsplit_once('.').unwrap().0.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_host_gets_no_forwarder_for_a_plain_agent_of_its_own_family() {
+        let roster = Roster::from_test_toml(
+            r#"
+[[catalog]]
+name = "plain"
+description = "Test agent"
+models = { claude = "claude-model", codex = "codex-model" }
+
+[[account]]
+name = "claude"
+harness = "claude"
+agents = ["plain"]
+
+[[account]]
+name = "codex"
+harness = "codex"
+agents = ["plain"]
+"#,
+        );
+        assert_eq!(installed_in(&roster, BuiltIn::Claude), Vec::<String>::new());
+        assert_eq!(
+            installed_in(&roster, BuiltIn::Codex),
+            ["plain"],
+            "its first route runs in Claude Code, so Codex forwards it though it has a Codex route"
+        );
+        assert_eq!(installed_in(&roster, BuiltIn::Agy), ["plain"]);
+    }
+
+    #[test]
+    fn an_agent_its_env_or_args_set_apart_keeps_its_forwarder_in_its_own_family() {
+        let roster = Roster::from_test_toml(
+            r#"
+[[account]]
+name = "second-login"
+harness = "claude"
+env = { CLAUDE_CONFIG_DIR = "$HOME/.claude-second" }
+[[account.agent]]
+name = "second-claude"
+model = "claude-model"
+description = "Test agent"
+
+[[account]]
+name = "local"
+[[account.agent]]
+name = "local-claude"
+harness = "claude"
+model = "example-model-30b"
+description = "Test agent"
+env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
+[[account.agent]]
+name = "flagged-claude"
+harness = "claude"
+model = "claude-model"
+description = "Test agent"
+args = ["--example-flag"]
+"#,
+        );
+        assert_eq!(
+            installed_in(&roster, BuiltIn::Claude),
+            ["second-claude", "local-claude", "flagged-claude"]
         );
     }
 

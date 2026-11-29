@@ -20,7 +20,7 @@ brigade is two pieces:
 - A plugin for all three harnesses. It has a skill that teaches the host agent the roster and how to start agents, and a subagent definition per agent in each harness's own format
 - An MCP server, `brigade mcp`, which the plugin registers with each harness. It offers the CLI's commands as tools, and tells an orchestrator when runs finish and limits change
 
-brigade only stands in for agents that live in another CLI. An agent from the host's own family stays on the host's ordinary subagents: opus in Claude Code is the Agent tool with `model: "opus"`, and sol in Codex is `spawn_agent` with `model: "gpt-6.2-sol"`. Every other agent gets a forwarder, a subagent that hands the task to `brigade run` and returns the reply unchanged. It runs on a small model in Claude Code and Codex, and on the session's own model in agy, whose small tiers draw on a separate Gemini allowance.
+brigade only stands in for agents that live in another CLI. An agent from the host's own family stays on the host's ordinary subagents: opus in Claude Code is the Agent tool with `model: "opus"`, and sol in Codex is `spawn_agent` with `model: "gpt-6.2-sol"`. One your roster gives env or args of its own, such as another login or model server, can't: an ordinary subagent runs with the session's. That one, and every agent from another harness, gets a forwarder, a subagent that hands the task to `brigade run` and returns the reply unchanged. It runs on a small model in Claude Code and Codex, and on the session's own model in agy, whose small tiers draw on a separate Gemini allowance.
 
 | Host | Its own agents (no brigade) | Every other agent, through a brigade forwarder |
 |---|---|---|
@@ -197,7 +197,7 @@ Codex starts MCP servers with only a few environment variables (`HOME`, `PATH` a
 
 ## Your own agents
 
-`brigade install-agents` gives each of your agents a subagent of its own in all three harnesses, so a host can pick it by name like a built-in one. It writes them to `~/.claude/agents`, `~/.codex/agents` and `~/.gemini/config/agents`, and only ever rewrites or removes files it wrote. Run it again after changing the roster or upgrading brigade. Until then, the generic `forward` subagent runs your agents.
+`brigade install-agents` gives each of your agents a subagent of its own in every harness but the one its first route runs in, and in that one too when its env or args set it apart, so a host can pick it by name like a built-in one. It writes them to `~/.claude/agents`, `~/.codex/agents` and `~/.gemini/config/agents`, and only ever rewrites or removes files it wrote. Run it again after changing the roster or upgrading brigade. Until then, the generic `forward` subagent runs your agents.
 
 A `[fallbacks]` table names the agent a run switches to when no route of its agent can take it. The fallback gets the same task and reports the switch. Its routes come after the agent's, which stay candidates, so a run that looks again, after a limit or while waiting, goes back to one of its agent's routes that has freed up.
 
@@ -260,7 +260,7 @@ description = "Muse 2"
 - **Read-only**: without `read_only_args`, a read-only run is read-only only because its task says so
 - **Output**: `format` is `json` (one object on stdout), `jsonl` (an event per line: the session from the first event that has one, the reply and error from the last) or `text` (stdout is the reply, and a failing exit status a failure). `reply`, `session` and `error` are JSON pointers, which only `json` and `jsonl` take, and they need `reply`
 - **Failures and limits**: a non-empty error fails the run. One that contains any of `limit_signs`, or a stderr that does, is a usage limit, which gets the same handling and fallbacks as the built-in harnesses' limits
-- **Hosting**: `brigade install-agents` writes a forwarder for every agent from another harness, plus `forward`, into `agents_dir` (`~/` and `$VAR` expand). It names each file from `file` and fills `template` from `{name}`, `{description}` (quoted, so it fits YAML and TOML), `{instructions}` and `{marker}`, the line brigade knows its own files by, which goes in a comment. `shell_tool` names the harness's shell tool in the instructions, `shell` by default. brigade cleans up a host's directory only while its host section is in the roster
+- **Hosting**: `brigade install-agents` writes a forwarder for every agent from another harness, and for one of its own that env or args set apart, plus `forward`, into `agents_dir` (`~/` and `$VAR` expand). It names each file from `file` and fills `template` from `{name}`, `{description}` (quoted, so it fits YAML and TOML), `{instructions}` and `{marker}`, the line brigade knows its own files by, which goes in a comment. `shell_tool` names the harness's shell tool in the instructions, `shell` by default. brigade cleans up a host's directory only while its host section is in the roster
 - The built-in harnesses' names, claude, codex and agy, are taken
 
 ## Development
