@@ -219,7 +219,7 @@ fn read_only_codex_run_prints_the_reply_and_how_to_continue() {
     assert!(out.starts_with("codex reply\n"), "{out}");
     assert!(
         out.contains(&format!(
-            "[brigade] sol ran in codex on the codex account ({model}, effort high, read-only)"
+            "[brigade] sol ran in Codex on the codex account ({model}, effort high, read-only)"
         )),
         "{out}"
     );
@@ -400,8 +400,8 @@ fn a_limited_run_switches_to_its_fallback() {
     let out = stdout(&output);
     assert!(out.starts_with("claude reply\n"), "{out}");
     assert!(
-        out.contains("[brigade] sol hit a usage limit on the codex account: You’ve hit your usage limit.")
-            && out.contains("[brigade] opus ran in claude on the claude account ("),
+        out.contains("[brigade] sol on the codex account is limited: You’ve hit your usage limit.")
+            && out.contains("[brigade] opus ran in Claude Code on the claude account ("),
         "{out}"
     );
     assert!(
@@ -414,7 +414,7 @@ fn a_limited_run_switches_to_its_fallback() {
     let started = detach_with(&sandbox, &["sol", "go"], &[("FAKE_LIMIT", "codex")]);
     let waited = sandbox.brigade(&["wait", &started.id]);
     assert!(
-        stdout(&waited).contains("[brigade] opus ran in claude"),
+        stdout(&waited).contains("[brigade] opus ran in Claude Code"),
         "{}",
         stdout(&waited)
     );
@@ -426,16 +426,13 @@ fn a_limited_run_switches_to_its_fallback() {
         .unwrap();
     assert_eq!(both.status.code(), Some(4));
     let err = stderr(&both);
-    assert!(
-        err.contains("[brigade] sol hit a usage limit on the codex account: "),
-        "{err}"
-    );
+    assert!(err.contains("[brigade] sol on the codex account is limited: "), "{err}");
     assert!(
         err.contains("[brigade] opus hit a usage limit in Claude Code: You've hit your session limit"),
         "{err}"
     );
     assert!(
-        !err.contains("opus hit a usage limit on the claude account"),
+        !err.contains("opus on the claude account is limited: "),
         "the run ended on the route it last ran on, so it didn't leave that one behind: {err}"
     );
 }
@@ -453,7 +450,7 @@ fn a_run_falls_back_to_one_agent_and_no_further() {
     assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
     let err = stderr(&output);
     assert!(
-        err.contains("[brigade] sol hit a usage limit on the codex account: ")
+        err.contains("[brigade] sol on the codex account is limited: ")
             && err.contains("[brigade] opus hit a usage limit in Claude Code: "),
         "{err}"
     );
@@ -531,7 +528,7 @@ fn a_call_can_pick_or_refuse_the_fallback() {
     assert!(picked.status.success(), "{}", stderr(&picked));
     assert!(stdout(&picked).starts_with("agy reply\n"), "{}", stdout(&picked));
     assert!(
-        stdout(&picked).contains("[brigade] neon ran in agy on the agy account ("),
+        stdout(&picked).contains("[brigade] neon ran in Antigravity on the agy account ("),
         "{}",
         stdout(&picked)
     );
@@ -701,6 +698,32 @@ fn a_worktree_run_notes_uncommitted_changes_it_left_out() {
 }
 
 #[test]
+fn the_uncommitted_changes_note_names_the_checkout_the_run_branched_from() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let linked = sandbox.root().join("linked");
+    sandbox.git_in(
+        &work,
+        &["worktree", "add", "-q", "-b", "feature", linked.to_str().unwrap()],
+    );
+    fs::write(linked.join("pkg/inner.txt"), "v2 in progress\n").unwrap();
+    let output = sandbox
+        .command(&["run", "opus", "--write", "--worktree", "go"])
+        .current_dir(&linked)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains(&format!(
+            "note: the worktree started from HEAD, so uncommitted changes in {} aren't in it\n",
+            linked.display()
+        )),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
 fn runs_refuse_to_nest_past_the_depth_cap() {
     let sandbox = Sandbox::new();
     let output = sandbox
@@ -766,7 +789,7 @@ fn cancel_stops_the_harness_and_records_why() {
     let cancelled = sandbox.brigade(&["cancel", &id]);
     assert!(cancelled.status.success(), "{}", stderr(&cancelled));
     assert!(
-        stderr(&cancelled).contains("was cancelled: cancelled with brigade cancel"),
+        stderr(&cancelled).contains("was cancelled with `brigade cancel`"),
         "{}",
         stderr(&cancelled)
     );
@@ -819,7 +842,7 @@ fn a_run_nobody_waits_on_says_its_lease_lapsed_as_data() {
     );
     let waited = sandbox.brigade(&["wait", &id]);
     assert!(
-        stderr(&waited).contains("was cancelled: nobody waited on it for 1s"),
+        stderr(&waited).contains("was cancelled because nobody waited on it for 1s"),
         "{}",
         stderr(&waited)
     );
@@ -860,7 +883,7 @@ fn ctrl_c_on_a_foreground_run_cancels_it() {
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(130));
     assert!(
-        stderr(&output).contains("was cancelled: interrupted"),
+        stderr(&output).contains("was cancelled because brigade was interrupted (SIGINT)"),
         "{}",
         stderr(&output)
     );
@@ -1327,7 +1350,10 @@ fn a_custom_harness_runs_agents_from_its_roster_declaration() {
     let output = sandbox.brigade(&["run", "muse", "--effort", "high", "go"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let out = stdout(&output);
-    assert!(out.starts_with("muse reply\n\n[brigade] muse ran in muse"), "{out}");
+    assert!(
+        out.starts_with("muse reply\n\n[brigade] muse ran in Muse Code"),
+        "{out}"
+    );
     assert!(
         out.contains("continue it with: brigade run muse --account muse --resume muse-session"),
         "{out}"
@@ -1650,6 +1676,11 @@ fn a_cancelled_run_keeps_the_session_its_harness_reported() {
         serde_json::json!({ "id": "claude-session", "agent": "opus", "account": "claude" }),
         "{view}"
     );
+    let text = stderr(&sandbox.brigade(&["wait", &id]));
+    assert!(
+        text.contains("[brigade] its Claude Code session is claude-session\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1667,7 +1698,7 @@ fn a_known_limited_account_falls_back_at_once() {
     assert!(second.status.success(), "{}", stderr(&second));
     assert!(stdout(&second).starts_with("claude reply\n"), "{}", stdout(&second));
     assert!(
-        stdout(&second).contains("[brigade] sol hit a usage limit on the codex account: "),
+        stdout(&second).contains("[brigade] sol on the codex account is limited: "),
         "{}",
         stdout(&second)
     );
@@ -1790,6 +1821,63 @@ fn a_full_account_holds_runs_until_a_slot_frees() {
 }
 
 #[test]
+fn a_foreground_run_that_waits_says_what_holds_it() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n",
+    );
+    // sol takes the only slot, then hits a limit on the account.
+    detach_with(
+        &sandbox,
+        &["sol", "go"],
+        &[("FAKE_SLEEP", "3"), ("FAKE_LIMIT", "codex")],
+    );
+    sandbox.harness_pid("codex");
+    let mut child = sandbox
+        .command(&["run", "astra", "--wait", "go"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (send, lines) = mpsc::channel();
+    let err = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut all = Vec::new();
+        for line in std::io::BufReader::new(err).lines().map_while(Result::ok) {
+            let _ = send.send(line.clone());
+            all.push(line);
+        }
+        all
+    });
+    for _ in 0..2 {
+        lines
+            .recv_timeout(Duration::from_secs(15))
+            .expect("a line on what holds the run");
+    }
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT);
+    }
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    let said = reader.join().unwrap();
+    let id = said[0].split(' ').nth(2).unwrap();
+    assert_eq!(
+        said[..2],
+        [
+            format!(
+                "[brigade] run {id} is waiting for the codex account, which is already running as many as it takes (1)"
+            ),
+            format!("[brigade] run {id} is waiting for the codex account, which is limited until 2030-11-14 07:50 EST"),
+        ],
+        "once for what holds it, and again when that changes: {said:?}"
+    );
+    assert!(
+        said[2].starts_with(&format!("[brigade] run {id} was cancelled")),
+        "{said:?}"
+    );
+}
+
+#[test]
 fn an_agent_on_two_accounts_runs_on_whichever_has_capacity() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(
@@ -1815,8 +1903,8 @@ agents = ["neon", "hydrogen", "opus"]
     let out = stdout(&first);
     assert!(out.starts_with("agy reply\n"), "{out}");
     assert!(
-        out.contains("[brigade] opus hit a usage limit on the claude account: ")
-            && out.contains("[brigade] opus ran in agy on the agy account ("),
+        out.contains("[brigade] opus on the claude account is limited: ")
+            && out.contains("[brigade] opus ran in Antigravity on the agy account ("),
         "{out}"
     );
     assert!(
@@ -1976,7 +2064,9 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
     let waited = sandbox.brigade(&["wait", &waiting, "--timeout", "0"]);
     assert_eq!(waited.status.code(), Some(3));
     assert!(
-        stdout(&waited).contains(&format!("which is limited while run {probe} tries it")),
+        stdout(&waited).contains(&format!(
+            "is still waiting for {model} on the agy account, which is probing while run {probe} tries its limit"
+        )),
         "{}",
         stdout(&waited)
     );
@@ -2400,9 +2490,9 @@ fn every_route_a_run_leaves_behind_gets_its_own_line() {
     assert!(output.status.success(), "{}", stderr(&output));
     let out = stdout(&output);
     assert!(
-        out.contains("[brigade] opus hit a usage limit on the claude account: You've hit your session limit")
-            && out.contains("[brigade] opus hit a usage limit on the agy account: Your AI credits")
-            && out.contains("[brigade] sol ran in codex on the codex account ("),
+        out.contains("[brigade] opus on the claude account is limited: You've hit your session limit")
+            && out.contains("[brigade] opus on the agy account is limited: Your AI credits")
+            && out.contains("[brigade] sol ran in Codex on the codex account ("),
         "{out}"
     );
 
@@ -2590,12 +2680,12 @@ fn a_route_passed_over_while_full_is_taken_once_it_has_a_slot() {
     assert!(
         out.contains(
             "[brigade] opus on the claude account was passed over: the account was running as many runs as it takes\n\
-             [brigade] opus hit a usage limit on the agy account: Your AI credits"
+             [brigade] opus on the agy account is limited: Your AI credits"
         ),
         "{out}"
     );
     assert!(
-        out.contains("for a free slot before it ran\n[brigade] opus ran in claude on the claude account ("),
+        out.contains("for a free slot before it ran\n[brigade] opus ran in Claude Code on the claude account ("),
         "{out}"
     );
     assert_eq!((calls(&sandbox, "claude"), calls(&sandbox, "agy")), (2, 1));
@@ -2632,7 +2722,9 @@ fn a_route_passed_over_while_limited_is_taken_once_its_limit_resets() {
     let out = stdout(&output);
     assert!(out.starts_with("claude reply\n"), "{out}");
     assert!(
-        out.contains("for a usage limit to reset before it ran\n[brigade] opus ran in claude on the claude account ("),
+        out.contains(
+            "for a usage limit to reset before it ran\n[brigade] opus ran in Claude Code on the claude account ("
+        ),
         "{out}"
     );
     assert_eq!((calls(&sandbox, "claude"), calls(&sandbox, "agy")), (2, 1));
@@ -2668,7 +2760,7 @@ fn a_run_that_hits_a_limit_with_every_other_route_limited_names_them() {
     assert_eq!(known.status.code(), Some(4));
     let err = stderr(&known);
     assert!(
-        err.contains("[brigade] opus hit a usage limit on the claude account: ")
+        err.contains("[brigade] opus on the claude account is limited: ")
             && err.contains("[brigade] sol didn't run: the codex account is still limited: "),
         "{err}"
     );
@@ -2751,7 +2843,7 @@ max_runs = 1
     assert!(sandbox.brigade(&["cancel", &run]).status.success());
     let text = stderr(&sandbox.brigade(&["wait", &run]));
     assert_eq!(
-        text.matches("opus hit a usage limit on the claude account").count(),
+        text.matches("opus on the claude account is limited: ").count(),
         1,
         "{text}"
     );
@@ -3016,8 +3108,8 @@ fn prune_deletes_finished_runs_and_run_dirs_are_private() {
 #[test]
 fn a_sigterm_or_a_closed_terminal_cancels_a_foreground_run() {
     for (signal, reason) in [
-        (libc::SIGTERM, "brigade was told to stop (SIGTERM)"),
-        (libc::SIGHUP, "its terminal closed (SIGHUP)"),
+        (libc::SIGTERM, "because brigade was told to stop (SIGTERM)"),
+        (libc::SIGHUP, "because its terminal closed (SIGHUP)"),
     ] {
         let sandbox = Sandbox::new();
         let child = sandbox
@@ -3033,7 +3125,7 @@ fn a_sigterm_or_a_closed_terminal_cancels_a_foreground_run() {
         }
         let output = child.wait_with_output().unwrap();
         assert!(
-            stderr(&output).contains(&format!("was cancelled: {reason}")),
+            stderr(&output).contains(&format!("was cancelled {reason}")),
             "{}",
             stderr(&output)
         );

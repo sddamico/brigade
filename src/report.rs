@@ -32,7 +32,7 @@ pub fn done(record: &RunRecord, session: Option<&str>, message: &str, worktree: 
         "{message}\n\n{}[brigade] {} ran in {} on the {} account ({}, {}, {}) as run {}\n",
         fell_back(record),
         route.agent,
-        route.harness,
+        route.harness.product(),
         route.account,
         record.model(),
         effort_label(record.effort()),
@@ -133,10 +133,7 @@ pub fn limited(record: &RunRecord, limited: &Limited, logs: &Path, worktree: Opt
     let error = said(cause);
     let route = record.route();
     let (agent, harness, account) = (&route.agent, route.harness.product(), &route.account);
-    let limited = match scope {
-        Scope::Model(model) => format!("{model} on the {account} account"),
-        Scope::Account => format!("the {account} account"),
-    };
+    let limited = limited_on(scope, account);
     let what = if *ran {
         format!("[brigade] {agent} hit a usage limit in {harness}: {error}\n")
     } else {
@@ -159,10 +156,12 @@ pub fn limited(record: &RunRecord, limited: &Limited, logs: &Path, worktree: Opt
         }
         Scope::Account => format!("agents on the {account} account share this limit"),
     };
+    // Each "don't" by name: "don't retry, switch or answer" also reads as
+    // "don't retry; switch or answer".
     format!(
-        "{}{what}{when}[brigade] {shared}, so don't retry, switch to another agent or answer in its place. Tell the \
-         user what it said and let them choose what to do; `brigade capacity` shows which agents are free\n{}{}\
-         [brigade] logs: {}\n",
+        "{}{what}{when}[brigade] {shared}, so don't retry it, don't switch to another agent and don't answer in its \
+         place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are \
+         free\n{}{}[brigade] logs: {}\n",
         fell_back(record),
         harness_session(record),
         worktree_lines(record, worktree),
@@ -177,12 +176,12 @@ fn fell_back(record: &RunRecord) -> String {
     for from in &record.fell_back_from {
         let (agent, account) = (&from.agent, &from.account);
         out.push_str(&match &from.why {
-            Why::Limited { cause } => {
-                format!(
-                    "[brigade] {agent} hit a usage limit on the {account} account: {}\n",
-                    said(cause)
-                )
-            }
+            // True whether the run hit the limit there or passed over one
+            // brigade already knew of, without spending a call.
+            Why::Limited { cause } => format!(
+                "[brigade] {agent} on the {account} account is limited: {}\n",
+                said(cause)
+            ),
             Why::Full => format!(
                 "[brigade] {agent} on the {account} account was passed over: the account was running as many runs \
                  as it takes\n"
@@ -205,19 +204,20 @@ fn fell_back(record: &RunRecord) -> String {
 }
 
 pub fn cancelled(record: &RunRecord, reason: &CancelReason, logs: &Path, worktree: Option<&WorktreeReport>) -> String {
-    let reason = match reason {
-        CancelReason::User => "cancelled with brigade cancel".to_string(),
-        CancelReason::Interrupted { signal: libc::SIGINT } => "interrupted".to_string(),
-        CancelReason::Interrupted { signal: libc::SIGHUP } => "its terminal closed (SIGHUP)".to_string(),
-        CancelReason::Interrupted { signal: libc::SIGTERM } => "brigade was told to stop (SIGTERM)".to_string(),
-        CancelReason::Interrupted { signal } => format!("brigade got {}", signal_name(*signal)),
-        CancelReason::LeaseLapsed { secs } => format!("nobody waited on it for {secs}s"),
-        CancelReason::WorkerSignal { signal } => format!("brigade's worker got {}", signal_name(*signal)),
+    let how = match reason {
+        CancelReason::User => "with `brigade cancel`".to_string(),
+        CancelReason::Interrupted { signal: libc::SIGINT } => "because brigade was interrupted (SIGINT)".to_string(),
+        CancelReason::Interrupted { signal: libc::SIGHUP } => "because its terminal closed (SIGHUP)".to_string(),
+        CancelReason::Interrupted { signal: libc::SIGTERM } => "because brigade was told to stop (SIGTERM)".to_string(),
+        CancelReason::Interrupted { signal } => format!("because brigade got {}", signal_name(*signal)),
+        CancelReason::LeaseLapsed { secs } => format!("because nobody waited on it for {secs}s"),
+        CancelReason::WorkerSignal { signal } => format!("because brigade's worker got {}", signal_name(*signal)),
     };
     format!(
-        "{}[brigade] run {} was cancelled: {reason}\n{}[brigade] logs: {}\n",
+        "{}[brigade] run {} was cancelled {how}\n{}{}[brigade] logs: {}\n",
         fell_back(record),
         record.id,
+        harness_session(record),
         worktree_lines(record, worktree),
         logs.display()
     )
@@ -282,7 +282,7 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
     if worktree.left_out_uncommitted && state != Some(&WorktreeState::Removed) {
         out.push_str(&format!(
             "[brigade] note: the worktree started from HEAD, so uncommitted changes in {} aren't in it\n",
-            worktree.repo.display()
+            worktree.checkout.display()
         ));
     }
     out
@@ -318,7 +318,7 @@ pub fn started(record: &RunRecord) -> String {
     format!(
         "[brigade] started run {id} ({} in {}{place}). Wait for it with: brigade wait {id} --timeout {WAIT_SLICE_SECS}\n",
         record.route().agent,
-        record.route().harness,
+        record.route().harness.product(),
         id = record.id,
     )
 }
@@ -327,8 +327,8 @@ pub fn started(record: &RunRecord) -> String {
 /// standard slice, which fits a host's shell-call timeout.
 pub fn still_running(record: &RunRecord, waited: u64) -> String {
     format!(
-        "[brigade] run {id} is still running after {waited}s. Wait again with: brigade wait {id} --timeout \
-         {WAIT_SLICE_SECS}\n",
+        "[brigade] run {id} is still running; this wait gave up after {waited}s. Wait again with: brigade wait {id} \
+         --timeout {WAIT_SLICE_SECS}\n",
         id = record.id,
     )
 }
@@ -352,28 +352,52 @@ pub fn still_stopping(record: &RunRecord) -> String {
 
 /// `hold` is what the run waits on; None when a route has just freed up.
 pub fn still_waiting(record: &RunRecord, hold: Option<&Hold>, waited: u64) -> String {
-    let what = match hold {
-        None => "for a slot".to_string(),
-        Some(hold) => {
-            let why = match &hold.held {
-                Held::Full { max_runs } => format!("which is already running as many as it takes ({max_runs})"),
-                Held::Limited(limit) => match &limit.lifts {
-                    Lifts::Probe(probe) => format!("which is limited while run {probe} tries it"),
-                    Lifts::Until(until) => format!("which is limited until {}", local_time(*until)),
-                    Lifts::RetryAt(retry) => format!(
-                        "which is limited, and brigade tries it again after {}",
-                        local_time(*retry)
-                    ),
-                },
-            };
-            format!("for the {} account, {why}", hold.route.account)
-        }
-    };
     format!(
-        "[brigade] run {id} is still waiting {what}, after {waited}s. Wait again with: brigade wait {id} --timeout \
-         {WAIT_SLICE_SECS}\n",
+        "[brigade] run {id} is still waiting {}; this wait gave up after {waited}s. Wait again with: brigade wait \
+         {id} --timeout {WAIT_SLICE_SECS}\n",
+        what_holds(hold),
         id = record.id,
     )
+}
+
+/// What a foreground run says while something holds it, so whoever started
+/// it knows it hasn't hung. None when nothing does.
+pub fn waiting(record: &RunRecord, hold: Option<&Hold>) -> Option<String> {
+    hold.map(|hold| format!("[brigade] run {} is waiting {}\n", record.id, what_holds(Some(hold))))
+}
+
+/// What a waiting run waits for, by the scope of what holds it: "for the agy
+/// account, ...", or "for gemini-4-neon on the agy account, ..." when the
+/// limit is on that model alone.
+fn what_holds(hold: Option<&Hold>) -> String {
+    let Some(hold) = hold else {
+        return "for a slot".to_string();
+    };
+    let account = &hold.route.account;
+    match &hold.held {
+        Held::Full { max_runs } => {
+            format!("for the {account} account, which is already running as many as it takes ({max_runs})")
+        }
+        Held::Limited(limit) => {
+            let on = limited_on(&limit.scope, account);
+            match &limit.lifts {
+                Lifts::Probe(probe) => format!("for {on}, which is probing while run {probe} tries its limit"),
+                Lifts::Until(until) => format!("for {on}, which is limited until {}", local_time(*until)),
+                Lifts::RetryAt(retry) => format!(
+                    "for {on}, which is limited, and brigade tries it again after {}",
+                    local_time(*retry)
+                ),
+            }
+        }
+    }
+}
+
+/// What a limit covers, as replies name it.
+fn limited_on(scope: &Scope, account: &str) -> String {
+    match scope {
+        Scope::Model(model) => format!("{model} on the {account} account"),
+        Scope::Account => format!("the {account} account"),
+    }
 }
 
 pub fn lost(record: &RunRecord, logs: &Path) -> String {
@@ -777,6 +801,157 @@ mod tests {
             "replaced the agy account's state in /state/accounts/agy.json, which brigade couldn't read (missing \
              field `message`), so every limit and quota it held is forgotten"
         );
+    }
+
+    /// The `[brigade]` lines a run's reply ends with.
+    mod replies {
+        use crate::accounts::{Cause, Lifts, LimitInEffect, Scope};
+        use crate::custom::OutputSpec;
+        use crate::custom::tests::{muse, pointers};
+        use crate::harness::Harness;
+        use crate::report::{cancelled, done, failed, limited, started, still_running, still_waiting, waiting};
+        use crate::run_id::RunId;
+        use crate::runs::tests::{neon, record};
+        use crate::runs::{CancelReason, HarnessSession, LeftBehind, Limited, RunRecord, StoredRoute, Why};
+        use crate::worker::{Held, Hold};
+        use std::path::Path;
+
+        fn limit(scope: Scope, lifts: Lifts) -> LimitInEffect {
+            LimitInEffect {
+                scope,
+                since: 0,
+                cause: Cause::Message("out of credits".into()),
+                lifts,
+            }
+        }
+
+        fn held_by(run: &RunRecord, limit: LimitInEffect) -> Hold<'_> {
+            Hold {
+                route: &run.routes[0],
+                model: run.model(),
+                held: Held::Limited(limit),
+            }
+        }
+
+        #[test]
+        fn every_reply_line_names_the_harness_by_its_product() {
+            let poet = StoredRoute {
+                agent: "poet".into(),
+                account: "studio".into(),
+                harness: Harness::Custom(Box::new(muse(OutputSpec::Json(pointers())))),
+                model: "poet-model".into(),
+                ..neon()
+            };
+            let run = RunRecord {
+                harness_session: Some(HarnessSession {
+                    route: 0,
+                    id: "s-1".into(),
+                }),
+                ..record("poet-00000a", vec![poet])
+            };
+            let logs = Path::new("/runs/poet-00000a");
+            let replies = [
+                done(&run, Some("s-1"), "hi", None),
+                started(&run),
+                failed(&run, "it broke", logs, None),
+                cancelled(&run, &CancelReason::User, logs, None),
+                limited(
+                    &run,
+                    &Limited::new(true, limit(Scope::Account, Lifts::RetryAt(0))),
+                    logs,
+                    None,
+                ),
+            ];
+            for reply in replies {
+                assert!(reply.contains("Muse Code"), "{reply}");
+                assert!(!reply.contains("muse"), "names the harness by its name: {reply}");
+            }
+        }
+
+        #[test]
+        fn a_run_waiting_on_one_models_limit_names_the_model() {
+            let run = record("neon-00000a", vec![neon()]);
+            let on_model = held_by(&run, limit(Scope::Model("gemini-4-neon".into()), Lifts::Until(0)));
+            let line = still_waiting(&run, Some(&on_model), 1);
+            assert!(
+                line.contains("is still waiting for gemini-4-neon on the agy account, which is limited until "),
+                "{line}"
+            );
+            let line = waiting(&run, Some(&on_model)).unwrap();
+            assert!(
+                line.contains("is waiting for gemini-4-neon on the agy account, which is limited until "),
+                "{line}"
+            );
+            let on_account = held_by(&run, limit(Scope::Account, Lifts::Until(0)));
+            let line = still_waiting(&run, Some(&on_account), 1);
+            assert!(
+                line.contains("is still waiting for the agy account, which is limited until "),
+                "{line}"
+            );
+        }
+
+        #[test]
+        fn a_run_waiting_on_a_probe_reads_as_probing() {
+            let run = record("neon-00000a", vec![neon()]);
+            let probe = RunId::parse("neon-00000b").unwrap();
+            let hold = held_by(&run, limit(Scope::Model("gemini-4-neon".into()), Lifts::Probe(probe)));
+            let line = still_waiting(&run, Some(&hold), 1);
+            assert!(
+                line.contains(
+                    "for gemini-4-neon on the agy account, which is probing while run neon-00000b tries its limit;"
+                ),
+                "{line}"
+            );
+            assert!(!line.contains("limited"), "{line}");
+        }
+
+        #[test]
+        fn a_wait_that_gives_up_says_the_time_was_its_own() {
+            let run = record("neon-00000a", vec![neon()]);
+            for line in [still_running(&run, 5), still_waiting(&run, None, 5)] {
+                assert!(
+                    line.contains("; this wait gave up after 5s. Wait again with: "),
+                    "{line}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_limited_advice_rules_out_retrying_switching_and_answering_each_by_name() {
+            let run = record("neon-00000a", vec![neon()]);
+            let held = Limited::new(true, limit(Scope::Account, Lifts::Until(0)));
+            let reply = limited(&run, &held, Path::new("/runs/neon-00000a"), None);
+            for rule in [
+                "don't retry it",
+                "don't switch to another agent",
+                "don't answer in its place",
+            ] {
+                assert!(reply.contains(rule), "{reply}");
+            }
+        }
+
+        #[test]
+        fn a_route_left_for_a_limit_isnt_said_to_have_been_hit() {
+            let opus = StoredRoute {
+                agent: "opus".into(),
+                account: "claude".into(),
+                ..neon()
+            };
+            let why = Why::Limited {
+                cause: Cause::Message("session limit".into()),
+            };
+            let run = RunRecord {
+                current: 1,
+                fell_back_from: vec![LeftBehind::new(&opus, why)],
+                ..record("opus-00000a", vec![opus.clone(), neon()])
+            };
+            let reply = done(&run, None, "the answer", None);
+            assert!(
+                reply.contains("[brigade] opus on the claude account is limited: session limit\n"),
+                "{reply}"
+            );
+            assert!(!reply.contains("hit"), "{reply}");
+        }
     }
 
     #[test]

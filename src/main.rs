@@ -343,16 +343,36 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // Reaped here so a worker that dies shows up as gone rather than as a zombie.
     std::thread::spawn(move || worker.wait());
     let orphaned = orphan_check();
+    let interrupted = || signals.signal().is_some() || orphaned();
     let started = Instant::now();
-    let state = match dir.wait(None, &|| signals.signal().is_some() || orphaned()) {
-        state @ (State::Running | State::Waiting) => match signals.signal() {
-            Some(signal) => match dir.cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE)? {
+    // As often as the worker looks for a slot. A run can wait hours for a
+    // limit, so it says what holds it, and again whenever that changes.
+    const SAY_WHAT_HOLDS_EVERY: Duration = Duration::from_secs(2);
+    let mut said = None;
+    let state = loop {
+        let state = dir.wait(Some(SAY_WHAT_HOLDS_EVERY), &interrupted);
+        if !matches!(state, State::Running | State::Waiting) {
+            break state;
+        }
+        if let Some(signal) = signals.signal() {
+            break match dir.cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE)? {
                 CancelOutcome::Stopped(outcome) | CancelOutcome::AlreadyFinished(outcome) => State::Finished(outcome),
                 CancelOutcome::StillStopping => dir.state(),
-            },
-            None => state,
-        },
-        state => state,
+            };
+        }
+        if orphaned() {
+            break state;
+        }
+        if state == State::Waiting
+            && let Ok(Some(line)) = views::standing(settings, &dir, &state, |run| report::waiting(run.record, run.hold))
+            && said.as_ref() != Some(&line)
+            // The worker may take its slot while the hold is read, and its
+            // own run would then fill the account.
+            && dir.state() == State::Waiting
+        {
+            eprint!("{line}");
+            said = Some(line);
+        }
     };
     print_state(settings, &dir, &state, args.json, started.elapsed().as_secs())?;
     let code = exit_code(&state);

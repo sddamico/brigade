@@ -17,8 +17,8 @@ pub struct Worktree {
     pub repo: PathBuf,
     /// The commit the run started from.
     pub base: String,
-    /// The main checkout had uncommitted changes, which the worktree doesn't
-    /// have, since it starts from HEAD.
+    /// `checkout` had uncommitted changes, which the worktree doesn't have,
+    /// since it starts from HEAD.
     #[serde(default)]
     pub left_out_uncommitted: bool,
     /// The run continues in a worktree an earlier run made, so it isn't this
