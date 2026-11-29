@@ -45,7 +45,10 @@ trap 'rm -rf "$out"' EXIT
 for target in "${targets[@]}"; do
   cargo zigbuild --locked --release --target "$target"
   binary="target/$target/release/brigade"
-  if strings -a "$binary" | grep -qF -- "$HOME"; then
+  # Scanned from a file: grep -q quitting early would SIGPIPE strings, and
+  # under pipefail that reads as no match.
+  strings -a "$binary" > "$out/strings"
+  if grep -qF -- "$HOME" "$out/strings"; then
     echo "$binary still contains $HOME" >&2
     exit 1
   fi
