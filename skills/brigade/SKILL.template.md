@@ -29,7 +29,7 @@ Runs are read-only unless the task has to change files. Ask for a write run only
 
 ## Starting one, by harness
 
-An agent from your own harness's family runs on your ordinary subagents; brigade only adds the agents that live in another CLI, and those the user's roster sets apart with env or args of their own (another login or model server), which `brigade install-agents` gives a subagent of their own.
+An agent from your own harness's family runs on your ordinary subagents; brigade only adds the agents that live in another CLI, and agents the user defines in their roster with env or args of their own (another login or model server), which `brigade install-agents` gives a subagent of their own.
 
 ### In Claude Code
 

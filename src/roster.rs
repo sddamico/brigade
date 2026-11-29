@@ -32,6 +32,16 @@ pub struct Agent {
     pub benchmark: Option<Benchmark>,
     /// The agent a run switches to when every route of this one is limited.
     pub fallback: Option<String>,
+    pub defined_by: DefinedBy,
+}
+
+/// What in the roster defines an agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DefinedBy {
+    /// A catalog entry, which accounts opt into.
+    Catalog,
+    /// An account, as an agent of its own.
+    Account,
 }
 
 /// The credentials a route's runs draw on, and so share usage limits with.
@@ -921,6 +931,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
                     best_for: entry.best_for.clone(),
                     benchmark: benchmark.clone(),
                     fallback: None,
+                    defined_by: DefinedBy::Catalog,
                 },
             );
         }
@@ -974,6 +985,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
                     best_for: own.best_for.clone(),
                     benchmark,
                     fallback: None,
+                    defined_by: DefinedBy::Account,
                 },
             );
         }

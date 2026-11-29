@@ -8,7 +8,7 @@ use crate::custom;
 use crate::effort::Effort;
 use crate::harness::{BuiltIn, Format, Frontmatter, Host, HostFacts, ToolList};
 use crate::report::{EXIT_LIMITED, WAIT_SLICE_SECS};
-use crate::roster::{Agent, FORWARD, Roster, Route};
+use crate::roster::{Agent, DefinedBy, FORWARD, Roster, Route};
 use crate::runs::KEEP_RUNS;
 use crate::settings::{DEFAULT_LEASE_SECS, MAX_DEPTH};
 use crate::time::DAY_SECS;
@@ -106,11 +106,14 @@ fn listed(roster: &Roster) -> Vec<Listed<'_>> {
 
 /// Whether `host` gets a brigade forwarder for `agent`. An agent from the host's
 /// own family runs on the host's ordinary subagents instead, so brigade never
-/// stands in for them, unless env or args of its own set it apart: an ordinary
-/// subagent runs with the session's login and model server.
+/// stands in for them. A catalog agent is the host's own model whatever login
+/// offers it, but an agent an account defines with env or args of its own is
+/// something else: an ordinary subagent runs with the session's login and
+/// model server.
 fn forwards(host: &Host, agent: &Listed) -> bool {
     let route = agent.family_route();
-    route.harness.name() != host.name() || !route.env.is_empty() || !route.args.is_empty()
+    route.harness.name() != host.name()
+        || (agent.agent.defined_by == DefinedBy::Account && (!route.env.is_empty() || !route.args.is_empty()))
 }
 
 fn forwarded<'a, 'b>(host: &Host, agents: &'b [Listed<'a>]) -> Vec<&'b Listed<'a>> {
@@ -846,6 +849,26 @@ agents = ["plain"]
             "its first route runs in Claude Code, so Codex forwards it though it has a Codex route"
         );
         assert_eq!(installed_in(&roster, BuiltIn::Agy), ["plain"]);
+    }
+
+    #[test]
+    fn a_catalog_agent_stays_native_in_its_own_host_on_another_login() {
+        let roster = Roster::from_test_toml(
+            r#"
+[[catalog]]
+name = "plain"
+description = "Test agent"
+models = { claude = "claude-model" }
+
+[[account]]
+name = "second-login"
+harness = "claude"
+env = { CLAUDE_CONFIG_DIR = "$HOME/.claude-second" }
+agents = ["plain"]
+"#,
+        );
+        assert_eq!(installed_in(&roster, BuiltIn::Claude), Vec::<String>::new());
+        assert_eq!(installed_in(&roster, BuiltIn::Codex), ["plain"]);
     }
 
     #[test]
