@@ -967,8 +967,8 @@ fn a_catalog_agent_no_account_offers_is_refused_with_how_to_offer_it() {
     let refused = sandbox.brigade(&["run", "neon", "x"]);
     assert_eq!(
         stderr(&refused),
-        "brigade: no account offers `neon`; the catalog has it for agy, so declare an account on agy in your roster \
-         with `agents = [\"neon\"]`\n"
+        "brigade: no account offers `neon`; the catalog has it for agy, so declare an account in your roster with \
+         `harness = \"agy\"` and `agents = [\"neon\"]`\n"
     );
     let fallback = stderr(&sandbox.brigade(&["run", "sol", "--fallback", "hydrogen", "x"]));
     assert!(
@@ -5259,8 +5259,8 @@ fn a_tool_error_names_its_kind() {
         not_offered["error"],
         serde_json::json!({
             "kind": "not_offered",
-            "message": "no account offers `neon`; the catalog has it for agy, so declare an account on agy in your \
-                        roster with `agents = [\"neon\"]`",
+            "message": "no account offers `neon`; the catalog has it for agy, so declare an account in your roster \
+                        with `harness = \"agy\"` and `agents = [\"neon\"]`",
         })
     );
     let (unknown, failed) = mcp.call("run", serde_json::json!({ "agent": "gpt", "task": "go" }));

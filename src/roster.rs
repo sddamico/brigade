@@ -230,12 +230,12 @@ impl NoAgent {
             NoAgent::Unknown { known, .. } => format!("try one of: {}", known.join(", ")),
             NoAgent::NotOffered { name, harnesses } => {
                 let harnesses: Vec<&str> = harnesses.iter().map(String::as_str).collect();
-                let on = match harnesses.as_slice() {
-                    [only] => only.to_string(),
-                    _ => "one of them".to_string(),
+                let harness = match harnesses.as_slice() {
+                    [only] => format!("`harness = \"{only}\"`"),
+                    _ => "one of those harnesses".to_string(),
                 };
                 format!(
-                    "the catalog has it for {}, so declare an account on {on} in your roster with `agents = \
+                    "the catalog has it for {}, so declare an account in your roster with {harness} and `agents = \
                      [\"{name}\"]`",
                     listing(&harnesses, "or")
                 )
@@ -1538,8 +1538,8 @@ mod tests {
         );
         assert_eq!(
             roster.find_agent("spare").unwrap_err().to_string(),
-            "no account offers `spare`; the catalog has it for claude or agy, so declare an account on one of them \
-             in your roster with `agents = [\"spare\"]`",
+            "no account offers `spare`; the catalog has it for claude or agy, so declare an account in your roster \
+             with one of those harnesses and `agents = [\"spare\"]`",
             "the built-in harnesses in their own order"
         );
     }
@@ -1547,8 +1547,8 @@ mod tests {
     #[test]
     fn a_fallback_is_between_two_agents_of_the_roster() {
         let known: Vec<String> = Roster::built_in().names().into_iter().map(String::from).collect();
-        let offer_neon =
-            "the catalog has it for agy, so declare an account on agy in your roster with `agents = [\"neon\"]`";
+        let offer_neon = "the catalog has it for agy, so declare an account in your roster with `harness = \"agy\"` and `agents = \
+             [\"neon\"]`";
         for (fallbacks, problem) in [
             ("sol = \"sol\"", FallbackError::ItSelf.to_string()),
             (
