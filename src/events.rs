@@ -272,15 +272,15 @@ pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(
     append(&settings.state_dir, &log, kinds, now)
 }
 
-/// Every limit in effect now: on whole accounts, and on the models runs have
-/// used or the roster's routes use.
+/// Every limit in effect now on the roster's accounts: on a whole account,
+/// and on the models runs have used or its routes use.
 fn limits(
     settings: &Settings,
     roster: &Roster,
     now: u64,
     alive: &dyn Fn(&RunId) -> bool,
 ) -> Result<BTreeMap<LimitKey, LimitInEffect>, String> {
-    let mut models: BTreeMap<String, Vec<String>> = roster
+    let models: BTreeMap<String, Vec<String>> = roster
         .accounts()
         .iter()
         .map(|account| {
@@ -291,9 +291,6 @@ fn limits(
             )
         })
         .collect();
-    for account in accounts::known(settings) {
-        models.entry(account).or_default();
-    }
     let mut limits = BTreeMap::new();
     for (account, routes) in models {
         let state = accounts::load(settings, &account)?;

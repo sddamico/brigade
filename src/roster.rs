@@ -84,8 +84,8 @@ impl Route {
         Efforts(&self.efforts)
     }
 
-    /// The model as a listing names it. A listing keeps the template when its
-    /// environment lacks a variable that may be set by the time a run starts.
+    /// The model as a listing names it: the template when a variable it reads
+    /// isn't set, beside the route's state, which names that variable.
     pub fn listed_model(&self, vars: &Env) -> String {
         expand(&self.model, vars).unwrap_or_else(|_| self.model.clone())
     }

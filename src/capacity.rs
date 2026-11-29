@@ -82,6 +82,11 @@ pub enum RouteState {
     Free,
     /// Its account is running as many runs as it takes.
     Full,
+    /// Its model, env or args need the variable `var`, which isn't set, so
+    /// `run` refuses it whatever its account has room for.
+    UnsetVar {
+        var: String,
+    },
     /// A limit on the route's model or on its whole account.
     #[serde(untagged)]
     Held(LimitHold),
@@ -95,6 +100,32 @@ impl RouteState {
             Availability::Limited(limit) => RouteState::Held(LimitHold::of(limit)),
         }
     }
+
+    fn is_unset_var(&self) -> bool {
+        matches!(self, RouteState::UnsetVar { .. })
+    }
+}
+
+/// What a listing shows of a route: its model as `Route::listed_model` names
+/// it, and whether a run on it would start now. `running` counts the runs
+/// going on its account, which takes `max_runs`.
+fn listed(
+    settings: &Settings,
+    route: &Route,
+    state: &AccountState,
+    running: usize,
+    max_runs: Option<u32>,
+    now: u64,
+) -> (String, RouteState) {
+    let model = route.listed_model(&settings.env);
+    let route_state = match route.resolve(&settings.env) {
+        Err(unset) => RouteState::UnsetVar { var: unset.name },
+        Ok(_) => {
+            let alive = |id: &RunId| runs::is_going(settings, id);
+            RouteState::of(state.availability(&model, None, &|| running, max_runs, now, &alive))
+        }
+    };
+    (model, route_state)
 }
 
 /// What an account can take now.
@@ -107,6 +138,8 @@ pub enum AccountAvailability {
     Full,
     /// Each of its agents is held by a limit on its own model.
     EveryModelLimited,
+    /// Each of its agents needs a variable that isn't set.
+    EveryAgentUnsetVar,
     NoAgents,
     /// A limit on the whole account.
     #[serde(untagged)]
@@ -114,15 +147,23 @@ pub enum AccountAvailability {
 }
 
 impl AccountAvailability {
-    /// `limit` is the limit on the whole account, if one holds it.
+    /// `limit` is the limit on the whole account, if one holds it. Without
+    /// one, the account is judged by the agents whose variables are set: the
+    /// rest wait for neither a slot nor a limit.
     fn of(limit: Option<LimitInEffect>, agents: &[AgentCapacity]) -> AccountAvailability {
+        let set: Vec<&RouteState> = agents
+            .iter()
+            .map(|agent| &agent.state)
+            .filter(|state| !state.is_unset_var())
+            .collect();
         match limit {
             Some(limit) => AccountAvailability::Held(LimitHold::of(limit)),
             None if agents.is_empty() => AccountAvailability::NoAgents,
-            None if agents.iter().all(|a| matches!(a.state, RouteState::Held(_))) => {
+            None if set.is_empty() => AccountAvailability::EveryAgentUnsetVar,
+            None if set.iter().all(|state| matches!(state, RouteState::Held(_))) => {
                 AccountAvailability::EveryModelLimited
             }
-            None if agents.iter().any(|a| a.state == RouteState::Free) => AccountAvailability::Free,
+            None if set.contains(&&RouteState::Free) => AccountAvailability::Free,
             None => AccountAvailability::Full,
         }
     }
@@ -139,6 +180,10 @@ pub struct AccountCapacity {
     /// With the `limit` holding the whole account back, when one does.
     #[serde(flatten)]
     pub state: AccountAvailability,
+    /// The limits on models none of its routes use, which a run reaches by
+    /// choosing its own model.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub other_limits: Vec<LimitHold>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
     /// The quotas the harness reported when last asked, by `capacity --refresh`.
@@ -160,46 +205,51 @@ pub struct AgentCapacity {
     pub state: RouteState,
 }
 
-/// Every account of the roster, plus any brigade has state for, by name.
+/// Every account of the roster, in the order runs try them. State brigade
+/// holds for an account the roster no longer has is left alone.
 pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<AccountCapacity>, String> {
-    let names: BTreeSet<String> = roster
-        .accounts()
-        .iter()
-        .map(|account| account.name.clone())
-        .chain(accounts::known(settings))
-        .collect();
     let (running, waiting) = (runs::running(settings), waiting(settings)?);
     let alive = |id: &RunId| runs::is_going(settings, id);
-    names
-        .into_iter()
+    roster
+        .accounts()
+        .iter()
         .map(|account| {
-            let max_runs = roster.account(&account).and_then(|account| account.max_runs);
-            let running = running.get(&account).copied().unwrap_or(0);
-            let waiting = waiting.get(&account).copied().unwrap_or(0);
-            let state = accounts::load(settings, &account)?;
+            let max_runs = account.max_runs;
+            let running = running.get(&account.name).copied().unwrap_or(0);
+            let waiting = waiting.get(&account.name).copied().unwrap_or(0);
+            let state = accounts::load(settings, &account.name)?;
             let agents: Vec<AgentCapacity> = roster
-                .routes_on(&account)
+                .routes_on(&account.name)
                 .into_iter()
                 .map(|route| {
-                    let model = route.listed_model(&settings.env);
-                    let availability = state.availability(&model, None, &|| running, max_runs, now, &alive);
+                    let (model, route_state) = listed(settings, route, &state, running, max_runs, now);
                     AgentCapacity {
-                        state: RouteState::of(availability),
                         name: route.agent.clone(),
                         model,
+                        state: route_state,
                     }
                 })
                 .collect();
+            let other_limits = state
+                .in_effect(std::iter::empty(), now, &alive)
+                .into_iter()
+                .filter(|limit| match &limit.scope {
+                    Scope::Model(model) => agents.iter().all(|agent| &agent.model != model),
+                    Scope::Account => false,
+                })
+                .map(LimitHold::of)
+                .collect();
             Ok(AccountCapacity {
                 state: AccountAvailability::of(state.account_limit(now, &alive), &agents),
-                account,
+                other_limits,
+                account: account.name.clone(),
                 agents,
                 max_runs,
                 running,
                 waiting,
                 quotas: state.current_quotas(now),
                 quotas_read_at: state.quotas.as_ref().map(|reading| reading.read_at),
-                usage: state.usage,
+                usage: state.current_usage(now),
                 serving: state.serving,
             })
         })
@@ -218,13 +268,15 @@ pub struct AgentView {
     pub best_for: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub benchmark: Option<Benchmark>,
-    /// The model its server reports serving, when the roster knows that model,
-    /// which then gives the description, best-for and benchmark.
+    /// The model the server of its first route's account reports serving,
+    /// when the roster knows that model, which then gives the best-for and
+    /// benchmark, and the description when its entry has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub served_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
-    /// Whether a run on it would start now, on one route or another.
+    /// Whether a run that names only the agent would start now, on one route
+    /// or another.
     pub free: bool,
     pub routes: Vec<RouteView>,
 }
@@ -281,32 +333,48 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Agen
                 .push(route(settings, on_account, account, &state, &running, now));
         }
     }
+    let needs_unset_var: BTreeSet<&str> = by_agent
+        .iter()
+        .filter(|(_, routes)| routes.iter().any(|route| route.state.is_unset_var()))
+        .map(|(agent, _)| *agent)
+        .collect();
     let agents = roster
         .agents()
         .iter()
         .map(|agent| {
             let routes = by_agent.remove(agent.name.as_str()).expect("each agent has a route");
-            // A server listing several models may list every one it can load, so
-            // the list doesn't say which one runs.
-            let served = routes.iter().find_map(|route| match route.serving.as_slice() {
+            // The agent is described by the account of its first route, so
+            // only what that account serves can describe it instead. A server
+            // listing several models may list every one it can load, so the
+            // list doesn't say which one runs.
+            let served = match routes[0].serving.as_slice() {
                 [id] => roster.served_model(id),
                 _ => None,
-            });
+            };
+            // The roster's best-for and benchmark are of the model it names,
+            // not of the one being served.
+            let (description, best_for, benchmark) = match served {
+                Some(model) => (
+                    model.description.as_ref().unwrap_or(&agent.description),
+                    &model.best_for,
+                    &model.benchmark,
+                ),
+                None => (&agent.description, &agent.best_for, &agent.benchmark),
+            };
+            // A run plans every route of its agent and of its fallback, and
+            // is refused when one of them needs a variable that isn't set.
+            let refused = [Some(&agent.name), agent.fallback.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|planned| needs_unset_var.contains(planned.as_str()));
             AgentView {
                 name: agent.name.clone(),
-                description: served
-                    .and_then(|m| m.description.clone())
-                    .unwrap_or_else(|| agent.description.clone()),
-                best_for: served
-                    .and_then(|m| m.best_for.clone())
-                    .or_else(|| agent.best_for.clone()),
-                benchmark: match served {
-                    Some(model) => model.benchmark.clone(),
-                    None => agent.benchmark.clone(),
-                },
+                description: description.clone(),
+                best_for: best_for.clone(),
+                benchmark: benchmark.clone(),
                 served_model: served.map(|m| m.id.clone()),
                 fallback: agent.fallback.clone(),
-                free: routes.iter().any(|r| r.state == RouteState::Free),
+                free: !refused && routes.iter().any(|r| r.state == RouteState::Free),
                 routes,
             }
         })
@@ -322,16 +390,13 @@ fn route(
     running: &BTreeMap<String, usize>,
     now: u64,
 ) -> RouteView {
-    let model = route.listed_model(&settings.env);
     let running = running.get(&account.name).copied().unwrap_or(0);
+    let (model, route_state) = listed(settings, route, state, running, account.max_runs, now);
     let quotas: Vec<Quota> = state
         .current_quotas(now)
         .into_iter()
         .filter(|q| q.covers.includes(&model))
         .collect();
-    let availability = state.availability(&model, None, &|| running, account.max_runs, now, &|id| {
-        runs::is_going(settings, id)
-    });
     RouteView {
         account: account.name.clone(),
         harness: route.harness.name().to_string(),
@@ -339,7 +404,7 @@ fn route(
         effort: route.effort,
         efforts: route.efforts.clone(),
         source: account.source,
-        state: RouteState::of(availability),
+        state: route_state,
         running,
         max_runs: account.max_runs,
         quotas_read_at: state
@@ -399,9 +464,15 @@ impl Kinded for RefreshFailure {
     }
 
     fn message_for(&self, mcp_host: Option<&str>) -> String {
+        let account = &self.account;
+        let what = match self.what {
+            Refreshed::Usage => format!("the {account} account's usage"),
+            Refreshed::ServedModels => format!("which models the {account} account serves"),
+        };
         match &self.error {
-            RefreshError::Unset(unset) => unset.message_for(mcp_host),
-            _ => self.to_string(),
+            RefreshError::Unset(unset) => format!("couldn't read {what}: {}", unset.message_for(mcp_host)),
+            RefreshError::Unread(error) => format!("couldn't read {what}: {error}"),
+            RefreshError::Unrecorded(error) => format!("read {what} but couldn't record it: {error}"),
         }
     }
 }
@@ -417,17 +488,7 @@ impl From<ReadError> for RefreshError {
 
 impl fmt::Display for RefreshFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let account = &self.account;
-        let what = match self.what {
-            Refreshed::Usage => format!("the {account} account's usage"),
-            Refreshed::ServedModels => format!("which models the {account} account serves"),
-        };
-        match &self.error {
-            // An unset variable already names the account that needs it.
-            RefreshError::Unset(unset) => write!(f, "{unset}"),
-            RefreshError::Unread(error) => write!(f, "couldn't read {what}: {error}"),
-            RefreshError::Unrecorded(error) => write!(f, "read {what} but couldn't record it: {error}"),
-        }
+        f.write_str(&self.message_for(None))
     }
 }
 
@@ -558,35 +619,23 @@ fn refreshed(settings: &Settings, roster: &Roster, refresh: bool, mcp_host: Opti
         .collect()
 }
 
-/// Why `clear` changed nothing.
+/// Why `clear` changed nothing. report.rs words it.
 #[derive(Debug, PartialEq)]
 pub enum ClearError {
-    NoSuchAccount {
-        account: String,
-    },
+    /// With the accounts the roster has.
+    NoSuchAccount { account: String, accounts: Vec<String> },
     /// The account's state couldn't be locked or saved.
     State(String),
 }
 
-impl fmt::Display for ClearError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ClearError::NoSuchAccount { account } => write!(f, "there's no {account} account"),
-            ClearError::State(error) => write!(f, "{error}"),
-        }
-    }
-}
-
-/// Forgets every limit and used-up quota on `account`, which is one of the
-/// roster's or one brigade has state for. State that can't be read is
-/// replaced.
+/// Forgets every limit and used-up quota on `account`, one of the roster's.
+/// State that can't be read is replaced.
 pub fn clear(settings: &Settings, roster: &Roster, account: &str) -> Result<Cleared, ClearError> {
-    // The name becomes a file name, so it has to be one brigade knows.
-    let known = roster.accounts().iter().any(|a| a.name == account)
-        || accounts::known(settings).iter().any(|known| known == account);
-    if !known {
+    // The name becomes a file name, so it has to be an account's.
+    if roster.account(account).is_none() {
         return Err(ClearError::NoSuchAccount {
             account: account.to_string(),
+            accounts: roster.accounts().iter().map(|a| a.name.clone()).collect(),
         });
     }
     accounts::clear(settings, account, settings.now()).map_err(ClearError::State)
@@ -597,7 +646,7 @@ mod tests {
     use super::*;
     use crate::accounts::{Forgot, UsedUp, Window};
     use crate::settings::test_settings;
-    use crate::vars::Env;
+    use crate::vars::{Env, NeededBy};
 
     #[test]
     fn a_route_whose_model_variable_is_unset_is_listed_under_its_template() {
@@ -631,6 +680,232 @@ mod tests {
         assert_eq!(
             agents(&set, &roster, 0).unwrap()[0].routes[0].model,
             "example-model-30b"
+        );
+    }
+
+    #[test]
+    fn a_route_that_needs_an_unset_variable_is_listed_as_unable_to_start() {
+        let roster = Roster::from_test_toml(
+            r#"
+            [[catalog]]
+            name = "reader"
+            description = "A test agent"
+            models = { claude = "example-model-30b" }
+
+            [[catalog]]
+            name = "writer"
+            description = "A test agent"
+            models = { claude = "example-model-70b" }
+
+            [[catalog]]
+            name = "editor"
+            description = "A test agent"
+            models = { claude = "example-model-9b" }
+
+            [[account]]
+            name = "home"
+            harness = "claude"
+            agents = ["reader", "writer", "editor"]
+
+            [[account]]
+            name = "work"
+            harness = "claude"
+            agents = ["reader"]
+            args = ["--profile", "$WORK_PROFILE"]
+
+            [fallbacks]
+            writer = "reader"
+        "#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (unset, _) = test_settings(dir.path());
+        let needs_profile = RouteState::UnsetVar {
+            var: "WORK_PROFILE".into(),
+        };
+
+        let accounts = capacity(&unset, &roster, 0).unwrap();
+        assert_eq!(accounts[1].agents[0].state, needs_profile);
+        assert_eq!(accounts[1].state, AccountAvailability::EveryAgentUnsetVar);
+        assert_eq!(accounts[0].state, AccountAvailability::Free);
+
+        let listed = agents(&unset, &roster, 0).unwrap();
+        let (reader, writer, editor) = (&listed[0], &listed[1], &listed[2]);
+        assert_eq!(reader.routes[0].state, RouteState::Free);
+        assert_eq!(reader.routes[1].state, needs_profile);
+        assert!(!reader.free, "a run on reader plans its work route too, and is refused");
+        assert!(!writer.free, "and so is a run on writer, whose fallback is reader");
+        assert!(editor.free);
+
+        let set = Settings {
+            env: Env::from_pairs([("WORK_PROFILE", "day")]),
+            ..test_settings(dir.path()).0
+        };
+        assert_eq!(capacity(&set, &roster, 0).unwrap()[1].agents[0].state, RouteState::Free);
+        assert!(agents(&set, &roster, 0).unwrap().iter().all(|agent| agent.free));
+    }
+
+    #[test]
+    fn a_route_that_needs_an_unset_variable_names_it_in_its_state() {
+        let state = RouteState::UnsetVar {
+            var: "WORK_PROFILE".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(state).unwrap(),
+            serde_json::json!({"state": "unset_var", "var": "WORK_PROFILE"})
+        );
+    }
+
+    #[test]
+    fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
+        let roster = Roster::from_test_toml(
+            r#"
+            [[account]]
+            name = "lab"
+            harness = "claude"
+            [[account.agent]]
+            name = "reader"
+            model = "example-model-30b"
+            description = "A lab agent"
+        "#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = test_settings(dir.path());
+        accounts::update(&settings, "lab", |state| {
+            state.record_limit(
+                &Scope::Model("example-model-70b".into()),
+                "out of usage",
+                Some(9_000),
+                1_000,
+            );
+            state.record_limit(
+                &Scope::Model("example-model-30b".into()),
+                "out of usage",
+                Some(9_000),
+                1_000,
+            );
+        })
+        .saved()
+        .unwrap();
+
+        let lab = &capacity(&settings, &roster, 2_000).unwrap()[0];
+        let other: Vec<&Scope> = lab.other_limits.iter().map(|held| &held.limit().model).collect();
+        assert_eq!(
+            other,
+            [&Scope::Model("example-model-70b".into())],
+            "reader's own limit is reader's to show"
+        );
+        assert_eq!(
+            serde_json::to_value(lab).unwrap()["other_limits"],
+            serde_json::json!([{"state": "limited",
+                "limit": {"model": "example-model-70b", "since": 1_000, "message": "out of usage", "until": 9_000}}])
+        );
+        assert!(
+            capacity(&settings, &roster, 9_000).unwrap()[0].other_limits.is_empty(),
+            "a limit that has lifted holds nothing"
+        );
+    }
+
+    /// A roster whose `lab` account, with a model server, comes after one
+    /// without: `proxy` offers the catalog's reader second, and `local` offers
+    /// an agent of its own first.
+    fn served_roster() -> Roster {
+        Roster::from_test_toml(
+            r#"
+            [benchmark_sources.mine]
+            name = "My own runs"
+            url = "https://example.com/evals"
+            read = "2026-11-20"
+
+            [[catalog]]
+            name = "reader"
+            description = "A test agent"
+            best_for = "reading"
+            benchmark = { source = "mine", intelligence = 55 }
+            models = { claude = "example-model-70b" }
+
+            [[served_model]]
+            id = "example-model-30b"
+            description = "Example Model 30B"
+            best_for = "private work"
+            benchmark = { source = "mine", intelligence = 30 }
+
+            [[served_model]]
+            id = "example-model-9b"
+            description = "Example Model 9B"
+
+            [[account]]
+            name = "home"
+            harness = "claude"
+            agents = ["reader"]
+
+            [[account]]
+            name = "proxy"
+            harness = "claude"
+            agents = ["reader"]
+            models_url = "http://localhost/v1/models"
+
+            [[account]]
+            name = "local"
+            models_url = "http://localhost/v1/models"
+            [[account.agent]]
+            name = "lab"
+            harness = "claude"
+            model = "local"
+            description = "The local model"
+            best_for = "whatever is loaded"
+            benchmark = { source = "mine", intelligence = 44 }
+        "#,
+        )
+    }
+
+    fn serving(settings: &Settings, account: &str, model: &str) {
+        accounts::update(settings, account, |state| state.serving = vec![model.to_string()])
+            .saved()
+            .unwrap();
+    }
+
+    #[test]
+    fn a_served_model_describes_an_agent_only_through_its_first_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = test_settings(dir.path());
+        let roster = served_roster();
+        serving(&settings, "proxy", "example-model-30b");
+        serving(&settings, "local", "example-model-30b");
+        let listed = agents(&settings, &roster, 0).unwrap();
+
+        let reader = &listed[0];
+        assert_eq!(reader.description, "A test agent");
+        assert_eq!(reader.best_for.as_deref(), Some("reading"));
+        assert_eq!(reader.benchmark.as_ref().unwrap().intelligence, 55.0);
+        assert_eq!(
+            reader.served_model, None,
+            "the home account describes reader, and it serves nothing"
+        );
+
+        let lab = &listed[1];
+        assert_eq!(lab.description, "Example Model 30B");
+        assert_eq!(lab.served_model.as_deref(), Some("example-model-30b"));
+    }
+
+    #[test]
+    fn a_served_models_entry_gives_best_for_and_benchmark_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = test_settings(dir.path());
+        let roster = served_roster();
+        let lab = |settings: &Settings| agents(settings, &roster, 0).unwrap().remove(1);
+
+        serving(&settings, "local", "example-model-30b");
+        let full = lab(&settings);
+        assert_eq!(full.best_for.as_deref(), Some("private work"));
+        assert_eq!(full.benchmark.unwrap().intelligence, 30.0);
+
+        serving(&settings, "local", "example-model-9b");
+        let bare = lab(&settings);
+        assert_eq!(bare.description, "Example Model 9B");
+        assert_eq!(
+            (bare.best_for, bare.benchmark),
+            (None, None),
+            "the roster's best-for and score are of another model"
         );
     }
 
@@ -680,17 +955,18 @@ mod tests {
         assert_eq!(
             listed,
             [
+                ("work", Some(2), vec![("reader", "example-model-30b")]),
                 (
                     "home",
                     None,
                     vec![("reader", "example-model-70b"), ("writer", "example-model-9b")]
                 ),
                 ("idle", Some(1), vec![]),
-                ("work", Some(2), vec![("reader", "example-model-30b")]),
-            ]
+            ],
+            "in the order runs try them"
         );
         assert_eq!(
-            accounts[1].state,
+            accounts[2].state,
             AccountAvailability::NoAgents,
             "an account that offers nothing is still the roster's"
         );
@@ -736,6 +1012,26 @@ mod tests {
             "hydrogen waits for a slot, not a limit"
         );
         assert_eq!(state(&[]), AccountAvailability::NoAgents);
+    }
+
+    #[test]
+    fn an_account_is_judged_by_the_agents_whose_variables_are_set() {
+        let unset = |name: &str| AgentCapacity {
+            name: name.into(),
+            model: "$MODEL".into(),
+            state: RouteState::UnsetVar { var: "MODEL".into() },
+        };
+        let state = |agents: &[AgentCapacity]| AccountAvailability::of(None, agents);
+        assert_eq!(state(&[unset("neon")]), AccountAvailability::EveryAgentUnsetVar);
+        assert_eq!(
+            state(&[unset("neon"), limited("hydrogen")]),
+            AccountAvailability::EveryModelLimited,
+            "neon waits for no slot, so the account isn't full"
+        );
+        assert_eq!(
+            state(&[unset("neon"), agent("hydrogen", Availability::Free)]),
+            AccountAvailability::Free
+        );
     }
 
     #[test]
@@ -816,16 +1112,38 @@ mod tests {
     }
 
     #[test]
-    fn clear_takes_only_an_account_brigade_knows() {
+    fn a_refresh_an_unset_variable_stops_says_what_it_didnt_read() {
+        let failure = RefreshFailure {
+            account: "agy".into(),
+            what: Refreshed::Usage,
+            error: RefreshError::Unset(UnsetVar {
+                name: "AGY_HOME".into(),
+                needed_by: NeededBy::Account("agy".into()),
+            }),
+        };
+        assert_eq!(
+            failure.to_string(),
+            "couldn't read the agy account's usage: the agy account needs $AGY_HOME, which isn't set"
+        );
+        assert_eq!(
+            failure.message_for(Some("Codex")),
+            "couldn't read the agy account's usage: the agy account needs $AGY_HOME, which isn't set in the \
+             environment Codex gave brigade's MCP server"
+        );
+    }
+
+    #[test]
+    fn clear_takes_only_an_account_of_the_roster() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = test_settings(dir.path());
         let roster = Roster::built_in();
-        assert_eq!(
-            clear(&settings, &roster, "../elsewhere"),
+        let no_such = |account: &str| {
             Err(ClearError::NoSuchAccount {
-                account: "../elsewhere".into()
+                account: account.into(),
+                accounts: vec!["claude".into(), "codex".into(), "agy".into()],
             })
-        );
+        };
+        assert_eq!(clear(&settings, &roster, "../elsewhere"), no_such("../elsewhere"));
         assert!(
             !settings.state_dir.join("accounts").exists(),
             "a name that isn't an account's names no file"
@@ -837,8 +1155,15 @@ mod tests {
         })
         .saved()
         .unwrap();
+        assert_eq!(clear(&settings, &roster, "retired"), no_such("retired"));
+
+        accounts::update(&settings, "agy", |state| {
+            state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_000);
+        })
+        .saved()
+        .unwrap();
         assert_eq!(
-            clear(&settings, &roster, "retired"),
+            clear(&settings, &roster, "agy"),
             Ok(Cleared::Forgot(Forgot { limits: 1, quotas: 0 }))
         );
     }

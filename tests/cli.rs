@@ -1563,7 +1563,7 @@ fn a_limited_account_is_remembered_so_the_next_run_spends_no_call() {
 
     let traversal = sandbox.brigade(&["capacity", "--clear", "../../victim"]);
     assert!(
-        stderr(&traversal).contains("there's no ../../victim account"),
+        stderr(&traversal).contains("there's no account `../../victim`"),
         "{}",
         stderr(&traversal)
     );
@@ -2175,6 +2175,244 @@ fn capacity_json_has_no_backoff_internals() {
 }
 
 #[test]
+fn capacity_lists_the_rosters_accounts_in_account_order() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+[[account]]
+name = "a-second-claude"
+harness = "claude"
+agents = ["opus"]
+"#,
+    );
+    let order = ["claude", "codex", "agy", "a-second-claude"];
+    let report = json_of(&sandbox.brigade(&["capacity", "--json"]));
+    let listed: Vec<&str> = report["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|account| account["account"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, order, "the order runs try them, the user's own last");
+
+    let text = stdout(&sandbox.brigade(&["capacity"]));
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.starts_with(' '))
+        .map(|line| line.split(' ').next().unwrap())
+        .collect();
+    assert_eq!(lines, order, "{text}");
+}
+
+#[test]
+fn an_account_the_roster_dropped_is_not_listed_and_logs_no_limit_events() {
+    let sandbox = Sandbox::new();
+    let second = r#"
+[[account]]
+name = "a-second-claude"
+harness = "claude"
+agents = ["opus"]
+"#;
+    sandbox.user_roster(second);
+    let limited = sandbox
+        .command(&["run", "opus", "--account", "a-second-claude", "go"])
+        .env("FAKE_LIMIT", "claude")
+        .env("FAKE_RESETS_AT", "1900000000")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4));
+    assert_eq!(account_json(&sandbox, "a-second-claude")["state"], "limited");
+
+    sandbox.user_roster("");
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(!capacity.contains("a-second-claude"), "{capacity}");
+    let cleared = sandbox.brigade(&["capacity", "--clear", "a-second-claude"]);
+    assert!(
+        stderr(&cleared).contains("there's no account `a-second-claude`"),
+        "{}",
+        stderr(&cleared)
+    );
+
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": "0", "timeout": 3 }));
+    let names: Vec<&str> = next["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names,
+        ["run_finished"],
+        "no limit_hit for an account runs can't take: {next}"
+    );
+    mcp.close();
+
+    sandbox.user_roster(second);
+    assert_eq!(
+        account_json(&sandbox, "a-second-claude")["state"],
+        "limited",
+        "its state is kept for when the roster has it again"
+    );
+}
+
+#[test]
+fn clearing_an_unknown_account_names_the_accounts_there_are() {
+    let sandbox = Sandbox::new();
+    let cleared = sandbox.brigade(&["capacity", "--clear", ""]);
+    assert!(!cleared.status.success());
+    assert_eq!(
+        stderr(&cleared),
+        "brigade: there's no account ``; the accounts are claude, codex and agy\n"
+    );
+}
+
+#[test]
+fn a_usage_report_is_gone_once_its_window_resets_or_the_account_is_cleared() {
+    let sandbox = Sandbox::new();
+    let limit = |resets_at: u64| {
+        let limited = sandbox
+            .command(&["run", "opus", "go"])
+            .env("FAKE_LIMIT", "claude")
+            .env("FAKE_RESETS_AT", resets_at.to_string())
+            .output()
+            .unwrap();
+        assert_eq!(limited.status.code(), Some(4));
+    };
+    limit(1_900_000_000);
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(capacity.contains(" window: used up, resets 2030-03-17"), "{capacity}");
+    assert!(sandbox.brigade(&["capacity", "--clear", "claude"]).status.success());
+    let claude = account_json(&sandbox, "claude");
+    assert_eq!(claude["state"], "free");
+    assert!(claude.get("usage").is_none(), "{claude}");
+
+    limit(1_900_000_000);
+    edit_account(&sandbox, "claude", |state| {
+        state.usage.as_mut().expect("the usage the run reported").resets_at = Some(now() - 1);
+    });
+    pass_reset(&sandbox, "claude");
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(!capacity.contains("used up"), "{capacity}");
+    assert!(account_json(&sandbox, "claude").get("usage").is_none());
+}
+
+#[test]
+fn a_route_that_needs_an_unset_variable_is_listed_as_unable_to_start() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+[[account]]
+name = "lab"
+
+[[account.agent]]
+name = "lab-codex"
+harness = "codex"
+model = "$LAB_MODEL"
+description = "Codex on a lab model"
+
+[[account]]
+name = "a-second-codex"
+harness = "codex"
+agents = ["sol"]
+env = { CODEX_HOME = "$SECOND_CODEX_HOME" }
+"#,
+    );
+    let unset = |var: &str| serde_json::json!({ "state": "unset_var", "var": var });
+    let state = |view: &serde_json::Value| {
+        let mut state = serde_json::json!({ "state": view["state"] });
+        if let Some(var) = view.get("var") {
+            state["var"] = var.clone();
+        }
+        state
+    };
+
+    let lab_codex = agent_json(&sandbox, "lab-codex");
+    assert_eq!(state(&lab_codex["routes"][0]), unset("LAB_MODEL"), "{lab_codex}");
+    assert_eq!(lab_codex["free"], false);
+    let sol = agent_json(&sandbox, "sol");
+    assert_eq!(sol["routes"][0]["state"], "free", "{sol}");
+    assert_eq!(state(&sol["routes"][1]), unset("SECOND_CODEX_HOME"), "{sol}");
+    assert_eq!(sol["free"], false, "a run on sol plans both routes: {sol}");
+    let refused = sandbox.brigade(&["run", "sol", "go"]);
+    assert!(
+        stderr(&refused).contains("`sol` on the a-second-codex account needs $SECOND_CODEX_HOME, which isn't set"),
+        "{}",
+        stderr(&refused)
+    );
+
+    let lab = account_json(&sandbox, "lab");
+    assert_eq!(lab["state"], "every_agent_unset_var", "{lab}");
+    assert_eq!(state(&lab["agents"][0]), unset("LAB_MODEL"), "{lab}");
+
+    let agents = stdout(&sandbox.brigade(&["agents"]));
+    assert!(
+        agents.contains(
+            "  lab account: Codex ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, \
+             which isn't set\n"
+        ),
+        "{agents}"
+    );
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(
+        capacity.contains(
+            "lab (lab-codex): every agent needs a variable that isn't set, 0 running\n  lab-codex ($LAB_MODEL): \
+             needs $LAB_MODEL, which isn't set\n"
+        ),
+        "{capacity}"
+    );
+
+    let set = sandbox
+        .command(&["agents", "--json"])
+        .env("LAB_MODEL", "example-model-30b")
+        .env("SECOND_CODEX_HOME", "/tmp")
+        .output()
+        .unwrap();
+    let free: Vec<bool> = json_of(&set)["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|agent| agent["name"] == "sol" || agent["name"] == "lab-codex")
+        .map(|agent| agent["free"].as_bool().unwrap())
+        .collect();
+    assert_eq!(free, [true, true]);
+}
+
+#[test]
+fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
+    let sandbox = Sandbox::new();
+    let limited = sandbox
+        .command(&["run", "neon", "--model", "example-model", "go"])
+        .env("FAKE_LIMIT", "agy")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4));
+
+    let agy = account_json(&sandbox, "agy");
+    assert_eq!(agy["state"], "free", "its agents' own models take runs: {agy}");
+    let other = agy["other_limits"].as_array().expect("the limit on example-model");
+    assert_eq!(other.len(), 1, "{agy}");
+    assert_eq!(
+        (&other[0]["state"], &other[0]["limit"]["model"]),
+        (&"limited".into(), &"example-model".into()),
+        "{agy}"
+    );
+    assert_eq!(
+        keys(&other[0]["limit"]),
+        BTreeSet::from(["model", "since", "message", "retry_at"]),
+        "as an agent's limit reads: {agy}"
+    );
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(
+        capacity.contains("\n  example-model (no agent's model): limited, tries again after "),
+        "{capacity}"
+    );
+
+    assert!(sandbox.brigade(&["capacity", "--clear", "agy"]).status.success());
+    assert!(account_json(&sandbox, "agy").get("other_limits").is_none());
+}
+
+#[test]
 fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
     let sandbox = Sandbox::new();
     let limited = sandbox
@@ -2286,12 +2524,16 @@ models = { agy = "gemini-4-neon" }
         )),
         "{agents}"
     );
+    let opus_route = agents
+        .lines()
+        .find(|line| line.contains(&format!("({opus_model}, ")))
+        .expect("opus's route");
+    let (listed, read) = opus_route.rsplit_once(" (read ").expect("when the quotas were read");
     assert!(
-        agents.contains(&format!(
-            "({opus_model}, the harness's default effort): free; Current week (all models) 37% used (read 0 min ago)\n"
-        )),
+        listed.ends_with("the harness's default effort): free; Current week (all models): 37% used"),
         "only the quotas covering opus: {agents}"
     );
+    assert!(read.ends_with("s ago)"), "{agents}");
     let sol = agent_json(&sandbox, "sol");
     assert_eq!(sol["routes"][0]["state"], "limited");
     let quota = &sol["routes"][0]["quotas"][0];
@@ -2446,7 +2688,7 @@ description = "The local model"
     );
     let listed = stdout(&sandbox.brigade(&["agents"]));
     assert!(
-        listed.contains("Scores (aa-local) are from the Artificial Analysis, full-precision weights"),
+        listed.contains("Scores (aa-local): Artificial Analysis, full-precision weights (https://"),
         "{listed}"
     );
     assert!(
@@ -2455,10 +2697,9 @@ description = "The local model"
         "{listed}"
     );
     assert!(
-        listed.contains("(local, the harness's default effort, from "),
+        listed.contains("(local, the harness's default effort, from your roster, serving lab-model-a): free\n"),
         "{listed}"
     );
-    assert!(listed.contains(", serving lab-model-a): free\n"), "{listed}");
     let local = agent_json(&sandbox, "lab-claude");
     assert_eq!(local["served_model"], "lab-model-a");
     assert_eq!(local["description"], "Lab Model A");
@@ -2514,9 +2755,11 @@ fn a_refresh_names_the_account_an_unset_variable_stops_once() {
     assert_eq!(
         failures,
         [
-            "brigade: the lab account's models_url needs $LAB_SERVER, which isn't set",
-            "brigade: the lab account needs $LAB_SERVER, which isn't set",
-        ]
+            "brigade: couldn't read which models the lab account serves: the lab account's models_url needs \
+             $LAB_SERVER, which isn't set",
+            "brigade: couldn't read the lab account's usage: the lab account needs $LAB_SERVER, which isn't set",
+        ],
+        "each line says what the refresh left unread"
     );
 }
 
@@ -4182,8 +4425,8 @@ fn a_variable_an_mcp_host_held_back_is_named_as_missing_from_its_environment() {
             "account": "lab",
             "what": "served_models",
             "kind": "unset_var",
-            "message": "the lab account's models_url needs $LAB_SERVER, which isn't set in the environment Codex \
-                        gave brigade's MCP server",
+            "message": "couldn't read which models the lab account serves: the lab account's models_url needs \
+                        $LAB_SERVER, which isn't set in the environment Codex gave brigade's MCP server",
         }])
     );
 }

@@ -324,6 +324,14 @@ impl AccountState {
             .collect()
     }
 
+    /// The harness's latest usage report, unless its window has reset since:
+    /// what it said of that window says nothing about the one after.
+    pub fn current_usage(&self, now: u64) -> Option<Usage> {
+        self.usage
+            .clone()
+            .filter(|usage| usage.resets_at.is_none_or(|resets| resets > now))
+    }
+
     /// Whether a run on `model` would start now: held by a limit on the
     /// account, then one on the model, then a used-up quota covering it, and
     /// otherwise full once the account has `max_runs` running. `asking` is the
@@ -522,6 +530,14 @@ impl AccountState {
     pub fn clear(&mut self, now: u64) -> Forgot {
         let limits = usize::from(self.limit.take().is_some()) + self.models.len();
         self.models.clear();
+        // A report that the window is used up is the limit the user says is over.
+        if self
+            .usage
+            .as_ref()
+            .is_some_and(|usage| usage.status == UsageStatus::Rejected)
+        {
+            self.usage = None;
+        }
         let quotas = self.quotas.as_mut().map_or(0, |reading| {
             let read = reading.quotas.len();
             let read_at = reading.read_at;
@@ -659,19 +675,6 @@ pub fn load(settings: &Settings, account: &str) -> Result<AccountState, Unreadab
         Some(STATE_VERSION) => serde_json::from_str(&text).map_err(|e| unreadable(&e)),
         _ => Ok(AccountState::default()),
     }
-}
-
-/// The accounts brigade has state for.
-pub fn known(settings: &Settings) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(accounts_dir(settings)) else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".json").map(String::from))
-        .collect();
-    names.sort();
-    names
 }
 
 fn save(settings: &Settings, account: &str, state: &AccountState) -> Result<(), String> {
@@ -1103,6 +1106,54 @@ mod tests {
         assert_eq!(state.clear(2_000), Forgot { limits: 0, quotas: 0 });
     }
 
+    fn usage(status: UsageStatus, resets_at: Option<u64>) -> Option<Usage> {
+        Some(Usage {
+            at: 1_000,
+            status,
+            window: Window::Minutes(FIVE_HOURS_MINS),
+            utilization: None,
+            resets_at,
+        })
+    }
+
+    #[test]
+    fn a_usage_reading_is_dropped_once_its_window_resets() {
+        let state = AccountState {
+            usage: usage(UsageStatus::Rejected, Some(5_000)),
+            ..AccountState::default()
+        };
+        assert_eq!(state.current_usage(4_999), state.usage);
+        assert_eq!(state.current_usage(5_000), None, "the window it describes is over");
+
+        let undated = AccountState {
+            usage: usage(UsageStatus::AllowedWarning, None),
+            ..AccountState::default()
+        };
+        assert_eq!(
+            undated.current_usage(u64::MAX),
+            undated.usage,
+            "a reading with no reset time stands until the next one"
+        );
+    }
+
+    #[test]
+    fn clear_forgets_a_used_up_usage_reading() {
+        let mut state = AccountState {
+            usage: usage(UsageStatus::Rejected, Some(5_000)),
+            ..AccountState::default()
+        };
+        state.clear(2_000);
+        assert_eq!(state.usage, None);
+
+        let close = usage(UsageStatus::AllowedWarning, Some(5_000));
+        let mut state = AccountState {
+            usage: close.clone(),
+            ..AccountState::default()
+        };
+        state.clear(2_000);
+        assert_eq!(state.usage, close, "a reading with room left holds nothing to forget");
+    }
+
     #[test]
     fn a_used_up_quota_limits_the_models_it_covers_until_it_resets() {
         let state = AccountState {
@@ -1276,16 +1327,14 @@ mod tests {
             update(&settings, "agy", |state| state.clear(1_000)),
             Update::Saved(Forgot { limits: 0, quotas: 0 })
         );
-        assert_eq!(
-            known(&settings),
-            [""; 0],
-            "an account nothing was recorded for isn't one brigade has state for"
+        assert!(
+            !state_file(&settings, "agy").exists(),
+            "an account nothing was recorded for gets no state file"
         );
 
         update(&settings, "agy", |state| state.record_quotas(Vec::new(), 1_000))
             .saved()
             .unwrap();
-        assert_eq!(known(&settings), ["agy"]);
         assert_eq!(
             load(&settings, "agy").unwrap().quotas,
             Some(QuotaReading {

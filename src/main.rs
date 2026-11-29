@@ -191,7 +191,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 print_json(&report);
             } else {
                 warn_of(&report.refresh_failures);
-                let agents = report::agents(&report.agents, &settings.roster_file, settings.now());
+                let agents = report::agents(&report.agents, settings.now());
                 print!("{agents}");
             }
             Ok(ExitCode::SUCCESS)
