@@ -6,10 +6,9 @@ use crate::accounts::Usage;
 use crate::custom::{self, Parsed};
 use crate::effort::Effort;
 use crate::harness::Harness;
-use crate::vars::{UnsetVar, expand};
+use crate::vars::Resolved;
 use crate::worktree::Worktree;
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Prepended to read-only tasks. Claude Code and agy keep their shell on a
@@ -24,11 +23,8 @@ const AGY_READ_ONLY_SETTINGS: &str = r#"{"permissions":{"deny":["write_file(*)",
 /// args, and the run's choices.
 pub struct Request<'a> {
     pub harness: &'a Harness,
-    /// The route's model unless the call overrides it, before $VAR expansion.
-    pub model: &'a str,
-    /// The route's env and args, before $VAR expansion.
-    pub env: &'a BTreeMap<String, String>,
-    pub args: &'a [String],
+    /// The run's model, and the route's env and args, with their variables expanded.
+    pub resolved: Resolved,
     /// None leaves the effort to the harness's own default.
     pub effort: Option<Effort>,
     pub access: Access,
@@ -55,14 +51,12 @@ pub struct Reply {
     pub message: String,
 }
 
-pub fn build(req: &Request, var: &dyn Fn(&str) -> Option<String>) -> Result<Invocation, UnsetVar> {
-    let model = expand(req.model, var)?;
-    let extra = req.args.iter().map(|a| expand(a, var)).collect::<Result<Vec<_>, _>>()?;
-    let env = req
-        .env
-        .iter()
-        .map(|(k, v)| Ok((k.clone(), expand(v, var)?)))
-        .collect::<Result<Vec<_>, UnsetVar>>()?;
+pub fn build(req: Request) -> Invocation {
+    let Resolved {
+        model,
+        env,
+        args: extra,
+    } = req.resolved;
     let prompt = match (req.access, req.worktree) {
         (Access::ReadOnly, _) => format!("{READ_ONLY_NOTE}{}", req.task),
         (Access::Write, Some(worktree)) => format!("{}{}", worktree_note(worktree), req.task),
@@ -156,13 +150,13 @@ pub fn build(req: &Request, var: &dyn Fn(&str) -> Option<String>) -> Result<Invo
             args.extend(extra);
         }
     }
-    Ok(Invocation {
+    Invocation {
         program: req.harness.program().to_string(),
         args,
         env,
         cwd: req.cwd.to_path_buf(),
         stdin,
-    })
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -371,13 +365,10 @@ fn strings(items: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
-    /// The parts of a request a route gives.
     struct Route {
         harness: Harness,
         model: String,
-        env: BTreeMap<String, String>,
         args: Vec<String>,
     }
 
@@ -385,7 +376,6 @@ mod tests {
         Route {
             harness,
             model: model.into(),
-            env: BTreeMap::new(),
             args: Vec::new(),
         }
     }
@@ -393,9 +383,11 @@ mod tests {
     fn base_request(route: &Route) -> Request<'_> {
         Request {
             harness: &route.harness,
-            model: &route.model,
-            env: &route.env,
-            args: &route.args,
+            resolved: Resolved {
+                model: route.model.clone(),
+                env: Vec::new(),
+                args: route.args.clone(),
+            },
             effort: Some(Effort::High),
             access: Access::ReadOnly,
             cwd: Path::new("/repo"),
@@ -412,7 +404,7 @@ mod tests {
             resume,
             ..base_request(route)
         };
-        build(&req, &|_| None).unwrap()
+        build(req)
     }
 
     fn has_pair(args: &[String], flag: &str, value: &str) -> bool {
@@ -482,30 +474,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_model_env_and_args_expand_variables() {
-        let mut a = route(Harness::Claude, "$LAB_MODEL");
-        a.env.insert("ANTHROPIC_BASE_URL".into(), "${LAB_SERVER}/v1".into());
-        let req = Request {
-            effort: None,
-            access: Access::Write,
-            ..base_request(&a)
-        };
-        let vars = |name: &str| match name {
-            "LAB_MODEL" => Some("local".to_string()),
-            "LAB_SERVER" => Some("http://box:8787".to_string()),
-            _ => None,
-        };
-        let inv = build(&req, &vars).unwrap();
-        assert!(has_pair(&inv.args, "--model", "local"));
-        assert_eq!(
-            inv.env,
-            vec![("ANTHROPIC_BASE_URL".to_string(), "http://box:8787/v1".to_string())]
-        );
-
-        assert_eq!(build(&req, &|_| None), Err(UnsetVar("LAB_MODEL".into())));
-    }
-
-    #[test]
     fn parses_claude_success_and_error() {
         let ok = include_str!("../tests/fixtures/claude/reply.stdout");
         assert_eq!(
@@ -567,14 +535,13 @@ mod tests {
     #[test]
     fn without_an_effort_no_harness_gets_an_effort_flag() {
         for harness in [Harness::Claude, Harness::Codex, Harness::Agy] {
-            let a = route(harness.clone(), "m");
+            let a = route(harness.clone(), "override-model");
             let req = Request {
-                model: "override-model",
                 effort: None,
                 access: Access::Write,
                 ..base_request(&a)
             };
-            let inv = build(&req, &|_| None).unwrap();
+            let inv = build(req);
             assert!(
                 !inv.args
                     .iter()

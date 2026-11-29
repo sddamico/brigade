@@ -10,7 +10,6 @@ use crate::lock::write_atomic;
 use crate::roster::Roster;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
-use crate::vars::expand;
 use serde::de::value::StrDeserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -177,13 +176,7 @@ pub fn run_finished(
 /// and a `limit_lifted` for each the log has that's no longer in effect. A
 /// limit a run is probing is in effect: `alive` says whether a probe run is
 /// still going.
-pub fn reconcile(
-    settings: &Settings,
-    roster: &Roster,
-    now: u64,
-    var: &dyn Fn(&str) -> Option<String>,
-    alive: &dyn Fn(&str) -> bool,
-) -> Result<(), String> {
+pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(&str) -> bool) -> Result<(), String> {
     let _lock = lock(&settings.state_dir)?;
     let log = all(&settings.state_dir);
     let mut logged: BTreeMap<LimitKey, bool> = BTreeMap::new();
@@ -194,7 +187,7 @@ pub fn reconcile(
             Kind::RunFinished { .. } => None,
         };
     }
-    let current = limits(settings, roster, now, var, alive);
+    let current = limits(settings, roster, now, alive);
     let mut kinds = Vec::new();
     for ((account, model), limit) in &current {
         if logged.get(&(account.clone(), model.clone())) != Some(&true) {
@@ -220,15 +213,17 @@ fn limits(
     settings: &Settings,
     roster: &Roster,
     now: u64,
-    var: &dyn Fn(&str) -> Option<String>,
     alive: &dyn Fn(&str) -> bool,
 ) -> BTreeMap<LimitKey, accounts::Limit> {
-    let mut models: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for entry in roster.entries() {
-        let agent = &entry.agent;
-        let model = expand(&agent.model, var).unwrap_or_else(|_| agent.model.clone());
-        models.entry(agent.account.name.clone()).or_default().insert(model);
-    }
+    let mut models: BTreeMap<_, Vec<_>> = roster
+        .models_by_account(&settings.env)
+        .map(|(account, routes)| {
+            (
+                account.name.clone(),
+                routes.into_iter().map(|(_, model)| model).collect(),
+            )
+        })
+        .collect();
     for account in accounts::known(settings) {
         models.entry(account).or_default();
     }
@@ -265,14 +260,7 @@ pub fn prune(state_dir: &Path, keep: Duration, now: u64) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn settings(dir: &Path) -> Settings {
-        Settings::from_env(|name| match name {
-            "HOME" => Some(dir.display().to_string()),
-            "XDG_STATE_HOME" => Some(dir.join("state").display().to_string()),
-            _ => None,
-        })
-        .unwrap()
-    }
+    use crate::settings::test_settings as settings;
 
     fn going(_: &str) -> bool {
         true
@@ -280,10 +268,6 @@ mod tests {
 
     fn ended(_: &str) -> bool {
         false
-    }
-
-    fn no_vars(_: &str) -> Option<String> {
-        None
     }
 
     fn limit_events(settings: &Settings) -> Vec<EventName> {
@@ -312,16 +296,16 @@ mod tests {
         let roster = Roster::built_in();
         let limit =
             accounts::record_limit(&settings, "agy", Some("gemini-4-neon"), "credits too low", None, 1_000).unwrap();
-        reconcile(&settings, &roster, 1_000, &no_vars, &going).unwrap();
+        reconcile(&settings, &roster, 1_000, &going).unwrap();
         // Once the backoff runs out, one run may try the limit.
-        reconcile(&settings, &roster, limit.retry_at, &no_vars, &going).unwrap();
+        reconcile(&settings, &roster, limit.retry_at, &going).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitLifted]);
 
         let mut state = accounts::load(&settings, "agy");
         state.claim_probe("gemini-4-neon", "neon-1", limit.retry_at);
         accounts::save(&settings, "agy", &state).unwrap();
-        reconcile(&settings, &roster, limit.retry_at + 60, &no_vars, &going).unwrap();
-        reconcile(&settings, &roster, limit.retry_at + 600, &no_vars, &going).unwrap();
+        reconcile(&settings, &roster, limit.retry_at + 60, &going).unwrap();
+        reconcile(&settings, &roster, limit.retry_at + 600, &going).unwrap();
         assert_eq!(
             limit_events(&settings),
             [EventName::LimitHit, EventName::LimitLifted, EventName::LimitHit],
@@ -335,7 +319,7 @@ mod tests {
         let settings = settings(dir.path());
         let roster = Roster::built_in();
         let ran_out = probed_limit(&settings);
-        reconcile(&settings, &roster, ran_out + 60, &no_vars, &going).unwrap();
+        reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
         accounts::record_limit(
             &settings,
             "agy",
@@ -345,7 +329,7 @@ mod tests {
             ran_out + 100,
         )
         .unwrap();
-        reconcile(&settings, &roster, ran_out + 120, &no_vars, &going).unwrap();
+        reconcile(&settings, &roster, ran_out + 120, &going).unwrap();
         let limits: Vec<(EventName, Option<String>)> = all(&settings.state_dir)
             .into_iter()
             .filter_map(|e| match e.kind {
@@ -370,9 +354,9 @@ mod tests {
         let settings = settings(dir.path());
         let roster = Roster::built_in();
         let ran_out = probed_limit(&settings);
-        reconcile(&settings, &roster, ran_out + 60, &no_vars, &going).unwrap();
+        reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit]);
-        reconcile(&settings, &roster, ran_out + 120, &no_vars, &ended).unwrap();
+        reconcile(&settings, &roster, ran_out + 120, &ended).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitLifted]);
     }
 

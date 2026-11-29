@@ -19,6 +19,7 @@ use crate::run_status::RunStatus;
 use crate::settings::Settings;
 use crate::time::local_timestamp;
 use crate::time::now;
+use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 use crate::worktree::{self, Worktree, WorktreeReport};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -161,6 +162,13 @@ pub(crate) struct Skip {
 }
 
 impl RunRecord {
+    /// The run's model, expanded when the run started, with its route's env
+    /// and args expanded now.
+    pub fn resolve(&self, env: &Env) -> Result<Resolved, UnsetVar> {
+        let route = &self.route;
+        NeededBy::route(&route.agent, &route.account).resolve(self.model.clone(), &route.env, &route.args, env)
+    }
+
     /// Moves the run to `next[index]`, leaving the routes before it behind.
     pub(crate) fn switch(mut self, index: usize, skip: Skip) -> RunRecord {
         let rest = self.next.split_off(index + 1);
@@ -674,14 +682,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::roster::Roster;
 
-    pub(crate) fn settings(dir: &Path) -> Settings {
-        Settings::from_env(|name| match name {
-            "HOME" => Some(dir.display().to_string()),
-            "XDG_STATE_HOME" => Some(dir.join("state").display().to_string()),
-            _ => None,
-        })
-        .unwrap()
-    }
+    pub(crate) use crate::settings::test_settings as settings;
 
     /// A run brigade accepted for `route`, waiting for a slot.
     pub(crate) fn waiting_run(settings: &Settings, route: &StoredRoute) -> (String, RunDir) {

@@ -6,7 +6,7 @@ use crate::accounts::{self, Quota};
 use crate::harness::Harness;
 use crate::roster::AccountDef;
 use crate::time::utc_epoch;
-use crate::vars::expand;
+use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
@@ -14,21 +14,26 @@ use std::time::{Duration, Instant};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Why an account's quotas or a server's models couldn't be read.
+pub enum ReadError {
+    /// The read was never tried.
+    Unset(UnsetVar),
+    Failed(String),
+}
+
 /// The account's quotas, as its harness reports them now.
-pub fn read(account: &AccountDef, var: &dyn Fn(&str) -> Option<String>, now: u64) -> Result<Vec<Quota>, String> {
-    let env = account
-        .env
-        .iter()
-        .map(|(k, v)| expand(v, var).map(|v| (k.clone(), v)))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("needs ${}, which isn't set", e.0))?;
-    let args = account
-        .args
-        .iter()
-        .map(|a| expand(a, var))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|e| format!("needs ${}, which isn't set", e.0))?;
-    match &account.harness {
+pub fn read(account: &AccountDef, env: &Env, now: u64) -> Result<Vec<Quota>, ReadError> {
+    let Resolved { env, args, .. } = account.resolve(env).map_err(ReadError::Unset)?;
+    harness_quotas(account.harness.as_ref(), env, args, now).map_err(ReadError::Failed)
+}
+
+fn harness_quotas(
+    harness: Option<&Harness>,
+    env: Vec<(String, String)>,
+    args: Vec<String>,
+    now: u64,
+) -> Result<Vec<Quota>, String> {
+    match harness {
         Some(Harness::Claude) => {
             let out = output(Command::new("claude").args(["-p", "/usage"]).args(&args).envs(env))?;
             let quotas = claude_quotas(&out, now);
@@ -57,9 +62,15 @@ pub fn read(account: &AccountDef, var: &dyn Fn(&str) -> Option<String>, now: u64
 
 /// The models an OpenAI-compatible server lists at `url` (`/v1/models`), which
 /// for a local server is what it has loaded.
-pub fn served_models(url: &str, var: &dyn Fn(&str) -> Option<String>) -> Result<Vec<String>, String> {
-    let url = expand(url, var).map_err(|e| format!("needs ${}, which isn't set", e.0))?;
-    let out = output(Command::new("curl").args(["--silent", "--show-error", "--max-time", "10", &url]))?;
+pub fn served_models(account: &str, url: &str, env: &Env) -> Result<Vec<String>, ReadError> {
+    let url = NeededBy::ModelsUrl(account.to_owned())
+        .expand(url, env)
+        .map_err(ReadError::Unset)?;
+    listed_models(&url).map_err(ReadError::Failed)
+}
+
+fn listed_models(url: &str) -> Result<Vec<String>, String> {
+    let out = output(Command::new("curl").args(["--silent", "--show-error", "--max-time", "10", url]))?;
     let v: Value = serde_json::from_str(out.trim()).map_err(|_| format!("{url} didn't list models as JSON"))?;
     let ids: Vec<String> = v["data"]
         .as_array()

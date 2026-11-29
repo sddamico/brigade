@@ -6,7 +6,8 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 
 - `roster.toml`: the built-in roster, embedded into the binary
 - `src/invocation.rs` builds harness command lines and parses replies
-- `src/vars.rs` expands environment variables in templates and reports unset variables
+- `src/vars.rs`: `Env`, the snapshot of environment variables `main.rs` takes at startup, and the one rule for expanding `$VAR` in roster templates and naming what needs a variable that isn't set
+- `src/settings.rs`: `Settings`, what brigade reads from that snapshot and from the Codex sandbox probe, both taken by `main.rs`
 - `src/access.rs` and `src/effort.rs` define the access modes and effort levels shared by the built-in and custom harnesses
 - `src/time.rs` reads the clock and converts between epoch seconds and local or UTC times
 - `src/runs.rs` manages run directories, leases, waiting, cancellation and worker startup. run.json stores a versioned `RunRecord` with unexpanded env and args in each `StoredRoute`. Brigade drops records from other versions

@@ -1,6 +1,5 @@
 use crate::harness::Harness;
-use crate::process;
-use crate::vars::{UnsetVar, expand};
+use crate::vars::{Env, NeededBy, UnsetVar};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -27,9 +26,16 @@ pub const PASSED_VARS: [&str; 5] = [
 /// within seconds of a wait slice ending, so only a stopped waiter lets it lapse.
 const DEFAULT_LEASE_SECS: u64 = 90;
 
+/// What `main` finds out about the process from outside its variables.
+#[derive(Default)]
+pub struct Probes {
+    pub in_codex_linux_sandbox: bool,
+}
+
 /// Everything brigade reads from its environment, read in one place.
 #[derive(Clone, Debug)]
 pub struct Settings {
+    pub env: Env,
     pub roster_file: PathBuf,
     pub state_dir: PathBuf,
     pub depth: u32,
@@ -49,8 +55,8 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn from_env(var: impl Fn(&str) -> Option<String>) -> Result<Settings, String> {
-        let set = |name: &str| var(name).filter(|v| !v.is_empty());
+    pub fn new(env: Env, probes: Probes) -> Result<Settings, String> {
+        let set = |name: &str| env.var(name).filter(|v| !v.is_empty());
         let home = set("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
         let config = set("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -91,24 +97,23 @@ impl Settings {
             // Codex sets CODEX_SANDBOX=seatbelt for a command it runs in its macOS
             // sandbox. Not CODEX_SANDBOX_NETWORK_DISABLED: Codex keeps that one for
             // commands the user approved to run outside the sandbox, too.
-            in_codex_sandbox: set("CODEX_SANDBOX").as_deref() == Some("seatbelt") || process::in_codex_linux_sandbox(),
-            mcp_host: set(MCP_HOST_VAR),
+            in_codex_sandbox: set("CODEX_SANDBOX") == Some("seatbelt") || probes.in_codex_linux_sandbox,
+            mcp_host: set(MCP_HOST_VAR).map(str::to_owned),
+            env,
             home,
         })
     }
 
     /// Where `host` finds the user's own subagents. A custom harness names its
     /// own directory, where `~/` and `$VAR` expand.
-    pub fn agents_dir(&self, host: &Harness, var: &dyn Fn(&str) -> Option<String>) -> Result<PathBuf, String> {
+    pub fn agents_dir(&self, host: &Harness) -> Result<PathBuf, UnsetVar> {
         Ok(match host {
             Harness::Claude => self.claude_agents_dir.clone(),
             Harness::Codex => self.codex_agents_dir.clone(),
             Harness::Agy => self.agy_agents_dir.clone(),
             Harness::Custom(custom) => {
                 let dir = custom.host.as_ref().map(|h| h.agents_dir.as_str()).unwrap_or_default();
-                let dir = expand(dir, var).map_err(|UnsetVar(name)| {
-                    format!("harness `{}`'s agents_dir needs ${name}, which isn't set", custom.name)
-                })?;
+                let dir = NeededBy::Harness(custom.name.clone()).expand(dir, &self.env)?;
                 match dir.strip_prefix("~/") {
                     Some(rest) => self.home.join(rest),
                     None => PathBuf::from(dir),
@@ -124,4 +129,9 @@ impl Settings {
     pub fn worktrees_dir(&self) -> PathBuf {
         self.state_dir.join("worktrees")
     }
+}
+
+#[cfg(test)]
+pub(crate) fn test_settings(dir: &std::path::Path) -> Settings {
+    Settings::new(Env::from_pairs([("HOME", dir.to_str().unwrap())]), Probes::default()).unwrap()
 }

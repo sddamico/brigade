@@ -4,14 +4,14 @@ use brigade::capacity;
 use brigade::effort::Effort;
 use brigade::events;
 use brigade::install::{self, Change};
-use brigade::process::{Lineage, SignalTrap};
+use brigade::process::{self, Lineage, SignalTrap};
 use brigade::report;
 use brigade::roster::{Agent, Roster};
 use brigade::run_status::RunStatus;
 use brigade::runs::{self, Outcome, RUN_RECORD_VERSION, RunDir, RunRecord, State, StoredRoute};
-use brigade::settings::{MAX_DEPTH, Settings};
+use brigade::settings::{MAX_DEPTH, Probes, Settings};
 use brigade::time::{local_time, now};
-use brigade::vars::{UnsetVar, expand};
+use brigade::vars::{Env, NeededBy, UnsetVar};
 use brigade::views::{CancelView, RunRow, RunView};
 use brigade::{worker, worktree};
 use clap::{Args, Parser, Subcommand};
@@ -162,7 +162,12 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(command: Command) -> Result<ExitCode, String> {
-    let settings = Settings::from_env(env_var)?;
+    let settings = Settings::new(
+        Env::from_process(),
+        Probes {
+            in_codex_linux_sandbox: process::in_codex_linux_sandbox(),
+        },
+    )?;
     match command {
         Command::Agents { refresh, json } => {
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
@@ -171,7 +176,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                     eprintln!("brigade: {failure}");
                 }
             }
-            let agents = capacity::agents(&settings, &roster, now(), &env_var);
+            let agents = capacity::agents(&settings, &roster, now());
             if json {
                 print_json(&agents);
             } else {
@@ -236,7 +241,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                     eprintln!("brigade: {failure}");
                 }
             }
-            let accounts = capacity::capacity(&settings, &roster, now(), &env_var);
+            let accounts = capacity::capacity(&settings, &roster, now());
             if json {
                 print_json(&accounts);
             } else {
@@ -264,7 +269,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         }
         Command::InstallAgents => {
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
-            let changes = install::install(&roster, &settings, &env_var)?;
+            let changes = install::install(&roster, &settings)?;
             if changes.is_empty() {
                 println!("the subagents for your roster's agents are up to date");
             }
@@ -282,7 +287,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         Command::Exec { run } => {
             let (record, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
             if !matches!(dir.state(), State::Finished(_)) {
-                worker::execute(&settings, record, &dir, settings.lease, &env_var);
+                worker::execute(&settings, record, &dir, settings.lease);
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -360,6 +365,14 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         })
         .collect::<Result<Vec<_>, _>>()?;
     let route = routes.remove(0);
+    // Expanded now, like the route's own model, so the record and the
+    // account's limits name the model the harness gets.
+    let model = match args.model {
+        Some(template) => NeededBy::AskedModel
+            .expand(&template, &settings.env)
+            .map_err(|e| unset(settings, e))?,
+        None => route.model.clone(),
+    };
     let effort = args.effort.or(route.effort);
     if args.resume.is_some() && !route.harness.can_resume() {
         return Err(format!(
@@ -426,7 +439,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         version: RUN_RECORD_VERSION,
         id,
         cwd,
-        model: args.model.unwrap_or_else(|| route.model.clone()),
+        model,
         route,
         effort,
         access: if args.write { Access::Write } else { Access::ReadOnly },
@@ -480,23 +493,20 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
 /// missing variable is reported before anything starts and the record names
 /// the model the harness really gets.
 fn stored(settings: &Settings, agent: &Agent) -> Result<StoredRoute, String> {
-    let unset = |UnsetVar(name)| {
-        let place = match &settings.mcp_host {
-            Some(host) => format!(" in the environment {host} gave brigade's MCP server"),
-            None => String::new(),
-        };
-        format!(
-            "`{}` on the {} account needs ${name}, which isn't set{place}",
-            agent.name, agent.account.name
-        )
-    };
-    for value in agent.env.values().chain(&agent.args) {
-        expand(value, &env_var).map_err(unset)?;
-    }
+    let resolved = agent.resolve(&settings.env).map_err(|e| unset(settings, e))?;
     Ok(StoredRoute {
-        model: expand(&agent.model, &env_var).map_err(unset)?,
+        model: resolved.model,
         ..StoredRoute::from(agent)
     })
+}
+
+/// An MCP host may start brigade with fewer variables than the user's shell
+/// has, so the error says whose environment lacked it.
+fn unset(settings: &Settings, error: UnsetVar) -> String {
+    match &settings.mcp_host {
+        Some(host) => format!("{error} in the environment {host} gave brigade's MCP server"),
+        None => error.to_string(),
+    }
 }
 
 /// What a waiting run waits for, as `brigade wait` explains it.
@@ -616,8 +626,4 @@ fn read_task(words: &[String]) -> Result<String, String> {
         return Err("the task is empty".into());
     }
     Ok(task)
-}
-
-fn env_var(name: &str) -> Option<String> {
-    std::env::var(name).ok()
 }

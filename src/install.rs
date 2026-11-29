@@ -21,11 +21,7 @@ pub enum Change {
 
 /// Writes a forwarder for every user agent into each harness, rewrites the ones
 /// that changed and removes the ones whose agent is gone.
-pub fn install(
-    roster: &Roster,
-    settings: &Settings,
-    var: &dyn Fn(&str) -> Option<String>,
-) -> Result<Vec<Change>, String> {
+pub fn install(roster: &Roster, settings: &Settings) -> Result<Vec<Change>, String> {
     let forwarders = render::installed_forwarders(roster);
     let hosts = HOSTS.into_iter().chain(
         roster
@@ -36,7 +32,7 @@ pub fn install(
     );
     let mut changes = Vec::new();
     for host in hosts {
-        let dir = settings.agents_dir(&host, var)?;
+        let dir = settings.agents_dir(&host).map_err(|e| e.to_string())?;
         let wanted: BTreeMap<&str, &str> = forwarders
             .iter()
             .filter(|f| f.host.name() == host.name())

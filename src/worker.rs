@@ -9,7 +9,6 @@ use crate::process::{SignalTrap, Tree, stop};
 use crate::runs::{Outcome, POLL, RunDir, RunRecord, Skip, StoredRoute, TERM_GRACE, Waited, counts, is_going, note};
 use crate::settings::{DEPTH_VAR, Settings};
 use crate::time::now;
-use crate::vars::UnsetVar;
 use crate::worktree::{self, WorktreeReport};
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -33,13 +32,7 @@ const ACCOUNT_WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
 /// until it exits, the run is cancelled or its lease lapses, and records the
 /// outcome. A limited account, known beforehand or hit during the run, hands
 /// the run to its fallback when it has one.
-pub fn execute(
-    settings: &Settings,
-    record: RunRecord,
-    dir: &RunDir,
-    lease: Duration,
-    var: &dyn Fn(&str) -> Option<String>,
-) -> Outcome {
+pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Duration) -> Outcome {
     let signals = SignalTrap::install(&[libc::SIGTERM, libc::SIGHUP]);
     let mut record = record;
     let task = dir.task();
@@ -62,7 +55,7 @@ pub fn execute(
                     if let Err(error) = dir.write_record(&record) {
                         break Outcome::Failed { error };
                     }
-                    let (outcome, session) = run_harness(settings, &record, dir, task, lease, var, &signals);
+                    let (outcome, session) = run_harness(settings, &record, dir, task, lease, &signals);
                     if !matches!(outcome, Outcome::Done { .. }) && session.is_some() {
                         record.harness_session = session;
                         let _ = dir.write_record(&record);
@@ -259,10 +252,9 @@ fn run_harness(
     dir: &RunDir,
     task: &str,
     lease: Duration,
-    var: &dyn Fn(&str) -> Option<String>,
     signals: &SignalTrap,
 ) -> (Outcome, Option<String>) {
-    let outcome = run_harness_once(settings, record, dir, task, lease, var, signals);
+    let outcome = run_harness_once(settings, record, dir, task, lease, signals);
     // A run probes a limit for one attempt. Getting through or hitting the
     // same limit again already settled it; however else the attempt ended,
     // even on another limit, the next run may try it.
@@ -279,15 +271,20 @@ fn run_harness_once(
     dir: &RunDir,
     task: &str,
     lease: Duration,
-    var: &dyn Fn(&str) -> Option<String>,
     signals: &SignalTrap,
 ) -> Outcome {
     let last_message_file = dir.file("last-message.txt");
-    let request = Request {
+    let resolved = match record.resolve(&settings.env) {
+        Ok(resolved) => resolved,
+        Err(error) => {
+            return Outcome::Failed {
+                error: error.to_string(),
+            };
+        }
+    };
+    let invocation = invocation::build(Request {
         harness: &record.route.harness,
-        model: &record.model,
-        env: &record.route.env,
-        args: &record.route.args,
+        resolved,
         effort: record.effort,
         access: record.access,
         cwd: &record.cwd,
@@ -295,15 +292,7 @@ fn run_harness_once(
         task,
         last_message_file: &last_message_file,
         worktree: record.worktree.as_ref(),
-    };
-    let invocation = match invocation::build(&request, var) {
-        Ok(invocation) => invocation,
-        Err(UnsetVar(name)) => {
-            return Outcome::Failed {
-                error: format!("`{}` needs ${name}, which isn't set", record.route.agent),
-            };
-        }
-    };
+    });
 
     if let Some(arg) = invocation.args.iter().find(|a| a.len() >= MAX_ARG_BYTES) {
         return Outcome::Failed {

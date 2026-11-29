@@ -6,6 +6,7 @@
 use crate::custom::CustomHarness;
 use crate::effort::{Effort, Efforts};
 use crate::harness::{BUILT_IN_NAMES, Harness};
+use crate::vars::{Env, NeededBy, Resolved, UnsetVar, expand};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
@@ -38,6 +39,11 @@ pub struct Agent {
 }
 
 impl Agent {
+    pub fn resolve(&self, vars: &Env) -> Result<Resolved, UnsetVar> {
+        let needed = NeededBy::route(&self.name, &self.account.name);
+        needed.resolve(needed.expand(&self.model, vars)?, &self.env, &self.args, vars)
+    }
+
     pub fn efforts(&self) -> Efforts<'_> {
         if self.efforts.is_empty() {
             self.harness.efforts()
@@ -110,6 +116,12 @@ pub struct AccountDef {
     pub env: BTreeMap<String, String>,
     pub args: Vec<String>,
     pub source: Source,
+}
+
+impl AccountDef {
+    pub fn resolve(&self, vars: &Env) -> Result<Resolved<()>, UnsetVar> {
+        NeededBy::Account(self.name.clone()).resolve((), &self.env, &self.args, vars)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -654,6 +666,23 @@ impl Roster {
 
     pub fn accounts(&self) -> &[AccountDef] {
         &self.accounts
+    }
+
+    /// Route models in account order. Listings keep the template when their
+    /// environment lacks a variable that may be available when a run starts.
+    pub fn models_by_account(&self, vars: &Env) -> impl Iterator<Item = (&Account, Vec<(&Entry, String)>)> {
+        self.entries
+            .chunk_by(|a, b| a.agent.account.name == b.agent.account.name)
+            .map(|entries| {
+                let models = entries
+                    .iter()
+                    .map(|entry| {
+                        let template = &entry.agent.model;
+                        (entry, expand(template, vars).unwrap_or_else(|_| template.clone()))
+                    })
+                    .collect();
+                (&entries[0].agent.account, models)
+            })
     }
 
     /// The agent's routes, in account order.

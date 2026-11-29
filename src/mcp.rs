@@ -62,6 +62,12 @@ impl Failure {
     }
 }
 
+#[derive(Default)]
+struct Reconciliation {
+    last: Option<Instant>,
+    reported: HashSet<String>,
+}
+
 struct Server {
     settings: Settings,
     /// brigade's own binary, which every tool runs.
@@ -75,7 +81,7 @@ struct Server {
     /// Requests the client cancelled, by their id.
     cancelled: Mutex<HashSet<String>>,
     closed: AtomicBool,
-    reconciled: Mutex<Option<Instant>>,
+    reconciled: Mutex<Reconciliation>,
     /// The host, as it named itself.
     client: Mutex<Option<String>>,
 }
@@ -89,7 +95,7 @@ pub fn serve(settings: Settings, exe: PathBuf, cwd: PathBuf) -> Result<(), Strin
         held: Mutex::new(BTreeSet::new()),
         cancelled: Mutex::new(HashSet::new()),
         closed: AtomicBool::new(false),
-        reconciled: Mutex::new(None),
+        reconciled: Mutex::default(),
         client: Mutex::new(None),
     });
     let leases = Arc::clone(&server);
@@ -333,15 +339,20 @@ impl Server {
     /// Brings the log's limit events up to date, at most once a second however
     /// many callers ask.
     fn reconcile(&self) {
-        let mut last = self.reconciled.lock().expect("reconciled lock");
-        if last.is_some_and(|at| at.elapsed() < EVENT_POLL) {
+        let mut reconciliation = self.reconciled.lock().expect("reconciled lock");
+        if reconciliation.last.is_some_and(|at| at.elapsed() < EVENT_POLL) {
             return;
         }
-        *last = Some(Instant::now());
-        if let Ok(roster) = Roster::load(&self.settings.roster_file) {
-            let var = |name: &str| std::env::var(name).ok();
-            let alive = |id: &str| runs::is_going(&self.settings, id);
-            let _ = events::reconcile(&self.settings, &roster, now(), &var, &alive);
+        reconciliation.last = Some(Instant::now());
+        let result = Roster::load(&self.settings.roster_file)
+            .map_err(|e| e.to_string())
+            .and_then(|roster| {
+                events::reconcile(&self.settings, &roster, now(), &|id| runs::is_going(&self.settings, id))
+            });
+        if let Err(error) = result
+            && reconciliation.reported.insert(error.clone())
+        {
+            eprintln!("brigade: couldn't reconcile limit events: {error}");
         }
     }
 

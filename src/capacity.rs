@@ -3,11 +3,10 @@
 
 use crate::accounts::{self, AccountState, Availability, Limit, Quota, Usage};
 use crate::effort::Effort;
-use crate::roster::{Benchmark, Entry, Roster, ServedModel, Source};
+use crate::roster::{Benchmark, Entry, Roster, Source};
 use crate::runs::{self, Counts};
 use crate::settings::Settings;
-use crate::usage;
-use crate::vars::expand;
+use crate::usage::{self, ReadError};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -53,22 +52,11 @@ pub struct AgentCapacity {
 }
 
 /// Every account the roster's agents use, plus any brigade has state for.
-pub fn capacity(
-    settings: &Settings,
-    roster: &Roster,
-    now: u64,
-    var: &dyn Fn(&str) -> Option<String>,
-) -> Vec<AccountCapacity> {
-    // Per account: its agents with their models, and its max_runs.
-    type Members = (Vec<(String, String)>, Option<u32>);
-    let mut accounts: BTreeMap<String, Members> = BTreeMap::new();
-    for entry in roster.entries() {
-        let agent = &entry.agent;
-        let slot = accounts.entry(agent.account.name.clone()).or_default();
-        let model = expand(&agent.model, var).unwrap_or_else(|_| agent.model.clone());
-        slot.0.push((agent.name.clone(), model));
-        slot.1 = agent.account.max_runs;
-    }
+pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Vec<AccountCapacity> {
+    let mut accounts: BTreeMap<_, _> = roster
+        .models_by_account(&settings.env)
+        .map(|(account, routes)| (account.name.clone(), (routes, account.max_runs)))
+        .collect();
     for name in accounts::known(settings) {
         accounts.entry(name).or_default();
     }
@@ -86,12 +74,12 @@ pub fn capacity(
             };
             let agents: Vec<AgentCapacity> = agents
                 .into_iter()
-                .map(|(name, model)| {
+                .map(|(entry, model)| {
                     let availability = state.availability(&model, None, &|| running, max_runs, now, &alive);
                     AgentCapacity {
                         free: availability == Availability::Free,
                         availability,
-                        name,
+                        name: entry.agent.name.clone(),
                         model,
                     }
                 })
@@ -161,35 +149,30 @@ pub struct RouteView {
 }
 
 /// Every agent, in roster order, with its routes in account order.
-pub fn agents(settings: &Settings, roster: &Roster, now: u64, var: &dyn Fn(&str) -> Option<String>) -> Vec<AgentView> {
+pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Vec<AgentView> {
     let counts = runs::counts(settings);
-    let mut states: BTreeMap<&str, AccountState> = BTreeMap::new();
-    for entry in roster.entries() {
-        let account = entry.agent.account.name.as_str();
-        states
-            .entry(account)
-            .or_insert_with(|| accounts::load(settings, account));
+    let mut by_agent: BTreeMap<&str, Vec<RouteView>> = BTreeMap::new();
+    for (account, routes) in roster.models_by_account(&settings.env) {
+        let state = accounts::load(settings, &account.name);
+        for (entry, model) in routes {
+            by_agent
+                .entry(&entry.agent.name)
+                .or_default()
+                .push(route(settings, entry, &state, &counts, now, model));
+        }
     }
     roster
         .agents()
         .into_iter()
         .map(|first| {
             let agent = &first.agent;
-            let served = served_model(roster, &states, &agent.name);
-            let routes: Vec<RouteView> = roster
-                .routes(&agent.name)
-                .into_iter()
-                .map(|entry| {
-                    route(
-                        settings,
-                        entry,
-                        &states[entry.agent.account.name.as_str()],
-                        &counts,
-                        now,
-                        var,
-                    )
-                })
-                .collect();
+            let routes = by_agent.remove(agent.name.as_str()).expect("each agent has a route");
+            // A server listing several models may list every one it can load, so
+            // the list doesn't say which one runs.
+            let served = routes.iter().find_map(|route| match route.serving.as_slice() {
+                [id] => roster.served_model(id),
+                _ => None,
+            });
             AgentView {
                 name: agent.name.clone(),
                 best_for: served
@@ -214,10 +197,9 @@ fn route(
     state: &AccountState,
     counts: &BTreeMap<String, Counts>,
     now: u64,
-    var: &dyn Fn(&str) -> Option<String>,
+    model: String,
 ) -> RouteView {
     let agent = &entry.agent;
-    let model = expand(&agent.model, var).unwrap_or_else(|_| agent.model.clone());
     let running = counts.get(&agent.account.name).map_or(0, |count| count.running);
     let quotas: Vec<Quota> = state
         .current_quotas(now)
@@ -243,39 +225,24 @@ fn route(
     }
 }
 
-/// The roster's entry for the model an agent's server reports, if it has one.
-fn served_model<'a>(roster: &'a Roster, states: &BTreeMap<&str, AccountState>, agent: &str) -> Option<&'a ServedModel> {
-    roster
-        .routes(agent)
-        .iter()
-        .filter_map(|route| states.get(route.agent.account.name.as_str()))
-        // A server listing several models may list every one it can load, so
-        // the list doesn't say which one runs.
-        .find_map(|state| match state.serving.as_slice() {
-            [id] => roster.served_model(id),
-            _ => None,
-        })
-}
-
 /// Reads every account's quotas from its harness, and the models each model
 /// server lists, all at once since each read takes a few seconds, and records
 /// them. Returns what it couldn't read, and why.
 pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<String> {
-    let var = |name: &str| std::env::var(name).ok();
     let readable: Vec<_> = roster.accounts().iter().filter(|a| a.harness.is_some()).collect();
-    let results: Vec<(String, Result<Vec<Quota>, String>)> = std::thread::scope(|scope| {
+    let results: Vec<(String, Result<Vec<Quota>, ReadError>)> = std::thread::scope(|scope| {
         let reads: Vec<_> = readable
             .iter()
-            .map(|account| scope.spawn(move || (account.name.clone(), usage::read(account, &var, now))))
+            .map(|account| scope.spawn(move || (account.name.clone(), usage::read(account, &settings.env, now))))
             .collect();
         reads.into_iter().filter_map(|read| read.join().ok()).collect()
     });
-    let served: Vec<(String, Result<Vec<String>, String>)> = std::thread::scope(|scope| {
+    let served: Vec<(String, Result<Vec<String>, ReadError>)> = std::thread::scope(|scope| {
         let reads: Vec<_> = roster
             .accounts()
             .iter()
-            .filter_map(|account| Some((account.name.clone(), account.models_url.clone()?)))
-            .map(|(name, url)| scope.spawn(move || (name, usage::served_models(&url, &var))))
+            .filter_map(|account| Some((&account.name, account.models_url.as_deref()?)))
+            .map(|(name, url)| scope.spawn(move || (name.clone(), usage::served_models(name, url, &settings.env))))
             .collect();
         reads.into_iter().filter_map(|read| read.join().ok()).collect()
     });
@@ -283,17 +250,58 @@ pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<String> {
     for (account, result) in served {
         // What a server served before a failed read may not be what it serves now.
         let models = result.as_ref().cloned().unwrap_or_default();
-        let recorded = accounts::record_serving(settings, &account, models);
+        let recorded = accounts::record_serving(settings, &account, models).map_err(ReadError::Failed);
         if let Err(error) = result.and(recorded) {
-            failures.push(format!(
-                "couldn't read which models the {account} account serves: {error}"
-            ));
+            failures.push(failure(error, &format!("which models the {account} account serves")));
         }
     }
     for (account, result) in results {
-        if let Err(error) = result.and_then(|quotas| accounts::record_quotas(settings, &account, quotas, now)) {
-            failures.push(format!("couldn't read the {account} account's usage: {error}"));
+        let recorded = result
+            .and_then(|quotas| accounts::record_quotas(settings, &account, quotas, now).map_err(ReadError::Failed));
+        if let Err(error) = recorded {
+            failures.push(failure(error, &format!("the {account} account's usage")));
         }
     }
     failures
+}
+
+/// An unset variable already names the account that needs it.
+fn failure(error: ReadError, what: &str) -> String {
+    match error {
+        ReadError::Unset(unset) => unset.to_string(),
+        ReadError::Failed(error) => format!("couldn't read {what}: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::test_settings;
+    use crate::vars::Env;
+
+    #[test]
+    fn a_route_whose_model_variable_is_unset_is_listed_under_its_template() {
+        let roster = Roster::from_test_toml(
+            r#"
+            [[account]]
+            name = "lab"
+            harness = "claude"
+            [[account.agent]]
+            name = "reader"
+            model = "example-$MODEL"
+            description = "A lab agent"
+        "#,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let unset = test_settings(dir.path());
+        assert_eq!(capacity(&unset, &roster, 0)[0].agents[0].model, "example-$MODEL");
+        assert_eq!(agents(&unset, &roster, 0)[0].routes[0].model, "example-$MODEL");
+
+        let set = Settings {
+            env: Env::from_pairs([("MODEL", "model-30b")]),
+            ..test_settings(dir.path())
+        };
+        assert_eq!(capacity(&set, &roster, 0)[0].agents[0].model, "example-model-30b");
+        assert_eq!(agents(&set, &roster, 0)[0].routes[0].model, "example-model-30b");
+    }
 }

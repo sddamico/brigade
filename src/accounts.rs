@@ -593,14 +593,7 @@ mod tests {
     use super::*;
     use crate::time::{local_epoch_for_tests, local_time, utc_epoch};
 
-    fn settings(dir: &std::path::Path) -> Settings {
-        Settings::from_env(|name| match name {
-            "HOME" => Some(dir.display().to_string()),
-            "XDG_STATE_HOME" => Some(dir.join("state").display().to_string()),
-            _ => None,
-        })
-        .unwrap()
-    }
+    use crate::settings::test_settings as settings;
 
     #[test]
     fn reads_codexs_reset_time_as_local_time() {

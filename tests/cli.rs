@@ -291,6 +291,37 @@ fn user_roster_agents_get_their_env_expanded() {
 }
 
 #[test]
+fn a_model_override_is_expanded_once_before_the_run_is_recorded() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command(&["run", "sol", "--json", "--model", "$MODEL", "hello"])
+        .env("MODEL", "example-$literal")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(view["run"]["model"], "example-$literal");
+    assert!(
+        sandbox
+            .args("codex")
+            .windows(2)
+            .any(|w| w == ["-m", "example-$literal"])
+    );
+
+    let unset = sandbox
+        .command(&["run", "sol", "--model", "$MY_MODEL", "hello"])
+        .env("BRIGADE_MCP_HOST", "Codex")
+        .output()
+        .unwrap();
+    assert_eq!(unset.status.code(), Some(1));
+    assert_eq!(
+        stderr(&unset),
+        "brigade: the model the run asked for needs $MY_MODEL, which isn't set in the environment Codex gave \
+         brigade's MCP server\n"
+    );
+}
+
+#[test]
 fn detached_runs_report_running_until_they_finish() {
     let sandbox = Sandbox::new();
     let id = detach_with(&sandbox, &["neon", "research", "it"], &[("FAKE_SLEEP", "2")]).id;
@@ -1758,6 +1789,29 @@ description = "Claude Code on the local model"
 }
 
 #[test]
+fn a_refresh_names_the_account_an_unset_variable_stops_once() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+        [[account]]
+        name = "lab"
+        harness = "claude"
+        models_url = "${LAB_SERVER}/v1/models"
+        env = { ANTHROPIC_BASE_URL = "$LAB_SERVER" }
+        "#,
+    );
+    let refreshed = stderr(&sandbox.brigade(&["capacity", "--refresh"]));
+    let failures: Vec<&str> = refreshed.lines().filter(|line| line.contains("lab account")).collect();
+    assert_eq!(
+        failures,
+        [
+            "brigade: the lab account's models_url needs $LAB_SERVER, which isn't set",
+            "brigade: the lab account needs $LAB_SERVER, which isn't set",
+        ]
+    );
+}
+
+#[test]
 fn every_route_a_run_leaves_behind_gets_its_own_line() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(
@@ -2792,6 +2846,26 @@ fn run_state(sandbox: &Sandbox, run: &str) -> String {
         .find(|r| r["id"] == run)
         .map(|r| r["state"].as_str().unwrap().to_string())
         .unwrap_or_else(|| panic!("no run {run} in {runs:?}"))
+}
+
+#[test]
+fn a_roster_that_stops_loading_is_logged_by_the_server() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster("");
+    let log = sandbox.root().join("server.stderr");
+    let mut command = sandbox.command(&[]);
+    command.stderr(fs::File::create(&log).unwrap());
+    let mut mcp = Mcp::start(command);
+    let (listed, failed) = mcp.call("agents", serde_json::json!({}));
+    assert!(!failed, "{listed}");
+
+    sandbox.user_roster("[[broken");
+    // next_event reconciles on each poll until its timeout.
+    let (reply, failed) = mcp.call("next_event", serde_json::json!({ "cursor": "0", "timeout": 2 }));
+    assert!(!failed, "{reply}");
+    mcp.close();
+    let stderr = fs::read_to_string(log).unwrap();
+    assert_eq!(stderr.matches("config/brigade/roster.toml").count(), 1, "{stderr}");
 }
 
 #[test]
