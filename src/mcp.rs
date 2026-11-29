@@ -18,7 +18,7 @@ use crate::run_status::RunStatus;
 use crate::runs::{self, CancelReason, RunDir, State};
 use crate::settings::Settings;
 use crate::time::{DAY_SECS, utc_timestamp};
-use crate::views::{self, CancelStatus, CancelView, RunView};
+use crate::views::{self, CancelStatus, CancelView};
 use clap::ValueEnum;
 use serde::de::value::StrDeserializer;
 use serde::de::{DeserializeOwned, Error as _};
@@ -480,7 +480,7 @@ impl Server {
         std::thread::spawn(move || worker.wait());
         let _ = dir.renew_lease();
         self.held.lock().expect("held lock").insert(record.id.clone());
-        let mut started = to_json(&RunView::new(&record, &State::Running, dir.path(), None, None));
+        let mut started = views::started(&self.settings, &record, &dir, |view| to_json(view)).map_err(StateError)?;
         started["cursor"] = json!(cursor.to_string());
         Ok(started)
     }
@@ -656,11 +656,22 @@ impl Server {
     }
 }
 
-/// Renews a run's lease while it's waiting or running. False once it isn't.
+/// Renews the lease of a run that's going, and says whether it is. A run
+/// whose worker died is reaped here, though nobody waits on it, so its end is
+/// logged for `next_event` and what its harness left running is stopped.
 fn renew(settings: &Settings, run: &RunId) -> bool {
-    match RunDir::open(settings, run) {
-        Ok((_, dir)) if matches!(dir.state(), State::Running | State::Waiting) => dir.renew_lease().is_ok(),
-        _ => false,
+    let Ok((_, dir)) = RunDir::open(settings, run) else {
+        return false;
+    };
+    match dir.state() {
+        State::Running | State::Waiting => dir.renew_lease().is_ok(),
+        State::Lost => {
+            if let Err(error) = dir.reap_lost() {
+                eprintln!("brigade: couldn't reap run {run}, whose worker died: {error}");
+            }
+            false
+        }
+        State::Finished(_) => false,
     }
 }
 

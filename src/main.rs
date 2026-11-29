@@ -13,7 +13,7 @@ use brigade::runs::{self, CancelOutcome, CancelReason, Outcome, RunDir, State};
 use brigade::settings::{DEFAULT_LEASE_SECS, LEASE_VAR, Probes, Settings};
 use brigade::time::{DAY_SECS, SystemClock, system_zone};
 use brigade::vars::Env;
-use brigade::views::{self, CancelStatus, CancelView, RunView, Standing};
+use brigade::views::{self, CancelStatus, CancelView, Standing};
 use brigade::worker;
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
@@ -327,7 +327,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     if args.detach {
         let (record, dir, _) = runs::start(settings, new_run, &task, &runs::spawn_worker).map_err(|e| e.to_string())?;
         if args.json {
-            print_json(&RunView::new(&record, &State::Running, dir.path(), None, None));
+            views::started(settings, &record, &dir, |view| print_json(view))?;
         } else {
             print!("{}", report::started(&record));
         }

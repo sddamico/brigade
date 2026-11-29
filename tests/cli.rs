@@ -342,6 +342,37 @@ fn detached_runs_report_running_until_they_finish() {
 }
 
 #[test]
+fn a_detached_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        "[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"hydrogen\"]\nmax_runs = 1\n",
+    );
+    let start = |agent: &str| {
+        let output = sandbox
+            .command(&["run", agent, "--detach", "--json", "go"])
+            .env("FAKE_SLEEP", "30")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        json_of(&output)
+    };
+    let first = start("neon");
+    assert_eq!(first["status"], "running", "{first}");
+    assert!(first.get("waiting_for").is_none(), "{first}");
+    sandbox.harness_pid("agy");
+
+    let second = start("hydrogen");
+    assert_eq!(second["status"], "waiting", "{second}");
+    let id = second["run"]["id"].as_str().unwrap();
+    let waited = json_of(&sandbox.brigade(&["wait", id, "--timeout", "0", "--json"]));
+    assert_eq!(second["waiting_for"], waited["waiting_for"], "as wait shows it");
+    assert_eq!(second["waiting_for"]["state"], "full", "{second}");
+    for run in [&first, &second] {
+        sandbox.brigade(&["cancel", run["run"]["id"].as_str().unwrap()]);
+    }
+}
+
+#[test]
 fn a_failing_harness_reports_its_error_and_logs() {
     let sandbox = Sandbox::new();
     let output = sandbox
@@ -737,6 +768,34 @@ fn runs_refuse_to_nest_past_the_depth_cap() {
         "{}",
         stderr(&output)
     );
+}
+
+#[test]
+fn an_mcp_server_given_only_the_passed_variables_still_refuses_a_run_at_the_depth_cap() {
+    let sandbox = Sandbox::new();
+    let manifest: serde_json::Value =
+        serde_json::from_str(include_str!("../plugin/.codex-plugin/plugin.json")).unwrap();
+    let passed = &manifest["mcpServers"]["brigade"]["env_vars"];
+    let mut worker = sandbox.command(&[]);
+    worker.env("BRIGADE_DEPTH", "2");
+    // Codex starts an MCP server with HOME, PATH and the variables the plugin
+    // names, from the environment of the run that started Codex.
+    let mut server = Command::new(env!("CARGO_BIN_EXE_brigade"));
+    server.current_dir(sandbox.work()).env_clear();
+    for (name, value) in worker.get_envs() {
+        let name = name.to_str().unwrap();
+        let passes = ["HOME", "PATH"].contains(&name)
+            || name.starts_with("FAKE_")
+            || passed.as_array().unwrap().iter().any(|p| p == name);
+        if let (true, Some(value)) = (passes, value) {
+            server.env(name, value);
+        }
+    }
+
+    let mut mcp = Mcp::start(server);
+    let (refused, failed) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "nested" }));
+    assert!(failed, "a depth-2 worker's server started a run: {refused}");
+    assert_eq!(refused["error"]["kind"], "too_deep", "{refused}");
 }
 
 #[test]
@@ -3300,6 +3359,38 @@ fn reaping_a_lost_run_stops_its_harnesss_whole_process_group() {
 }
 
 #[test]
+fn concurrent_reapers_of_a_lost_worktree_run_record_one_outcome() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    let started = detach_with(
+        &sandbox,
+        &["astra", "--write", "--worktree", "job"],
+        &[("FAKE_SLEEP", "30")],
+    );
+    let worktree = started.worktree.unwrap().path;
+    let harness = sandbox.harness_pid("codex");
+    kill_worker(&sandbox, &started.id);
+
+    let reapers: Vec<Child> = (0..6)
+        .map(|n| match n {
+            0 => sandbox.command(&["cancel", &started.id]),
+            _ => sandbox.command(&["wait", &started.id]),
+        })
+        .map(|mut reaper| reaper.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
+        .collect();
+    for mut reaper in reapers {
+        reaper.wait().unwrap();
+    }
+
+    let view = json_of(&sandbox.brigade(&["wait", &started.id, "--json"]));
+    assert_eq!(view["worktree"]["state"], "removed", "{view}");
+    assert!(!worktree.exists());
+    let error = view["error"].as_str().unwrap();
+    assert!(error.contains("brigade stopped the"), "a later reaper's count: {error}");
+    assert!(eventually(Duration::from_secs(5), || group_is_gone(harness)));
+}
+
+#[test]
 fn pruning_reaps_a_lost_run_nobody_waits_on() {
     let sandbox = Sandbox::new();
     let (_, harness) = lose_worker(&sandbox);
@@ -4282,6 +4373,59 @@ fn a_worker_the_mcp_server_started_reads_as_gone_once_it_dies() {
 }
 
 #[test]
+fn an_mcp_server_reaps_a_lost_run_and_logs_its_end_without_a_wait() {
+    let sandbox = Sandbox::new();
+    let mut server = sandbox.command(&[]);
+    server.env("FAKE_SLEEP", "30").env("BRIGADE_LEASE_SECS", "3");
+    let mut mcp = Mcp::start(server);
+    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "astra", "task": "job" }));
+    assert!(!failed, "{started}");
+    let (id, cursor) = (started["run"]["id"].clone(), started["cursor"].clone());
+    let harness = sandbox.harness_pid("codex");
+    kill_worker(&sandbox, id.as_str().unwrap());
+
+    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 20 }));
+    let finished = next["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["name"] == "run_finished")
+        .unwrap_or_else(|| panic!("no run_finished: {next}"));
+    assert_eq!(
+        (&finished["data"]["run"], &finished["data"]["state"]),
+        (&id, &"failed".into())
+    );
+    assert!(
+        eventually(Duration::from_secs(5), || group_is_gone(harness)),
+        "the harness outlived the server's reaping"
+    );
+}
+
+#[test]
+fn an_mcp_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n",
+    );
+    let mut server = sandbox.command(&[]);
+    server.env("FAKE_SLEEP", "30");
+    let mut mcp = Mcp::start(server);
+    let (first, _) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "go" }));
+    assert_eq!(first["status"], "running", "{first}");
+    sandbox.harness_pid("codex");
+
+    let (second, _) = mcp.call("run", serde_json::json!({ "agent": "astra", "task": "go" }));
+    assert_eq!(second["status"], "waiting", "{second}");
+    assert_eq!(
+        second["waiting_for"],
+        serde_json::json!({ "agent": "astra", "account": "codex", "model": second["run"]["model"], "state": "full", "max_runs": 1 })
+    );
+    for run in [&first, &second] {
+        mcp.call("cancel", serde_json::json!({ "run": run["run"]["id"] }));
+    }
+}
+
+#[test]
 fn what_a_refresh_couldnt_read_comes_back_in_the_result() {
     let sandbox = Sandbox::new();
     let gone = sandbox.root().join("no-models.json");
@@ -4350,6 +4494,10 @@ fn a_request_for_another_protocol_version_is_refused_with_the_one_supported() {
 fn a_tool_error_names_its_kind() {
     let sandbox = Sandbox::new();
     let mut mcp = Mcp::start(sandbox.command(&[]));
+    mcp.request(
+        "initialize",
+        serde_json::json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "example-host" } }),
+    );
     let (unknown, failed) = mcp.call("run", serde_json::json!({ "agent": "gpt", "task": "go" }));
     assert!(failed, "{unknown}");
     assert_eq!(unknown["error"]["kind"], "no_such_agent");
@@ -4363,7 +4511,14 @@ fn a_tool_error_names_its_kind() {
     assert!(failed, "{no_run}");
     assert_eq!(
         no_run["error"],
-        serde_json::json!({ "kind": "no_such_run", "message": "there's no run `sol-000000`" })
+        serde_json::json!({
+            "kind": "no_such_run",
+            "message": "there's no run `sol-000000`; the `runs` tool lists them, and finished runs are deleted after 7 days",
+        })
+    );
+    assert_eq!(
+        stderr(&sandbox.brigade(&["wait", "sol-000000"])),
+        "brigade: there's no run `sol-000000`; `brigade runs` lists them, and finished runs are deleted after 7 days\n"
     );
 
     sandbox.user_roster("[[broken");

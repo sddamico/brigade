@@ -38,6 +38,7 @@
       "env_vars": [
         "XDG_CONFIG_HOME",
         "XDG_STATE_HOME",
+        "BRIGADE_DEPTH",
         "BRIGADE_LEASE_SECS",
         "CLAUDE_CONFIG_DIR",
         "CODEX_HOME"

@@ -1,6 +1,7 @@
 use crate::harness::{BuiltIn, Host};
 use crate::time::Clock;
 use crate::vars::{Env, NeededBy, UnsetVar};
+use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,11 +13,14 @@ pub const MAX_DEPTH: u32 = 2;
 pub const DEPTH_VAR: &str = "BRIGADE_DEPTH";
 pub const LEASE_VAR: &str = "BRIGADE_LEASE_SECS";
 
-/// What brigade reads beyond HOME. A host that starts MCP servers with few
-/// variables, as Codex does, is asked to pass these.
-pub const PASSED_VARS: [&str; 5] = [
+/// The variables `Settings` reads beyond HOME, apart from CODEX_SANDBOX, which
+/// Codex sets only for the commands it sandboxes. A host that starts MCP
+/// servers with few variables, as Codex does, is asked to pass these; without
+/// the depth, a server inside a run would start runs that nest without bound.
+pub const PASSED_VARS: [&str; 6] = [
     "XDG_CONFIG_HOME",
     "XDG_STATE_HOME",
+    DEPTH_VAR,
     LEASE_VAR,
     "CLAUDE_CONFIG_DIR",
     "CODEX_HOME",
@@ -77,10 +81,12 @@ impl Settings {
                 .map_err(|_| format!("{DEPTH_VAR} is `{value}`, not a number"))?,
             None => 0,
         };
+        // A lease of 0 lapses at the first second boundary, however often it's renewed.
         let lease = match set(LEASE_VAR) {
             Some(value) => value
-                .parse()
-                .map_err(|_| format!("{LEASE_VAR} is `{value}`, not a number of seconds"))?,
+                .parse::<NonZeroU64>()
+                .map_err(|_| format!("{LEASE_VAR} is `{value}`, not a whole number of seconds above 0"))?
+                .get(),
             None => DEFAULT_LEASE_SECS,
         };
         let claude = set("CLAUDE_CONFIG_DIR")
@@ -146,4 +152,22 @@ pub(crate) fn test_settings(dir: &std::path::Path) -> (Settings, Arc<crate::time
     let env = Env::from_pairs([("HOME", dir.to_str().unwrap())]);
     let settings = Settings::new(env, Probes::default(), clock.clone()).unwrap();
     (settings, clock)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lease_of_zero_seconds_is_refused() {
+        let lease = |value: &str| {
+            let env = Env::from_pairs([("HOME", "/home/u"), (LEASE_VAR, value)]);
+            Settings::new(env, Probes::default(), Arc::new(crate::time::FixedClock::at(0))).map(|s| s.lease)
+        };
+        assert_eq!(
+            lease("0").err().as_deref(),
+            Some("BRIGADE_LEASE_SECS is `0`, not a whole number of seconds above 0")
+        );
+        assert_eq!(lease("1").ok(), Some(Duration::from_secs(1)));
+    }
 }

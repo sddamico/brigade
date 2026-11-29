@@ -918,6 +918,47 @@ args = ["--example-flag"]
     }
 
     #[test]
+    fn the_codex_plugin_passes_every_variable_settings_reads() {
+        use crate::settings::{Probes, Settings};
+        use crate::vars::Env;
+        let manifest: serde_json::Value = serde_json::from_str(&codex_manifest("0.0.0")).unwrap();
+        let passed: Vec<&str> = manifest["mcpServers"]["brigade"]["env_vars"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap())
+            .collect();
+        let shell = [
+            ("HOME", "/home/u"),
+            ("XDG_CONFIG_HOME", "/home/u/config"),
+            ("XDG_STATE_HOME", "/home/u/state"),
+            ("BRIGADE_DEPTH", "2"),
+            ("BRIGADE_LEASE_SECS", "7"),
+            ("CLAUDE_CONFIG_DIR", "/home/u/claude"),
+            ("CODEX_HOME", "/home/u/codex"),
+        ];
+        let read = |pairs: Vec<(&str, &str)>| {
+            let clock = std::sync::Arc::new(crate::time::FixedClock::at(0));
+            let s = Settings::new(Env::from_pairs(pairs), Probes::default(), clock).unwrap();
+            (
+                s.roster_file,
+                s.state_dir,
+                s.depth,
+                s.lease,
+                s.claude_agents_dir,
+                s.codex_agents_dir,
+            )
+        };
+        // Codex passes HOME and the variables the plugin names, and no others.
+        let in_codex = shell
+            .iter()
+            .copied()
+            .filter(|(name, _)| *name == "HOME" || passed.contains(name))
+            .collect();
+        assert_eq!(read(in_codex), read(shell.to_vec()));
+    }
+
+    #[test]
     fn a_sync_plan_writes_what_differs_and_removes_only_stale_generated_files() {
         let root = tempfile::tempdir().unwrap();
         let at = |rel: &str| root.path().join(rel);

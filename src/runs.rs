@@ -14,7 +14,7 @@ use crate::effort::{Effort, Efforts};
 use crate::events;
 use crate::harness::Harness;
 use crate::kinded::Kinded;
-use crate::lock::write_atomic;
+use crate::lock::{lock, write_atomic};
 use crate::process::{Tree, is_alive};
 use crate::roster;
 use crate::run_id::RunId;
@@ -432,16 +432,31 @@ impl Kinded for OpenError {
             OpenError::Unreadable { .. } => "run_unreadable",
         }
     }
+
+    fn message_for(&self, mcp_host: Option<&str>) -> String {
+        match (self, mcp_host) {
+            (OpenError::NoSuchRun { run }, Some(_)) => no_such_run(run, "the `runs` tool"),
+            _ => self.to_string(),
+        }
+    }
 }
 
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            OpenError::NoSuchRun { run } => write!(f, "there's no run `{run}`"),
+            OpenError::NoSuchRun { run } => f.write_str(&no_such_run(run, "`brigade runs`")),
             OpenError::OtherVersion { run } => write!(f, "run {run} was written by another brigade version"),
             OpenError::Unreadable { run, error } => write!(f, "can't read run {run}: {error}"),
         }
     }
+}
+
+/// An id that names no run is usually one that finished and was pruned.
+fn no_such_run(run: &str, lister: &str) -> String {
+    format!(
+        "there's no run `{run}`; {lister} lists them, and finished runs are deleted after {} days",
+        KEEP_RUNS.as_secs() / DAY_SECS
+    )
 }
 
 pub struct RunDir {
@@ -802,6 +817,10 @@ impl RunDir {
     /// tidies its worktree, and records the run as failed. Returns the run's
     /// outcome, which is the worker's if it wrote one after all.
     pub fn reap_lost(&self) -> Result<Outcome, String> {
+        // Waiters, a cancel, an MCP server and every run's start may reap the
+        // same run at once. One after the first would find the worktree gone,
+        // record it as kept and overwrite the outcome.
+        let _reaping = lock(&self.file("reap.lock"))?;
         // Another reaper got here first, and finished the worktree.
         if let Some(outcome) = self.outcome() {
             return Ok(outcome);
@@ -824,8 +843,12 @@ impl RunDir {
                     "brigade never started the run's worker: whatever started the run stopped first".to_string()
                 }
                 Ok(stopped) => format!(
-                    "brigade's worker process died before the run finished; brigade stopped the {stopped} \
-                     process(es) the harness had left running"
+                    "brigade's worker process died before the run finished; {}",
+                    match stopped {
+                        0 => "nothing it had started was still running".to_string(),
+                        1 => "brigade stopped the 1 process the harness had left running".to_string(),
+                        n => format!("brigade stopped the {n} processes the harness had left running"),
+                    }
                 ),
                 Err(error) => format!(
                     "brigade's worker process died before the run finished, and brigade couldn't stop what the \
