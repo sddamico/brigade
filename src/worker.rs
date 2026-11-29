@@ -185,13 +185,27 @@ enum Holding {
     Limits(Vec<LimitInEffect>),
 }
 
+/// What keeps a route from taking a run, as `look_over` reads it, for the
+/// worker's own `Held` and for what a listing shows of a route.
+pub(crate) trait Holds {
+    /// Whether it's the account running as many runs as it takes, which a
+    /// run waits out, rather than a limit.
+    fn is_full(&self) -> bool;
+}
+
+impl Holds for Held {
+    fn is_full(&self) -> bool {
+        matches!(self, Held::Full { .. })
+    }
+}
+
 /// How a look at a run's routes came out.
-enum Look {
+pub(crate) enum Look<H> {
     /// A route had capacity. The worker's look took its slot, and the run's
     /// record names the route.
     Free,
     /// What held each route looked at, in order.
-    Held(Vec<Held>),
+    Held(Vec<H>),
 }
 
 /// Looks at a run's routes in order, the first `own` of which are its own
@@ -201,14 +215,14 @@ enum Look {
 /// The fallback's routes are looked at only once every own route is limited.
 /// A full route frees a slot when a run on it ends, so the run waits there
 /// rather than hand its task to another agent.
-fn look_over(
+pub(crate) fn look_over<H: Holds>(
     own: usize,
     routes: usize,
-    mut look_at: impl FnMut(usize, &[Held]) -> Result<Option<Held>, String>,
-) -> Result<Look, String> {
+    mut look_at: impl FnMut(usize, &[H]) -> Result<Option<H>, String>,
+) -> Result<Look<H>, String> {
     let mut looked = Vec::new();
     for route in 0..routes {
-        if route == own && looked.iter().any(|held| matches!(held, Held::Full { .. })) {
+        if route == own && looked.iter().any(Holds::is_full) {
             break;
         }
         match look_at(route, &looked)? {
@@ -345,7 +359,7 @@ fn look(
     record: &mut RunRecord,
     dir: &RunDir,
     waited: Option<(&[Held], u64)>,
-) -> Result<Look, String> {
+) -> Result<Look<Held>, String> {
     look_over(record.own_routes(), record.routes.len(), |route, looked| {
         let left = left_behind(record, looked);
         let waited = waited.map(|(last, secs)| Waited {

@@ -266,8 +266,7 @@ fn agy_quotas(text: &str) -> Result<Vec<Quota>, String> {
                 window: bucket["window"]
                     .as_str()
                     .map_or(Window::Unnamed, |window| Window::Named(window.to_string())),
-                // Rounded, so 0.93 remaining reads as 0.07 used, not 0.06999999999999995.
-                used: ((1.0 - remaining) * 10_000.0).round() / 10_000.0,
+                used: 1.0 - remaining,
                 // A window with no reset comes with the epoch itself.
                 resets_at: bucket["reset_time"].as_str().and_then(utc_epoch).filter(|&at| at > 0),
                 covers: if models.is_empty() {
@@ -415,9 +414,15 @@ mod tests {
     }
 
     #[test]
-    fn agy_usage_is_what_isnt_remaining_without_float_noise() {
-        let quotas = agy_quotas(include_str!("../tests/fixtures/agy/usage.stdout")).unwrap();
-        assert_eq!(quotas[1].used, 0.07, "0.93 remaining");
+    fn a_sliver_of_agy_quota_left_isnt_read_as_used_up() {
+        let text = include_str!("../tests/fixtures/agy/usage.stdout").replacen(
+            r#""remaining_fraction":0,"#,
+            r#""remaining_fraction":0.00004,"#,
+            1,
+        );
+        let quotas = agy_quotas(&text).unwrap();
+        assert!(quotas[0].used < 1.0, "{}", quotas[0].used);
+        assert!((quotas[1].used - 0.07).abs() < 1e-9, "0.93 remaining");
     }
 
     #[test]

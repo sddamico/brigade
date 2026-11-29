@@ -10,7 +10,7 @@ use crate::runs::{self, State};
 use crate::settings::Settings;
 use crate::usage::{self, ReadError};
 use crate::vars::{UnsetVar, VarGap};
-use crate::worker;
+use crate::worker::{self, Holds, Look};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -107,6 +107,25 @@ impl RouteState {
     fn is_unset_var(&self) -> bool {
         matches!(self, RouteState::UnsetVar { .. })
     }
+}
+
+impl Holds for RouteState {
+    fn is_full(&self) -> bool {
+        *self == RouteState::Full
+    }
+}
+
+/// The account's quotas as a listing shows them: each one's use to four
+/// places, so agy's 0.93 remaining reads as 0.07 used and not
+/// 0.06999999999999995. One with any room left stays under 1, which is what
+/// holds runs back.
+fn shown_quotas(state: &AccountState, now: u64) -> Vec<Quota> {
+    let mut quotas = state.current_quotas(now);
+    for quota in &mut quotas {
+        let rounded = (quota.used * 10_000.0).round() / 10_000.0;
+        quota.used = if quota.used < 1.0 { rounded.min(0.9999) } else { rounded };
+    }
+    quotas
 }
 
 /// What a listing shows of a route: its model as `Route::listed_model` names
@@ -250,7 +269,7 @@ pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Ac
                 max_runs,
                 running,
                 waiting,
-                quotas: state.current_quotas(now),
+                quotas: shown_quotas(&state, now),
                 quotas_read_at: state.quotas.as_ref().map(|reading| reading.read_at),
                 usage: state.current_usage(now),
                 serving: state.serving,
@@ -278,8 +297,8 @@ pub struct AgentView {
     pub served_model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fallback: Option<String>,
-    /// Whether a run that names only the agent would start now, on one route
-    /// or another.
+    /// Whether a run that names only the agent would start now: on one of
+    /// its routes, or on one of its fallback's once its own are all limited.
     pub free: bool,
     pub routes: Vec<RouteView>,
 }
@@ -341,6 +360,25 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Agen
         .filter(|(_, routes)| routes.iter().any(|route| route.state.is_unset_var()))
         .map(|(agent, _)| *agent)
         .collect();
+    // A run that names only the agent looks at the agent's routes and then
+    // its fallback's, by the rule its worker looks by.
+    let mut starts_now: BTreeSet<&str> = BTreeSet::new();
+    for agent in roster.agents() {
+        let own = &by_agent[agent.name.as_str()];
+        let fallback = agent
+            .fallback
+            .as_deref()
+            .map_or(&[][..], |name| by_agent[name].as_slice());
+        let planned: Vec<&RouteState> = own.iter().chain(fallback).map(|route| &route.state).collect();
+        let look = worker::look_over(own.len(), planned.len(), |route, _| {
+            Ok(Some(planned[route])
+                .filter(|state| **state != RouteState::Free)
+                .cloned())
+        })?;
+        if matches!(look, Look::Free) {
+            starts_now.insert(&agent.name);
+        }
+    }
     let agents = roster
         .agents()
         .iter()
@@ -377,7 +415,7 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Agen
                 benchmark: benchmark.clone(),
                 served_model: served.map(|m| m.id.clone()),
                 fallback: agent.fallback.clone(),
-                free: !refused && routes.iter().any(|r| r.state == RouteState::Free),
+                free: !refused && starts_now.contains(agent.name.as_str()),
                 routes,
             }
         })
@@ -395,8 +433,7 @@ fn route(
 ) -> RouteView {
     let running = running.get(&account.name).copied().unwrap_or(0);
     let (model, route_state) = listed(settings, route, state, running, account.max_runs, now);
-    let quotas: Vec<Quota> = state
-        .current_quotas(now)
+    let quotas: Vec<Quota> = shown_quotas(state, now)
         .into_iter()
         .filter(|q| q.covers.includes(&model))
         .collect();
@@ -759,6 +796,113 @@ mod tests {
             serde_json::to_value(state).unwrap(),
             serde_json::json!({"state": "unset_var", "var": "WORK_PROFILE"})
         );
+    }
+
+    /// reader on the lab account, then writer on the shop account, with
+    /// writer as reader's fallback.
+    fn reader_falling_back_to_writer() -> Roster {
+        Roster::from_test_toml(
+            r#"
+            [[account]]
+            name = "lab"
+            harness = "claude"
+            [[account.agent]]
+            name = "reader"
+            model = "example-model-30b"
+            description = "A lab agent"
+
+            [[account]]
+            name = "shop"
+            harness = "claude"
+            [[account.agent]]
+            name = "writer"
+            model = "example-model-70b"
+            description = "A shop agent"
+
+            [fallbacks]
+            reader = "writer"
+        "#,
+        )
+    }
+
+    #[test]
+    fn an_agent_is_free_when_its_routes_are_all_limited_and_its_fallback_has_room() {
+        let roster = reader_falling_back_to_writer();
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = test_settings(dir.path());
+        let limit = |account: &str| {
+            accounts::update(&settings, account, |state| {
+                state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_000);
+            })
+            .saved()
+            .unwrap();
+        };
+        let reader = || agents(&settings, &roster, 2_000).unwrap().swap_remove(0);
+        assert!(reader().free);
+
+        limit("lab");
+        let listed = reader();
+        assert!(matches!(listed.routes[0].state, RouteState::Held(_)));
+        assert!(listed.free, "a run on reader starts at once, on writer");
+
+        limit("shop");
+        assert!(!reader().free, "its fallback is limited too");
+    }
+
+    #[test]
+    fn a_run_waits_out_a_full_route_however_its_fallback_stands() {
+        let full = || RouteState::Full;
+        let limited = || {
+            RouteState::of(Availability::Limited(LimitInEffect {
+                scope: Scope::Account,
+                since: 1_000,
+                cause: Cause::Message("out of usage".into()),
+                lifts: Lifts::Until(9_000),
+            }))
+        };
+        // An agent's own routes, then its fallback's one free route.
+        let starts_now = |own: Vec<RouteState>| {
+            let planned: Vec<RouteState> = own.iter().cloned().chain([RouteState::Free]).collect();
+            let look = worker::look_over(own.len(), planned.len(), |route, _| {
+                Ok(Some(planned[route].clone()).filter(|state| *state != RouteState::Free))
+            });
+            matches!(look, Ok(Look::Free))
+        };
+        assert!(starts_now(vec![limited(), limited()]));
+        assert!(!starts_now(vec![limited(), full()]), "the run waits for the slot");
+        assert!(!starts_now(vec![full()]));
+    }
+
+    #[test]
+    fn a_listing_shows_a_quotas_use_to_four_places_and_never_as_used_up_with_room_left() {
+        let roster = reader_falling_back_to_writer();
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = test_settings(dir.path());
+        let quota = |name: &str, remaining: f64| Quota {
+            name: name.into(),
+            window: Window::Unnamed,
+            used: 1.0 - remaining,
+            resets_at: Some(9_000),
+            covers: accounts::Covers::All,
+        };
+        accounts::update(&settings, "lab", |state| {
+            state.record_quotas(
+                vec![
+                    quota("most left", 0.93),
+                    quota("a sliver left", 0.00004),
+                    quota("none left", 0.0),
+                ],
+                1_000,
+            )
+        })
+        .saved()
+        .unwrap();
+        let used = |quotas: &[Quota]| -> Vec<f64> { quotas.iter().map(|quota| quota.used).collect() };
+
+        let lab = &capacity(&settings, &roster, 2_000).unwrap()[0];
+        assert_eq!(used(&lab.quotas), [0.07, 0.9999, 1.0]);
+        let reader = &agents(&settings, &roster, 2_000).unwrap()[0];
+        assert_eq!(used(&reader.routes[0].quotas), [0.07, 0.9999, 1.0]);
     }
 
     #[test]

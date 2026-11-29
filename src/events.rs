@@ -296,8 +296,9 @@ pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(
     append(&settings.state_dir, &log, kinds, now)
 }
 
-/// Every limit in effect now on the roster's accounts: on a whole account,
-/// and on the models runs have used or its routes use.
+/// What holds runs back now on each scope of the roster's accounts: a whole
+/// account, and each model runs have used or its routes use. One scope has
+/// one limit in effect, the one `in_effect` gives it.
 fn limits(
     settings: &Settings,
     roster: &Roster,
@@ -319,7 +320,7 @@ fn limits(
     for (account, routes) in models {
         let state = accounts::load(settings, &account)?;
         for limit in state.in_effect(routes.iter().map(String::as_str), now, alive) {
-            limits.entry((account.clone(), limit.scope.clone())).or_insert(limit);
+            limits.insert((account.clone(), limit.scope.clone()), limit);
         }
     }
     Ok(limits)
@@ -562,6 +563,38 @@ mod tests {
             ]
         );
         assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitHit]);
+    }
+
+    #[test]
+    fn an_account_under_two_used_up_quotas_is_logged_with_the_one_that_lifts_last() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let roster = Roster::with_agy();
+        let used_up = |name: &str, resets_at: u64| accounts::Quota {
+            name: name.into(),
+            window: Window::Unnamed,
+            used: 1.0,
+            resets_at: Some(resets_at),
+            covers: accounts::Covers::All,
+        };
+        let read = |weekly_resets: u64, at: u64| {
+            change(&settings, |state| {
+                state.record_quotas(vec![used_up("five-hour", 5_000), used_up("weekly", weekly_resets)], at)
+            });
+        };
+        read(90_000, 1_000);
+        reconcile(&settings, &roster, 1_000, &going).unwrap();
+        // A later read finds the weekly quota's reset has moved.
+        read(95_000, 1_100);
+        reconcile(&settings, &roster, 1_100, &going).unwrap();
+        assert_eq!(
+            hits(&settings),
+            [
+                serde_json::json!({"account": "agy", "until": 90_000, "quota": {"name": "weekly"}}),
+                serde_json::json!({"account": "agy", "until": 95_000, "quota": {"name": "weekly"}}),
+            ],
+            "the weekly quota holds the account longest, as `capacity` shows it"
+        );
     }
 
     #[test]

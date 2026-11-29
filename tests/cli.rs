@@ -2970,6 +2970,7 @@ fn a_probe_that_hits_a_model_limit_lets_the_next_run_try_the_account_limit() {
     edit_account(&sandbox, "agy", |state| {
         state.limit = Some(Limit {
             since: now() - 3600,
+            last_hit: now() - 3600,
             message: "credits too low".into(),
             reset: Reset::Backoff {
                 retry_at: now() - 1,
@@ -3629,6 +3630,7 @@ fn a_run_that_ends_limited_after_waiting_says_how_its_route_stands_then() {
     edit_account(&sandbox, "claude", |state| {
         state.limit = Some(Limit {
             since: now(),
+            last_hit: now(),
             message: "You've hit your session limit".into(),
             reset: Reset::At(now() + 3600),
         });

@@ -21,7 +21,7 @@ const MAX_BACKOFF_SECS: u64 = 8 * 60 * 60;
 /// The format of an account's state file. State another version wrote is
 /// dropped, not read, so a change to these types needs a new number and no
 /// migration.
-pub const STATE_VERSION: u32 = 1;
+pub const STATE_VERSION: u32 = 2;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AccountState {
@@ -291,6 +291,21 @@ fn lifting_last(held: impl Iterator<Item = LimitInEffect>) -> Option<LimitInEffe
     held.reduce(|last, next| if next.lifts.at() > last.lifts.at() { next } else { last })
 }
 
+/// Of the limits in `held`, the one on each scope that lifts last, in the
+/// order the scopes first come in.
+fn lifting_last_on_each_scope(held: Vec<LimitInEffect>) -> Vec<LimitInEffect> {
+    let mut scopes: Vec<&Scope> = Vec::new();
+    for limit in &held {
+        if !scopes.contains(&&limit.scope) {
+            scopes.push(&limit.scope);
+        }
+    }
+    scopes
+        .into_iter()
+        .filter_map(|scope| lifting_last(held.iter().filter(|limit| limit.scope == *scope).cloned()))
+        .collect()
+}
+
 /// What a clear forgot that was holding runs back or reading as used up.
 #[derive(Debug, Default, PartialEq)]
 pub struct Forgot {
@@ -441,10 +456,11 @@ impl AccountState {
         }
     }
 
-    /// Every limit and used-up quota holding runs back now, each judged on its
-    /// own scope, so one on the account doesn't hide one on a model: the
-    /// account's limit, each model's limit, and each used-up quota, on the
-    /// whole account or on each of `models` it covers.
+    /// What holds runs back now on each scope, judged apart from the others,
+    /// so a limit on the account doesn't hide one on a model: the account's
+    /// limit, each model's limit, and each used-up quota, on the whole account
+    /// or on each of `models` it covers. Of several on one scope, such as two
+    /// used-up quotas on the account, the one that lifts last.
     pub fn in_effect<'a>(
         &self,
         models: impl IntoIterator<Item = &'a str>,
@@ -468,12 +484,12 @@ impl AccountState {
                 covers => covers.includes(model).then(|| covers.scope(model)),
             }));
         }
-        held
+        lifting_last_on_each_scope(held)
     }
 
-    /// What holds back a model none of `routed` is, one hold a model: the
-    /// limit a run that chose the model hit, or a used-up quota that names
-    /// it, under the harness's name for it. A run reaches these by choosing
+    /// What holds back a model none of `routed` is, one hold a model: of the
+    /// limit a run that chose the model hit and the used-up quotas that name
+    /// it, under the harness's name for it, the one that lifts last. A run reaches these by choosing
     /// its own model, so no route shows them.
     pub fn in_effect_off_routes(
         &self,
@@ -500,13 +516,7 @@ impl AccountState {
                     .filter(|named| !routed.iter().any(|model| names(named, model)))
                     .filter_map(move |named| quota.hold(Scope::Model(named.clone()), read_at, now))
             });
-        let mut held: Vec<LimitInEffect> = Vec::new();
-        for limit in hit.chain(named) {
-            if !held.iter().any(|other| other.scope == limit.scope) {
-                held.push(limit);
-            }
-        }
-        held
+        lifting_last_on_each_scope(hit.chain(named).collect())
     }
 
     /// Records that a run hit a usage limit on `scope`, and returns it as it
@@ -556,6 +566,7 @@ impl AccountState {
         let continued = previous.filter(|limit| !matches!(limit.reset, Reset::At(at) if now >= at));
         let limit = Limit {
             since: continued.map_or(now, |limit| limit.since),
+            last_hit: now,
             message: message.to_string(),
             reset,
         };
@@ -575,11 +586,13 @@ impl AccountState {
     }
 
     /// Records that a run on `model` got through an attempt that began at
-    /// `started`, so neither the model nor the account is under a limit
-    /// recorded before then. A limit recorded since stays: the attempt was
-    /// let through before it hit, and says nothing about it.
+    /// `started`, so neither the model nor the account is under a limit no
+    /// run has hit since then. A limit a run hit since stays, even one that
+    /// began earlier, as when a run going since before a backoff finds the
+    /// limit while a probe tries it: the attempt was let through before that
+    /// hit, and says nothing about it.
     pub fn record_success(&mut self, model: &str, started: u64) {
-        let before = |limit: &Limit| limit.since < started;
+        let before = |limit: &Limit| limit.last_hit < started;
         if self.limit.as_ref().is_some_and(before) {
             self.limit = None;
         }
@@ -589,15 +602,15 @@ impl AccountState {
     }
 
     /// Keeps the usage an attempt on `model` that began at `started` reported
-    /// when it ended without a limit. Not once a limit on the model or the
-    /// account was recorded since: what the harness said of the account then
-    /// is the newer word.
+    /// when it ended without a limit. Not once a run hit a limit on the model
+    /// or the account since: what the harness said of the account then is the
+    /// newer word.
     pub fn record_usage(&mut self, usage: Usage, model: &str, started: u64) {
         let limited_since = self
             .limit
             .iter()
             .chain(self.models.get(model))
-            .any(|limit| limit.since >= started);
+            .any(|limit| limit.last_hit >= started);
         if !limited_since {
             self.usage = Some(usage);
         }
@@ -643,7 +656,11 @@ impl AccountState {
 /// A usage limit a run hit, as brigade remembers it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Limit {
+    /// When a run first hit it.
     pub since: u64,
+    /// When a run last hit it: later than `since` once runs that were going
+    /// when it began, or a probe, found it again.
+    pub last_hit: u64,
     /// The harness's own message about the limit.
     pub message: String,
     pub reset: Reset,
@@ -881,6 +898,7 @@ mod tests {
     fn backoff(retry_at: u64, probe: Option<&str>) -> Limit {
         Limit {
             since: 0,
+            last_hit: 0,
             message: "credits too low".into(),
             reset: Reset::Backoff {
                 retry_at,
@@ -893,6 +911,7 @@ mod tests {
     fn reset_at(until: u64) -> Limit {
         Limit {
             since: 0,
+            last_hit: 0,
             message: "try again later".into(),
             reset: Reset::At(until),
         }
@@ -1133,6 +1152,82 @@ mod tests {
             (true, false),
             "a limit recorded the second the run started came after the run was let through"
         );
+    }
+
+    #[test]
+    fn a_probe_that_gets_through_leaves_a_limit_a_run_hit_after_the_probe_started() {
+        let reading = |at: u64, status: UsageStatus| Usage {
+            at,
+            status,
+            window: Window::Minutes(FIVE_HOURS_MINS),
+            utilization: None,
+            resets_at: None,
+        };
+        let backed_off = || {
+            let mut state = AccountState::default();
+            state.record_limit(&model("neon"), "credits too low", None, 1_000);
+            state
+        };
+        let ran_out = 1_000 + FIRST_BACKOFF_SECS;
+
+        // A run going since before the limit began finds it while the probe
+        // is trying it.
+        let mut state = backed_off();
+        state.claim_probe("neon", &run("neon-1"), ran_out);
+        let found = state.record_limit(&model("neon"), "credits too low", None, ran_out + 60);
+        assert_eq!(found.since, 1_000, "the limit began when a run first hit it");
+        state.usage = Some(reading(ran_out + 60, UsageStatus::Rejected));
+        state.record_usage(reading(ran_out + 90, UsageStatus::Allowed), "neon", ran_out);
+        state.record_success("neon", ran_out);
+        assert!(state.models.contains_key("neon"), "the probe started before that hit");
+        assert_eq!(state.usage, Some(reading(ran_out + 60, UsageStatus::Rejected)));
+
+        let mut state = backed_off();
+        state.claim_probe("neon", &run("neon-1"), ran_out);
+        state.record_success("neon", ran_out);
+        assert!(
+            state.models.is_empty(),
+            "no run hit the limit once the probe had started"
+        );
+    }
+
+    #[test]
+    fn a_scope_under_two_used_up_quotas_is_held_by_the_one_that_lifts_last() {
+        let state = AccountState {
+            quotas: read_at_1000(vec![
+                quota("five-hour", 1.0, Some(5_000), Covers::All),
+                quota("weekly", 1.0, Some(9_000), Covers::All),
+                quota("Gemini five-hour", 1.0, Some(4_000), covering(&["neon"])),
+                quota("Gemini weekly", 1.0, Some(8_000), covering(&["neon"])),
+            ]),
+            ..AccountState::default()
+        };
+        let held: Vec<(Scope, Cause, Lifts)> = state
+            .in_effect(["neon"], 2_000, &going)
+            .into_iter()
+            .map(|limit| (limit.scope, limit.cause, limit.lifts))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                (Scope::Account, used_up("weekly"), Lifts::Until(9_000)),
+                (model("neon"), used_up("Gemini weekly"), Lifts::Until(8_000)),
+            ]
+        );
+        assert_eq!(
+            state.account_limit(2_000, &going).map(|limit| limit.lifts),
+            Some(Lifts::Until(9_000)),
+            "the same one the account shows"
+        );
+    }
+
+    #[test]
+    fn a_quota_with_a_sliver_left_holds_nothing() {
+        let state = AccountState {
+            quotas: read_at_1000(vec![quota("weekly", 1.0 - 0.00004, Some(9_000), Covers::All)]),
+            ..AccountState::default()
+        };
+        assert_eq!(available(&state, "neon", 2_000), Availability::Free);
     }
 
     #[test]
@@ -1435,6 +1530,7 @@ mod tests {
         let lapsed = || AccountState {
             limit: Some(Limit {
                 since: 0,
+                last_hit: 0,
                 message: "out of usage".into(),
                 reset: Reset::At(5_000),
             }),

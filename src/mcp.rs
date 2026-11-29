@@ -832,7 +832,8 @@ impl Tool {
                      tries a limit whose backoff ran out and other runs wait for it; or unset_var, when its model, \
                      env or args need the variable `var`, which isn't set, so `run` refuses the agent) and the \
                      quotas covering it. An agent's `free` is true when a run would start now: one of its routes \
-                     is free, and none of them, or of its fallback's, is unset_var. {refresh_failures} Start here \
+                     is free, or they are all limited and one of its fallback's is free, and none of them, or of \
+                     its fallback's, is unset_var. {refresh_failures} Start here \
                      to pick an agent for a task."
                 ),
                 "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
