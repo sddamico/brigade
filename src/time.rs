@@ -46,14 +46,24 @@ impl Clock for FixedClock {
 
 /// The local (year, 0-based month, day) of an epoch time.
 pub(crate) fn local_date(epoch: u64) -> (i32, i32, i32) {
-    let secs = epoch as libc::time_t;
-    // SAFETY: localtime_r writes only into the tm given.
-    let tm = unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&secs, &mut tm);
-        tm
-    };
+    let tm = broken_down(epoch, false);
     (tm.tm_year + 1900, tm.tm_mon, tm.tm_mday)
+}
+
+fn broken_down(epoch: u64, utc: bool) -> libc::tm {
+    // The seconds' type is left to localtime_r's signature: libc deprecates
+    // naming `time_t` on musl, whose width it plans to change.
+    let secs = epoch as _;
+    // SAFETY: localtime_r and gmtime_r write only into the tm given.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        if utc {
+            libc::gmtime_r(&secs, &mut tm);
+        } else {
+            libc::localtime_r(&secs, &mut tm);
+        }
+        tm
+    }
 }
 
 /// An RFC 3339 UTC time, "2026-12-03T12:42:51Z", as agy reports resets.
@@ -131,19 +141,11 @@ pub fn utc_timestamp(epoch: u64) -> String {
 }
 
 fn format_time(epoch: u64, format: &std::ffi::CStr, utc: bool) -> String {
-    let secs = epoch as libc::time_t;
-    // SAFETY: localtime_r, gmtime_r and strftime write only into the buffers given.
-    unsafe {
-        let mut tm: libc::tm = std::mem::zeroed();
-        if utc {
-            libc::gmtime_r(&secs, &mut tm);
-        } else {
-            libc::localtime_r(&secs, &mut tm);
-        }
-        let mut buf = [0u8; 64];
-        let len = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &tm);
-        String::from_utf8_lossy(&buf[..len]).into_owned()
-    }
+    let tm = broken_down(epoch, utc);
+    let mut buf = [0u8; 64];
+    // SAFETY: strftime writes at most buf.len() bytes into buf.
+    let len = unsafe { libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &tm) };
+    String::from_utf8_lossy(&buf[..len]).into_owned()
 }
 
 #[cfg(test)]
