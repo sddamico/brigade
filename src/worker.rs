@@ -8,7 +8,6 @@ use crate::lock::write_atomic;
 use crate::process::{SignalTrap, Tree, stop};
 use crate::runs::{Outcome, POLL, RunDir, RunRecord, Skip, StoredRoute, TERM_GRACE, Waited, counts, is_going, note};
 use crate::settings::{DEPTH_VAR, Settings};
-use crate::time::now;
 use crate::worktree::{self, WorktreeReport};
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -160,7 +159,7 @@ fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Durat
                 .chain(record.next.iter().map(|route| (route, route.model.as_str())));
             let (mut skip, mut first_limit, mut any_full) = (None, None, false);
             for (index, (route, model)) in routes.enumerate() {
-                let (limit, model, probe) = match claim(settings, route, model, &record.id, dir, now()) {
+                let (limit, model, probe) = match claim(settings, route, model, &record.id, dir) {
                     Ok(Availability::Free) => {
                         let waited = waiting_for.map(|why| Waited {
                             secs: started.elapsed().as_secs(),
@@ -216,8 +215,8 @@ fn claim(
     model: &str,
     run: &str,
     dir: &RunDir,
-    now: u64,
 ) -> Result<Availability, String> {
+    let now = settings.now();
     let account = &route.account;
     let _lock = accounts::lock(settings, account)?;
     let mut state = accounts::load(settings, account);
@@ -240,8 +239,10 @@ fn stop_reason(dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Option<St
         Some(libc::SIGHUP) => return Some("brigade's worker got SIGHUP".to_string()),
         _ => return Some("brigade's worker got SIGTERM".to_string()),
     }
-    dir.cancel_reason()
-        .or_else(|| (dir.lease_age() > lease).then(|| format!("nobody waited on it for {}s", lease.as_secs())))
+    dir.cancel_reason().or_else(|| {
+        dir.lease_lapsed(lease)
+            .then(|| format!("nobody waited on it for {}s", lease.as_secs()))
+    })
 }
 
 /// Runs the harness once, and returns the outcome and the session the harness
@@ -454,7 +455,7 @@ fn run_harness_once(
 /// outcome in with when the account frees up.
 fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage: Option<Usage>) -> Outcome {
     let account = &record.route.account;
-    let now = now();
+    let now = settings.now();
     let rejected = usage.as_ref().filter(|u| u.status == "rejected");
     let rejected_until = rejected.and_then(|u| u.resets_at);
     // Claude Code names the window it hit. Its five-hour and seven-day windows
@@ -478,7 +479,7 @@ fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage
             // from the harness's, is no reset time at all.
             let until = rejected_until
                 .or_else(|| accounts::reset_in_message(&error, now))
-                .or_else(|| claude_reset_in(record, &error, now))
+                .or_else(|| claude_reset_in(record, &error, settings.local_zone.as_deref(), now))
                 .filter(|until| *until > now);
             let limit = accounts::record_limit(settings, account, model, &error, until, now);
             Outcome::Limited {
@@ -500,12 +501,12 @@ fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage
 
 /// Claude Code's limit message names its reset ("resets 1am
 /// (America/New_York)") even when no rate-limit event came with a time.
-fn claude_reset_in(record: &RunRecord, error: &str, now: u64) -> Option<u64> {
+fn claude_reset_in(record: &RunRecord, error: &str, local_zone: Option<&str>, now: u64) -> Option<u64> {
     if record.route.harness != Harness::Claude {
         return None;
     }
     let (_, when) = error.rsplit_once("resets ")?;
-    accounts::claude_reset(when, now)
+    accounts::claude_reset(when, now, local_zone)
 }
 
 fn tail_lines(text: &str, n: usize) -> String {
@@ -519,7 +520,7 @@ mod tests {
     use crate::runs::State;
     use crate::runs::tests::{neon, settings, waiting_run};
 
-    /// Records a backoff limit on the route's model, and returns when it runs out.
+    /// Records a backoff limit on the route's model now, and returns when it runs out.
     fn backoff(settings: &Settings, route: &StoredRoute) -> u64 {
         accounts::record_limit(
             settings,
@@ -527,49 +528,66 @@ mod tests {
             Some(&route.model),
             "credits too low",
             None,
-            1_000,
+            settings.now(),
         )
         .unwrap()
         .retry_at
     }
 
     #[test]
-    fn the_first_run_past_a_backoff_becomes_the_probe_and_the_next_is_held() {
+    fn when_a_backoff_runs_out_one_run_probes_and_the_rest_are_held() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, clock) = settings(dir.path());
         let neon = neon();
         let ran_out = backoff(&settings, &neon);
-        let (first, first_dir) = waiting_run(&settings, &neon);
-        let (second, second_dir) = waiting_run(&settings, &neon);
+        let runs: Vec<(String, RunDir)> = (0..3).map(|_| waiting_run(&settings, &neon)).collect();
+        let try_claim = |(run, dir): &(String, RunDir)| claim(&settings, &neon, &neon.model, run, dir).unwrap();
 
-        assert_eq!(
-            claim(&settings, &neon, &neon.model, &first, &first_dir, ran_out),
-            Ok(Availability::Free)
-        );
-        assert_eq!(first_dir.state(), State::Running);
-        let state = accounts::load(&settings, &neon.account);
-        assert_eq!(state.models[&neon.model].probe.as_deref(), Some(first.as_str()));
-
-        match claim(&settings, &neon, &neon.model, &second, &second_dir, ran_out) {
-            Ok(Availability::Probing { probe, .. }) => assert_eq!(probe, first),
-            other => panic!("the second run should be held by the probe: {other:?}"),
+        clock.set(ran_out - 1);
+        for run in &runs {
+            assert!(
+                matches!(try_claim(run), Availability::Limited { .. }),
+                "the backoff holds every run"
+            );
         }
-        assert_eq!(second_dir.state(), State::Waiting);
+
+        clock.set(ran_out);
+        let (probe, probe_dir) = &runs[0];
+        assert_eq!(try_claim(&runs[0]), Availability::Free);
+        assert_eq!(probe_dir.state(), State::Running);
+        for run in &runs[1..] {
+            match try_claim(run) {
+                Availability::Probing { probe: holder, .. } => assert_eq!(&holder, probe),
+                other => panic!("the run should be held by the probe: {other:?}"),
+            }
+            assert_eq!(run.1.state(), State::Waiting);
+        }
+
+        // The probe hits the limit again, as the worker records it.
+        clock.set(ran_out + 60);
+        backoff(&settings, &neon);
+        accounts::release_probe(&settings, &neon.account, probe).unwrap();
+        for run in &runs[1..] {
+            assert!(
+                matches!(try_claim(run), Availability::Limited { .. }),
+                "the new backoff holds the rest"
+            );
+        }
     }
 
     #[test]
     fn a_run_that_finds_the_account_full_doesnt_become_the_probe() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, clock) = settings(dir.path());
         let mut neon = neon();
         neon.max_runs = Some(1);
-        let ran_out = backoff(&settings, &neon);
+        clock.set(backoff(&settings, &neon));
         let (_, going) = waiting_run(&settings, &neon);
         fs::remove_file(going.file("waiting")).unwrap();
         let (run, run_dir) = waiting_run(&settings, &neon);
 
         assert_eq!(
-            claim(&settings, &neon, &neon.model, &run, &run_dir, ran_out),
+            claim(&settings, &neon, &neon.model, &run, &run_dir),
             Ok(Availability::Full)
         );
         let state = accounts::load(&settings, &neon.account);

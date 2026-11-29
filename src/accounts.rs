@@ -4,7 +4,7 @@
 
 use crate::lock::{FileLock, write_atomic};
 use crate::settings::Settings;
-use crate::time::{local_date, local_epoch, local_zone};
+use crate::time::{local_date, local_epoch, next_local};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -493,20 +493,14 @@ fn state_file(settings: &Settings, account: &str) -> PathBuf {
 
 /// Codex's "try again at Nov 28th, 2026 1:26 AM.", in local time. A reset
 /// later the same day comes without the date ("try again at 1:26 AM."), which
-/// is the next time that clock time comes round after `now`.
+/// is the next time that clock time comes round, at `now` or after.
 pub fn reset_in_message(message: &str, now: u64) -> Option<u64> {
     let at = message.split("try again at ").nth(1)?;
     let words: Vec<&str> = at.split_whitespace().take(5).collect();
     if let [clock, meridiem, ..] = words.as_slice()
         && let Some((hour, minute)) = clock_time(clock, meridiem)
     {
-        let (year, month, day) = local_date(now);
-        let today = local_epoch(year, month, day, hour, minute)?;
-        return if today > now {
-            Some(today)
-        } else {
-            local_epoch(year, month, day + 1, hour, minute)
-        };
+        return next_local(hour, minute, now);
     }
     let [month, day, year, clock, meridiem] = words.as_slice() else {
         return None;
@@ -535,15 +529,15 @@ fn clock_time(clock: &str, meridiem: &str) -> Option<(i32, i32)> {
 
 /// When a Claude Code `/usage` window resets: "Dec 2, 2am (America/New_York)",
 /// or just "3:30pm (...)" for later today. The zone is the machine's own, which
-/// is the one Claude Code reports in.
-pub fn claude_reset(when: &str, now: u64) -> Option<u64> {
+/// is the one Claude Code reports in; `local_zone` names it when known.
+pub fn claude_reset(when: &str, now: u64, local_zone: Option<&str>) -> Option<u64> {
     let (when, zone) = match when.split_once(" (") {
         Some((when, zone)) => (when.trim(), zone.split(')').next()),
         None => (when.trim(), None),
     };
     // brigade reads times in this machine's zone; one given in another zone
     // would be off by the difference, so it isn't used.
-    if let (Some(zone), Some(local)) = (zone, local_zone())
+    if let (Some(zone), Some(local)) = (zone, local_zone)
         && zone != local
     {
         return None;
@@ -563,21 +557,18 @@ pub fn claude_reset(when: &str, now: u64) -> Option<u64> {
         "pm" => hour % 12 + 12,
         _ => return None,
     };
-    let today = local_date(now);
-    let (month, day) = match date {
-        Some(date) => {
-            let (month, day) = date.split_once(' ')?;
-            (month_index(month)?, day.parse().ok()?)
-        }
-        None => (today.1, today.2),
+    let Some(date) = date else {
+        return next_local(hour, minute, now);
     };
-    let at = local_epoch(today.0, month, day, hour, minute)?;
-    match (at < now, date) {
-        (false, _) => Some(at),
-        // A time with no date that's already past is tomorrow's.
-        (true, None) => Some(at + 24 * 60 * 60),
+    let (month, day) = date.split_once(' ')?;
+    let (month, day) = (month_index(month)?, day.parse().ok()?);
+    let (year, ..) = local_date(now);
+    let at = local_epoch(year, month, day, hour, minute)?;
+    if at < now {
         // A date that's already past is next year's.
-        (true, Some(_)) => local_epoch(today.0 + 1, month, day, hour, minute),
+        local_epoch(year + 1, month, day, hour, minute)
+    } else {
+        Some(at)
     }
 }
 
@@ -645,7 +636,7 @@ mod tests {
     #[test]
     fn an_unknown_reset_backs_off_and_doubles_when_the_retry_is_limited_too() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         record_limit(&settings, "agy", Some("hydrogen"), "credits too low", None, 1_000).unwrap();
         let first = load(&settings, "agy").models["hydrogen"].clone();
         assert_eq!(
@@ -946,15 +937,15 @@ mod tests {
     fn reads_claudes_reset_times() {
         let now = local_epoch(2026, 10, 27, 22, 0).unwrap();
         assert_eq!(
-            local_time(claude_reset("Dec 2, 2am", now).unwrap())[..16],
+            local_time(claude_reset("Dec 2, 2am", now, None).unwrap())[..16],
             *"2026-12-02 02:00"
         );
         assert_eq!(
-            local_time(claude_reset("3:30pm", now).unwrap())[..16],
+            local_time(claude_reset("3:30pm", now, None).unwrap())[..16],
             *"2026-11-28 15:30"
         );
         assert_eq!(
-            local_time(claude_reset("Jan 4, 9am", now).unwrap())[..16],
+            local_time(claude_reset("Jan 4, 9am", now, None).unwrap())[..16],
             *"2027-01-04 09:00"
         );
         assert_eq!(utc_epoch("2026-12-03T12:42:51Z"), Some(1_796_301_771));
@@ -963,9 +954,8 @@ mod tests {
     #[test]
     fn a_claude_reset_in_another_zone_isnt_read_as_this_ones() {
         let now = local_epoch_for_tests(2026, 10, 27, 22, 0);
-        if let Some(zone) = local_zone() {
-            assert!(claude_reset(&format!("1am ({zone})"), now).is_some());
-            assert_eq!(claude_reset("1am (Mars/Olympus_Mons)", now), None);
-        }
+        let zone = Some("America/New_York");
+        assert!(claude_reset("1am (America/New_York)", now, zone).is_some());
+        assert_eq!(claude_reset("1am (Mars/Olympus_Mons)", now, zone), None);
     }
 }

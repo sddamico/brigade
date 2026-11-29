@@ -7,7 +7,7 @@
 //! the moment the harness exits. So the process tree is listed before any
 //! signal goes out, and every process and process group in it is signalled.
 
-use crate::time::{local_timestamp, now};
+use crate::time::{Clock, SystemClock, local_timestamp};
 use std::collections::{BTreeSet, HashMap};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -137,7 +137,7 @@ pub fn stop(child: &mut Child, grace: Duration) {
     } else {
         "it was still running after SIGTERM, so it got SIGKILL"
     };
-    eprintln!("{} {reason}", local_timestamp(now()));
+    eprintln!("{} {reason}", local_timestamp(SystemClock.now()));
     // Whatever the harness started while it was shutting down.
     tree.merge(Tree::of(pid));
     tree.signal(libc::SIGKILL);

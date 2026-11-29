@@ -1,10 +1,45 @@
+use crate::vars::Env;
+use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-pub fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or_default()
+/// The time in epoch seconds. Settings holds the one brigade runs on, so tests
+/// can set the time its rules see.
+pub trait Clock: fmt::Debug + Send + Sync {
+    fn now(&self) -> u64;
+}
+
+#[derive(Debug)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub struct FixedClock(std::sync::atomic::AtomicU64);
+
+#[cfg(test)]
+impl FixedClock {
+    pub fn at(now: u64) -> Self {
+        Self(std::sync::atomic::AtomicU64::new(now))
+    }
+
+    pub fn set(&self, now: u64) {
+        self.0.store(now, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+impl Clock for FixedClock {
+    fn now(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 /// The local (year, 0-based month, day) of an epoch time.
@@ -40,6 +75,19 @@ pub fn local_epoch_for_tests(year: i32, month: i32, day: i32, hour: i32, minute:
     local_epoch(year, month, day, hour, minute).unwrap()
 }
 
+/// The next time the local clock reads `hour:minute`, at `now` or after. The
+/// next day's comes from the calendar, since adding a day's seconds lands an
+/// hour off across a DST change.
+pub fn next_local(hour: i32, minute: i32, now: u64) -> Option<u64> {
+    let (year, month, day) = local_date(now);
+    let today = local_epoch(year, month, day, hour, minute)?;
+    if today >= now {
+        Some(today)
+    } else {
+        local_epoch(year, month, day + 1, hour, minute)
+    }
+}
+
 pub(crate) fn local_epoch(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> Option<u64> {
     // SAFETY: an all-zero tm is valid, and mktime only reads and normalizes it.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
@@ -56,8 +104,8 @@ pub(crate) fn local_epoch(year: i32, month: i32, day: i32, hour: i32, minute: i3
 /// This machine's time zone name ("America/New_York"), as the C library finds
 /// it: from $TZ, or else from where /etc/localtime links into the zoneinfo
 /// database. None when it can't tell.
-pub(crate) fn local_zone() -> Option<String> {
-    if let Ok(tz) = std::env::var("TZ") {
+pub fn system_zone(env: &Env) -> Option<String> {
+    if let Some(tz) = env.var("TZ") {
         return Some(tz.trim_start_matches(':').to_string()).filter(|z| !z.is_empty());
     }
     let target = std::fs::read_link("/etc/localtime").ok()?;
@@ -93,5 +141,17 @@ fn format_time(epoch: u64, format: &std::ffi::CStr, utc: bool) -> String {
         let mut buf = [0u8; 64];
         let len = libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &tm);
         String::from_utf8_lossy(&buf[..len]).into_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clock_time_comes_round_at_that_very_second_not_a_day_later() {
+        let nine = local_epoch_for_tests(2026, 10, 27, 9, 0);
+        assert_eq!(next_local(9, 0, nine), Some(nine));
+        assert_eq!(next_local(9, 0, nine + 1), local_epoch(2026, 10, 28, 9, 0));
     }
 }

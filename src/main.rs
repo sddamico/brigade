@@ -10,7 +10,7 @@ use brigade::roster::{Agent, Roster};
 use brigade::run_status::RunStatus;
 use brigade::runs::{self, Outcome, RUN_RECORD_VERSION, RunDir, RunRecord, State, StoredRoute};
 use brigade::settings::{MAX_DEPTH, Probes, Settings};
-use brigade::time::{local_time, now};
+use brigade::time::{SystemClock, local_time, system_zone};
 use brigade::vars::{Env, NeededBy, UnsetVar};
 use brigade::views::{CancelView, RunRow, RunView};
 use brigade::{worker, worktree};
@@ -20,6 +20,7 @@ use std::cell::Cell;
 use std::io::{IsTerminal, Read};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const STILL_RUNNING: u8 = 3;
@@ -162,25 +163,25 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(command: Command) -> Result<ExitCode, String> {
-    let settings = Settings::new(
-        Env::from_process(),
-        Probes {
-            in_codex_linux_sandbox: process::in_codex_linux_sandbox(),
-        },
-    )?;
+    let env = Env::from_process();
+    let probes = Probes {
+        in_codex_linux_sandbox: process::in_codex_linux_sandbox(),
+        local_zone: system_zone(&env),
+    };
+    let settings = Settings::new(env, probes, Arc::new(SystemClock))?;
     match command {
         Command::Agents { refresh, json } => {
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
             if refresh {
-                for failure in capacity::refresh(&settings, &roster, now()) {
+                for failure in capacity::refresh(&settings, &roster, settings.now()) {
                     eprintln!("brigade: {failure}");
                 }
             }
-            let agents = capacity::agents(&settings, &roster, now());
+            let agents = capacity::agents(&settings, &roster, settings.now());
             if json {
                 print_json(&agents);
             } else {
-                print!("{}", report::agents(&agents, &settings.roster_file, now()));
+                print!("{}", report::agents(&agents, &settings.roster_file, settings.now()));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -231,27 +232,27 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 if !known {
                     return Err(format!("there's no {account} account"));
                 }
-                let cleared = accounts::clear(&settings, &account, now())?;
+                let cleared = accounts::clear(&settings, &account, settings.now())?;
                 println!("{}", report::cleared(&account, &cleared));
                 return Ok(ExitCode::SUCCESS);
             }
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
             if refresh {
-                for failure in capacity::refresh(&settings, &roster, now()) {
+                for failure in capacity::refresh(&settings, &roster, settings.now()) {
                     eprintln!("brigade: {failure}");
                 }
             }
-            let accounts = capacity::capacity(&settings, &roster, now());
+            let accounts = capacity::capacity(&settings, &roster, settings.now());
             if json {
                 print_json(&accounts);
             } else {
-                print!("{}", report::capacity(&accounts, now()));
+                print!("{}", report::capacity(&accounts, settings.now()));
             }
             Ok(ExitCode::SUCCESS)
         }
         Command::Runs { prune: true, .. } => {
             let pruned = runs::prune(&settings, Duration::ZERO, None);
-            let _ = events::prune(&settings.state_dir, runs::KEEP_RUNS, now());
+            let _ = events::prune(&settings.state_dir, runs::KEEP_RUNS, settings.now());
             println!("deleted {pruned} finished run(s)");
             Ok(ExitCode::SUCCESS)
         }
@@ -263,7 +264,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             if json {
                 print_json(&runs.iter().map(RunRow::new).collect::<Vec<_>>());
             } else {
-                print!("{}", report::runs(&runs, now()));
+                print!("{}", report::runs(&runs, settings.now()));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -421,7 +422,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         return Err(format!("can't use {} as the cwd: it isn't a directory", cwd.display()));
     }
     runs::prune(settings, runs::KEEP_RUNS, Some(&cwd));
-    let _ = events::prune(&settings.state_dir, runs::KEEP_RUNS, now());
+    let _ = events::prune(&settings.state_dir, runs::KEEP_RUNS, settings.now());
 
     let (id, dir) = RunDir::allocate(settings, &route.agent)?;
     let (worktree, cwd) = if args.worktree {
@@ -446,7 +447,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         worktree,
         resume: args.resume,
         depth: settings.depth + 1,
-        started_at: now(),
+        started_at: settings.now(),
         next: routes,
         asked_effort: args.effort,
         fell_back_from: Vec::new(),
@@ -518,7 +519,7 @@ fn waiting_for(settings: &Settings, record: &RunRecord) -> String {
         Some(&record.id),
         &running,
         route.max_runs,
-        now(),
+        settings.now(),
         &|id| runs::is_going(settings, id),
     );
     match (availability, route.max_runs) {

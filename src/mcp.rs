@@ -11,7 +11,7 @@ use crate::roster::Roster;
 use crate::run_status::RunStatus;
 use crate::runs::{self, RunDir, State};
 use crate::settings::{MCP_HOST_VAR, Settings};
-use crate::time::{now, utc_timestamp};
+use crate::time::utc_timestamp;
 use clap::ValueEnum;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
@@ -347,7 +347,9 @@ impl Server {
         let result = Roster::load(&self.settings.roster_file)
             .map_err(|e| e.to_string())
             .and_then(|roster| {
-                events::reconcile(&self.settings, &roster, now(), &|id| runs::is_going(&self.settings, id))
+                events::reconcile(&self.settings, &roster, self.settings.now(), &|id| {
+                    runs::is_going(&self.settings, id)
+                })
             });
         if let Err(error) = result
             && reconciliation.reported.insert(error.clone())
@@ -401,7 +403,7 @@ impl Server {
         let max_events = params["maxEvents"].as_u64().map_or(MAX_EVENTS, |n| n as usize).max(1);
         self.reconcile();
         let log = events::all(&self.settings.state_dir);
-        let (mut found, truncated) = matching(&log, name, cursor, max_age(params));
+        let (mut found, truncated) = matching(&log, name, cursor, max_age(params), self.settings.now());
         let has_more = found.len() > max_events;
         found.truncate(max_events);
         let next = match found.last() {
@@ -432,7 +434,7 @@ impl Server {
         let meta = json!({ SUBSCRIPTION_ID: id });
         self.reconcile();
         let log = events::all(state_dir);
-        let (mut pending, truncated) = matching(&log, name, cursor, max_age(params));
+        let (mut pending, truncated) = matching(&log, name, cursor, max_age(params), self.settings.now());
         self.notify(
             "notifications/events/active",
             json!({
@@ -468,7 +470,7 @@ impl Server {
             self.reconcile();
             let log = events::all(state_dir);
             seen = log.last().map_or(cursor, |e| e.id.max(cursor));
-            pending = matching(&log, name, cursor, None).0;
+            pending = matching(&log, name, cursor, None, self.settings.now()).0;
         }
     }
 }
@@ -519,10 +521,10 @@ fn max_age(params: &Value) -> Option<Duration> {
 }
 
 /// The events named `name` after `cursor`, and whether any after it are gone:
-/// pruned from the log, or older than `max_age`.
-fn matching(log: &[Event], name: EventName, cursor: u64, max_age: Option<Duration>) -> (Vec<Event>, bool) {
+/// pruned from the log, or older than `max_age` at `now`.
+fn matching(log: &[Event], name: EventName, cursor: u64, max_age: Option<Duration>, now: u64) -> (Vec<Event>, bool) {
     let pruned = log.first().is_some_and(|first| first.id > cursor + 1);
-    let oldest = max_age.map(|age| now().saturating_sub(age.as_secs()));
+    let oldest = max_age.map(|age| now.saturating_sub(age.as_secs()));
     let mut too_old = false;
     let found = log
         .iter()

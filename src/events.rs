@@ -292,7 +292,7 @@ mod tests {
     #[test]
     fn a_limit_isnt_lifted_while_a_run_probes_it() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = Roster::built_in();
         let limit =
             accounts::record_limit(&settings, "agy", Some("gemini-4-neon"), "credits too low", None, 1_000).unwrap();
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn a_model_limit_isnt_lifted_when_an_account_limit_hits() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = Roster::built_in();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
@@ -351,7 +351,7 @@ mod tests {
     #[test]
     fn a_probe_that_died_lifts_the_limit() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = Roster::built_in();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, ran_out + 60, &going).unwrap();

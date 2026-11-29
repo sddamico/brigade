@@ -7,9 +7,9 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `roster.toml`: the built-in roster, embedded into the binary
 - `src/invocation.rs` builds harness command lines and parses replies
 - `src/vars.rs`: `Env`, the snapshot of environment variables `main.rs` takes at startup, and the one rule for expanding `$VAR` in roster templates and naming what needs a variable that isn't set
-- `src/settings.rs`: `Settings`, what brigade reads from that snapshot and from the Codex sandbox probe, both taken by `main.rs`
+- `src/settings.rs`: `Settings`, what brigade reads from that snapshot, the Codex sandbox probe and the machine's zone, all taken by `main.rs`, and the clock every time rule reads through `settings.now()`
 - `src/access.rs` and `src/effort.rs` define the access modes and effort levels shared by the built-in and custom harnesses
-- `src/time.rs` reads the clock and converts between epoch seconds and local or UTC times
+- `src/time.rs`: the `Clock` (`SystemClock`, and `FixedClock` for unit tests), the machine's zone, the next-day rule for clock times, and conversions between epoch seconds and local or UTC times
 - `src/runs.rs` manages run directories, leases, waiting, cancellation and worker startup. run.json stores a versioned `RunRecord` with unexpanded env and args in each `StoredRoute`. Brigade drops records from other versions
 - `src/worker.rs` claims account slots, switches routes and supervises harness attempts
 - `src/run_status.rs`: `RunStatus`, the states a run can be in, as `runs --state`, the views and the event log name them
@@ -26,6 +26,7 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/render.rs`: renders everything under `plugin/` (and `.claude-plugin/marketplace.json`) from the roster. A host only gets forwarders for agents from other harnesses; its own family stays on its ordinary subagents
 - `plugin/skills/brigade/SKILL.md`: hand-written, except the roster table between the markers
 - `tests/fixtures/`: harness stdout and stderr cases shared by the fake CLI and parser tests
+- `tests/dst.rs`: a test binary of its own, so it can set `TZ` before anything reads local time
 
 ## Open source
 

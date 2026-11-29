@@ -21,22 +21,24 @@ pub enum ReadError {
     Failed(String),
 }
 
-/// The account's quotas, as its harness reports them now.
-pub fn read(account: &AccountDef, env: &Env, now: u64) -> Result<Vec<Quota>, ReadError> {
+/// The account's quotas, as its harness reports them now. Reset times are
+/// read in `local_zone`, the machine's.
+pub fn read(account: &AccountDef, env: &Env, local_zone: Option<&str>, now: u64) -> Result<Vec<Quota>, ReadError> {
     let Resolved { env, args, .. } = account.resolve(env).map_err(ReadError::Unset)?;
-    harness_quotas(account.harness.as_ref(), env, args, now).map_err(ReadError::Failed)
+    harness_quotas(account.harness.as_ref(), env, args, local_zone, now).map_err(ReadError::Failed)
 }
 
 fn harness_quotas(
     harness: Option<&Harness>,
     env: Vec<(String, String)>,
     args: Vec<String>,
+    local_zone: Option<&str>,
     now: u64,
 ) -> Result<Vec<Quota>, String> {
     match harness {
         Some(Harness::Claude) => {
             let out = output(Command::new("claude").args(["-p", "/usage"]).args(&args).envs(env))?;
-            let quotas = claude_quotas(&out, now);
+            let quotas = claude_quotas(&out, local_zone, now);
             // A login with no subscription, or none at all, prints no windows.
             if quotas.is_empty() {
                 return Err(
@@ -125,7 +127,7 @@ fn output(command: &mut Command) -> Result<String, String> {
 /// Claude Code's `/usage` text: "Current week (all models): 37% used · resets
 /// Dec 2, 2am (America/New_York)". A window named after a model covers that
 /// model alone.
-fn claude_quotas(text: &str, now: u64) -> Vec<Quota> {
+fn claude_quotas(text: &str, local_zone: Option<&str>, now: u64) -> Vec<Quota> {
     text.lines()
         .filter_map(|line| {
             let line = line.trim();
@@ -137,7 +139,7 @@ fn claude_quotas(text: &str, now: u64) -> Vec<Quota> {
             let used: f64 = used.trim().parse().ok()?;
             let resets_at = resets
                 .split_once("resets ")
-                .and_then(|(_, when)| accounts::claude_reset(when, now));
+                .and_then(|(_, when)| accounts::claude_reset(when, now, local_zone));
             let models = name
                 .split_once('(')
                 .map(|(_, model)| model.trim_end_matches(')').to_lowercase())
@@ -275,7 +277,7 @@ mod tests {
     fn reads_claudes_usage_text() {
         let text = include_str!("../tests/fixtures/claude/usage.stdout");
         let now = local_epoch_for_tests(2026, 10, 27, 22, 0);
-        let quotas = claude_quotas(text, now);
+        let quotas = claude_quotas(text, None, now);
         assert_eq!(quotas.len(), 2);
         assert_eq!(quotas[0].name, "Current week (all models)");
         assert_eq!(quotas[0].models, None);

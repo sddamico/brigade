@@ -17,8 +17,7 @@ use crate::process::{Tree, is_alive};
 use crate::roster;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
-use crate::time::local_timestamp;
-use crate::time::now;
+use crate::time::{Clock, SystemClock, local_timestamp};
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 use crate::worktree::{self, Worktree, WorktreeReport};
 use serde::{Deserialize, Serialize};
@@ -30,6 +29,7 @@ use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const POLL: Duration = Duration::from_millis(500);
@@ -37,7 +37,7 @@ pub(crate) const POLL: Duration = Duration::from_millis(500);
 pub const KEEP_RUNS: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// A line in worker.log, which is the worker's stderr.
 pub(crate) fn note(line: &str) {
-    eprintln!("{} {line}", local_timestamp(now()));
+    eprintln!("{} {line}", local_timestamp(SystemClock.now()));
 }
 /// How long a harness gets to exit after SIGTERM before it is killed.
 pub(crate) const TERM_GRACE: Duration = Duration::from_secs(5);
@@ -287,9 +287,17 @@ impl fmt::Display for OpenError {
 
 pub struct RunDir {
     path: PathBuf,
+    clock: Arc<dyn Clock>,
 }
 
 impl RunDir {
+    fn at(settings: &Settings, path: PathBuf) -> RunDir {
+        RunDir {
+            path,
+            clock: Arc::clone(&settings.clock),
+        }
+    }
+
     /// Claims a fresh run id for `agent` and creates its directory.
     /// Run dirs hold the task and the harness's whole transcript, so only the
     /// user can read them.
@@ -301,7 +309,7 @@ impl RunDir {
             let id = format!("{agent}-{}", short_token());
             let path = runs.join(&id);
             match fs::DirBuilder::new().mode(0o700).create(&path) {
-                Ok(()) => return Ok((id, RunDir { path })),
+                Ok(()) => return Ok((id, RunDir::at(settings, path))),
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
                 Err(e) => return Err(format!("can't create {}: {e}", path.display())),
             }
@@ -309,9 +317,7 @@ impl RunDir {
     }
 
     pub fn open(settings: &Settings, id: &str) -> Result<(RunRecord, RunDir), OpenError> {
-        let dir = RunDir {
-            path: settings.runs_dir().join(id),
-        };
+        let dir = RunDir::at(settings, settings.runs_dir().join(id));
         let record = dir.record()?;
         Ok((record, dir))
     }
@@ -409,7 +415,7 @@ impl RunDir {
                 &record.route.agent,
                 &record.route.account,
                 outcome.status(),
-                now(),
+                self.clock.now(),
             )
         {
             note(&format!("couldn't log the run's outcome as an event: {error}"));
@@ -423,25 +429,25 @@ impl RunDir {
     }
 
     pub fn renew_lease(&self) -> Result<(), String> {
-        write_atomic(&self.file("lease"), now().to_string().as_bytes())
+        write_atomic(&self.file("lease"), self.clock.now().to_string().as_bytes())
     }
 
-    /// How long since a waiter renewed the lease. One renewed "in the future",
-    /// after the clock stepped back, counts as just renewed.
-    pub(crate) fn lease_age(&self) -> Duration {
-        let path = self.file("lease");
-        match fs::metadata(&path).and_then(|m| m.modified()) {
-            Ok(renewed) => renewed.elapsed().unwrap_or_else(|_| {
-                // Set back to now, so an abandoned run doesn't also live out
-                // the clock's step.
-                let _ = fs::File::options()
-                    .write(true)
-                    .open(&path)
-                    .and_then(|f| f.set_modified(SystemTime::now()));
-                Duration::ZERO
-            }),
-            Err(_) => Duration::MAX,
+    /// Whether nobody renewed the lease for longer than `lease`. One renewed
+    /// "in the future", after the clock stepped back, counts as just renewed.
+    pub(crate) fn lease_lapsed(&self, lease: Duration) -> bool {
+        let renewed = fs::read_to_string(self.file("lease"))
+            .ok()
+            .and_then(|text| text.trim().parse::<u64>().ok());
+        let Some(renewed) = renewed else {
+            return true;
+        };
+        let now = self.clock.now();
+        if renewed > now {
+            // Set back to now, so an abandoned run doesn't also live out the
+            // clock's step.
+            let _ = self.renew_lease();
         }
+        Duration::from_secs(now.saturating_sub(renewed)) > lease
     }
 
     pub(crate) fn cancel_reason(&self) -> Option<String> {
@@ -613,7 +619,10 @@ fn dirs(settings: &Settings) -> Vec<RunDir> {
     let Ok(entries) = fs::read_dir(settings.runs_dir()) else {
         return Vec::new();
     };
-    entries.flatten().map(|entry| RunDir { path: entry.path() }).collect()
+    entries
+        .flatten()
+        .map(|entry| RunDir::at(settings, entry.path()))
+        .collect()
 }
 
 /// Deletes finished runs started longer ago than `keep`, and runs whose record
@@ -628,7 +637,7 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
     for run in list(settings).iter().filter(|run| matches!(run.state, State::Lost)) {
         let _ = run.dir.reap_lost();
     }
-    let cutoff = now().saturating_sub(keep.as_secs());
+    let cutoff = settings.now().saturating_sub(keep.as_secs());
     let (old, kept): (Vec<Run>, Vec<Run>) = list(settings)
         .into_iter()
         .partition(|run| matches!(run.state, State::Finished(_)) && run.record.started_at <= cutoff);
@@ -698,7 +707,7 @@ pub(crate) mod tests {
             worktree: None,
             resume: None,
             depth: 1,
-            started_at: 0,
+            started_at: settings.now(),
             next: Vec::new(),
             asked_effort: None,
             fell_back_from: Vec::new(),
@@ -745,7 +754,7 @@ pub(crate) mod tests {
     #[test]
     fn a_record_from_another_version_is_reported_as_that_not_as_missing() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let (id, run_dir) = waiting_run(&settings, &neon());
         assert!(RunDir::open(&settings, &id).is_ok());
 
@@ -773,9 +782,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_lease_lapses_once_nobody_renewed_it_for_its_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        let lease = settings.lease;
+        clock.set(1_000);
+        let (_, run) = waiting_run(&settings, &neon());
+
+        clock.set(1_000 + lease.as_secs());
+        assert!(!run.lease_lapsed(lease), "not yet at exactly its length");
+        clock.set(1_001 + lease.as_secs());
+        assert!(run.lease_lapsed(lease));
+        run.renew_lease().unwrap();
+        assert!(!run.lease_lapsed(lease));
+    }
+
+    #[test]
+    fn a_lease_renewed_after_the_clock_stepped_back_counts_as_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        let lease = settings.lease;
+        clock.set(10_000);
+        let (_, run) = waiting_run(&settings, &neon());
+
+        clock.set(6_400);
+        assert!(!run.lease_lapsed(lease));
+        // Its length runs from the step, not from the renewal ahead of it.
+        clock.set(6_401 + lease.as_secs());
+        assert!(run.lease_lapsed(lease));
+    }
+
+    #[test]
+    fn finished_runs_older_than_a_week_are_pruned_and_younger_ones_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        let done = Outcome::Failed { error: "no".into() };
+        clock.set(1_000_000);
+        let (_, old) = waiting_run(&settings, &neon());
+        old.write_outcome(&done).unwrap();
+        let (_, going) = waiting_run(&settings, &neon());
+        clock.set(1_000_000 + 24 * 60 * 60);
+        let (_, young) = waiting_run(&settings, &neon());
+        young.write_outcome(&done).unwrap();
+
+        clock.set(1_000_000 + KEEP_RUNS.as_secs());
+        assert_eq!(prune(&settings, KEEP_RUNS, None), 1);
+        assert!(!old.path().exists());
+        assert!(young.path().exists());
+        assert!(going.path().exists(), "a run still waiting is never pruned");
+    }
+
+    #[test]
     fn prune_drops_an_unreadable_run_once_its_worker_is_gone() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let mut gone = Command::new("true").spawn().unwrap();
         gone.wait().unwrap();
         let other_version = |worker: u32| {

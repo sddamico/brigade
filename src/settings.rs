@@ -1,6 +1,8 @@
 use crate::harness::Harness;
+use crate::time::Clock;
 use crate::vars::{Env, NeededBy, UnsetVar};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Runs started by a brigade worker are one level deeper than their parent.
@@ -26,16 +28,23 @@ pub const PASSED_VARS: [&str; 5] = [
 /// within seconds of a wait slice ending, so only a stopped waiter lets it lapse.
 const DEFAULT_LEASE_SECS: u64 = 90;
 
-/// What `main` finds out about the process from outside its variables.
+/// What `main` works out about the machine brigade runs on.
 #[derive(Default)]
 pub struct Probes {
     pub in_codex_linux_sandbox: bool,
+    /// The machine's time zone name, when it can tell.
+    pub local_zone: Option<String>,
 }
 
-/// Everything brigade reads from its environment, read in one place.
+/// What brigade reads from its environment, read in one place, and the clock
+/// it tells the time by.
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub env: Env,
+    pub clock: Arc<dyn Clock>,
+    /// The machine's zone, which brigade reads local times in. A harness's
+    /// reset time that names another zone isn't read.
+    pub local_zone: Option<String>,
     pub roster_file: PathBuf,
     pub state_dir: PathBuf,
     pub depth: u32,
@@ -55,7 +64,7 @@ pub struct Settings {
 }
 
 impl Settings {
-    pub fn new(env: Env, probes: Probes) -> Result<Settings, String> {
+    pub fn new(env: Env, probes: Probes, clock: Arc<dyn Clock>) -> Result<Settings, String> {
         let set = |name: &str| env.var(name).filter(|v| !v.is_empty());
         let home = set("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
         let config = set("XDG_CONFIG_HOME")
@@ -99,9 +108,15 @@ impl Settings {
             // commands the user approved to run outside the sandbox, too.
             in_codex_sandbox: set("CODEX_SANDBOX") == Some("seatbelt") || probes.in_codex_linux_sandbox,
             mcp_host: set(MCP_HOST_VAR).map(str::to_owned),
+            local_zone: probes.local_zone,
+            clock,
             env,
             home,
         })
+    }
+
+    pub fn now(&self) -> u64 {
+        self.clock.now()
     }
 
     /// Where `host` finds the user's own subagents. A custom harness names its
@@ -131,7 +146,11 @@ impl Settings {
     }
 }
 
+/// Settings under `dir`, on a clock at 1,000 that the test can set.
 #[cfg(test)]
-pub(crate) fn test_settings(dir: &std::path::Path) -> Settings {
-    Settings::new(Env::from_pairs([("HOME", dir.to_str().unwrap())]), Probes::default()).unwrap()
+pub(crate) fn test_settings(dir: &std::path::Path) -> (Settings, Arc<crate::time::FixedClock>) {
+    let clock = Arc::new(crate::time::FixedClock::at(1_000));
+    let env = Env::from_pairs([("HOME", dir.to_str().unwrap())]);
+    let settings = Settings::new(env, Probes::default(), clock.clone()).unwrap();
+    (settings, clock)
 }

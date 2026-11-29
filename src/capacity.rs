@@ -233,7 +233,14 @@ pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<String> {
     let results: Vec<(String, Result<Vec<Quota>, ReadError>)> = std::thread::scope(|scope| {
         let reads: Vec<_> = readable
             .iter()
-            .map(|account| scope.spawn(move || (account.name.clone(), usage::read(account, &settings.env, now))))
+            .map(|account| {
+                scope.spawn(move || {
+                    (
+                        account.name.clone(),
+                        usage::read(account, &settings.env, settings.local_zone.as_deref(), now),
+                    )
+                })
+            })
             .collect();
         reads.into_iter().filter_map(|read| read.join().ok()).collect()
     });
@@ -293,13 +300,13 @@ mod tests {
         "#,
         );
         let dir = tempfile::tempdir().unwrap();
-        let unset = test_settings(dir.path());
+        let (unset, _) = test_settings(dir.path());
         assert_eq!(capacity(&unset, &roster, 0)[0].agents[0].model, "example-$MODEL");
         assert_eq!(agents(&unset, &roster, 0)[0].routes[0].model, "example-$MODEL");
 
         let set = Settings {
             env: Env::from_pairs([("MODEL", "model-30b")]),
-            ..test_settings(dir.path())
+            ..test_settings(dir.path()).0
         };
         assert_eq!(capacity(&set, &roster, 0)[0].agents[0].model, "example-model-30b");
         assert_eq!(agents(&set, &roster, 0)[0].routes[0].model, "example-model-30b");

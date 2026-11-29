@@ -4,6 +4,7 @@
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct FileLock {
     _file: fs::File,
@@ -26,10 +27,42 @@ pub fn lock(path: &Path) -> Result<FileLock, String> {
     Ok(FileLock { _file: file })
 }
 
+/// Replaces `path`'s contents in one step. Each write goes through a temporary
+/// file of its own, since several processes renew the same lease: with a
+/// shared one, a writer could empty it between another's write and rename.
 pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
     let mut tmp = path.as_os_str().to_os_string();
-    tmp.push(".tmp");
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    tmp.push(format!(".{}-{write}.tmp", std::process::id()));
     fs::write(&tmp, contents)
         .and_then(|()| fs::rename(&tmp, path))
-        .map_err(|e| format!("can't write {}: {e}", path.display()))
+        .map_err(|e| {
+            let _ = fs::remove_file(&tmp);
+            format!("can't write {}: {e}", path.display())
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concurrent_writers_never_leave_the_file_empty_or_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lease");
+        write_atomic(&path, b"1000000000").unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for _ in 0..500 {
+                        write_atomic(&path, b"1000000000").unwrap();
+                    }
+                });
+            }
+            for _ in 0..2_000 {
+                assert_eq!(fs::read(&path).unwrap(), b"1000000000");
+            }
+        });
+    }
 }

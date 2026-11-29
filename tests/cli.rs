@@ -2,6 +2,7 @@
 //! record how they were called and print canned output.
 
 use brigade::roster::Roster;
+use brigade::time::{Clock, SystemClock};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs;
@@ -126,6 +127,10 @@ fn stdout(output: &Output) -> String {
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn now() -> u64 {
+    SystemClock.now()
 }
 
 fn is_alive(pid: i32) -> bool {
@@ -782,7 +787,8 @@ fn a_waiter_whose_caller_was_killed_stops_holding_the_run() {
     .id;
     let harness = sandbox.harness_pid("agy");
     let lease = sandbox.run_dir(&id).join("lease");
-    let detached_at = fs::metadata(&lease).unwrap().modified().unwrap();
+    let renewed_at = || fs::read_to_string(&lease).ok()?.trim().parse::<u64>().ok();
+    let detached_at = renewed_at().unwrap();
 
     // A stand-in for a forwarder's shell: it waits on the run, then is killed
     // outright, leaving its `brigade wait` orphaned.
@@ -798,9 +804,7 @@ fn a_waiter_whose_caller_was_killed_stops_holding_the_run() {
         .unwrap();
     let waiter = await_pid(&waiter_pid);
     let held_lease = eventually(Duration::from_secs(5), || {
-        fs::metadata(&lease)
-            .and_then(|metadata| metadata.modified())
-            .is_ok_and(|renewed_at| renewed_at > detached_at)
+        renewed_at().is_some_and(|renewed| renewed > detached_at)
     });
     caller.kill().unwrap();
     caller.wait().unwrap();
@@ -1280,7 +1284,7 @@ fn claude_reports_usage_and_the_reset_in_its_stream() {
 #[test]
 fn wait_holds_a_run_until_its_accounts_limit_resets() {
     let sandbox = Sandbox::new();
-    let reset = brigade::time::now() + 4;
+    let reset = now() + 4;
     let limited = sandbox
         .command(&["run", "opus", "go"])
         .env("FAKE_LIMIT", "claude")
@@ -1424,56 +1428,6 @@ agents = ["neon", "hydrogen", "opus"]
 }
 
 #[test]
-fn when_a_backoff_runs_out_one_run_tries_the_limit_and_the_rest_wait() {
-    let sandbox = Sandbox::new();
-    let roster = Roster::built_in();
-    let model = &roster.get("neon").unwrap().agent.model;
-    let limited = sandbox
-        .command(&["run", "neon", "go"])
-        .env("FAKE_LIMIT", "agy")
-        .output()
-        .unwrap();
-    assert_eq!(limited.status.code(), Some(4));
-    // Wind the backoff back so it has run out.
-    let state = sandbox.root().join("state/brigade/accounts/agy.json");
-    let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
-    value["models"][model]["retry_at"] = (brigade::time::now() - 1).into();
-    fs::write(&state, value.to_string()).unwrap();
-
-    let waiting: Vec<String> = (0..3)
-        .map(|_| {
-            detach_with(
-                &sandbox,
-                &["neon", "--wait", "go"],
-                &[("FAKE_LIMIT", "agy"), ("FAKE_SLEEP", "1")],
-            )
-            .id
-        })
-        .collect();
-    assert!(
-        eventually(Duration::from_secs(8), || {
-            let account = fs::read_to_string(&state).unwrap();
-            let account: serde_json::Value = serde_json::from_str(&account).unwrap();
-            account["models"][model]["retry_at"]
-                .as_u64()
-                .is_some_and(|retry_at| retry_at > brigade::time::now())
-                && run_rows(&sandbox).iter().all(|run| run["state"] != "running")
-        }),
-        "the probe never recorded its failed retry"
-    );
-    for id in &waiting {
-        assert_eq!(run_state(&sandbox, id), "waiting", "a run asked to wait keeps waiting");
-        assert!(sandbox.brigade(&["cancel", id]).status.success());
-    }
-    assert_eq!(calls(&sandbox, "agy"), 2, "one probe after the first limit, not three");
-    let backoff = serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&state).unwrap()).unwrap();
-    assert_eq!(
-        backoff["models"][model]["backoff_secs"], 3600,
-        "the failed probe doubled it"
-    );
-}
-
-#[test]
 fn capacity_and_agents_show_a_probed_route_as_probing() {
     let sandbox = Sandbox::new();
     let roster = Roster::built_in();
@@ -1487,7 +1441,7 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
     // Wind the backoff back so it has run out.
     let state = sandbox.root().join("state/brigade/accounts/agy.json");
     let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
-    value["models"][model]["retry_at"] = (brigade::time::now() - 1).into();
+    value["models"][model]["retry_at"] = (now() - 1).into();
     fs::write(&state, value.to_string()).unwrap();
 
     let probe = detach_with(&sandbox, &["neon", "go"], &[("FAKE_SLEEP", "30")]).id;
@@ -1574,7 +1528,7 @@ fn a_probe_that_hits_a_model_limit_lets_the_next_run_try_the_account_limit() {
     // An account-wide limit whose backoff has run out, so the next run probes it.
     let state = sandbox.root().join("state/brigade/accounts/agy.json");
     fs::create_dir_all(state.parent().unwrap()).unwrap();
-    let now = brigade::time::now();
+    let now = now();
     let limit = serde_json::json!({
         "limit": { "since": now - 3600, "retry_at": now - 1, "backoff_secs": 1800, "message": "credits too low" }
     });
@@ -1659,7 +1613,7 @@ models = { agy = "gemini-4-neon" }
     let mut value: serde_json::Value = serde_json::from_str(&fs::read_to_string(&state).unwrap()).unwrap();
     for quota in value["quotas"].as_array_mut().unwrap() {
         if quota["name"] == "codex, 5-hour" {
-            quota["resets_at"] = (brigade::time::now() - 1).into();
+            quota["resets_at"] = (now() - 1).into();
         }
     }
     fs::write(&state, value.to_string()).unwrap();
