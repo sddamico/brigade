@@ -487,10 +487,11 @@ impl AccountState {
         lifting_last_on_each_scope(held)
     }
 
-    /// What holds back a model none of `routed` is, one hold a model: of the
-    /// limit a run that chose the model hit and the used-up quotas that name
-    /// it, under the harness's name for it, the one that lifts last. A run reaches these by choosing
-    /// its own model, so no route shows them.
+    /// What holds back a model none of `routed` is: the limit a run that
+    /// chose the model hit, or a used-up quota that names it, under the
+    /// harness's name for it. Of several on one model, the one that lifts
+    /// last. A run reaches these by choosing its own model, so no route shows
+    /// them.
     pub fn in_effect_off_routes(
         &self,
         routed: &[&str],
@@ -1419,7 +1420,7 @@ mod tests {
                     Some(5_000),
                     covering(&["gemini-4-neon", "gemini-3.8-flash", "example-model"]),
                 ),
-                quota("Gemini daily", 1.0, Some(5_000), covering(&["gemini-3.8-flash"])),
+                quota("Gemini weekly", 1.0, Some(8_000), covering(&["gemini-3.8-flash"])),
                 quota("Claude models", 1.0, Some(5_000), covering(&["Claude Opus 5.5"])),
                 quota("Everything", 1.0, Some(5_000), Covers::All),
                 quota("Spare", 0.4, Some(5_000), covering(&["gemini-4-argon"])),
@@ -1436,11 +1437,12 @@ mod tests {
             held,
             [
                 (model("example-model"), Cause::Message("credits too low".into())),
-                (model("gemini-3.8-flash"), used_up("Gemini Models")),
+                (model("gemini-3.8-flash"), used_up("Gemini weekly")),
             ],
-            "one hold a model; a routed model, however its quota spells it, is its route's to show"
+            "one hold a model, the one that lifts last; a routed model, however its quota spells it, is its \
+             route's to show"
         );
-        assert!(state.in_effect_off_routes(&routed, 5_000, &going).is_empty());
+        assert!(state.in_effect_off_routes(&routed, 8_000, &going).is_empty());
     }
 
     #[test]
