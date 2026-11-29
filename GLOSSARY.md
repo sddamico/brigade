@@ -10,7 +10,7 @@
 
 **Served model**: the model a server that switches models has loaded, as its `/v1/models` reports it to `capacity --refresh`. When the server lists exactly one model, an account with `models_url` gives its agents the matching `[[served_model]]` entry's best-for and benchmark.
 
-**Route**: an agent as one account offers it: the harness, model and account a run on it uses. An agent several accounts offer has a route through each, and a run takes the first route with capacity, in account order. `brigade agents` shows each route's state: free, full (its account is running its `max_runs`), limited, or probing (a run is trying a limit whose backoff ran out, and the rest wait for it).
+**Route**: an agent as one account offers it: the harness, model and account a run on it uses. An agent several accounts offer has a route through each, and a run takes the first route with capacity, in account order. A route the run passed over, limited or full, stays a candidate: the run looks at every route each time, so it takes that one later if it frees up first. `brigade agents` shows each route's state: free, full (its account is running its `max_runs`), limited, or probing (a run is trying a limit whose backoff ran out, and the rest wait for it).
 
 **Agent**: a named intelligence a task can go to, like opus or sol: a catalog entry, or an account's own agent with its model, harness and optionally an effort and extra environment and CLI arguments. With no effort in the roster or on the call, the harness's own default effort applies.
 
@@ -50,7 +50,7 @@
 
 **Usage limit**: the harness's account running out of usage, such as Claude Code's session or weekly limit, Codex's usage limit or agy's quota. A run that hits one ends as limited, with exit code 4, apart from other failures, because retrying it before the limit resets fails the same way.
 
-**Fallback**: the agent a run switches to when its agent hits a usage limit, chosen ahead of time in the user roster's `[fallbacks]` table or with `--fallback` on the call. The fallback gets the same task, in the same directory or worktree, on its own model and effort. Only one switch is made: a fallback's own fallback is never followed, and a resumed session never falls back.
+**Fallback**: the agent a run switches to when no route of its agent can take it, chosen ahead of time in the user roster's `[fallbacks]` table or with `--fallback` on the call. The fallback gets the same task, in the same directory or worktree, on its own model and effort. Its routes follow the agent's among the run's candidates, so a run that looks again goes back to an agent's route that freed up. A fallback's own fallback is never followed, and a resumed session never falls back.
 
 **Account**: credentials runs draw on, and so share usage limits and slots with: a Claude subscription, a ChatGPT plan, an agy login, a local model server. It names its harness, the catalog agents it offers and agents of its own, `max_runs`, and environment and arguments for every run on it.
 
@@ -62,7 +62,7 @@
 
 **Probe**: the one run brigade lets try a limit the harness gave no reset time for, once its backoff runs out. Other runs on the limit wait for it, or end as limited without `--wait`. A probe that gets through clears the limit, and one that's limited again doubles the backoff. However else its attempt ends, even on a limit on another model or on the account, the next run may try the limit.
 
-**Waiting run**: a run brigade has accepted but holds until its account has capacity: for a slot on a full account, or for a limit to reset when the run asked to `--wait`.
+**Waiting run**: a run brigade has accepted but holds until one of its routes has capacity: for a slot on a full account, or, when the run asked to `--wait`, for a limit to reset or for the probe trying it to end. `brigade runs` and `brigade capacity` list and count it under the route holding it.
 
 **Event**: something an orchestrator may want to act on, kept in brigade's event log: `run_finished` (a run's state), `limit_hit` (an account or model ran out of usage, and until when) and `limit_lifted`. Each has an id one higher than the last, which serves as the cursor for reading what came after it.
 

@@ -1,5 +1,5 @@
 use brigade::access::Access;
-use brigade::accounts::{self, Availability};
+use brigade::accounts;
 use brigade::capacity;
 use brigade::effort::Effort;
 use brigade::events;
@@ -8,12 +8,13 @@ use brigade::process::{self, Lineage, SignalTrap};
 use brigade::report;
 use brigade::roster::{Agent, Roster};
 use brigade::run_status::RunStatus;
-use brigade::runs::{self, Outcome, RUN_RECORD_VERSION, RunDir, RunRecord, State, StoredRoute};
+use brigade::runs::{self, CancelReason, Outcome, RUN_RECORD_VERSION, RunDir, RunRecord, State, StoredRoute};
 use brigade::settings::{MAX_DEPTH, Probes, Settings};
-use brigade::time::{SystemClock, local_time, system_zone};
+use brigade::time::{SystemClock, system_zone};
 use brigade::vars::{Env, NeededBy, UnsetVar};
 use brigade::views::{CancelView, RunRow, RunView};
-use brigade::{worker, worktree};
+use brigade::worker::{self, Hold};
+use brigade::worktree;
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use std::cell::Cell;
@@ -208,13 +209,14 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 }
                 state
             } else {
-                dir.cancel("cancelled with brigade cancel")?
+                dir.cancel(&CancelReason::User)?
             };
             let code = if json {
                 let record = dir.record().map_err(|e| e.to_string())?;
                 let report = dir.worktree_report();
+                let hold = waiting_for(&settings, &record, &state);
                 print_json(&CancelView {
-                    run: RunView::new(&record, &state, dir.path(), report.as_ref()),
+                    run: RunView::new(&record, &state, dir.path(), report.as_ref(), hold.as_ref()),
                     already_finished,
                 });
                 exit_code(&state)
@@ -261,10 +263,14 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 .into_iter()
                 .filter(|run| state.is_none_or(|s| run.state.status() == s))
                 .collect();
+            let rows: Vec<RunRow> = runs
+                .iter()
+                .map(|run| RunRow::new(run, worker::listed_on(&settings, run)))
+                .collect();
             if json {
-                print_json(&runs.iter().map(RunRow::new).collect::<Vec<_>>());
+                print_json(&rows);
             } else {
-                print!("{}", report::runs(&runs, settings.now()));
+                print!("{}", report::runs(&rows, settings.now()));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -365,20 +371,17 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
             (_, result) => result,
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let route = routes.remove(0);
     // Expanded now, like the route's own model, so the record and the
     // account's limits name the model the harness gets.
-    let model = match args.model {
-        Some(template) => NeededBy::AskedModel
-            .expand(&template, &settings.env)
-            .map_err(|e| unset(settings, e))?,
-        None => route.model.clone(),
-    };
-    let effort = args.effort.or(route.effort);
-    if args.resume.is_some() && !route.harness.can_resume() {
+    let asked_model = args
+        .model
+        .map(|template| NeededBy::AskedModel.expand(&template, &settings.env))
+        .transpose()
+        .map_err(|e| unset(settings, e))?;
+    if args.resume.is_some() && !routes[0].harness.can_resume() {
         return Err(format!(
             "{} runs in {}, which can't continue a session: its harness has no resume_args",
-            route.agent, route.harness
+            args.agent, routes[0].harness
         ));
     }
     // A resumed session lives in its own harness, where no other agent can pick it up.
@@ -388,7 +391,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         (None, true) => None,
     };
     if let Some(name) = &fallback {
-        if name == &route.agent {
+        if name == &args.agent {
             return Err(format!("{name} can't fall back to itself"));
         }
         let fallback_routes = roster.routes(name);
@@ -405,7 +408,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
                 "--no-fallback runs without it"
             };
             let fallback = stored(settings, &entry.agent)
-                .map_err(|error| format!("{error}; it's {}'s fallback, so {skip}", route.agent))?;
+                .map_err(|error| format!("{error}; it's {}'s fallback, so {skip}", args.agent))?;
             routes.push(fallback);
         }
     }
@@ -424,7 +427,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     runs::prune(settings, runs::KEEP_RUNS, Some(&cwd));
     let _ = events::prune(&settings.state_dir, runs::KEEP_RUNS, settings.now());
 
-    let (id, dir) = RunDir::allocate(settings, &route.agent)?;
+    let (id, dir) = RunDir::allocate(settings, &args.agent)?;
     let (worktree, cwd) = if args.worktree {
         match worktree::create(settings, &cwd, &id) {
             Ok((worktree, run_cwd)) => (Some(worktree), run_cwd),
@@ -440,16 +443,15 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         version: RUN_RECORD_VERSION,
         id,
         cwd,
-        model,
-        route,
-        effort,
+        routes,
+        current: 0,
+        asked_model,
+        asked_effort: args.effort,
         access: if args.write { Access::Write } else { Access::ReadOnly },
         worktree,
         resume: args.resume,
         depth: settings.depth + 1,
         started_at: settings.now(),
-        next: routes,
-        asked_effort: args.effort,
         fell_back_from: Vec::new(),
         waited: None,
         harness_session: None,
@@ -460,7 +462,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     if args.detach {
         runs::spawn_worker(&record, &dir)?;
         if args.json {
-            print_json(&RunView::new(&record, &State::Running, dir.path(), None));
+            print_json(&RunView::new(&record, &State::Running, dir.path(), None, None));
         } else {
             print!("{}", report::started(&record));
         }
@@ -477,7 +479,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     let started = Instant::now();
     let state = match dir.wait(None, &|| signals.signal().is_some() || orphaned()) {
         state @ (State::Running | State::Waiting) => match signals.signal() {
-            Some(signal) => dir.cancel(&interrupted_by(signal))?,
+            Some(signal) => dir.cancel(&CancelReason::Interrupted { signal })?,
             None => state,
         },
         state => state,
@@ -510,29 +512,11 @@ fn unset(settings: &Settings, error: UnsetVar) -> String {
     }
 }
 
-/// What a waiting run waits for, as `brigade wait` explains it.
-fn waiting_for(settings: &Settings, record: &RunRecord) -> String {
-    let route = &record.route;
-    let running = || runs::counts(settings).get(&route.account).map_or(0, |c| c.running);
-    let availability = accounts::load(settings, &route.account).availability(
-        &record.model,
-        Some(&record.id),
-        &running,
-        route.max_runs,
-        settings.now(),
-        &|id| runs::is_going(settings, id),
-    );
-    match (availability, route.max_runs) {
-        (Availability::Limited { limit, .. }, _) => match limit.until {
-            Some(until) => format!("which is limited until {}", local_time(until)),
-            None => format!(
-                "which is limited, and brigade tries it again after {}",
-                local_time(limit.retry_at)
-            ),
-        },
-        (Availability::Probing { probe, .. }, _) => format!("which is limited while run {probe} tries it"),
-        (Availability::Full, Some(max)) => format!("which is already running as many as it takes ({max})"),
-        (Availability::Free | Availability::Full, _) => "for a slot".to_string(),
+/// What holds a waiting run back now.
+fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord, state: &State) -> Option<Hold<'a>> {
+    match state {
+        State::Waiting => worker::waiting_for(settings, record),
+        _ => None,
     }
 }
 
@@ -554,22 +538,14 @@ fn orphan_check() -> impl Fn() -> bool {
     }
 }
 
-fn interrupted_by(signal: i32) -> String {
-    match signal {
-        libc::SIGINT => "interrupted".to_string(),
-        libc::SIGHUP => "its terminal closed (SIGHUP)".to_string(),
-        libc::SIGTERM => "brigade was told to stop (SIGTERM)".to_string(),
-        other => format!("brigade got signal {other}"),
-    }
-}
-
 /// Reads the run afresh, since a run that fell back now names its fallback's route.
 fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, waited: u64) -> Result<ExitCode, String> {
     let record = &dir.record().map_err(|e| e.to_string())?;
     let worktree = dir.worktree_report();
     let worktree = worktree.as_ref();
+    let hold = waiting_for(settings, record, state);
     if json {
-        print_json(&RunView::new(record, state, dir.path(), worktree));
+        print_json(&RunView::new(record, state, dir.path(), worktree, hold.as_ref()));
         return Ok(exit_code(state));
     }
     match state {
@@ -586,10 +562,7 @@ fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, wai
             eprint!("{}", report::cancelled(record, reason, dir.path(), worktree));
         }
         State::Running => print!("{}", report::still_running(record, waited)),
-        State::Waiting => print!(
-            "{}",
-            report::still_waiting(record, &waiting_for(settings, record), waited)
-        ),
+        State::Waiting => print!("{}", report::still_waiting(record, hold.as_ref(), waited)),
         State::Lost => eprint!("{}", report::lost(record, dir.path())),
     }
     Ok(exit_code(state))

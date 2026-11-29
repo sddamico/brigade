@@ -1,12 +1,15 @@
 //! Takes a slot on the run's account and supervises the harness.
 
 use crate::access::Access;
-use crate::accounts::{self, Availability, Limit, Usage};
+use crate::accounts::{self, AccountState, Availability, Limit, Usage};
 use crate::harness::Harness;
 use crate::invocation::{self, ParseFailure, Request};
 use crate::lock::write_atomic;
 use crate::process::{SignalTrap, Tree, stop};
-use crate::runs::{Outcome, POLL, RunDir, RunRecord, Skip, StoredRoute, TERM_GRACE, Waited, counts, is_going, note};
+use crate::runs::{
+    CancelReason, HarnessSession, LeftBehind, Outcome, POLL, Run, RunDir, RunRecord, State, StoredRoute, TERM_GRACE,
+    Waited, WaitedOn, Why, is_going, note, running,
+};
 use crate::settings::{DEPTH_VAR, Settings};
 use crate::worktree::{self, WorktreeReport};
 use std::fs;
@@ -27,67 +30,72 @@ const SLOT_POLL: Duration = Duration::from_secs(2);
 /// Claude Code's usage windows that span every model on the account.
 const ACCOUNT_WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
 
-/// The worker's job: takes a slot on the run's account, runs the harness CLI
-/// until it exits, the run is cancelled or its lease lapses, and records the
-/// outcome. A limited account, known beforehand or hit during the run, hands
-/// the run to its fallback when it has one.
+/// The worker's job: takes a slot on the first of the run's routes that has
+/// capacity, runs the harness CLI until it exits, the run is cancelled or its
+/// lease lapses, and records the outcome. A limit hit during the run sends it
+/// back to look at every route again.
 pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Duration) -> Outcome {
     let signals = SignalTrap::install(&[libc::SIGTERM, libc::SIGHUP]);
     let mut record = record;
     let task = dir.task();
+    let mut hit: Option<Hit> = None;
     let outcome = match &task {
         Err(error) => Outcome::Failed { error: error.clone() },
         Ok(task) => loop {
-            let outcome = match take_slot(settings, &record, dir, lease, &signals) {
-                Slot::Taken(index, skip, waited) => {
-                    if index > 0 {
-                        record = record.switch(index - 1, skip.expect("a route left behind says why"));
-                    }
+            let outcome = match (take_slot(settings, &record, dir, lease, &signals), hit.take()) {
+                (Slot::Taken { route, left, waited }, _) => {
+                    record.switch(route, left);
                     if let Some(waited) = waited {
-                        let before = record.waited.as_ref().map_or(0, |w| w.secs);
-                        record.waited = Some(Waited {
-                            secs: before + waited.secs,
-                            why: waited.why,
-                        });
+                        record.add_wait(waited);
                     }
                     // Written before it starts, so a waiter reports the route that runs.
                     if let Err(error) = dir.write_record(&record) {
                         break Outcome::Failed { error };
                     }
                     let (outcome, session) = run_harness(settings, &record, dir, task, lease, &signals);
-                    if !matches!(outcome, Outcome::Done { .. }) && session.is_some() {
-                        record.harness_session = session;
+                    if let Some(id) = session.filter(|_| !matches!(outcome, Outcome::Done { .. })) {
+                        record.harness_session = Some(HarnessSession {
+                            route: record.current,
+                            id,
+                        });
                         let _ = dir.write_record(&record);
                     }
                     outcome
                 }
-                Slot::Limited { limit, model, probe } => Outcome::Limited {
-                    error: limit.message,
-                    ran: false,
-                    until: limit.until,
-                    retry_at: (limit.until.is_none() && probe.is_none()).then_some(limit.retry_at),
-                    model,
-                    probe,
-                },
-                Slot::Ended(outcome) => outcome,
+                (Slot::Limited { left, limit }, hit) => {
+                    // The run ends on the route it's on, so it didn't leave that one behind.
+                    if hit.as_ref().is_some_and(|hit| hit.listed) {
+                        record.fell_back_from.pop();
+                    }
+                    for (route, passed) in left.into_iter().enumerate() {
+                        if route != record.current {
+                            record.leave(passed);
+                        }
+                    }
+                    let _ = dir.write_record(&record);
+                    break match hit {
+                        Some(hit) => limit.outcome(hit.error, true),
+                        None => {
+                            let error = limit.limit.message.clone();
+                            limit.outcome(error, false)
+                        }
+                    };
+                }
+                (Slot::Ended(outcome), _) => break outcome,
             };
             match &outcome {
-                Outcome::Limited { error, ran: true, .. } if !record.next.is_empty() => {
-                    let skip = Skip {
-                        error: error.clone(),
-                        limited: true,
-                    };
-                    record = record.switch(0, skip);
-                    // The run gives up its slot and waits for one on the next route's account.
+                // A run with other routes, or asked to wait, outlasts a limit it hits.
+                Outcome::Limited { error, ran: true, .. } if record.routes.len() > 1 || record.wait => {
+                    let why = Why::Limited { message: error.clone() };
+                    let listed = record.leave(LeftBehind::new(record.route(), why));
+                    // The run gives up its slot and looks at every route again.
                     if let Err(error) = dir.write_record(&record).and_then(|_| dir.mark_waiting()) {
                         break Outcome::Failed { error };
                     }
-                }
-                // A run asked to wait outlasts a limit it hits, too.
-                Outcome::Limited { ran: true, .. } if record.wait => {
-                    if let Err(error) = dir.mark_waiting() {
-                        break Outcome::Failed { error };
-                    }
+                    hit = Some(Hit {
+                        error: error.clone(),
+                        listed,
+                    });
                 }
                 _ => break outcome,
             }
@@ -103,8 +111,8 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                 &worktree::commit_message(
                     task.as_deref().unwrap_or(""),
                     &record.id,
-                    &record.route.agent,
-                    &record.route.account,
+                    &record.route().agent,
+                    &record.route().account,
                 ),
             ),
             Outcome::Failed { .. } | Outcome::Limited { .. } | Outcome::Cancelled { .. } => worktree::tidy(worktree),
@@ -128,120 +136,263 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
     outcome
 }
 
+/// The limit a run hit on its route, which it ends with if it looks again
+/// and no route can take it, and whether noting the route as left behind
+/// added it to the record.
+struct Hit {
+    error: String,
+    listed: bool,
+}
+
 enum Slot {
-    /// A slot on the route at this index of the run's routes, the current one
-    /// first, why the current one was left behind if it was, and how long the
-    /// run waited for it.
-    Taken(usize, Option<Skip>, Option<Waited>),
-    /// Every route is limited and the run won't wait: the first route's limit,
-    /// its model when the limit is on the model alone, and the run trying it
-    /// if one is.
+    /// A slot on `routes[route]`, the routes looked at before it and why
+    /// each couldn't take the run, and how long the run waited for it.
+    Taken {
+        route: usize,
+        left: Vec<LeftBehind>,
+        waited: Option<Waited>,
+    },
+    /// Every route is limited and the run won't wait: why each route couldn't
+    /// take it, and the limit on the route the run is on.
     Limited {
-        limit: Limit,
-        model: Option<String>,
-        probe: Option<String>,
+        left: Vec<LeftBehind>,
+        limit: RouteLimit,
     },
     Ended(Outcome),
 }
 
-/// Takes a slot on the first route that has capacity. Waits while a route is
-/// only full, or when the run asked to wait out its limits.
+/// What keeps a route from taking a run now.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Held {
+    /// Its account is running as many runs as it takes.
+    Full {
+        max_runs: u32,
+    },
+    Limited(RouteLimit),
+}
+
+/// A limit or used-up quota holding runs back on a route.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RouteLimit {
+    pub limit: Limit,
+    /// The model it's on; None when it's on the whole account.
+    pub model: Option<String>,
+    /// The run trying the limit now that its backoff ran out, which holds the
+    /// rest until it ends.
+    pub probe: Option<String>,
+}
+
+impl Held {
+    /// What keeps a route with this availability from taking a run; None
+    /// when nothing does.
+    fn of(availability: Availability, max_runs: Option<u32>) -> Option<Held> {
+        match availability {
+            Availability::Free => None,
+            Availability::Full => max_runs.map(|max_runs| Held::Full { max_runs }),
+            Availability::Limited { limit, model } => Some(Held::Limited(RouteLimit {
+                limit,
+                model,
+                probe: None,
+            })),
+            Availability::Probing { limit, model, probe } => Some(Held::Limited(RouteLimit {
+                limit,
+                model,
+                probe: Some(probe),
+            })),
+        }
+    }
+
+    fn why(&self) -> Why {
+        match self {
+            Held::Full { .. } => Why::Full,
+            Held::Limited(held) => Why::Limited {
+                message: held.limit.message.clone(),
+            },
+        }
+    }
+
+    /// What a run that waited on a route held this way waited for.
+    fn waited_on(&self) -> WaitedOn {
+        match self {
+            Held::Full { .. } => WaitedOn::Slot,
+            Held::Limited(RouteLimit { probe: Some(run), .. }) => WaitedOn::Probe { run: run.clone() },
+            Held::Limited(_) => WaitedOn::LimitReset,
+        }
+    }
+}
+
+impl RouteLimit {
+    /// The run's outcome when this limit ends it: `error` as the harness or
+    /// the limit said it, with when the route frees up.
+    fn outcome(self, error: String, ran: bool) -> Outcome {
+        let RouteLimit { limit, model, probe } = self;
+        Outcome::Limited {
+            error,
+            ran,
+            until: limit.until,
+            retry_at: (limit.until.is_none() && probe.is_none()).then_some(limit.retry_at),
+            model,
+            probe,
+        }
+    }
+}
+
+/// What holds a run none of whose routes can take it.
+#[derive(Debug, PartialEq)]
+enum Holding {
+    /// A slot on `routes[route]`, which is full. A slot frees up whenever a
+    /// run there ends, so a full route holds the run before any limit does.
+    Slot { route: usize, max_runs: u32 },
+    /// Every route is limited: each one's limit, in order.
+    Limits(Vec<RouteLimit>),
+}
+
+fn holding(looked: Vec<Held>) -> Holding {
+    let mut limits = Vec::new();
+    for (route, held) in looked.into_iter().enumerate() {
+        match held {
+            Held::Full { max_runs } => return Holding::Slot { route, max_runs },
+            Held::Limited(limit) => limits.push(limit),
+        }
+    }
+    Holding::Limits(limits)
+}
+
+/// The route a waiting run waits on, and what holds it there.
+#[derive(Debug, PartialEq)]
+pub struct Hold<'a> {
+    pub route: &'a StoredRoute,
+    /// The model the run would use there.
+    pub model: &'a str,
+    pub held: Held,
+}
+
+/// What a waiting run waits on now, by the rule its worker looks by; None when
+/// a route is free and the worker takes it on its next look.
+pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Option<Hold<'a>> {
+    let looked = (0..record.routes.len())
+        .map(|route| {
+            let state = accounts::load(settings, &record.routes[route].account);
+            Held::of(
+                availability(settings, record, route, &state, settings.now()),
+                record.routes[route].max_runs,
+            )
+        })
+        .collect::<Option<Vec<Held>>>()?;
+    let (route, held) = match holding(looked) {
+        Holding::Slot { route, max_runs } => (route, Held::Full { max_runs }),
+        // A run that waits out its limits waits on its first route's.
+        Holding::Limits(mut limits) => (0, Held::Limited(limits.swap_remove(0))),
+    };
+    Some(Hold {
+        route: &record.routes[route],
+        model: record.model_on(route),
+        held,
+    })
+}
+
+/// The route a run is counted and listed under: the one holding it while it
+/// waits, otherwise the one it's on.
+pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> &'a StoredRoute {
+    match run.state {
+        State::Waiting => waiting_for(settings, &run.record).map_or(run.record.route(), |hold| hold.route),
+        _ => run.record.route(),
+    }
+}
+
+/// Takes a slot on the first route that has capacity, looking at every route
+/// each time. Waits while a route is full, or when the run asked to wait out
+/// its limits.
 fn take_slot(settings: &Settings, record: &RunRecord, dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Slot {
     let started = Instant::now();
     let mut next_look = started;
-    let mut waiting_for: Option<String> = None;
+    // What held each route at the last look, once the run has waited.
+    let mut last: Option<Vec<Held>> = None;
     loop {
         if let Some(reason) = stop_reason(dir, lease, signals) {
             return Slot::Ended(Outcome::Cancelled { reason });
         }
         if Instant::now() >= next_look {
-            let routes = std::iter::once((&record.route, record.model.as_str()))
-                .chain(record.next.iter().map(|route| (route, route.model.as_str())));
-            let (mut skip, mut first_limit, mut any_full) = (None, None, false);
-            for (index, (route, model)) in routes.enumerate() {
-                let (limit, model, probe) = match claim(settings, route, model, &record.id, dir) {
-                    Ok(Availability::Free) => {
-                        let waited = waiting_for.map(|why| Waited {
-                            secs: started.elapsed().as_secs(),
-                            why,
-                        });
-                        return Slot::Taken(index, skip, waited);
+            let mut looked = Vec::new();
+            for route in 0..record.routes.len() {
+                match claim(settings, record, route, dir) {
+                    Ok(None) => {
+                        return Slot::Taken {
+                            route,
+                            left: left_behind(record, &looked),
+                            waited: last.map(|last| Waited {
+                                secs: started.elapsed().as_secs(),
+                                on: last[route].waited_on(),
+                            }),
+                        };
                     }
-                    Ok(Availability::Limited { limit, model }) => (limit, model, None),
-                    Ok(Availability::Probing { limit, model, probe }) => (limit, model, Some(probe)),
-                    Ok(Availability::Full) => {
-                        if index == 0 {
-                            skip = Some(Skip {
-                                error: format!("the {} account was running as many runs as it takes", route.account),
-                                limited: false,
-                            });
-                        }
-                        any_full = true;
-                        continue;
-                    }
+                    Ok(Some(held)) => looked.push(held),
                     Err(error) => return Slot::Ended(Outcome::Failed { error }),
-                };
-                if index == 0 {
-                    skip = Some(Skip {
-                        error: limit.message.clone(),
-                        limited: true,
-                    });
                 }
-                first_limit.get_or_insert(Slot::Limited { limit, model, probe });
             }
-            if !any_full
+            if let Holding::Limits(mut limits) = holding(looked.clone())
                 && !record.wait
-                && let Some(limited) = first_limit
             {
-                return limited;
+                return Slot::Limited {
+                    left: left_behind(record, &looked),
+                    limit: limits.swap_remove(record.current),
+                };
             }
-            waiting_for = Some(if any_full {
-                "for a free slot".to_string()
-            } else {
-                "for a usage limit to reset".to_string()
-            });
+            last = Some(looked);
             next_look = Instant::now() + SLOT_POLL;
         }
         std::thread::sleep(POLL);
     }
 }
 
-/// The route's availability to this run, read under the account's lock so two
-/// runs can't both take the last slot. On `Free` the run has taken the slot,
-/// and becomes the probe of any backoff on the route that ran out.
-fn claim(
-    settings: &Settings,
-    route: &StoredRoute,
-    model: &str,
-    run: &str,
-    dir: &RunDir,
-) -> Result<Availability, String> {
+/// Why each of the first routes, in order, couldn't take the run.
+fn left_behind(record: &RunRecord, looked: &[Held]) -> Vec<LeftBehind> {
+    record
+        .routes
+        .iter()
+        .zip(looked)
+        .map(|(route, held)| LeftBehind::new(route, held.why()))
+        .collect()
+}
+
+/// `routes[route]`'s availability to the run, given its account's state.
+fn availability(settings: &Settings, record: &RunRecord, route: usize, state: &AccountState, now: u64) -> Availability {
+    let (model, route) = (record.model_on(route), &record.routes[route]);
+    let running = || running(settings).get(&route.account).copied().unwrap_or(0);
+    state.availability(model, Some(&record.id), &running, route.max_runs, now, &|id| {
+        is_going(settings, id)
+    })
+}
+
+/// What keeps `routes[route]` from taking the run, read under the account's
+/// lock so two runs can't both take the last slot. None when nothing does:
+/// the run has taken the slot, and become the probe of any backoff on the
+/// route that ran out.
+fn claim(settings: &Settings, record: &RunRecord, route: usize, dir: &RunDir) -> Result<Option<Held>, String> {
     let now = settings.now();
-    let account = &route.account;
+    let account = &record.routes[route].account;
     let _lock = accounts::lock(settings, account)?;
     let mut state = accounts::load(settings, account);
-    let running = || counts(settings).get(account).map_or(0, |c| c.running);
-    let availability = state.availability(model, Some(run), &running, route.max_runs, now, &|id| {
-        is_going(settings, id)
-    });
-    if availability == Availability::Free {
-        if state.claim_probe(model, run, now) {
+    let held = Held::of(
+        availability(settings, record, route, &state, now),
+        record.routes[route].max_runs,
+    );
+    if held.is_none() {
+        if state.claim_probe(record.model_on(route), &record.id, now) {
             accounts::save(settings, account, &state)?;
         }
         fs::remove_file(dir.file("waiting")).map_err(|e| format!("can't take a slot: {e}"))?;
     }
-    Ok(availability)
+    Ok(held)
 }
 
-fn stop_reason(dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Option<String> {
-    match signals.signal() {
-        None => {}
-        Some(libc::SIGHUP) => return Some("brigade's worker got SIGHUP".to_string()),
-        _ => return Some("brigade's worker got SIGTERM".to_string()),
+fn stop_reason(dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Option<CancelReason> {
+    if let Some(signal) = signals.signal() {
+        return Some(CancelReason::WorkerSignal { signal });
     }
     dir.cancel_reason().or_else(|| {
         dir.lease_lapsed(lease)
-            .then(|| format!("nobody waited on it for {}s", lease.as_secs()))
+            .then_some(CancelReason::LeaseLapsed { secs: lease.as_secs() })
     })
 }
 
@@ -259,11 +410,11 @@ fn run_harness(
     // A run probes a limit for one attempt. Getting through or hitting the
     // same limit again already settled it; however else the attempt ended,
     // even on another limit, the next run may try it.
-    if let Err(error) = accounts::release_probe(settings, &record.route.account, &record.id) {
+    if let Err(error) = accounts::release_probe(settings, &record.route().account, &record.id) {
         note(&format!("couldn't let go of the limits the run was probing: {error}"));
     }
     let stdout = fs::read_to_string(dir.file("stdout.log")).unwrap_or_default();
-    (outcome, invocation::session(&record.route.harness, &stdout))
+    (outcome, invocation::session(&record.route().harness, &stdout))
 }
 
 fn run_harness_once(
@@ -275,6 +426,7 @@ fn run_harness_once(
     signals: &SignalTrap,
 ) -> Outcome {
     let last_message_file = dir.file("last-message.txt");
+    let route = record.route();
     let resolved = match record.resolve(&settings.env) {
         Ok(resolved) => resolved,
         Err(error) => {
@@ -284,9 +436,9 @@ fn run_harness_once(
         }
     };
     let invocation = invocation::build(Request {
-        harness: &record.route.harness,
+        harness: &route.harness,
         resolved,
-        effort: record.effort,
+        effort: record.effort(),
         access: record.access,
         cwd: &record.cwd,
         resume: record.resume.as_deref(),
@@ -393,7 +545,10 @@ fn run_harness_once(
             }
         }
         if let Some(reason) = stop_reason(dir, lease, signals) {
-            note(&format!("stopping it: {reason}"));
+            note(&format!(
+                "stopping it: {}",
+                serde_json::to_string(&reason).expect("cancel reasons serialize")
+            ));
             stop(&mut child, TERM_GRACE);
             return Outcome::Cancelled { reason };
         }
@@ -404,9 +559,9 @@ fn run_harness_once(
     let stdout = fs::read_to_string(&stdout_path).unwrap_or_default();
     let stderr = fs::read_to_string(&stderr_path).unwrap_or_default();
     let last_message = fs::read_to_string(&last_message_file).ok();
-    let usage = invocation::usage(&record.route.harness, &stdout);
+    let usage = invocation::usage(&route.harness, &stdout);
     let outcome = match invocation::parse(
-        &record.route.harness,
+        &route.harness,
         &stdout,
         &stderr,
         last_message.as_deref(),
@@ -417,7 +572,7 @@ fn run_harness_once(
                 error: format!(
                     "{} didn't continue session {asked}; it started session {got} instead, so the earlier \
                      conversation isn't in it",
-                    record.route.harness.product()
+                    route.harness.product()
                 ),
             },
             _ => Outcome::Done {
@@ -454,7 +609,8 @@ fn run_harness_once(
 /// Records what the run showed about its account, and fills a limited
 /// outcome in with when the account frees up.
 fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage: Option<Usage>) -> Outcome {
-    let account = &record.route.account;
+    let route = record.route();
+    let account = &route.account;
     let now = settings.now();
     let rejected = usage.as_ref().filter(|u| u.status == "rejected");
     let rejected_until = rejected.and_then(|u| u.resets_at);
@@ -466,10 +622,10 @@ fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage
         .is_some_and(|w| ACCOUNT_WINDOWS.contains(&w));
     // A ChatGPT plan's usage limit covers every model on it, unless Codex says
     // which model it's for.
-    let codex_plan = record.route.harness == Harness::Codex
+    let codex_plan = route.harness == Harness::Codex
         && matches!(&outcome, Outcome::Limited { error, .. } if !error.contains("usage limit for"));
     let account_wide = claude_window || codex_plan;
-    let model = (!account_wide).then_some(record.model.as_str());
+    let model = (!account_wide).then_some(record.model());
     if let Some(usage) = usage {
         let _ = accounts::record_usage(settings, account, Usage { at: now, ..usage });
     }
@@ -492,7 +648,7 @@ fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage
             }
         }
         Outcome::Done { .. } => {
-            let _ = accounts::record_success(settings, account, &record.model);
+            let _ = accounts::record_success(settings, account, record.model());
             outcome
         }
         outcome => outcome,
@@ -502,7 +658,7 @@ fn note_account(settings: &Settings, record: &RunRecord, outcome: Outcome, usage
 /// Claude Code's limit message names its reset ("resets 1am
 /// (America/New_York)") even when no rate-limit event came with a time.
 fn claude_reset_in(record: &RunRecord, error: &str, local_zone: Option<&str>, now: u64) -> Option<u64> {
-    if record.route.harness != Harness::Claude {
+    if record.route().harness != Harness::Claude {
         return None;
     }
     let (_, when) = error.rsplit_once("resets ")?;
@@ -535,29 +691,61 @@ mod tests {
     }
 
     #[test]
+    fn a_run_waits_on_the_first_full_route_before_any_limit() {
+        let limited = |probe: Option<&str>| RouteLimit {
+            limit: Limit {
+                since: 0,
+                until: None,
+                retry_at: 60,
+                backoff_secs: 1_800,
+                message: "out of usage".into(),
+                probe: None,
+            },
+            model: None,
+            probe: probe.map(String::from),
+        };
+        assert_eq!(
+            holding(vec![
+                Held::Limited(limited(None)),
+                Held::Full { max_runs: 1 },
+                Held::Full { max_runs: 2 },
+            ]),
+            Holding::Slot { route: 1, max_runs: 1 },
+            "a slot frees up when any run ends, and a limit may not for hours"
+        );
+        assert_eq!(
+            holding(vec![
+                Held::Limited(limited(Some("neon-000002"))),
+                Held::Limited(limited(None))
+            ]),
+            Holding::Limits(vec![limited(Some("neon-000002")), limited(None)])
+        );
+    }
+
+    #[test]
     fn when_a_backoff_runs_out_one_run_probes_and_the_rest_are_held() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, clock) = settings(dir.path());
         let neon = neon();
         let ran_out = backoff(&settings, &neon);
         let runs: Vec<(String, RunDir)> = (0..3).map(|_| waiting_run(&settings, &neon)).collect();
-        let try_claim = |(run, dir): &(String, RunDir)| claim(&settings, &neon, &neon.model, run, dir).unwrap();
+        let try_claim = |(_, dir): &(String, RunDir)| claim(&settings, &dir.record().unwrap(), 0, dir).unwrap();
+        let backed_off = |held: Option<Held>| matches!(held, Some(Held::Limited(RouteLimit { probe: None, .. })));
 
         clock.set(ran_out - 1);
         for run in &runs {
-            assert!(
-                matches!(try_claim(run), Availability::Limited { .. }),
-                "the backoff holds every run"
-            );
+            assert!(backed_off(try_claim(run)), "the backoff holds every run");
         }
 
         clock.set(ran_out);
         let (probe, probe_dir) = &runs[0];
-        assert_eq!(try_claim(&runs[0]), Availability::Free);
+        assert_eq!(try_claim(&runs[0]), None);
         assert_eq!(probe_dir.state(), State::Running);
         for run in &runs[1..] {
             match try_claim(run) {
-                Availability::Probing { probe: holder, .. } => assert_eq!(&holder, probe),
+                Some(Held::Limited(RouteLimit {
+                    probe: Some(holder), ..
+                })) => assert_eq!(&holder, probe),
                 other => panic!("the run should be held by the probe: {other:?}"),
             }
             assert_eq!(run.1.state(), State::Waiting);
@@ -568,10 +756,7 @@ mod tests {
         backoff(&settings, &neon);
         accounts::release_probe(&settings, &neon.account, probe).unwrap();
         for run in &runs[1..] {
-            assert!(
-                matches!(try_claim(run), Availability::Limited { .. }),
-                "the new backoff holds the rest"
-            );
+            assert!(backed_off(try_claim(run)), "the new backoff holds the rest");
         }
     }
 
@@ -584,11 +769,11 @@ mod tests {
         clock.set(backoff(&settings, &neon));
         let (_, going) = waiting_run(&settings, &neon);
         fs::remove_file(going.file("waiting")).unwrap();
-        let (run, run_dir) = waiting_run(&settings, &neon);
+        let (_, run_dir) = waiting_run(&settings, &neon);
 
         assert_eq!(
-            claim(&settings, &neon, &neon.model, &run, &run_dir),
-            Ok(Availability::Full)
+            claim(&settings, &run_dir.record().unwrap(), 0, &run_dir),
+            Ok(Some(Held::Full { max_runs: 1 }))
         );
         let state = accounts::load(&settings, &neon.account);
         assert_eq!(state.models[&neon.model].probe, None);

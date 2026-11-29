@@ -6,9 +6,11 @@ use crate::accounts::{Availability, Cleared, Limit};
 use crate::capacity::{AccountCapacity, AgentCapacity, AgentView, RouteView};
 use crate::effort::Effort;
 use crate::roster::{Benchmark, BenchmarkSource, Source};
-use crate::runs::{Outcome, Run, RunRecord};
+use crate::runs::{CancelReason, Outcome, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
-use crate::worktree::{WorktreeReport, WorktreeState};
+use crate::views::RunRow;
+use crate::worker::{Held, Hold, RouteLimit};
+use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState};
 use std::path::Path;
 
 /// A detached run's wait slice. It stays under the 2 minute default timeout of
@@ -16,24 +18,25 @@ use std::path::Path;
 pub const WAIT_SLICE_SECS: u64 = 100;
 
 pub fn done(record: &RunRecord, session: Option<&str>, message: &str, worktree: Option<&WorktreeReport>) -> String {
-    let route = &record.route;
+    let route = record.route();
     let mut out = format!(
-        "{message}\n\n{}[brigade] {} ran in {} ({}, {}, {}) as run {}\n",
+        "{message}\n\n{}[brigade] {} ran in {} on the {} account ({}, {}, {}) as run {}\n",
         fell_back(record),
         route.agent,
         route.harness,
-        record.model,
-        effort_label(record.effort),
+        route.account,
+        record.model(),
+        effort_label(record.effort()),
         record.access.as_str(),
         record.id,
     );
     if let Some(session) = session {
         // A resumed session keeps whatever this run chose over the roster.
         let mut choices = String::new();
-        if record.model != route.model {
-            choices.push_str(&format!(" --model {}", shell_quote(&record.model)));
+        if record.model() != route.model {
+            choices.push_str(&format!(" --model {}", shell_quote(record.model())));
         }
-        if let Some(effort) = record.effort.filter(|_| record.effort != route.effort) {
+        if let Some(effort) = record.effort().filter(|_| record.effort() != route.effort) {
             choices.push_str(&format!(" --effort {effort}"));
         }
         if record.access == Access::Write {
@@ -53,9 +56,10 @@ pub fn done(record: &RunRecord, session: Option<&str>, message: &str, worktree: 
 
 pub fn failed(record: &RunRecord, error: &str, logs: &Path, worktree: Option<&WorktreeReport>) -> String {
     format!(
-        "{}[brigade] {} failed: {error}\n{}{}[brigade] logs: {}\n",
+        "{}[brigade] {} failed on the {} account: {error}\n{}{}[brigade] logs: {}\n",
         fell_back(record),
-        record.route.agent,
+        record.route().agent,
+        record.route().account,
         harness_session(record),
         worktree_lines(record, worktree),
         logs.display()
@@ -63,15 +67,24 @@ pub fn failed(record: &RunRecord, error: &str, logs: &Path, worktree: Option<&Wo
 }
 
 /// The session a run that didn't finish left behind, so it can be resumed or
-/// deleted.
+/// deleted. One from a route the run has since left names that route's account.
 fn harness_session(record: &RunRecord) -> String {
-    let product = record.route.harness.product();
-    match (&record.harness_session, &record.resume) {
-        (Some(session), Some(asked)) if session != asked => {
-            format!("[brigade] its {product} session is {session}, a new one, not {asked} as asked\n")
+    let Some(session) = &record.harness_session else {
+        return String::new();
+    };
+    let route = &record.routes[session.route];
+    let product = route.harness.product();
+    let on = if session.route == record.current {
+        String::new()
+    } else {
+        format!(" on the {} account", route.account)
+    };
+    let id = &session.id;
+    match &record.resume {
+        Some(asked) if asked != id => {
+            format!("[brigade] its {product} session{on} is {id}, a new one, not {asked} as asked\n")
         }
-        (Some(session), _) => format!("[brigade] its {product} session is {session}\n"),
-        (None, _) => String::new(),
+        _ => format!("[brigade] its {product} session{on} is {id}\n"),
     }
 }
 
@@ -113,11 +126,8 @@ pub fn limited(record: &RunRecord, outcome: &Outcome, logs: &Path, worktree: Opt
     else {
         unreachable!("only limited outcomes are reported as limited")
     };
-    let (agent, harness, account) = (
-        &record.route.agent,
-        record.route.harness.product(),
-        &record.route.account,
-    );
+    let route = record.route();
+    let (agent, harness, account) = (&route.agent, route.harness.product(), &route.account);
     let limited = match model {
         Some(model) => format!("{model} on the {account} account"),
         None => format!("the {account} account"),
@@ -156,26 +166,20 @@ pub fn limited(record: &RunRecord, outcome: &Outcome, logs: &Path, worktree: Opt
     )
 }
 
-/// Says which agent a run started on when a usage limit made it switch, and
-/// when that agent's limit resets.
-/// Every route or agent the run left behind, each with where it went next and
-/// why, and how long it waited for capacity.
+/// Every route the run left behind and why, one line each, and how long it
+/// waited for capacity. Where it went is the run's own line.
 fn fell_back(record: &RunRecord) -> String {
-    let hops = &record.fell_back_from;
     let mut out = String::new();
-    for (i, from) in hops.iter().enumerate() {
-        let (agent, account) = match hops.get(i + 1) {
-            Some(next) => (&next.agent, &next.account),
-            None => (&record.route.agent, &record.route.account),
-        };
-        let to = format!("{agent} ran on the {account} account instead");
-        out.push_str(&if from.limited {
-            format!(
-                "[brigade] {} hit a usage limit on the {} account, so {to}: {}\n",
-                from.agent, from.account, from.error
-            )
-        } else {
-            format!("[brigade] {}, so {to}\n", from.error)
+    for from in &record.fell_back_from {
+        let (agent, account) = (&from.agent, &from.account);
+        out.push_str(&match &from.why {
+            Why::Limited { message } => {
+                format!("[brigade] {agent} hit a usage limit on the {account} account: {message}\n")
+            }
+            Why::Full => format!(
+                "[brigade] {agent} on the {account} account was passed over: the account was running as many runs \
+                 as it takes\n"
+            ),
         });
     }
     if let Some(waited) = &record.waited {
@@ -183,12 +187,26 @@ fn fell_back(record: &RunRecord) -> String {
             0..120 => format!("{}s", waited.secs),
             secs => format!("{} min", secs / 60),
         };
-        out.push_str(&format!("[brigade] it waited {took} {} before it ran\n", waited.why));
+        let on = match &waited.on {
+            WaitedOn::Slot => "for a free slot".to_string(),
+            WaitedOn::LimitReset => "for a usage limit to reset".to_string(),
+            WaitedOn::Probe { run } => format!("for run {run} to try a usage limit"),
+        };
+        out.push_str(&format!("[brigade] it waited {took} {on} before it ran\n"));
     }
     out
 }
 
-pub fn cancelled(record: &RunRecord, reason: &str, logs: &Path, worktree: Option<&WorktreeReport>) -> String {
+pub fn cancelled(record: &RunRecord, reason: &CancelReason, logs: &Path, worktree: Option<&WorktreeReport>) -> String {
+    let reason = match reason {
+        CancelReason::User => "cancelled with brigade cancel".to_string(),
+        CancelReason::Interrupted { signal: libc::SIGINT } => "interrupted".to_string(),
+        CancelReason::Interrupted { signal: libc::SIGHUP } => "its terminal closed (SIGHUP)".to_string(),
+        CancelReason::Interrupted { signal: libc::SIGTERM } => "brigade was told to stop (SIGTERM)".to_string(),
+        CancelReason::Interrupted { signal } => format!("brigade got {}", signal_name(*signal)),
+        CancelReason::LeaseLapsed { secs } => format!("nobody waited on it for {secs}s"),
+        CancelReason::WorkerSignal { signal } => format!("brigade's worker got {}", signal_name(*signal)),
+    };
     format!(
         "{}[brigade] run {} was cancelled: {reason}\n{}[brigade] logs: {}\n",
         fell_back(record),
@@ -196,6 +214,15 @@ pub fn cancelled(record: &RunRecord, reason: &str, logs: &Path, worktree: Option
         worktree_lines(record, worktree),
         logs.display()
     )
+}
+
+fn signal_name(signal: i32) -> String {
+    match signal {
+        libc::SIGINT => "SIGINT".to_string(),
+        libc::SIGHUP => "SIGHUP".to_string(),
+        libc::SIGTERM => "SIGTERM".to_string(),
+        other => format!("signal {other}"),
+    }
 }
 
 /// Where a run's changes ended up, so an orchestrator relaying only the text
@@ -207,9 +234,10 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
     let (path, branch) = (worktree.path.display(), &worktree.branch);
     let mut out = match report.and_then(|r| r.checkout_changed.as_ref()) {
         Some(change) => format!(
-            "[brigade] warning: the user's checkout {} changed during the run: {change}. Unless the user did that, \
-             the agent worked there instead of in its worktree. Check that checkout before carrying on\n",
-            worktree.checkout.display()
+            "[brigade] warning: the user's checkout {} changed during the run: {}. Unless the user did that, the \
+             agent worked there instead of in its worktree. Check that checkout before carrying on\n",
+            worktree.checkout.display(),
+            checkout_change(change),
         ),
         None => String::new(),
     };
@@ -247,6 +275,18 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
     out
 }
 
+fn checkout_change(change: &CheckoutChange) -> String {
+    let on = |branch: &Option<String>| match branch {
+        Some(branch) => format!("branch {branch}"),
+        None => "a detached HEAD".to_string(),
+    };
+    let short = |sha: &str| sha.chars().take(7).collect::<String>();
+    match change {
+        CheckoutChange::Branch { was, now } => format!("it's on {} now, not {}", on(now), on(was)),
+        CheckoutChange::Head { was, now } => format!("its HEAD moved from {} to {}", short(was), short(now)),
+    }
+}
+
 fn effort_label(effort: Option<Effort>) -> String {
     match effort {
         Some(effort) => format!("effort {effort}"),
@@ -265,8 +305,8 @@ pub fn started(record: &RunRecord) -> String {
     };
     format!(
         "[brigade] started run {id} ({} in {}{place}). Wait for it with: brigade wait {id} --timeout {WAIT_SLICE_SECS}\n",
-        record.route.agent,
-        record.route.harness,
+        record.route().agent,
+        record.route().harness,
         id = record.id,
     )
 }
@@ -281,13 +321,31 @@ pub fn still_running(record: &RunRecord, waited: u64) -> String {
     )
 }
 
-/// `why` says what the run waits for: the account's limit or a free slot.
-pub fn still_waiting(record: &RunRecord, why: &str, waited: u64) -> String {
+/// `hold` is what the run waits on; None when a route has just freed up.
+pub fn still_waiting(record: &RunRecord, hold: Option<&Hold>, waited: u64) -> String {
+    let what = match hold {
+        None => "for a slot".to_string(),
+        Some(hold) => {
+            let why = match &hold.held {
+                Held::Full { max_runs } => format!("which is already running as many as it takes ({max_runs})"),
+                Held::Limited(RouteLimit { probe: Some(probe), .. }) => {
+                    format!("which is limited while run {probe} tries it")
+                }
+                Held::Limited(RouteLimit { limit, .. }) => match limit.until {
+                    Some(until) => format!("which is limited until {}", local_time(until)),
+                    None => format!(
+                        "which is limited, and brigade tries it again after {}",
+                        local_time(limit.retry_at)
+                    ),
+                },
+            };
+            format!("for the {} account, {why}", hold.route.account)
+        }
+    };
     format!(
-        "[brigade] run {id} is still waiting for the {account} account, {why}, after {waited}s. Wait again with: \
-         brigade wait {id} --timeout {WAIT_SLICE_SECS}\n",
+        "[brigade] run {id} is still waiting {what}, after {waited}s. Wait again with: brigade wait {id} --timeout \
+         {WAIT_SLICE_SECS}\n",
         id = record.id,
-        account = record.route.account,
     )
 }
 
@@ -520,17 +578,16 @@ pub fn cleared(account: &str, cleared: &Cleared) -> String {
     format!("forgot {} on the {account} account", listing(&forgot, "and"))
 }
 
-pub fn runs(runs: &[Run], now: u64) -> String {
+pub fn runs(rows: &[RunRow], now: u64) -> String {
     let mut out = String::new();
-    for run in runs {
-        let record = &run.record;
+    for row in rows {
         out.push_str(&format!(
             "{}  {}  {}  {}  {}\n",
-            record.id,
-            record.route.agent,
-            record.route.account,
-            run.state.status(),
-            age(now.saturating_sub(record.started_at)),
+            row.id,
+            row.agent,
+            row.account,
+            row.state,
+            age(now.saturating_sub(row.started_at)),
         ));
     }
     out

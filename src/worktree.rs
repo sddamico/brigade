@@ -36,7 +36,18 @@ pub struct WorktreeReport {
     pub worktree: WorktreeState,
     /// How the checkout changed during the run, which it never should.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub checkout_changed: Option<String>,
+    pub checkout_changed: Option<CheckoutChange>,
+}
+
+/// How the user's checkout moved while a run had its worktree: a switched
+/// branch or a new HEAD means the agent worked there instead.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CheckoutChange {
+    /// None is a detached HEAD.
+    Branch { was: Option<String>, now: Option<String> },
+    /// The same branch, at another commit.
+    Head { was: String, now: String },
 }
 
 /// What became of a run's worktree once the run ended.
@@ -158,26 +169,19 @@ fn position(checkout: &Path) -> Result<(String, String), String> {
     ))
 }
 
-/// How the user's checkout moved while the run had its worktree: a switched
-/// branch or a new HEAD means the agent worked there instead.
-pub fn checkout_change(worktree: &Worktree) -> Option<String> {
+pub fn checkout_change(worktree: &Worktree) -> Option<CheckoutChange> {
     let (head, branch) = position(&worktree.checkout).ok()?;
-    let name = |branch: &str| match branch {
-        "" => "a detached HEAD".to_string(),
-        branch => format!("branch {branch}"),
-    };
+    let named = |branch: &str| Some(branch.to_string()).filter(|b| !b.is_empty());
     if branch != worktree.checkout_branch {
-        Some(format!(
-            "it's on {} now, not {}",
-            name(&branch),
-            name(&worktree.checkout_branch)
-        ))
+        Some(CheckoutChange::Branch {
+            was: named(&worktree.checkout_branch),
+            now: named(&branch),
+        })
     } else if head != worktree.checkout_head {
-        Some(format!(
-            "its HEAD moved from {} to {}",
-            &worktree.checkout_head[..7],
-            &head[..7]
-        ))
+        Some(CheckoutChange::Head {
+            was: worktree.checkout_head.clone(),
+            now: head,
+        })
     } else {
         None
     }

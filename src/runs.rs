@@ -52,13 +52,19 @@ pub const RUN_RECORD_VERSION: u32 = 1;
 pub struct RunRecord {
     pub version: u32,
     pub id: String,
-    /// The route the run is on: the first it was given, or the one it moved to.
-    pub route: StoredRoute,
-    /// The model the run uses: the agent's, unless the call chose another.
-    pub model: String,
-    /// None leaves the effort to the harness's own default.
+    /// Every route the run may take, in order: the agent's routes, then its
+    /// fallback's. Each look for a slot goes through all of them, so a route
+    /// the run passed over is taken later if it frees up first.
+    pub routes: Vec<StoredRoute>,
+    /// The index in `routes` of the route the run took last, or of the first
+    /// before it has taken one.
+    pub current: usize,
+    /// The model the call chose over the first route's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effort: Option<Effort>,
+    pub asked_model: Option<String>,
+    /// The effort the call asked for, which carries over to a route that takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_effort: Option<Effort>,
     pub access: Access,
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,23 +74,16 @@ pub struct RunRecord {
     /// The depth the worker runs at, one more than whoever started it.
     pub depth: u32,
     pub started_at: u64,
-    /// Where the task goes when `route` can't take it: the agent's other
-    /// routes, then its fallback's, in order.
+    /// Each route the run left behind, the first time it did, and why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub next: Vec<StoredRoute>,
-    /// The effort the call asked for, which carries over to a route that takes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asked_effort: Option<Effort>,
-    /// Each route or agent the run left behind, in order; `route` is where it went.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub fell_back_from: Vec<FellBack>,
+    pub fell_back_from: Vec<LeftBehind>,
     /// How long the run waited for capacity before it ran, and what for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waited: Option<Waited>,
-    /// The session the harness started on a run that failed or hit a limit, so
-    /// it can be found and resumed or deleted.
+    /// The session the harness started on the run's last attempt that failed
+    /// or hit a limit, so it can be found and resumed or deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness_session: Option<String>,
+    pub harness_session: Option<HarnessSession>,
     /// Wait for a limited account to free up instead of ending as limited.
     #[serde(default)]
     pub wait: bool,
@@ -118,6 +117,12 @@ impl StoredRoute {
     pub fn supports(&self, effort: Effort) -> bool {
         Efforts(&self.efforts).supports(effort)
     }
+
+    /// The effort a run asking for `asked` gets on this route: that one if
+    /// the route takes it, otherwise the route's own.
+    pub fn effort_for(&self, asked: Option<Effort>) -> Option<Effort> {
+        asked.filter(|effort| self.supports(*effort)).or(self.effort)
+    }
 }
 
 impl From<&roster::Agent> for StoredRoute {
@@ -136,56 +141,139 @@ impl From<&roster::Agent> for StoredRoute {
     }
 }
 
-/// The route a run left before a usage limit or a full account made it switch.
+/// A route the run didn't take, or left after hitting a limit there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct FellBack {
+pub struct LeftBehind {
     pub agent: String,
     pub account: String,
     pub harness: Harness,
-    /// Why it couldn't take the run: the harness's message about the limit,
-    /// or that the account was full.
-    pub error: String,
-    /// False when the account was full rather than limited.
-    pub limited: bool,
+    #[serde(flatten)]
+    pub why: Why,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "snake_case")]
+pub enum Why {
+    /// A usage limit, with the harness's message about it.
+    Limited { message: String },
+    /// The account was running as many runs as it takes.
+    Full,
+}
+
+impl LeftBehind {
+    pub(crate) fn new(route: &StoredRoute, why: Why) -> LeftBehind {
+        LeftBehind {
+            agent: route.agent.clone(),
+            account: route.account.clone(),
+            harness: route.harness.clone(),
+            why,
+        }
+    }
+
+    fn is_on(&self, route: &LeftBehind) -> bool {
+        self.agent == route.agent && self.account == route.account
+    }
+}
+
+/// A session a harness started, on the route whose harness has it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HarnessSession {
+    /// The index in the run's `routes` of the route the attempt ran on.
+    pub route: usize,
+    pub id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Waited {
     pub secs: u64,
-    pub why: String,
+    #[serde(flatten)]
+    pub on: WaitedOn,
 }
 
-/// Why a run left a route behind.
-pub(crate) struct Skip {
-    pub(crate) error: String,
-    pub(crate) limited: bool,
+/// What a run waited for before it took a slot.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "on", rename_all = "snake_case")]
+pub enum WaitedOn {
+    /// A free slot on a full account.
+    Slot,
+    /// A usage limit to reset.
+    LimitReset,
+    /// The run trying a limit whose backoff ran out, which holds the rest.
+    Probe { run: String },
+}
+
+/// Why a run was cancelled. The `cancel` file holds it for the worker.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CancelReason {
+    /// `brigade cancel`.
+    User,
+    /// A foreground `brigade run` got this signal.
+    Interrupted { signal: i32 },
+    /// Nobody renewed the lease for this long.
+    LeaseLapsed { secs: u64 },
+    /// The worker itself got this signal.
+    WorkerSignal { signal: i32 },
 }
 
 impl RunRecord {
-    /// The run's model, expanded when the run started, with its route's env
-    /// and args expanded now.
+    /// The run's model on its route, expanded when the run started, with
+    /// the route's env and args expanded now.
     pub fn resolve(&self, env: &Env) -> Result<Resolved, UnsetVar> {
-        let route = &self.route;
-        NeededBy::route(&route.agent, &route.account).resolve(self.model.clone(), &route.env, &route.args, env)
+        let route = self.route();
+        NeededBy::route(&route.agent, &route.account).resolve(self.model().to_string(), &route.env, &route.args, env)
     }
 
-    /// Moves the run to `next[index]`, leaving the routes before it behind.
-    pub(crate) fn switch(mut self, index: usize, skip: Skip) -> RunRecord {
-        let rest = self.next.split_off(index + 1);
-        let to = self.next.pop().expect("switching to a route the run has");
-        self.next = rest;
-        self.fell_back_from.push(FellBack {
-            agent: self.route.agent.clone(),
-            account: self.route.account.clone(),
-            harness: self.route.harness.clone(),
-            error: skip.error,
-            limited: skip.limited,
+    /// The route the run is on.
+    pub fn route(&self) -> &StoredRoute {
+        &self.routes[self.current]
+    }
+
+    /// The model the run uses on its route.
+    pub fn model(&self) -> &str {
+        self.model_on(self.current)
+    }
+
+    /// The model the run uses on `routes[route]`. A model chosen on the call
+    /// belongs to the first route's harness.
+    pub fn model_on(&self, route: usize) -> &str {
+        match (route, &self.asked_model) {
+            (0, Some(model)) => model,
+            _ => &self.routes[route].model,
+        }
+    }
+
+    /// None leaves the effort to the harness's own default.
+    pub fn effort(&self) -> Option<Effort> {
+        self.route().effort_for(self.asked_effort)
+    }
+
+    /// Notes a route the run left behind, unless it has already. Says
+    /// whether it did.
+    pub(crate) fn leave(&mut self, left: LeftBehind) -> bool {
+        let new = !self.fell_back_from.iter().any(|earlier| earlier.is_on(&left));
+        if new {
+            self.fell_back_from.push(left);
+        }
+        new
+    }
+
+    /// Moves the run to `routes[route]`, noting the routes it passed over on
+    /// the way.
+    pub(crate) fn switch(&mut self, route: usize, left: Vec<LeftBehind>) {
+        for passed in left {
+            self.leave(passed);
+        }
+        self.current = route;
+    }
+
+    /// Adds a wait to the time the run has waited so far.
+    pub(crate) fn add_wait(&mut self, waited: Waited) {
+        let before = self.waited.as_ref().map_or(0, |w| w.secs);
+        self.waited = Some(Waited {
+            secs: before + waited.secs,
+            on: waited.on,
         });
-        // A model chosen on the call belongs to the first route's harness.
-        self.model = to.model.clone();
-        self.effort = self.asked_effort.filter(|e| to.supports(*e)).or(to.effort);
-        self.route = to;
-        self
     }
 }
 
@@ -223,7 +311,7 @@ pub enum Outcome {
         probe: Option<String>,
     },
     Cancelled {
-        reason: String,
+        reason: CancelReason,
     },
 }
 
@@ -412,8 +500,8 @@ impl RunDir {
             && let Err(error) = events::run_finished(
                 state_dir,
                 &record.id,
-                &record.route.agent,
-                &record.route.account,
+                &record.route().agent,
+                &record.route().account,
                 outcome.status(),
                 self.clock.now(),
             )
@@ -450,8 +538,9 @@ impl RunDir {
         Duration::from_secs(now.saturating_sub(renewed)) > lease
     }
 
-    pub(crate) fn cancel_reason(&self) -> Option<String> {
-        fs::read_to_string(self.file("cancel")).ok()
+    pub(crate) fn cancel_reason(&self) -> Option<CancelReason> {
+        let text = fs::read_to_string(self.file("cancel")).ok()?;
+        serde_json::from_str(&text).ok()
     }
 
     pub fn state(&self) -> State {
@@ -490,11 +579,14 @@ impl RunDir {
 
     /// Asks the worker to stop the run, and waits for it to say it has. A run
     /// whose worker is already gone has its harness stopped here instead.
-    pub fn cancel(&self, reason: &str) -> Result<State, String> {
+    pub fn cancel(&self, reason: &CancelReason) -> Result<State, String> {
         if let State::Finished(outcome) = self.state() {
             return Ok(State::Finished(outcome));
         }
-        write_atomic(&self.file("cancel"), reason.as_bytes())?;
+        write_atomic(
+            &self.file("cancel"),
+            &serde_json::to_vec(reason).expect("cancel reasons serialize"),
+        )?;
         let deadline = Instant::now() + TERM_GRACE * 3;
         while Instant::now() < deadline {
             match self.state() {
@@ -568,25 +660,13 @@ pub fn spawn_worker(record: &RunRecord, dir: &RunDir) -> Result<Child, String> {
     Ok(child)
 }
 
-/// Runs on one account, by state.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Counts {
-    pub running: usize,
-    pub waiting: usize,
-}
-
-/// The runs going on each account.
-pub fn counts(settings: &Settings) -> BTreeMap<String, Counts> {
-    let mut counts: BTreeMap<String, Counts> = BTreeMap::new();
-    for run in list(settings) {
-        let count = counts.entry(run.record.route.account.clone()).or_default();
-        match run.state {
-            State::Running => count.running += 1,
-            State::Waiting => count.waiting += 1,
-            _ => {}
-        }
+/// How many runs are running on each account, each on its current route.
+pub fn running(settings: &Settings) -> BTreeMap<String, usize> {
+    let mut running: BTreeMap<String, usize> = BTreeMap::new();
+    for run in list(settings).iter().filter(|run| run.state == State::Running) {
+        *running.entry(run.record.route().account.clone()).or_default() += 1;
     }
-    counts
+    running
 }
 
 /// Whether the run `id` is running or waiting.
@@ -693,27 +773,34 @@ pub(crate) mod tests {
 
     pub(crate) use crate::settings::test_settings as settings;
 
-    /// A run brigade accepted for `route`, waiting for a slot.
-    pub(crate) fn waiting_run(settings: &Settings, route: &StoredRoute) -> (String, RunDir) {
-        let (id, dir) = RunDir::allocate(settings, &route.agent).unwrap();
-        let record = RunRecord {
+    /// A read-only run `id` on `routes`, that hasn't run yet.
+    pub(crate) fn record(id: &str, routes: Vec<StoredRoute>) -> RunRecord {
+        RunRecord {
             version: RUN_RECORD_VERSION,
-            id: id.clone(),
-            route: route.clone(),
-            model: route.model.clone(),
-            effort: None,
+            id: id.to_string(),
+            routes,
+            current: 0,
+            asked_model: None,
+            asked_effort: None,
             access: Access::ReadOnly,
             cwd: PathBuf::from("/"),
             worktree: None,
             resume: None,
             depth: 1,
-            started_at: settings.now(),
-            next: Vec::new(),
-            asked_effort: None,
+            started_at: 0,
             fell_back_from: Vec::new(),
             waited: None,
             harness_session: None,
             wait: false,
+        }
+    }
+
+    /// A run brigade accepted for `route` now, waiting for a slot.
+    pub(crate) fn waiting_run(settings: &Settings, route: &StoredRoute) -> (String, RunDir) {
+        let (id, dir) = RunDir::allocate(settings, &route.agent).unwrap();
+        let record = RunRecord {
+            started_at: settings.now(),
+            ..record(&id, vec![route.clone()])
         };
         dir.write_request(&record, "go").unwrap();
         (id, dir)
@@ -721,6 +808,90 @@ pub(crate) mod tests {
 
     pub(crate) fn neon() -> StoredRoute {
         StoredRoute::from(&Roster::built_in().get("neon").unwrap().agent)
+    }
+
+    /// `agent` on `account`, taking `efforts` and set to `effort`.
+    fn route(agent: &str, account: &str, efforts: &[Effort], effort: Option<Effort>) -> StoredRoute {
+        StoredRoute {
+            agent: agent.into(),
+            account: account.into(),
+            model: format!("{agent}-model"),
+            efforts: efforts.to_vec(),
+            effort,
+            ..neon()
+        }
+    }
+
+    #[test]
+    fn a_fallback_route_runs_at_the_asked_effort_only_if_it_takes_it() {
+        let mut run = record(
+            "opus-000001",
+            vec![
+                route("opus", "claude", &[Effort::Low, Effort::Max], Some(Effort::Low)),
+                route("sol", "codex", &[Effort::Low, Effort::Xhigh], Some(Effort::Low)),
+                route("neon", "agy", &[Effort::Max], None),
+            ],
+        );
+        run.asked_effort = Some(Effort::Max);
+        assert_eq!(run.effort(), Some(Effort::Max));
+        run.switch(1, Vec::new());
+        assert_eq!(
+            run.effort(),
+            Some(Effort::Low),
+            "codex doesn't take max, so sol runs at its own"
+        );
+        run.switch(2, Vec::new());
+        assert_eq!(run.effort(), Some(Effort::Max));
+        run.asked_effort = None;
+        assert_eq!(
+            run.effort(),
+            None,
+            "with nothing asked, the route's own, which leaves it to the harness"
+        );
+    }
+
+    #[test]
+    fn a_model_chosen_on_the_call_goes_with_the_first_route_only() {
+        let mut run = record(
+            "opus-000001",
+            vec![route("opus", "claude", &[], None), route("sol", "codex", &[], None)],
+        );
+        run.asked_model = Some("example-model-30b".into());
+        assert_eq!(run.model(), "example-model-30b");
+        run.switch(1, Vec::new());
+        assert_eq!(run.model(), "sol-model");
+        run.switch(0, Vec::new());
+        assert_eq!(
+            run.model(),
+            "example-model-30b",
+            "back on the first route, the call's model again"
+        );
+    }
+
+    #[test]
+    fn a_route_the_run_leaves_behind_again_is_listed_once() {
+        let routes = vec![
+            route("opus", "claude", &[], None),
+            route("opus", "agy", &[], None),
+            route("opus", "claude-work", &[], None),
+        ];
+        let left = |route: usize, why: Why| LeftBehind::new(&routes[route], why);
+        let limited = || Why::Limited {
+            message: "out of usage".into(),
+        };
+        let mut run = record("opus-000001", routes.clone());
+        run.switch(2, vec![left(0, limited()), left(1, Why::Full)]);
+        assert!(run.leave(left(2, limited())));
+        run.switch(1, vec![left(0, limited())]);
+        assert!(
+            !run.leave(left(2, limited())),
+            "hitting a limit there again adds nothing"
+        );
+        assert_eq!(run.route().account, "agy");
+        assert_eq!(
+            run.fell_back_from,
+            [left(0, limited()), left(1, Why::Full), left(2, limited())]
+        );
     }
 
     #[test]
@@ -740,7 +911,7 @@ pub(crate) mod tests {
                 probe: None,
             },
             Outcome::Cancelled {
-                reason: "interrupted".into(),
+                reason: CancelReason::User,
             },
         ];
         for outcome in &outcomes {

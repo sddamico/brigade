@@ -4,9 +4,10 @@
 use crate::accounts::{self, AccountState, Availability, Limit, Quota, Usage};
 use crate::effort::Effort;
 use crate::roster::{Benchmark, Entry, Roster, Source};
-use crate::runs::{self, Counts};
+use crate::runs::{self, State};
 use crate::settings::Settings;
 use crate::usage::{self, ReadError};
+use crate::worker;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -60,12 +61,13 @@ pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Vec<AccountCa
     for name in accounts::known(settings) {
         accounts.entry(name).or_default();
     }
-    let counts = runs::counts(settings);
+    let (running, waiting) = (runs::running(settings), waiting(settings));
     let alive = |id: &str| runs::is_going(settings, id);
     accounts
         .into_iter()
         .map(|(account, (agents, max_runs))| {
-            let Counts { running, waiting } = counts.get(&account).copied().unwrap_or_default();
+            let running = running.get(&account).copied().unwrap_or(0);
+            let waiting = waiting.get(&account).copied().unwrap_or(0);
             let state = accounts::load(settings, &account);
             let (limit, probe) = match state.account_availability(now, &alive) {
                 Availability::Limited { limit, .. } => (Some(limit), None),
@@ -148,9 +150,20 @@ pub struct RouteView {
     pub serving: Vec<String>,
 }
 
+/// The waiting runs on each account, each on the route holding it.
+fn waiting(settings: &Settings) -> BTreeMap<String, usize> {
+    let mut waiting: BTreeMap<String, usize> = BTreeMap::new();
+    for run in runs::list(settings).iter().filter(|run| run.state == State::Waiting) {
+        *waiting
+            .entry(worker::listed_on(settings, run).account.clone())
+            .or_default() += 1;
+    }
+    waiting
+}
+
 /// Every agent, in roster order, with its routes in account order.
 pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Vec<AgentView> {
-    let counts = runs::counts(settings);
+    let running = runs::running(settings);
     let mut by_agent: BTreeMap<&str, Vec<RouteView>> = BTreeMap::new();
     for (account, routes) in roster.models_by_account(&settings.env) {
         let state = accounts::load(settings, &account.name);
@@ -158,7 +171,7 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Vec<AgentView> 
             by_agent
                 .entry(&entry.agent.name)
                 .or_default()
-                .push(route(settings, entry, &state, &counts, now, model));
+                .push(route(settings, entry, &state, &running, now, model));
         }
     }
     roster
@@ -195,12 +208,12 @@ fn route(
     settings: &Settings,
     entry: &Entry,
     state: &AccountState,
-    counts: &BTreeMap<String, Counts>,
+    running: &BTreeMap<String, usize>,
     now: u64,
     model: String,
 ) -> RouteView {
     let agent = &entry.agent;
-    let running = counts.get(&agent.account.name).map_or(0, |count| count.running);
+    let running = running.get(&agent.account.name).copied().unwrap_or(0);
     let quotas: Vec<Quota> = state
         .current_quotas(now)
         .into_iter()
