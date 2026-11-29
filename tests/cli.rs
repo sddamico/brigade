@@ -405,8 +405,18 @@ fn a_detached_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
     let waited = json_of(&sandbox.brigade(&["wait", id, "--timeout", "0", "--json"]));
     assert_eq!(second["waiting_for"], waited["waiting_for"], "as wait shows it");
     assert_eq!(second["waiting_for"]["state"], "full", "{second}");
-    for run in [&first, &second] {
-        sandbox.brigade(&["cancel", run["run"]["id"].as_str().unwrap()]);
+
+    let text = stdout(&sandbox.brigade(&["run", "hydrogen", "--detach", "go"]));
+    let third = text.split(' ').nth(3).unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "[brigade] started run {third} (hydrogen in Antigravity); it is waiting for the agy account, which is \
+             already running as many as it takes (1). Wait for it with: "
+        )),
+        "{text}"
+    );
+    for run in [first["run"]["id"].as_str().unwrap(), id, third] {
+        sandbox.brigade(&["cancel", run]);
     }
 }
 

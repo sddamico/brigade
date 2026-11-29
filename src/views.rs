@@ -82,7 +82,7 @@ pub fn started<T>(
     settings: &Settings,
     record: &RunRecord,
     dir: &RunDir,
-    then: impl FnOnce(&RunView) -> T,
+    then: impl FnOnce(&Standing) -> T,
 ) -> Result<T, String> {
     let hold = worker::will_wait_for(settings, record)?;
     // Read after the hold: a worker that has taken its slot by now counts its
@@ -91,7 +91,14 @@ pub fn started<T>(
         (State::Waiting, Some(hold)) => (State::Waiting, Some(hold)),
         _ => (State::Running, None),
     };
-    Ok(then(&RunView::new(record, &state, dir.path(), None, hold.as_ref())))
+    Ok(then(&Standing {
+        record,
+        state: &state,
+        logs: dir.path(),
+        worktree: None,
+        hold: hold.as_ref(),
+        account_limited: false,
+    }))
 }
 
 /// Each run as a listing shows it, on the route it's listed under.

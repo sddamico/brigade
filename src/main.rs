@@ -331,11 +331,13 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     let task = plan::task(&read_task(&args.task)?).map_err(|e| e.to_string())?;
     if args.detach {
         let (record, dir, _) = runs::start(settings, new_run, &task, &runs::spawn_worker).map_err(|e| e.to_string())?;
-        if args.json {
-            views::started(settings, &record, &dir, |view| print_json(view))?;
-        } else {
-            print!("{}", report::started(&record));
-        }
+        views::started(settings, &record, &dir, |run| {
+            if args.json {
+                print_json(&run.view());
+            } else {
+                print!("{}", report::started(run.record, run.hold));
+            }
+        })?;
         return Ok(ExitCode::SUCCESS);
     }
 

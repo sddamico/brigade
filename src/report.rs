@@ -297,7 +297,9 @@ fn effort_label(effort: Option<Effort>) -> String {
     }
 }
 
-pub fn started(record: &RunRecord) -> String {
+/// `hold` is what the run will wait on; None when it runs, or ends, at once.
+/// The run id stays the fourth word, where scripts read it.
+pub fn started(record: &RunRecord, hold: Option<&Hold>) -> String {
     let place = match &record.worktree {
         Some(worktree) => format!(
             ", in worktree {} on branch {}",
@@ -306,8 +308,13 @@ pub fn started(record: &RunRecord) -> String {
         ),
         None => String::new(),
     };
+    let waiting = match hold {
+        Some(hold) => format!("; it is waiting {}", what_holds(Some(hold))),
+        None => String::new(),
+    };
     format!(
-        "[brigade] started run {id} ({} in {}{place}). Wait for it with: brigade wait {id} --timeout {WAIT_SLICE_SECS}\n",
+        "[brigade] started run {id} ({} in {}{place}){waiting}. Wait for it with: brigade wait {id} --timeout \
+         {WAIT_SLICE_SECS}\n",
         record.route().agent,
         record.route().harness.product(),
         id = record.id,
@@ -1292,7 +1299,7 @@ mod tests {
             let logs = Path::new("/runs/poet-00000a");
             let replies = [
                 done(&run, Some("s-1"), "hi", None),
-                started(&run),
+                started(&run, None),
                 failed(&run, "it broke", logs, None),
                 cancelled(&run, &CancelReason::User, logs, None),
                 limited(

@@ -545,7 +545,8 @@ impl Server {
         std::thread::spawn(move || worker.wait());
         let _ = dir.renew_lease();
         self.held.lock().expect("held lock").insert(record.id.clone());
-        let mut started = views::started(&self.settings, &record, &dir, |view| to_json(view)).map_err(StateError)?;
+        let mut started =
+            views::started(&self.settings, &record, &dir, |run| to_json(&run.view())).map_err(StateError)?;
         started["cursor"] = json!(cursor.to_string());
         Ok(started)
     }
