@@ -30,7 +30,7 @@ brigade is three pieces:
 - A plugin for all three harnesses. It has a skill that teaches the host agent the roster and how to start agents, and a subagent definition per agent in each harness's own format
 - An MCP server, `brigade mcp`, which the plugin registers with each harness. It offers the CLI's commands as tools, and tells an orchestrator when runs finish and limits change
 
-brigade only stands in for agents that live in another CLI. An agent from the host's own family stays on the host's ordinary subagents: opus in Claude Code is the Agent tool with `model: "opus"`, and sol in Codex is `spawn_agent` with `model: "gpt-6.2-sol"`. One your roster gives env or args of its own, such as another login or model server, can't: an ordinary subagent runs with the session's. That one, and every agent from another harness, gets a forwarder, a subagent that hands the task to `brigade run` and returns the reply unchanged. It runs on a small model in Claude Code and Codex, and on the session's own model in agy, whose small tiers draw on a separate Gemini allowance.
+brigade only stands in for agents that live in another CLI. An agent from the host's own family stays on the host's ordinary subagents: opus in Claude Code is the Agent tool with `model: "opus"`, and sol in Codex is `spawn_agent` with `model: "gpt-6.2-sol"`. An agent of your own that env or args set apart, such as one on another login or model server, can't: an ordinary subagent runs with the session's. A catalog agent stays native in its own host, even where your roster also offers it on another login. That one, and every agent from another harness, gets a forwarder, a subagent that hands the task to `brigade run` and returns the reply unchanged. It runs on a small model in Claude Code and Codex, and on the session's own model in agy, whose small tiers draw on a separate Gemini allowance.
 
 | Host | Its own agents (no brigade) | Every other agent, through a brigade forwarder |
 |---|---|---|
@@ -134,13 +134,8 @@ name = "agy"
 harness = "agy"
 agents = ["neon", "hydrogen", "opus"]
 
-# Only these from the Claude subscription.
-[[account]]
-name = "claude"
-harness = "claude"
-agents = ["fable", "opus"]
-
-# A second Claude login.
+# A second Claude login: opus and sonnet run here when the built-in claude
+# account's are limited or full.
 [[account]]
 name = "claude-work"
 harness = "claude"
