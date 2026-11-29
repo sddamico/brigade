@@ -188,17 +188,16 @@ impl CustomHarness {
 
 /// What a custom harness's run left, read by its output spec.
 pub enum Parsed {
-    Reply {
-        session: Option<String>,
-        message: String,
-    },
+    Reply(String),
     Limited(String),
     Failed(String),
     /// Nothing usable; the caller adds the exit status and stderr.
     NoResult(String),
 }
 
-pub fn parse(harness: &CustomHarness, stdout: &str, stderr: &str, succeeded: bool) -> Parsed {
+/// What the run left, and the session at the harness's `session` pointer,
+/// whether or not the run succeeded.
+pub fn parse(harness: &CustomHarness, stdout: &str, stderr: &str, succeeded: bool) -> (Parsed, Option<String>) {
     let spec = &harness.output;
     let limited = |error: &str| spec.limit_signs.iter().any(|s| error.contains(s) || stderr.contains(s));
     // A CLI that dies on a limit often says so only on stderr, in any format.
@@ -207,18 +206,16 @@ pub fn parse(harness: &CustomHarness, stdout: &str, stderr: &str, succeeded: boo
         false => Parsed::NoResult(problem),
     };
     let events: Vec<Value> = match spec.format {
-        OutputFormat::Text => {
-            if !succeeded {
-                return no_result(format!("`{}` failed", harness.program));
-            }
-            return Parsed::Reply {
-                session: None,
-                message: stdout.trim_end().to_string(),
-            };
-        }
+        OutputFormat::Text if succeeded => return (Parsed::Reply(stdout.trim_end().to_string()), None),
+        OutputFormat::Text => return (no_result(format!("`{}` failed", harness.program)), None),
         OutputFormat::Json => match serde_json::from_str(stdout.trim()) {
             Ok(value) => vec![value],
-            Err(_) => return no_result(format!("`{}` didn't print a JSON result", harness.program)),
+            Err(_) => {
+                return (
+                    no_result(format!("`{}` didn't print a JSON result", harness.program)),
+                    None,
+                );
+            }
         },
         OutputFormat::Jsonl => stdout.lines().filter_map(|l| serde_json::from_str(l).ok()).collect(),
     };
@@ -231,35 +228,17 @@ pub fn parse(harness: &CustomHarness, stdout: &str, stderr: &str, succeeded: boo
             events.iter().find_map(found)
         }
     };
-    if let Some(error) = find(&spec.error, true) {
-        return if limited(&error) {
-            Parsed::Limited(error)
-        } else {
-            Parsed::Failed(error)
-        };
-    }
-    match find(&spec.reply, true) {
-        Some(message) => Parsed::Reply {
-            session: find(&spec.session, false),
-            message: message.trim_end().to_string(),
-        },
-        None => no_result(format!(
+    let parsed = match (find(&spec.error, true), find(&spec.reply, true)) {
+        (Some(error), _) if limited(&error) => Parsed::Limited(error),
+        (Some(error), _) => Parsed::Failed(error),
+        (None, Some(message)) => Parsed::Reply(message.trim_end().to_string()),
+        (None, None) => no_result(format!(
             "`{}` printed no reply at {}",
             harness.program,
             spec.reply.as_deref().unwrap_or_default()
         )),
-    }
-}
-
-/// The session at the harness's `session` pointer, from whatever it printed.
-pub fn session(harness: &CustomHarness, stdout: &str) -> Option<String> {
-    let pointer = harness.output.session.as_deref()?;
-    let events: Vec<Value> = match harness.output.format {
-        OutputFormat::Text => return None,
-        OutputFormat::Json => vec![serde_json::from_str(stdout.trim()).ok()?],
-        OutputFormat::Jsonl => stdout.lines().filter_map(|l| serde_json::from_str(l).ok()).collect(),
     };
-    events.iter().find_map(|v| v.pointer(pointer).and_then(text))
+    (parsed, find(&spec.session, false))
 }
 
 /// A JSON value as text; null, false and empty strings say nothing.
@@ -341,10 +320,10 @@ fn listed(names: &[&str]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn muse(format: OutputFormat) -> CustomHarness {
+    pub(crate) fn muse(format: OutputFormat) -> CustomHarness {
         CustomHarness {
             name: "muse".into(),
             product: Some("Muse Code".into()),
@@ -451,42 +430,42 @@ mod tests {
     fn reads_replies_errors_and_limits() {
         let json = muse(OutputFormat::Json);
         match parse(&json, r#"{"result":"done\n","session_id":"s-1"}"#, "", true) {
-            Parsed::Reply { session, message } => {
+            (Parsed::Reply(message), session) => {
                 assert_eq!((session.as_deref(), message.as_str()), (Some("s-1"), "done"))
             }
             _ => panic!("expected a reply"),
         }
         assert!(matches!(
-            parse(&json, r#"{"error":"you hit your usage limit"}"#, "", false),
+            parse(&json, r#"{"error":"you hit your usage limit"}"#, "", false).0,
             Parsed::Limited(e) if e == "you hit your usage limit"
         ));
-        assert!(matches!(parse(&json, r#"{"error":"bad model"}"#, "", false), Parsed::Failed(e) if e == "bad model"));
-        assert!(matches!(parse(&json, "not json", "", false), Parsed::NoResult(_)));
+        assert!(matches!(parse(&json, r#"{"error":"bad model"}"#, "", false).0, Parsed::Failed(e) if e == "bad model"));
+        assert!(matches!(parse(&json, "not json", "", false).0, Parsed::NoResult(_)));
 
         let jsonl = muse(OutputFormat::Jsonl);
         let stream = "{\"session_id\":\"s-1\"}\n{\"result\":\"partial\"}\nnoise\n{\"result\":\"final\"}\n";
         match parse(&jsonl, stream, "", true) {
-            Parsed::Reply { session, message } => {
+            (Parsed::Reply(message), session) => {
                 assert_eq!((session.as_deref(), message.as_str()), (Some("s-1"), "final"))
             }
             _ => panic!("expected a reply"),
         }
 
         assert!(matches!(
-            parse(&json, "", "fatal: you hit your usage limit\n", false),
+            parse(&json, "", "fatal: you hit your usage limit\n", false).0,
             Parsed::Limited(e) if e == "fatal: you hit your usage limit"
         ));
         assert!(matches!(
-            parse(&jsonl, "", "warming up\nyou hit your usage limit\n", false),
+            parse(&jsonl, "", "warming up\nyou hit your usage limit\n", false).0,
             Parsed::Limited(e) if e == "you hit your usage limit"
         ));
 
         let text = muse(OutputFormat::Text);
-        assert!(matches!(parse(&text, "hello\n", "", true), Parsed::Reply { message, .. } if message == "hello"));
+        assert!(matches!(parse(&text, "hello\n", "", true).0, Parsed::Reply(message) if message == "hello"));
         assert!(matches!(
-            parse(&text, "", "warming up\nyou hit your usage limit\n", false),
+            parse(&text, "", "warming up\nyou hit your usage limit\n", false).0,
             Parsed::Limited(e) if e == "you hit your usage limit"
         ));
-        assert!(matches!(parse(&text, "half", "boom", false), Parsed::NoResult(_)));
+        assert!(matches!(parse(&text, "half", "boom", false).0, Parsed::NoResult(_)));
     }
 }

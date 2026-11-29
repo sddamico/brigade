@@ -1353,6 +1353,78 @@ fn stored_reset(sandbox: &Sandbox, account: &str) -> Option<u64> {
 }
 
 #[test]
+fn a_codex_limit_for_one_model_holds_that_model_alone() {
+    let sandbox = Sandbox::new();
+    let roster = Roster::built_in();
+    let model = &roster.get("sol").unwrap().agent.model;
+    let limited = sandbox
+        .command(&["run", "sol", "go"])
+        .env("FAKE_CASE", "model-limited")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4));
+    assert!(
+        stderr(&limited).contains(&format!(
+            "[brigade] {model} on the codex account is limited until 2030-11-14 07:50"
+        )),
+        "{}",
+        stderr(&limited)
+    );
+
+    assert!(
+        sandbox.brigade(&["run", "astra", "go"]).status.success(),
+        "astra's model isn't limited"
+    );
+    let again = sandbox.brigade(&["run", "sol", "go"]);
+    assert_eq!(again.status.code(), Some(4));
+    assert_eq!(calls(&sandbox, "codex"), 2, "sol's second run never called codex");
+}
+
+#[test]
+fn a_run_whose_harness_succeeds_without_a_reply_fails() {
+    let sandbox = Sandbox::new();
+    for (agent, says) in [
+        ("opus", "Claude Code's result had no reply"),
+        ("sol", "Codex finished the turn without a final message"),
+        ("neon", "Antigravity's result had no response"),
+    ] {
+        let output = sandbox
+            .command(&["run", agent, "go"])
+            .env("FAKE_CASE", "no-reply")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{agent}: {}", stderr(&output));
+        assert!(stderr(&output).contains(says), "{agent}: {}", stderr(&output));
+    }
+}
+
+#[test]
+fn a_cancelled_run_keeps_the_session_its_harness_reported() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(
+        &sandbox,
+        &["opus", "job"],
+        &[("FAKE_FIRST", "cut-short"), ("FAKE_SLEEP", "30")],
+    )
+    .id;
+    let log = sandbox.run_dir(&id).join("stdout.log");
+    assert!(
+        eventually(Duration::from_secs(5), || fs::read_to_string(&log)
+            .is_ok_and(|text| text.contains("session_id"))),
+        "the harness never named its session"
+    );
+    assert!(sandbox.brigade(&["cancel", &id]).status.success());
+
+    let view = json_of(&sandbox.brigade(&["wait", &id, "--json"]));
+    assert_eq!(view["status"], "cancelled", "{view}");
+    assert_eq!(
+        view["run"]["harness_session"],
+        serde_json::json!({ "id": "claude-session", "agent": "opus", "account": "claude" }),
+        "{view}"
+    );
+}
+
+#[test]
 fn a_known_limited_account_falls_back_at_once() {
     let sandbox = Sandbox::new();
     sandbox.user_roster("[fallbacks]\nsol = \"opus\"\n");
@@ -1385,7 +1457,7 @@ fn claude_reports_usage_and_the_reset_in_its_stream() {
         "{capacity}"
     );
     assert!(
-        capacity.contains("  seven_day window 82% used, resets 2030-03-17"),
+        capacity.contains("  weekly window: 82% used, resets 2030-03-17"),
         "{capacity}"
     );
 

@@ -2,7 +2,9 @@
 //! footer carries everything the orchestrating agent needs to continue a run.
 
 use crate::access::Access;
-use crate::accounts::{Cause, Cleared, Lifts, Scope, Unreadable, Window};
+use crate::accounts::{
+    Cause, Cleared, FIVE_HOURS_MINS, Lifts, Scope, Unreadable, Usage, UsageStatus, WEEK_MINS, Window,
+};
 use crate::capacity::{AccountAvailability, AccountCapacity, AgentView, RouteState, RouteView};
 use crate::effort::Effort;
 use crate::roster::{Benchmark, BenchmarkSource, Source};
@@ -513,17 +515,7 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
             }
         }
         if let Some(usage) = &account.usage {
-            let window = usage.window.as_deref().unwrap_or("usage");
-            let used = usage
-                .utilization
-                .map(|u| format!("{:.0}% used", u * 100.0))
-                .unwrap_or_else(|| usage.status.clone());
-            let resets = usage
-                .resets_at
-                .map(|r| format!(", resets {}", local_time(r)))
-                .unwrap_or_default();
-            let age = now.saturating_sub(usage.at) / 60;
-            out.push_str(&format!("  {window} window {used}{resets} (as of {age} min ago)\n"));
+            out.push_str(&format!("  {}\n", usage_line(usage, now)));
         }
         if let Some(read_at) = account.quotas_read_at {
             let age = now.saturating_sub(read_at) / 60;
@@ -552,18 +544,41 @@ fn said(cause: &Cause) -> String {
     }
 }
 
-const FIVE_HOURS_MINS: u64 = 5 * 60;
-const WEEK_MINS: u64 = 7 * 24 * 60;
-
 /// What people call a quota: "codex, 5-hour", "Gemini Models, weekly".
 fn quota_label(name: &str, window: &Window) -> String {
-    match window {
-        Window::Minutes(FIVE_HOURS_MINS) => format!("{name}, 5-hour"),
-        Window::Minutes(WEEK_MINS) => format!("{name}, weekly"),
-        Window::Minutes(mins) => format!("{name}, {mins}-minute"),
-        Window::Named(window) => format!("{name}, {window}"),
-        Window::Unnamed => name.to_string(),
+    match window_label(window) {
+        Some(window) => format!("{name}, {window}"),
+        None => name.to_string(),
     }
+}
+
+/// What people call a window: "5-hour", "weekly", or the harness's own word.
+fn window_label(window: &Window) -> Option<String> {
+    match window {
+        Window::Minutes(FIVE_HOURS_MINS) => Some("5-hour".to_string()),
+        Window::Minutes(WEEK_MINS) => Some("weekly".to_string()),
+        Window::Minutes(mins) => Some(format!("{mins}-minute")),
+        Window::Named(window) => Some(window.clone()),
+        Window::Unnamed => None,
+    }
+}
+
+/// The account's latest usage report: "weekly window: 82% used, resets ...".
+fn usage_line(usage: &Usage, now: u64) -> String {
+    let window = window_label(&usage.window).map_or_else(|| "usage".to_string(), |window| format!("{window} window"));
+    let used = match (usage.utilization, &usage.status) {
+        (Some(used), _) => format!("{:.0}% used", used * 100.0),
+        (None, UsageStatus::Allowed) => "within its limit".to_string(),
+        (None, UsageStatus::AllowedWarning) => "close to its limit".to_string(),
+        (None, UsageStatus::Rejected) => "used up".to_string(),
+        (None, UsageStatus::Other(status)) => status.clone(),
+    };
+    let resets = usage
+        .resets_at
+        .map(|r| format!(", resets {}", local_time(r)))
+        .unwrap_or_default();
+    let age = now.saturating_sub(usage.at) / 60;
+    format!("{window}: {used}{resets} (as of {age} min ago)")
 }
 
 /// A limit holding a route or an account back, by when it lifts.
@@ -629,8 +644,27 @@ fn age(secs: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Cause, Cleared, Unreadable, Window, cleared, listing, quota_label, said, shell_quote};
-    use crate::accounts::{Forgot, UsedUp};
+    use super::{Cause, Cleared, Unreadable, Window, cleared, listing, quota_label, said, shell_quote, usage_line};
+    use crate::accounts::{Forgot, Usage, UsageStatus, UsedUp};
+
+    #[test]
+    fn a_usage_report_reads_its_window_as_quotas_do_and_its_status_in_words() {
+        let usage = Usage {
+            at: 0,
+            status: UsageStatus::Rejected,
+            window: Window::Minutes(300),
+            utilization: None,
+            resets_at: None,
+        };
+        assert_eq!(usage_line(&usage, 120), "5-hour window: used up (as of 2 min ago)");
+        let weekly = Usage {
+            status: UsageStatus::AllowedWarning,
+            window: Window::Minutes(10_080),
+            utilization: Some(0.82),
+            ..usage
+        };
+        assert_eq!(usage_line(&weekly, 120), "weekly window: 82% used (as of 2 min ago)");
+    }
 
     #[test]
     fn a_300_minute_window_reads_as_5_hour() {

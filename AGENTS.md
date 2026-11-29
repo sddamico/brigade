@@ -5,7 +5,7 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 ## Layout
 
 - `roster.toml`: the built-in roster, embedded into the binary
-- `src/invocation.rs` builds harness command lines and parses replies
+- `src/invocation.rs` holds every harness quirk: it builds command lines, names the files a harness writes, and reads an attempt's reply, session (on a failure too), usage and, for a usage limit, its scope and reset time
 - `src/vars.rs`: `Env`, the snapshot of environment variables `main.rs` takes at startup, and the one rule for expanding `$VAR` in roster templates and naming what needs a variable that isn't set
 - `src/settings.rs`: `Settings`, what brigade reads from that snapshot, the Codex sandbox probe and the machine's zone, all taken by `main.rs`, and the clock every time rule reads through `settings.now()`
 - `src/access.rs` and `src/effort.rs` define the access modes and effort levels shared by the built-in and custom harnesses

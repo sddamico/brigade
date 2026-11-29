@@ -25,7 +25,7 @@ A user runs one long-lived scheduling agent. It takes in work, breaks it into ta
 | Claude Code | `--output-format stream-json` emits `rate_limit_event` on every run: status (allowed, warning, rejected), limit type, `resetsAt` | Exact, and warns before the limit |
 | Codex | Limit message ("try again at Nov 27th, 2026 12:09 AM"); `codex app-server`'s `account/rateLimits/read` gives usage and resets without spending tokens | From the message; exact from the app server (phase 2) |
 | agy | stderr `AGY_ERROR` `RESOURCE_EXHAUSTED`, no reset time | Unknown: retried after a backoff, or cleared by the user |
-| Custom | `limit_signs` | Unknown unless the message has a time brigade can read |
+| Custom | `limit_signs` | Unknown: retried after a backoff, or cleared by the user |
 
 ## Phase 1: accounts and limit state
 

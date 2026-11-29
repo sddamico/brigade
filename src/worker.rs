@@ -1,8 +1,10 @@
 //! Takes a slot on the run's account and supervises the harness.
 
-use crate::accounts::{self, AccountState, Availability, Cause, Lifts, LimitInEffect, Scope, Update, Usage};
-use crate::harness::Harness;
-use crate::invocation::{self, ParseFailure, Request};
+use crate::accounts::{
+    self, AccountState, Availability, Cause, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Update, Usage, UsageStatus,
+    WEEK_MINS, Window,
+};
+use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::process::{SignalTrap, Tree, stop};
 use crate::runs::{
     CancelReason, Finish, HarnessSession, LeftBehind, Limited, Outcome, POLL, Run, RunDir, RunRecord, State,
@@ -14,7 +16,7 @@ use crate::worktree;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 /// How often the worker saves the harness's process tree, so whoever finds the
@@ -26,8 +28,6 @@ const MAX_ARG_BYTES: usize = 128 * 1024;
 /// How often a waiting run looks for a slot on its account. Each look takes the
 /// account's lock and reads every run, so it's slower than the lease checks.
 const SLOT_POLL: Duration = Duration::from_secs(2);
-/// Claude Code's usage windows that span every model on the account.
-const ACCOUNT_WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
 
 /// The worker's job: takes a slot on the first of the run's routes that has
 /// capacity, runs the harness CLI until it exits, the run is cancelled or its
@@ -376,15 +376,20 @@ fn run_harness(
     lease: Duration,
     signals: &SignalTrap,
 ) -> (Outcome, Option<String>) {
-    let outcome = run_harness_once(settings, record, dir, task, lease, signals);
+    let ran = run_harness_once(settings, record, dir, task, lease, signals);
     // A run probes a limit for one attempt. Getting through or hitting the
     // same limit again already settled it; however else the attempt ended,
     // even on another limit, the next run may try it.
     record_on_account(settings, &record.route().account, |state| {
         state.release_probe(&record.id)
     });
-    let stdout = fs::read_to_string(dir.harness_logs().stdout).unwrap_or_default();
-    (outcome, invocation::session(&record.route().harness, &stdout))
+    ran
+}
+
+/// How the harness process ended.
+enum HarnessExit {
+    Exited(ExitStatus),
+    Stopped(CancelReason),
 }
 
 fn run_harness_once(
@@ -394,46 +399,39 @@ fn run_harness_once(
     task: &str,
     lease: Duration,
     signals: &SignalTrap,
-) -> Outcome {
+) -> (Outcome, Option<String>) {
+    let failed = |error: String| (Outcome::Failed { error }, None);
     let logs = dir.fresh_harness_logs();
     let route = record.route();
     let resolved = match record.resolve(&settings.env) {
         Ok(resolved) => resolved,
-        Err(error) => {
-            return Outcome::Failed {
-                error: error.to_string(),
-            };
-        }
+        Err(error) => return failed(error.to_string()),
     };
-    let invocation = invocation::build(Request {
-        harness: &route.harness,
-        resolved,
-        effort: record.effort(),
-        access: record.access,
-        cwd: &record.cwd,
-        resume: record.resume.as_deref(),
-        task,
-        last_message_file: &logs.last_message,
-        worktree: record.worktree.as_ref(),
-    });
+    let invocation = invocation::build(
+        Request {
+            harness: &route.harness,
+            resolved,
+            effort: record.effort(),
+            access: record.access,
+            cwd: &record.cwd,
+            resume: record.resume.as_deref(),
+            task,
+            worktree: record.worktree.as_ref(),
+        },
+        dir.path(),
+    );
 
     if let Some(arg) = invocation.args.iter().find(|a| a.len() >= MAX_ARG_BYTES) {
-        return Outcome::Failed {
-            error: format!(
-                "`{}` takes the task as a command-line argument, and this one is {} bytes, where the system \
-                 takes fewer than {MAX_ARG_BYTES}; put the long part in a file and point the task at it",
-                invocation.program,
-                arg.len(),
-            ),
-        };
+        return failed(format!(
+            "`{}` takes the task as a command-line argument, and this one is {} bytes, where the system \
+             takes fewer than {MAX_ARG_BYTES}; put the long part in a file and point the task at it",
+            invocation.program,
+            arg.len(),
+        ));
     }
     let (stdout, stderr) = match (fs::File::create(&logs.stdout), fs::File::create(&logs.stderr)) {
         (Ok(out), Ok(err)) => (out, err),
-        (Err(e), _) | (_, Err(e)) => {
-            return Outcome::Failed {
-                error: format!("can't create the run's logs: {e}"),
-            };
-        }
+        (Err(e), _) | (_, Err(e)) => return failed(format!("can't create the run's logs: {e}")),
     };
     let mut command = Command::new(&invocation.program);
     command
@@ -441,10 +439,9 @@ fn run_harness_once(
         .envs(invocation.env.iter().map(|(k, v)| (k, v)))
         .env(DEPTH_VAR, record.depth.to_string())
         .current_dir(&invocation.cwd)
-        .stdin(if invocation.stdin.is_empty() {
-            Stdio::null()
-        } else {
-            Stdio::piped()
+        .stdin(match invocation.stdin {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
         })
         .stdout(stdout)
         .stderr(stderr)
@@ -461,45 +458,35 @@ fn run_harness_once(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) if e.kind() == ErrorKind::NotFound && !invocation.cwd.is_dir() => {
-            return Outcome::Failed {
-                error: format!("can't run in {}: it no longer exists", invocation.cwd.display()),
-            };
+            return failed(format!(
+                "can't run in {}: it no longer exists",
+                invocation.cwd.display()
+            ));
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Outcome::Failed {
-                error: format!("`{}` isn't on PATH", invocation.program),
-            };
+            return failed(format!("`{}` isn't on PATH", invocation.program));
         }
-        Err(e) => {
-            return Outcome::Failed {
-                error: format!("can't start `{}`: {e}", invocation.program),
-            };
-        }
+        Err(e) => return failed(format!("can't start `{}`: {e}", invocation.program)),
     };
     let _ = dir.save_harness(child.id());
     note(&format!("started `{}` as pid {}", invocation.program, child.id()));
-    if let Some(mut stdin) = child.stdin.take() {
-        let prompt = invocation.stdin.clone();
+    if let (Some(mut pipe), Some(prompt)) = (child.stdin.take(), invocation.stdin.clone()) {
         // A harness that exits early closes the pipe; its exit status tells the story.
         std::thread::spawn(move || {
-            let _ = stdin.write_all(prompt.as_bytes());
+            let _ = pipe.write_all(prompt.as_bytes());
         });
     }
 
     let mut next_save = Instant::now();
-    let status = loop {
+    let exit = loop {
         if Instant::now() >= next_save {
             let _ = dir.save_tree(&Tree::of(child.id() as i32).saved());
             next_save = Instant::now() + TREE_SAVE;
         }
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => break HarnessExit::Exited(status),
             Ok(None) => {}
-            Err(e) => {
-                return Outcome::Failed {
-                    error: format!("lost track of `{}`: {e}", invocation.program),
-                };
-            }
+            Err(e) => return failed(format!("lost track of `{}`: {e}", invocation.program)),
         }
         if let Some(reason) = stop_reason(dir, lease, signals) {
             note(&format!(
@@ -507,24 +494,23 @@ fn run_harness_once(
                 serde_json::to_string(&reason).expect("cancel reasons serialize")
             ));
             stop(&mut child, TERM_GRACE);
-            return Outcome::Cancelled { reason };
+            break HarnessExit::Stopped(reason);
         }
         std::thread::sleep(POLL);
     };
-    note(&format!("it exited with {status}"));
 
-    let stdout = fs::read_to_string(&logs.stdout).unwrap_or_default();
-    let stderr = fs::read_to_string(&logs.stderr).unwrap_or_default();
-    let last_message = fs::read_to_string(&logs.last_message).ok();
-    let usage = invocation::usage(&route.harness, &stdout);
-    let attempt = match invocation::parse(
-        &route.harness,
-        &stdout,
-        &stderr,
-        last_message.as_deref(),
-        status.success(),
-    ) {
-        Ok(reply) => Attempt::Ended(match (&record.resume, &reply.session) {
+    let read = |file| fs::read_to_string(file).unwrap_or_default();
+    let succeeded = matches!(exit, HarnessExit::Exited(status) if status.success());
+    let output = invocation::read_output(&invocation, read(&logs.stdout), read(&logs.stderr), succeeded);
+    let parsed = invocation::parse(&route.harness, &output, settings.now(), settings.local_zone.as_deref());
+    let status = match exit {
+        HarnessExit::Exited(status) => status,
+        // A stopped harness may already have named the conversation it began.
+        HarnessExit::Stopped(reason) => return (Outcome::Cancelled { reason }, parsed.session),
+    };
+    note(&format!("it exited with {status}"));
+    let attempt = match parsed.result {
+        Ok(reply) => Attempt::Ended(match (&record.resume, &parsed.session) {
             (Some(asked), Some(got)) if asked != got => Outcome::Failed {
                 error: format!(
                     "{} didn't continue session {asked}; it started session {got} instead, so the earlier \
@@ -533,16 +519,16 @@ fn run_harness_once(
                 ),
             },
             _ => Outcome::Done {
-                session: reply.session,
+                session: parsed.session.clone(),
                 message: reply.message,
             },
         }),
         // The harness's own error already says it all; its stderr would repeat it.
-        Err(ParseFailure::Limited(error)) => Attempt::HitLimit { error },
+        Err(ParseFailure::Limited(limit)) => Attempt::HitLimit(limit),
         Err(ParseFailure::Reported(error)) => Attempt::Ended(Outcome::Failed { error }),
         Err(ParseFailure::NoResult(error)) if status.success() => Attempt::Ended(Outcome::Failed { error }),
         Err(ParseFailure::NoResult(error)) => {
-            let tail = tail_lines(&stderr, 20);
+            let tail = tail_lines(&output.stderr, 20);
             let detail = if tail.is_empty() {
                 String::new()
             } else {
@@ -553,29 +539,25 @@ fn run_harness_once(
             })
         }
     };
-    note_account(settings, record, attempt, usage)
+    (note_account(settings, record, attempt, parsed.usage), parsed.session)
 }
 
 /// How a harness attempt ended, as its reply showed.
 enum Attempt {
     Ended(Outcome),
     /// On a usage limit, which the account's state then says when it lifts.
-    HitLimit {
-        error: String,
-    },
+    HitLimit(HarnessLimit),
 }
 
 /// Records what the attempt showed about the run's account, and gives the
 /// run's outcome: for a limit it hit, with when the limit lifts.
-fn note_account(settings: &Settings, record: &RunRecord, attempt: Attempt, usage: Option<Usage>) -> Outcome {
+fn note_account(settings: &Settings, record: &RunRecord, attempt: Attempt, usage: Option<RunUsage>) -> Outcome {
     let route = record.route();
     let now = settings.now();
+    let usage = usage.map(|usage| stored_usage(usage, now));
     let note_usage = |state: &mut AccountState| {
         if let Some(usage) = &usage {
-            state.usage = Some(Usage {
-                at: now,
-                ..usage.clone()
-            });
+            state.usage = Some(usage.clone());
         }
     };
     match attempt {
@@ -588,35 +570,38 @@ fn note_account(settings: &Settings, record: &RunRecord, attempt: Attempt, usage
             });
             outcome
         }
-        Attempt::HitLimit { error } => {
-            let rejected = usage.as_ref().filter(|u| u.status == "rejected");
-            // Claude Code names the window it hit. Its five-hour and seven-day
-            // windows cover the whole account; anything else, and every other
-            // harness's limit, is taken to be the model's own.
-            let claude_window = rejected
-                .and_then(|u| u.window.as_deref())
-                .is_some_and(|w| ACCOUNT_WINDOWS.contains(&w));
-            // A ChatGPT plan's usage limit covers every model on it, unless
-            // Codex says which model it's for.
-            let codex_plan = route.harness == Harness::Codex && !error.contains("usage limit for");
-            let scope = if claude_window || codex_plan {
-                Scope::Account
-            } else {
-                Scope::Model(record.model().to_string())
+        Attempt::HitLimit(limit) => {
+            let scope = match limit.scope {
+                LimitScope::Account => Scope::Account,
+                LimitScope::Model => Scope::Model(record.model().to_string()),
             };
-            // A reset already past, as from a clock or time zone that differs
-            // from the harness's, is no reset time at all.
-            let until = rejected
-                .and_then(|u| u.resets_at)
-                .or_else(|| accounts::reset_in_message(&error, now))
-                .or_else(|| claude_reset_in(record, &error, settings.local_zone.as_deref(), now))
-                .filter(|until| *until > now);
-            let limit = record_on_account(settings, &route.account, |state| {
+            let in_effect = record_on_account(settings, &route.account, |state| {
                 note_usage(state);
-                state.record_limit(&scope, &error, until, now)
+                state.record_limit(&scope, &limit.message, limit.resets_at, now)
             });
-            Outcome::Limited(Limited::new(true, limit))
+            Outcome::Limited(Limited::new(true, in_effect))
         }
+    }
+}
+
+/// What the account's state keeps of the harness's usage report.
+fn stored_usage(reported: RunUsage, at: u64) -> Usage {
+    Usage {
+        at,
+        status: match reported.status {
+            invocation::UsageStatus::Allowed => UsageStatus::Allowed,
+            invocation::UsageStatus::AllowedWarning => UsageStatus::AllowedWarning,
+            invocation::UsageStatus::Rejected => UsageStatus::Rejected,
+            invocation::UsageStatus::Other(status) => UsageStatus::Other(status),
+        },
+        window: match reported.window {
+            Some(UsageWindow::FiveHour) => Window::Minutes(FIVE_HOURS_MINS),
+            Some(UsageWindow::SevenDay) => Window::Minutes(WEEK_MINS),
+            Some(UsageWindow::Other(window)) => Window::Named(window),
+            None => Window::Unnamed,
+        },
+        utilization: reported.utilization,
+        resets_at: reported.resets_at,
     }
 }
 
@@ -636,16 +621,6 @@ fn record_on_account<T>(settings: &Settings, account: &str, f: impl Fn(&mut Acco
             f(&mut AccountState::default())
         }
     }
-}
-
-/// Claude Code's limit message names its reset ("resets 1am
-/// (America/New_York)") even when no rate-limit event came with a time.
-fn claude_reset_in(record: &RunRecord, error: &str, local_zone: Option<&str>, now: u64) -> Option<u64> {
-    if record.route().harness != Harness::Claude {
-        return None;
-    }
-    let (_, when) = error.rsplit_once("resets ")?;
-    accounts::claude_reset(when, now, local_zone)
 }
 
 fn tail_lines(text: &str, n: usize) -> String {

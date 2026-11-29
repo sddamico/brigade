@@ -1,0 +1,4 @@
+{"type":"thread.started","thread_id":"codex-thread"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":""}}
+{"type":"turn.completed","usage":{}}

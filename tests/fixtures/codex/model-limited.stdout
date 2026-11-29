@@ -1,0 +1,2 @@
+{"type":"thread.started","thread_id":"codex-thread"}
+{"type":"turn.failed","error":{"message":"You’ve hit your usage limit for gpt-6.2-sol. Switch to another model now, or try again at Nov 14th, 2030 7:50 AM."}}

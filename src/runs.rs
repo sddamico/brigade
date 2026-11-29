@@ -463,8 +463,6 @@ pub enum Finish {
 pub(crate) struct HarnessLogs {
     pub(crate) stdout: PathBuf,
     pub(crate) stderr: PathBuf,
-    /// Where a harness that writes its last message to a file puts it.
-    pub(crate) last_message: PathBuf,
 }
 
 impl RunDir {
@@ -592,11 +590,10 @@ impl RunDir {
     }
 
     /// The current attempt's logs.
-    pub(crate) fn harness_logs(&self) -> HarnessLogs {
+    fn harness_logs(&self) -> HarnessLogs {
         HarnessLogs {
             stdout: self.file("stdout.log"),
             stderr: self.file("stderr.log"),
-            last_message: self.file("last-message.txt"),
         }
     }
 

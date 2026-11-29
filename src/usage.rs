@@ -2,8 +2,9 @@
 //! Claude Code's `/usage`, agy's `/usage` and the Codex app server's rate
 //! limits. They count every session on the account, not just brigade's.
 
-use crate::accounts::{self, Covers, Quota, Window};
+use crate::accounts::{Covers, Quota, Window};
 use crate::harness::Harness;
+use crate::invocation::claude_reset;
 use crate::roster::AccountDef;
 use crate::time::utc_epoch;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
@@ -140,7 +141,7 @@ fn claude_quotas(text: &str, local_zone: Option<&str>, now: u64) -> Vec<Quota> {
             let used: f64 = used.trim().parse().ok()?;
             let resets_at = resets
                 .split_once("resets ")
-                .and_then(|(_, when)| accounts::claude_reset(when, now, local_zone));
+                .and_then(|(_, when)| claude_reset(when, now, local_zone));
             let covers = name
                 .split_once('(')
                 .map(|(_, model)| model.trim_end_matches(')').to_lowercase())

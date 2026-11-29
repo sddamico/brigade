@@ -5,7 +5,6 @@
 use crate::lock::{FileLock, write_atomic};
 use crate::run_id::RunId;
 use crate::settings::Settings;
-use crate::time::{local_date, local_epoch, next_local};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -28,7 +27,7 @@ pub const STATE_VERSION: u32 = 1;
 pub struct AccountState {
     pub version: u32,
     /// A limit on the whole account, which only a harness that says so sets:
-    /// Claude Code's five-hour and seven-day windows.
+    /// Claude Code's five-hour and seven-day windows, and a ChatGPT plan's limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<Limit>,
     /// Limits on one model, by model id. Usage can run out for one model and
@@ -148,7 +147,10 @@ impl From<Covers> for Option<Vec<String>> {
     }
 }
 
-/// The length of a quota's window, as the harness gave it.
+pub const FIVE_HOURS_MINS: u64 = 5 * 60;
+pub const WEEK_MINS: u64 = 7 * 24 * 60;
+
+/// The length of a quota's or usage report's window, as the harness gave it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Window {
@@ -608,19 +610,32 @@ impl Limit {
     }
 }
 
-/// The harness's latest word on how much of a limit window the account has
+/// The harness's latest word on how much of a usage window the account has
 /// used, which only Claude Code reports with every run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Usage {
     pub at: u64,
-    /// The harness's status: allowed, allowed_warning or rejected.
-    pub status: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub window: Option<String>,
+    pub status: UsageStatus,
+    #[serde(default, skip_serializing_if = "Window::is_unnamed")]
+    pub window: Window,
+    /// How much of the window is used, from 0 to 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub utilization: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<u64>,
+}
+
+/// Where the account stands in the usage window, by the harness's word.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageStatus {
+    Allowed,
+    /// Close to the window's limit.
+    AllowedWarning,
+    /// At the window's limit.
+    Rejected,
+    /// A status brigade doesn't know, by the harness's name for it.
+    Other(String),
 }
 
 /// Only one brigade process at a time reads and changes an account's state
@@ -751,119 +766,10 @@ fn state_file(settings: &Settings, account: &str) -> PathBuf {
     accounts_dir(settings).join(format!("{account}.json"))
 }
 
-/// Codex's "try again at Nov 28th, 2026 1:26 AM.", in local time. A reset
-/// later the same day comes without the date ("try again at 1:26 AM."), which
-/// is the next time that clock time comes round, at `now` or after.
-pub fn reset_in_message(message: &str, now: u64) -> Option<u64> {
-    let at = message.split("try again at ").nth(1)?;
-    let words: Vec<&str> = at.split_whitespace().take(5).collect();
-    if let [clock, meridiem, ..] = words.as_slice()
-        && let Some((hour, minute)) = clock_time(clock, meridiem)
-    {
-        return next_local(hour, minute, now);
-    }
-    let [month, day, year, clock, meridiem] = words.as_slice() else {
-        return None;
-    };
-    let month = month_index(month)?;
-    let day: i32 = day
-        .trim_end_matches(',')
-        .trim_end_matches(|c: char| c.is_alphabetic())
-        .parse()
-        .ok()?;
-    let year: i32 = year.parse().ok()?;
-    let (hour, minute) = clock_time(clock, meridiem)?;
-    local_epoch(year, month, day, hour, minute)
-}
-
-/// "1:26" and "AM." as a 24-hour (hour, minute).
-fn clock_time(clock: &str, meridiem: &str) -> Option<(i32, i32)> {
-    let (hour, minute) = clock.split_once(':')?;
-    let (hour, minute): (i32, i32) = (hour.parse().ok()?, minute.parse().ok()?);
-    match meridiem.trim_end_matches('.') {
-        "AM" => Some((hour % 12, minute)),
-        "PM" => Some((hour % 12 + 12, minute)),
-        _ => None,
-    }
-}
-
-/// When a Claude Code `/usage` window resets: "Dec 2, 2am (America/New_York)",
-/// or just "3:30pm (...)" for later today. The zone is the machine's own, which
-/// is the one Claude Code reports in; `local_zone` names it when known.
-pub fn claude_reset(when: &str, now: u64, local_zone: Option<&str>) -> Option<u64> {
-    let (when, zone) = match when.split_once(" (") {
-        Some((when, zone)) => (when.trim(), zone.split(')').next()),
-        None => (when.trim(), None),
-    };
-    // brigade reads times in this machine's zone; one given in another zone
-    // would be off by the difference, so it isn't used.
-    if let (Some(zone), Some(local)) = (zone, local_zone)
-        && zone != local
-    {
-        return None;
-    }
-    let (date, clock) = match when.rsplit_once(", ") {
-        Some((date, clock)) => (Some(date), clock),
-        None => (None, when),
-    };
-    let clock = clock.to_lowercase();
-    let (time, meridiem) = clock.split_at(clock.len().checked_sub(2)?);
-    let (hour, minute) = match time.split_once(':') {
-        Some((h, m)) => (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?),
-        None => (time.parse::<i32>().ok()?, 0),
-    };
-    let hour = match meridiem {
-        "am" => hour % 12,
-        "pm" => hour % 12 + 12,
-        _ => return None,
-    };
-    let Some(date) = date else {
-        return next_local(hour, minute, now);
-    };
-    let (month, day) = date.split_once(' ')?;
-    let (month, day) = (month_index(month)?, day.parse().ok()?);
-    let (year, ..) = local_date(now);
-    let at = local_epoch(year, month, day, hour, minute)?;
-    if at < now {
-        // A date that's already past is next year's.
-        local_epoch(year + 1, month, day, hour, minute)
-    } else {
-        Some(at)
-    }
-}
-
-fn month_index(name: &str) -> Option<i32> {
-    const MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    MONTHS.iter().position(|m| name.starts_with(m)).map(|i| i as i32)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::{local_epoch_for_tests, local_time, utc_epoch};
-
     use crate::settings::test_settings as settings;
-
-    #[test]
-    fn reads_codexs_reset_time_as_local_time() {
-        let message = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 27th, 2026 12:09 AM.";
-        let now = local_epoch_for_tests(2026, 10, 26, 23, 0);
-        let at = reset_in_message(message, now).unwrap();
-        assert_eq!(local_time(at)[..16], *"2026-11-27 00:09");
-        let pm = reset_in_message("try again at Mar 3rd, 2027 1:05 PM.", now).unwrap();
-        assert_eq!(local_time(pm)[..16], *"2027-03-03 13:05");
-        assert_eq!(
-            reset_in_message("You've hit your session limit · resets 1am", now),
-            None
-        );
-        // Later the same day, Codex leaves the date out.
-        let later = reset_in_message("purchase more credits or try again at 11:40 PM.", now).unwrap();
-        assert_eq!(local_time(later)[..16], *"2026-11-26 23:40");
-        let tomorrow = reset_in_message("or try again at 1:26 AM.", now).unwrap();
-        assert_eq!(local_time(tomorrow)[..16], *"2026-11-27 01:26");
-    }
 
     fn going(_: &RunId) -> bool {
         true
@@ -1397,31 +1303,5 @@ mod tests {
                 quotas: Vec::new()
             })
         );
-    }
-
-    #[test]
-    fn reads_claudes_reset_times() {
-        let now = local_epoch(2026, 10, 27, 22, 0).unwrap();
-        assert_eq!(
-            local_time(claude_reset("Dec 2, 2am", now, None).unwrap())[..16],
-            *"2026-12-02 02:00"
-        );
-        assert_eq!(
-            local_time(claude_reset("3:30pm", now, None).unwrap())[..16],
-            *"2026-11-28 15:30"
-        );
-        assert_eq!(
-            local_time(claude_reset("Jan 4, 9am", now, None).unwrap())[..16],
-            *"2027-01-04 09:00"
-        );
-        assert_eq!(utc_epoch("2026-12-03T12:42:51Z"), Some(1_796_301_771));
-    }
-
-    #[test]
-    fn a_claude_reset_in_another_zone_isnt_read_as_this_ones() {
-        let now = local_epoch_for_tests(2026, 10, 27, 22, 0);
-        let zone = Some("America/New_York");
-        assert!(claude_reset("1am (America/New_York)", now, zone).is_some());
-        assert_eq!(claude_reset("1am (Mars/Olympus_Mons)", now, zone), None);
     }
 }

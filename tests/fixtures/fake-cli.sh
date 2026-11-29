@@ -51,6 +51,8 @@ Path(sys.argv[1]).write_text(str(os.getpid()))
 time.sleep(60)
 ' "$log/detached-child" &
 fi
+# What the harness prints before it gets on with the task, such as its session.
+[ -n "${FAKE_FIRST:-}" ] && fixture "$FAKE_FIRST.stdout"
 [ -n "${FAKE_SLEEP:-}" ] && sleep "$FAKE_SLEEP"
 [ -n "${FAKE_WRITE:-}" ] && printf 'changed\n' > "$FAKE_WRITE"
 [ -n "${FAKE_BRANCH:-}" ] && git checkout -qb "$FAKE_BRANCH"
@@ -68,8 +70,14 @@ fi
 case_name=${FAKE_CASE:-reply}
 case " ${FAKE_LIMIT:-} " in *" $name "*) case_name=limited ;; esac
 
-if [ "$case_name" = reply ] && [ "$name" = codex ]; then
-  printf 'codex reply\n' > "$out"
+if [ "$name" = codex ]; then
+  case $case_name in
+    reply) printf 'codex reply\n' > "$out" ;;
+    no-reply)
+      : > "$out"
+      printf 'Warning: no last agent message; wrote empty content to %s\n' "$out" >&2 ;;
+    empty-reply) : > "$out" ;;
+  esac
 fi
 
 resets_at=
@@ -97,4 +105,8 @@ fi
 if [ -f "$FAKE_FIXTURES/$name/$case_name.stderr" ]; then
   fixture "$case_name.stderr" >&2
 fi
-[ "$case_name" = reply ]
+# The reply cases, even a missing or empty reply, come from a run that succeeded.
+case $case_name in
+  *reply) ;;
+  *) exit 1 ;;
+esac

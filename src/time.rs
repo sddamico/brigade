@@ -154,4 +154,9 @@ mod tests {
         assert_eq!(next_local(9, 0, nine), Some(nine));
         assert_eq!(next_local(9, 0, nine + 1), local_epoch(2026, 10, 28, 9, 0));
     }
+
+    #[test]
+    fn reads_agys_utc_reset_times() {
+        assert_eq!(utc_epoch("2026-12-03T12:42:51Z"), Some(1_796_301_771));
+    }
 }

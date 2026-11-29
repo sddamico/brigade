@@ -164,7 +164,7 @@ models_url = "$MY_MODEL_ENDPOINT/v1/models"
 
 ## Limits and quotas
 
-brigade remembers when a route hits a usage limit and until when, so the next run on it doesn't spend a call. A limit covers that model alone, since usage can run out for one model and not another (agy's Gemini models and its Claude models draw on separate allowances), except where it covers the account: Claude Code's five-hour and seven-day windows, and a ChatGPT plan's limit. A run whose routes are all limited:
+brigade remembers when a route hits a usage limit and until when, so the next run on it doesn't spend a call. A limit covers that model alone, since usage can run out for one model and not another (agy's Gemini models and its Claude models draw on separate allowances), except where it covers the account: Claude Code's five-hour and seven-day windows, and a ChatGPT plan's limit unless Codex names the model it's for. A run whose routes are all limited:
 
 - with a fallback, goes straight to the fallback
 - with `--wait`, waits until a route frees up, and waits out a limit it hits while running, too
