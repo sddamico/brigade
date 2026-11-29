@@ -14,7 +14,7 @@ use crate::vars::needs;
 use crate::views::RunRow;
 use crate::words::listing;
 use crate::worker::{Held, Hold};
-use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState, short_sha};
+use crate::worktree::{AgentBranch, CheckoutChange, WorktreeReport, WorktreeState, short_sha};
 use std::path::Path;
 
 /// A detached run's wait slice. It stays under the 2 minute default timeout of
@@ -259,12 +259,20 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
             format!("[brigade] its worktree {path} on branch {branch} is still there\n")
         }
     });
-    if let Some(own) = report.and_then(|r| r.agent_branch.as_ref()) {
-        out.push_str(&match state {
-            Some(WorktreeState::Unchanged | WorktreeState::Removed) => format!(
+    if let Some(AgentBranch { name: own, diverged }) = report.and_then(|r| r.agent_branch.as_ref()) {
+        out.push_str(&match (state, diverged.as_slice()) {
+            (_, [_, ..]) => {
+                let commits: Vec<&str> = diverged.iter().map(String::as_str).collect();
+                format!(
+                    "[brigade] the agent also made branch {own}, which went another way; {branch} doesn't have what it \
+                     committed there ({}), so merge or cherry-pick that if it's wanted\n",
+                    listing(&commits, "and")
+                )
+            }
+            (Some(WorktreeState::Unchanged | WorktreeState::Removed), []) => format!(
                 "[brigade] the agent also made branch {own}, with nothing committed on it; delete it if it isn't needed\n"
             ),
-            _ => format!(
+            (_, []) => format!(
                 "[brigade] the agent also made branch {own}; anything it committed there is on {branch} too, so delete it \
                  once {branch} is merged\n"
             ),

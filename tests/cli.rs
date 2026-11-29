@@ -1444,6 +1444,80 @@ fn a_failed_run_that_switched_branch_is_put_back_on_the_runs_branch_with_its_cha
     assert!(sandbox.git_in(&path, &["status", "--porcelain"]).is_empty());
 }
 
+/// A worktree run whose agent commits on the run's branch and then switches to
+/// a new branch, `leave`, from the commit before, with `more` env on top.
+fn left_after_committing(sandbox: &Sandbox, leave: &str, more: &[(&str, &str)]) -> (Output, StartedWorktree) {
+    let mut env = vec![("FAKE_COMMIT", "self.txt"), ("FAKE_LEAVE", leave)];
+    env.extend_from_slice(more);
+    let started = detach_with(sandbox, &["sol", "--write", "--worktree", "go"], &env);
+    (sandbox.brigade(&["wait", &started.id]), started.worktree.unwrap())
+}
+
+#[test]
+fn putting_a_worktree_back_on_its_runs_branch_never_drops_the_runs_commits() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let runs_commits = |branch: &str| sandbox.git_in(&work, &["log", "--format=%s", &format!("main..{branch}")]);
+
+    let (done, StartedWorktree { branch, path }) = left_after_committing(&sandbox, "own", &[]);
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert_eq!(runs_commits(&branch).trim(), "agent's own commit");
+    let commit = sandbox.git_in(&work, &["rev-parse", "--short=7", &branch]);
+    assert!(
+        stdout(&done).contains(&format!(
+            "[brigade] its changes are committed as {} on branch {branch}",
+            commit.trim()
+        )),
+        "{}",
+        stdout(&done)
+    );
+    assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), branch);
+
+    let (failed, StartedWorktree { branch, path }) =
+        left_after_committing(&sandbox, "own-too", &[("FAKE_FAIL", "boom")]);
+    assert_eq!(failed.status.code(), Some(1), "{}", stderr(&failed));
+    assert_eq!(runs_commits(&branch).trim(), "agent's own commit");
+    assert!(
+        stderr(&failed).contains(&format!(
+            "[brigade] its worktree {} on branch {branch} is still there",
+            path.display()
+        )),
+        "{}",
+        stderr(&failed)
+    );
+}
+
+#[test]
+fn an_agents_branch_that_went_another_way_keeps_its_commits_and_is_named_as_diverged() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let (done, StartedWorktree { branch, path }) =
+        left_after_committing(&sandbox, "own", &[("FAKE_OTHER_COMMIT", "other.txt")]);
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), branch);
+    let log = |range: String| sandbox.git_in(&work, &["log", "--format=%s", &range]);
+    assert_eq!(log(format!("main..{branch}")).trim(), "agent's own commit");
+    assert_eq!(log(format!("{branch}..own")).trim(), "agent's other commit");
+
+    let other = sandbox.git_in(&work, &["rev-parse", "--short=7", "own"]);
+    let other = other.trim();
+    assert!(
+        stdout(&done).contains(&format!(
+            "[brigade] the agent also made branch own, which went another way; {branch} doesn't have what it \
+             committed there ({other}), so merge or cherry-pick that if it's wanted\n"
+        )),
+        "{}",
+        stdout(&done)
+    );
+    let id = branch.trim_start_matches("brigade/");
+    let view = json_of(&sandbox.brigade(&["wait", id, "--json"]));
+    assert_eq!(
+        view["worktree"]["agent_branch"],
+        serde_json::json!({ "name": "own", "diverged": [other] }),
+        "{view}"
+    );
+}
+
 #[test]
 fn a_follow_up_that_changes_nothing_in_a_reused_worktree_reports_no_commit() {
     let sandbox = Sandbox::with_agy();

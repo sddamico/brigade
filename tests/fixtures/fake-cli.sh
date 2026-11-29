@@ -62,6 +62,16 @@ if [ -n "${FAKE_COMMIT:-}" ]; then
   git add -A
   git commit -qm "agent's own commit"
 fi
+# An agent that goes another way after its commit: a new branch from the commit
+# before it, with a commit of its own there when FAKE_OTHER_COMMIT names a file.
+if [ -n "${FAKE_LEAVE:-}" ]; then
+  git checkout -qb "$FAKE_LEAVE" HEAD~1
+  if [ -n "${FAKE_OTHER_COMMIT:-}" ]; then
+    printf 'other\n' > "$FAKE_OTHER_COMMIT"
+    git add -A
+    git commit -qm "agent's other commit"
+  fi
+fi
 if [ -n "${FAKE_FAIL:-}" ]; then
   printf 'fake %s: %s\n' "$name" "$FAKE_FAIL" >&2
   exit 1

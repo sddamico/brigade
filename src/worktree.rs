@@ -41,10 +41,20 @@ pub struct WorktreeReport {
     /// A branch the agent switched the worktree to, which it was switched back
     /// from when the run ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub agent_branch: Option<String>,
+    pub agent_branch: Option<AgentBranch>,
     /// How the checkout changed during the run, which it never should.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout_changed: Option<CheckoutChange>,
+}
+
+/// A branch the agent switched the worktree to.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AgentBranch {
+    pub name: String,
+    /// Its commits that the run's branch doesn't have, oldest first: the agent
+    /// went another way than the run's branch, and they stay on its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diverged: Vec<String>,
 }
 
 /// How the user's checkout moved while a run had its worktree: a switched
@@ -365,18 +375,41 @@ fn commit(worktree: &Worktree, message: &str) -> WorktreeState {
 }
 
 /// An agent may switch to a branch of its own (users' instructions often name
-/// a branch convention) and leave its work there. The run's branch is moved to
-/// that commit and checked out again, with any uncommitted changes, so the
-/// branch the reply names has the work. Returns the agent's branch, if it made
-/// one.
-fn reclaim_branch(worktree: &Worktree) -> Result<Option<String>, String> {
+/// a branch convention) and leave its work there. The run's branch is
+/// fast-forwarded to that commit and checked out again, with any uncommitted
+/// changes, so the branch the reply names has the work. Moving it anywhere else
+/// would drop the run's own commits, so when the agent's branch went another
+/// way, the run's branch is checked out as it is and the agent's commits stay
+/// on its branch. Returns the agent's branch, if it made one.
+fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, String> {
     let current = current_branch(&worktree.path)?;
     if current.as_deref() == Some(worktree.branch.as_str()) {
         return Ok(None);
     }
-    git(&worktree.path, &["branch", "--force", &worktree.branch, "HEAD"])?;
+    let run = format!("refs/heads/{}", worktree.branch);
+    let diverged = if git(&worktree.path, &["merge-base", "--is-ancestor", &run, "HEAD"]).is_ok() {
+        git(&worktree.path, &["branch", "--force", &worktree.branch, "HEAD"])?;
+        Vec::new()
+    } else {
+        git(&worktree.path, &["rev-list", "--reverse", "HEAD", &format!("^{run}")])?
+            .lines()
+            .map(|sha| short_sha(sha).to_string())
+            .collect()
+    };
+    let Some(name) = current else {
+        // A detached HEAD's commits are on no branch, so leaving it would lose them.
+        if !diverged.is_empty() {
+            return Err(format!(
+                "the agent left HEAD detached at {}, with commits {} doesn't have, so brigade left the worktree there",
+                diverged[diverged.len() - 1],
+                worktree.branch
+            ));
+        }
+        git(&worktree.path, &["checkout", "--quiet", &worktree.branch])?;
+        return Ok(None);
+    };
     git(&worktree.path, &["checkout", "--quiet", &worktree.branch])?;
-    Ok(current)
+    Ok(Some(AgentBranch { name, diverged }))
 }
 
 /// After a run failed or was cancelled: removes its worktree and branch if the
@@ -468,6 +501,54 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_detached_head_with_commits_off_the_runs_branch_is_left_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        let git = |args: &[&str]| {
+            let done = Command::new("git")
+                .arg("-C")
+                .arg(&path)
+                .args([
+                    "-c",
+                    "user.name=t",
+                    "-c",
+                    "user.email=t@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                ])
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8_lossy(&done.stdout).trim().to_string()
+        };
+        git(&["init", "-q", "-b", "brigade/sol-0a1b2c"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "the run's own"]);
+        git(&["checkout", "-q", "--detach", "HEAD~1"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "detached"]);
+        let detached = git(&["rev-parse", "HEAD"]);
+        let worktree = Worktree {
+            path: path.clone(),
+            branch: "brigade/sol-0a1b2c".into(),
+            repo: path.clone(),
+            base: base.clone(),
+            left_out_uncommitted: false,
+            reused: false,
+            checkout: path.clone(),
+            checkout_head: base,
+            checkout_branch: None,
+        };
+        assert!(reclaim_branch(&worktree).is_err());
+        assert_eq!(
+            git(&["rev-parse", "HEAD"]),
+            detached,
+            "checking out the run's branch would lose it"
+        );
+    }
 
     #[test]
     fn a_commit_subject_is_the_tasks_first_line_of_words_cut_at_a_word() {

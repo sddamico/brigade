@@ -13,7 +13,7 @@ use crate::runs::{
 };
 use crate::settings::Settings;
 use crate::worker::{self, Held, Hold};
-use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState};
+use crate::worktree::{AgentBranch, CheckoutChange, WorktreeReport, WorktreeState};
 use serde::Serialize;
 use std::path::Path;
 
@@ -127,7 +127,7 @@ pub struct WorktreeView<'a> {
     #[serde(flatten)]
     pub state: &'a WorktreeState,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub agent_branch: Option<&'a str>,
+    pub agent_branch: Option<&'a AgentBranch>,
 }
 
 /// The run itself, on the route it took last.
@@ -289,7 +289,7 @@ impl<'a> RunView<'a> {
             logs,
             worktree: worktree.map(|report| WorktreeView {
                 state: &report.worktree,
-                agent_branch: report.agent_branch.as_deref(),
+                agent_branch: report.agent_branch.as_ref(),
             }),
             checkout_changed: worktree.and_then(|report| report.checkout_changed.as_ref()),
         }
