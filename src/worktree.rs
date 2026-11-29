@@ -64,7 +64,11 @@ pub enum WorktreeState {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_branch: Option<String>,
     },
-    Unchanged,
+    Unchanged {
+        /// A branch the agent switched to and left at the commit the run started from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_branch: Option<String>,
+    },
     Uncommitted {
         error: String,
     },
@@ -135,7 +139,7 @@ pub fn branchable(cwd: &Path) -> Result<PathBuf, CantBranch> {
 /// subdirectory of the worktree that `cwd` is of the repo.
 pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktree, PathBuf), CreateError> {
     let root = branchable(cwd).map_err(CreateError::CantBranch)?;
-    let prefix = git(cwd, &["rev-parse", "--show-prefix"])?.trim().to_string();
+    let prefix = git(cwd, &["rev-parse", "--show-prefix"])?;
     let left_out_uncommitted = !git(&root, &["status", "--porcelain"])?.trim().is_empty();
     let repo = main_checkout(&root)?;
     let name = repo
@@ -157,13 +161,10 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
     let base = git(&path, &["rev-parse", "HEAD"])?.trim().to_string();
     // Deleting the branch deletes this with it.
     let _ = git(&path, &["config", &base_key(&branch), &base]);
-    // `git rev-parse --show-prefix` is empty at the repo root, and joining it
-    // would leave a trailing slash in the paths brigade prints.
-    let run_cwd = if prefix.is_empty() {
-        path.clone()
-    } else {
-        path.join(prefix)
-    };
+    // git's prefix ends in a slash (`sub/`), or is empty at the repo root.
+    // Joined as it is, either leaves a trailing slash in the paths brigade
+    // prints; collecting the components drops it.
+    let run_cwd: PathBuf = path.join(prefix.trim()).components().collect();
     let (checkout_head, checkout_branch) = position(&root)?;
     let worktree = Worktree {
         path,
@@ -195,11 +196,9 @@ pub fn existing(settings: &Settings, cwd: &Path) -> Option<Worktree> {
     }
     let repo = main_checkout(&path).ok()?;
     let (checkout_head, checkout_branch) = position(&repo).ok()?;
-    let base = match git(&path, &["config", &base_key(&branch)]) {
-        Ok(base) => base,
-        // A worktree made before brigade recorded its base.
-        Err(_) => git(&path, &["rev-parse", "HEAD"]).ok()?,
-    };
+    // This run's own start, not the branch's (`tidy_abandoned` reads that from
+    // git config), so `commit` counts only what this run added.
+    let base = git(&path, &["rev-parse", "HEAD"]).ok()?;
     Some(Worktree {
         base: base.trim().to_string(),
         path,
@@ -296,7 +295,8 @@ fn subject(task: &str) -> String {
 
 /// Commits whatever a finished write run left uncommitted, on the worktree's
 /// branch. An agent that committed its work itself has nothing left to commit,
-/// but its commits still count as the run's changes.
+/// but its commits still count as the run's changes. Either way the worktree
+/// ends on the run's branch, so a follow-up there is known as this run's.
 pub fn commit(worktree: &Worktree, message: &str) -> WorktreeState {
     let dirty = match git(&worktree.path, &["status", "--porcelain"]) {
         Ok(status) => !status.trim().is_empty(),
@@ -308,14 +308,13 @@ pub fn commit(worktree: &Worktree, message: &str) -> WorktreeState {
     {
         return WorktreeState::Uncommitted { error };
     }
-    match git(&worktree.path, &["rev-parse", "HEAD"]) {
-        Ok(head) if head.trim() == worktree.base => WorktreeState::Unchanged,
-        Ok(head) => match reclaim_branch(worktree) {
-            Ok(agent_branch) => WorktreeState::Committed {
-                commit: short_sha(head.trim()).to_string(),
-                agent_branch,
-            },
-            Err(error) => WorktreeState::Uncommitted { error },
+    let reclaimed = reclaim_branch(worktree)
+        .and_then(|agent_branch| Ok((git(&worktree.path, &["rev-parse", "HEAD"])?, agent_branch)));
+    match reclaimed {
+        Ok((head, agent_branch)) if head.trim() == worktree.base => WorktreeState::Unchanged { agent_branch },
+        Ok((head, agent_branch)) => WorktreeState::Committed {
+            commit: short_sha(head.trim()).to_string(),
+            agent_branch,
         },
         Err(error) => WorktreeState::Uncommitted { error },
     }

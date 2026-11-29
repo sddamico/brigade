@@ -8,6 +8,7 @@ use crate::accounts::{
 use crate::capacity::{AccountAvailability, AccountCapacity, AgentView, RouteState, RouteView};
 use crate::effort::Effort;
 use crate::roster::{Benchmark, BenchmarkSource, Source};
+use crate::run_status::RunStatus;
 use crate::runs::{CancelReason, Limited, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
 use crate::views::RunRow;
@@ -259,8 +260,14 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
             }
             out
         }
-        Some(WorktreeState::Unchanged) => {
-            format!("[brigade] it changed nothing; its worktree {path} is on branch {branch}\n")
+        Some(WorktreeState::Unchanged { agent_branch }) => {
+            let mut out = format!("[brigade] it changed nothing; its worktree {path} is on branch {branch}\n");
+            if let Some(own) = agent_branch {
+                out.push_str(&format!(
+                    "[brigade] the agent also made branch {own}, with nothing committed on it; delete it if it isn't needed\n"
+                ));
+            }
+            out
         }
         Some(WorktreeState::Uncommitted { error }) => format!(
             "[brigade] its changes are uncommitted in worktree {path} on branch {branch}, because {error}\n"
@@ -625,17 +632,38 @@ pub fn cleared(account: &str, cleared: &Cleared) -> String {
     format!("forgot {} on the {account} account", listing(&forgot, "and"))
 }
 
-pub fn runs(rows: &[RunRow], now: u64) -> String {
+/// `state` is the filter the listing was asked for, named when it found nothing.
+pub fn runs(rows: &[RunRow], state: Option<RunStatus>, now: u64) -> String {
+    if rows.is_empty() {
+        return match state {
+            Some(state) => format!("no {state} runs\n"),
+            None => "no runs\n".to_string(),
+        };
+    }
+    let header = ["RUN", "AGENT", "ACCOUNT", "STATE", "STARTED"].map(String::from);
+    let table: Vec<[String; 5]> = std::iter::once(header)
+        .chain(rows.iter().map(|row| {
+            [
+                row.id.to_string(),
+                row.agent.to_string(),
+                row.account.to_string(),
+                row.state.to_string(),
+                age(now.saturating_sub(row.started_at)),
+            ]
+        }))
+        .collect();
+    let widths: Vec<usize> = (0..5)
+        .map(|column| table.iter().map(|line| line[column].chars().count()).max().unwrap_or(0))
+        .collect();
     let mut out = String::new();
-    for row in rows {
-        out.push_str(&format!(
-            "{}  {}  {}  {}  {}\n",
-            row.id,
-            row.agent,
-            row.account,
-            row.state,
-            age(now.saturating_sub(row.started_at)),
-        ));
+    for line in &table {
+        let cells: Vec<String> = line
+            .iter()
+            .zip(&widths)
+            .map(|(cell, width)| format!("{cell:<width$}"))
+            .collect();
+        out.push_str(cells.join("  ").trim_end());
+        out.push('\n');
     }
     out
 }
@@ -749,6 +777,44 @@ mod tests {
             "replaced the agy account's state in /state/accounts/agy.json, which brigade couldn't read (missing \
              field `message`), so every limit and quota it held is forgotten"
         );
+    }
+
+    #[test]
+    fn runs_are_listed_in_aligned_columns_under_a_header() {
+        use crate::{run_id::RunId, run_status::RunStatus, views::RunRow};
+        let (short, long) = (
+            RunId::parse("neon-0a1b2c").unwrap(),
+            RunId::parse("hydrogen-3d4e5f").unwrap(),
+        );
+        let row = |id, agent, account, state, started_at| RunRow {
+            id,
+            agent,
+            account,
+            state,
+            started_at,
+            cwd: Path::new("/work"),
+        };
+        let rows = [
+            row(&short, "neon", "agy", RunStatus::Done, 940),
+            row(&long, "hydrogen", "one-slot-account", RunStatus::Waiting, 999),
+        ];
+        assert_eq!(
+            super::runs(&rows, None, 1000),
+            format!(
+                "RUN              AGENT     ACCOUNT           STATE    STARTED\n\
+                 neon-0a1b2c      neon      agy               done     {}\n\
+                 hydrogen-3d4e5f  hydrogen  one-slot-account  waiting  {}\n",
+                super::age(60),
+                super::age(1),
+            )
+        );
+    }
+
+    #[test]
+    fn a_listing_with_no_runs_says_so() {
+        use crate::run_status::RunStatus;
+        assert_eq!(super::runs(&[], None, 0), "no runs\n");
+        assert_eq!(super::runs(&[], Some(RunStatus::Limited), 0), "no limited runs\n");
     }
 
     #[test]

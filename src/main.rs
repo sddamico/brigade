@@ -262,7 +262,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             if json {
                 print_json(&rows);
             } else {
-                print!("{}", report::runs(&rows, settings.now()));
+                print!("{}", report::runs(&rows, state, settings.now()));
             }
             Ok(ExitCode::SUCCESS)
         }

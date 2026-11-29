@@ -1068,6 +1068,94 @@ fn work_committed_on_the_agents_own_branch_lands_on_the_runs_branch() {
     assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), branch);
 }
 
+/// A worktree run whose agent switched to branch `own` and committed nothing,
+/// with its reply.
+fn switched_branch_and_committed_nothing(sandbox: &Sandbox) -> (String, StartedWorktree) {
+    let started = detach_with(
+        sandbox,
+        &["neon", "--write", "--worktree", "go"],
+        &[("FAKE_BRANCH", "own")],
+    );
+    let output = sandbox.brigade(&["wait", &started.id]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    (stdout(&output), started.worktree.unwrap())
+}
+
+#[test]
+fn an_agent_that_switches_branch_and_commits_nothing_is_put_back_on_the_runs_branch() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    let (out, StartedWorktree { branch, path }) = switched_branch_and_committed_nothing(&sandbox);
+    assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), branch);
+    assert!(
+        out.contains(&format!(
+            "[brigade] it changed nothing; its worktree {} is on branch {branch}\n\
+             [brigade] the agent also made branch own, with nothing committed on it; delete it if it isn't needed\n",
+            path.display()
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_follow_up_after_a_branch_switch_commits_on_the_runs_branch() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let (_, StartedWorktree { branch, path }) = switched_branch_and_committed_nothing(&sandbox);
+    let follow_up = sandbox
+        .command(&["run", "neon", "--write", "--cwd", path.to_str().unwrap(), "more"])
+        .env("FAKE_WRITE", "more.txt")
+        .output()
+        .unwrap();
+    assert!(follow_up.status.success(), "{}", stderr(&follow_up));
+    assert!(
+        stdout(&follow_up).contains(&format!("on branch {branch}, in worktree {}", path.display())),
+        "{}",
+        stdout(&follow_up)
+    );
+    assert_eq!(
+        sandbox
+            .git_in(&work, &["log", "--format=%s", &format!("main..{branch}")])
+            .trim(),
+        "more"
+    );
+    assert!(sandbox.git_in(&path, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn a_follow_up_that_changes_nothing_in_a_reused_worktree_reports_no_commit() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    let first = sandbox
+        .command(&["run", "neon", "--write", "--worktree", "--json", "build"])
+        .env("FAKE_WRITE", "made.txt")
+        .output()
+        .unwrap();
+    let path = run_from_json(&first).worktree.unwrap().path;
+    let follow_up = sandbox.brigade(&["run", "neon", "--write", "--cwd", path.to_str().unwrap(), "look"]);
+    assert!(follow_up.status.success(), "{}", stderr(&follow_up));
+    let out = stdout(&follow_up);
+    assert!(out.contains("[brigade] it changed nothing; its worktree "), "{out}");
+    assert!(!out.contains("committed as"), "{out}");
+}
+
+#[test]
+fn a_worktree_run_from_a_subdirectory_runs_in_that_subdirectory_with_no_trailing_slash() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let output = sandbox
+        .command(&["run", "hydrogen", "--write", "--worktree", "go"])
+        .current_dir(work.join("pkg"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    let cwd = sandbox.call("agy", "cwd");
+    let cwd = cwd.trim();
+    assert!(cwd.ends_with("/pkg"), "{cwd}");
+    assert!(out.contains(&format!(" --cwd {cwd} --write")), "{out}");
+}
+
 #[test]
 fn install_agents_gives_each_user_agent_a_subagent_in_every_harness() {
     let sandbox = Sandbox::new();
@@ -1610,7 +1698,10 @@ fn a_full_account_holds_runs_until_a_slot_frees() {
     );
     let waiting = stdout(&sandbox.brigade(&["runs", "--state", "waiting"]));
     assert!(
-        waiting.contains(&format!("{second}  astra  codex  waiting")),
+        waiting.lines().any(|row| row
+            .split_whitespace()
+            .take(4)
+            .eq([second.as_str(), "astra", "codex", "waiting"])),
         "{waiting}"
     );
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
@@ -2399,7 +2490,13 @@ agents = ["opus"]
 
     // It counts and lists where it waits, not where it ran last.
     let waiting = stdout(&sandbox.brigade(&["runs", "--state", "waiting"]));
-    assert!(waiting.contains(&format!("{run}  opus  agy  waiting")), "{waiting}");
+    assert!(
+        waiting.lines().any(|row| row
+            .split_whitespace()
+            .take(4)
+            .eq([run.as_str(), "opus", "agy", "waiting"])),
+        "{waiting}"
+    );
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(
         capacity.contains("agy (neon, hydrogen, opus): full, 1 of 1 runs going, 1 waiting\n"),
