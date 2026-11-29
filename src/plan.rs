@@ -141,10 +141,12 @@ pub enum RouteRole {
     Fallback { of: String, named_by: NamedBy },
 }
 
-/// Where a run's fallback was named.
+/// Where a run's fallback was named, which decides what runs without it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum NamedBy {
+    /// The call alone: without it, the run takes the roster's fallback, if any.
     Call,
+    /// The roster, whether or not the call names the same agent.
     Roster,
 }
 
@@ -375,7 +377,11 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
                     agent: agent.name.clone(),
                     error,
                 })?;
-            Some((name.as_str(), NamedBy::Call))
+            let named_by = match agent.fallback.as_deref() {
+                Some(roster_fallback) if roster_fallback == name => NamedBy::Roster,
+                _ => NamedBy::Call,
+            };
+            Some((name.as_str(), named_by))
         }
         // A resumed session leaves the roster's fallback out, too.
         FallbackChoice::Roster if request.resume.is_none() => {
@@ -925,6 +931,10 @@ mod tests {
             name = "spare"
             model = "$SPARE_MODEL"
             description = "A test agent"
+            [[account.agent]]
+            name = "other"
+            model = "$OTHER_MODEL"
+            description = "A test agent"
 
             [fallbacks]
             lab = "spare"
@@ -964,9 +974,17 @@ mod tests {
         );
         assert_eq!(
             unset(&own, FallbackChoice::Agent("spare".into())),
-            "`spare` on the second account needs $SPARE_MODEL, which isn't set; it's lab's fallback, so leave out \
+            "`spare` on the second account needs $SPARE_MODEL, which isn't set; it's lab's fallback, so \
+             --no-fallback runs without it",
+            "leaving out a call's fallback that the roster gives too would pick it again"
+        );
+        let with_spare = ["FIRST_MODEL", "SECOND_MODEL", "SPARE_MODEL"];
+        assert_eq!(
+            unset(&with_spare, FallbackChoice::Agent("other".into())),
+            "`other` on the second account needs $OTHER_MODEL, which isn't set; it's lab's fallback, so leave out \
              --fallback to run without it"
         );
+        assert!(with(&with_spare, FallbackChoice::Roster).is_ok());
         let run = with(&own, FallbackChoice::None).unwrap();
         assert_eq!(
             run.routes.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(),
