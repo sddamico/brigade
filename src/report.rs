@@ -437,37 +437,63 @@ pub fn agents(agents: &[AgentView], now: u64) -> String {
             .unwrap_or_default();
         let score = agent.benchmark.as_ref().map(score).unwrap_or_default();
         let fallback = match &agent.fallback {
-            Some(fallback) => {
-                // A run plans its fallback's routes with its own, and none of
-                // this agent's route lines shows what one of those needs.
-                let refused = agents
-                    .iter()
-                    .filter(|other| &other.name == fallback)
-                    .flat_map(|other| &other.routes)
-                    .find_map(|route| match &route.state {
-                        RouteState::UnsetVar { var, gap } => Some(format!(
-                            " A run is refused while {fallback} on the {} account {}: --no-fallback runs without it.",
-                            route.account,
-                            needs(var, *gap)
-                        )),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                format!(" Falls back to {fallback} on a usage limit.{refused}")
-            }
+            Some(fallback) => format!(" Falls back to {fallback} on a usage limit."),
             None => String::new(),
         };
-        // A roster may end a description with a period or leave it off.
-        let stop = if agent.description.ends_with('.') { "" } else { "." };
+        // A roster may end a description with its own punctuation or leave it off.
+        let stop = if agent.description.ends_with(['.', '?', '!']) {
+            ""
+        } else {
+            "."
+        };
         out.push_str(&format!(
-            "{}: {}{stop}{best_for}{score}{fallback}\n",
-            agent.name, agent.description
+            "{}: {}{stop}{best_for}{score}{fallback}{}\n",
+            agent.name,
+            agent.description,
+            refused(agent, agents)
         ));
         for route in &agent.routes {
             out.push_str(&format!("  {}\n", route_line(route, now)));
         }
     }
     out
+}
+
+/// Why a run that names only the agent is refused, when a route it plans
+/// needs a variable: the first such route of its own, else of its fallback,
+/// which no route line of the agent shows. A run pinned to the agent's first
+/// account leaves its later routes out, and one with no fallback, the
+/// fallback's. An agent's only route says what it needs on its own line, and
+/// that is all there is to say.
+fn refused(agent: &AgentView, agents: &[AgentView]) -> String {
+    let lacking = |routes: &[RouteView]| {
+        routes.iter().enumerate().find_map(|(i, route)| match &route.state {
+            RouteState::UnsetVar { var, gap } => Some((i, route.account.clone(), needs(var, *gap))),
+            _ => None,
+        })
+    };
+    let fallback = agent
+        .fallback
+        .as_ref()
+        .and_then(|name| agents.iter().find(|other| &other.name == name));
+    let own = lacking(&agent.routes);
+    if own.is_some() && agent.routes.len() == 1 {
+        return String::new();
+    }
+    let (whose, account, needs, without) = if let Some((i, account, needs)) = own {
+        let pinned = (i > 0).then(|| format!("--account {}", shell_quote(&agent.routes[0].account)));
+        ("its route".to_string(), account, needs, pinned)
+    } else if let Some(fallback) = fallback
+        && let Some((_, account, needs)) = lacking(&fallback.routes)
+    {
+        (fallback.name.clone(), account, needs, Some("--no-fallback".to_string()))
+    } else {
+        return String::new();
+    };
+    let without = without
+        .map(|flag| format!(": {flag} runs without it"))
+        .unwrap_or_default();
+    format!(" A run is refused while {whose} on the {account} account {needs}{without}.")
 }
 
 fn route_line(route: &RouteView, now: u64) -> String {
@@ -843,7 +869,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agents_description_ends_in_one_period_however_the_roster_wrote_it() {
+    fn an_agents_description_ends_in_its_own_punctuation_or_one_period() {
         let line = |description: &str, best_for: Option<&str>| {
             let agent = AgentView {
                 name: "reader".into(),
@@ -868,6 +894,11 @@ mod tests {
         );
         assert_eq!(line("A test agent", None), "reader: A test agent.\n");
         assert_eq!(line("A test agent.", None), "reader: A test agent.\n");
+        assert_eq!(line("Is it a test agent?", None), "reader: Is it a test agent?\n");
+        assert_eq!(
+            line("A test agent!", Some("reading")),
+            "reader: A test agent! Best for reading.\n"
+        );
     }
 
     #[test]
@@ -1041,6 +1072,52 @@ mod tests {
         assert!(
             set.starts_with("reader: A test agent. Falls back to writer on a usage limit.\n"),
             "{set}"
+        );
+    }
+
+    #[test]
+    fn an_agent_whose_own_route_needs_an_unset_variable_says_why_a_run_is_refused() {
+        let on = |account: &str, state: RouteState| RouteView {
+            account: account.into(),
+            ..route(state)
+        };
+        let unset = || RouteState::UnsetVar {
+            var: "LAB_MODEL".into(),
+            gap: VarGap::Unset,
+        };
+        let line = |routes: Vec<RouteView>| {
+            let agent = AgentView {
+                name: "reader".into(),
+                description: "A test agent".into(),
+                best_for: None,
+                benchmark: None,
+                served_model: None,
+                fallback: None,
+                free: false,
+                routes,
+            };
+            let listed = agents(&[agent], 0);
+            listed.lines().next().unwrap().to_string()
+        };
+        assert_eq!(
+            line(vec![on("home", RouteState::Free), on("lab", unset())]),
+            "reader: A test agent. A run is refused while its route on the lab account needs $LAB_MODEL, which \
+             isn't set: --account home runs without it."
+        );
+        assert_eq!(
+            line(vec![on("lab", unset()), on("home", RouteState::Free)]),
+            "reader: A test agent. A run is refused while its route on the lab account needs $LAB_MODEL, which \
+             isn't set.",
+            "a run tries its first route first, so pinning that account leaves nothing out"
+        );
+        assert_eq!(
+            line(vec![on("home", RouteState::Full), on("lab", RouteState::Free)]),
+            "reader: A test agent."
+        );
+        assert_eq!(
+            line(vec![on("lab", unset())]),
+            "reader: A test agent.",
+            "its one route line already says what it needs"
         );
     }
 
