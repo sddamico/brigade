@@ -2808,6 +2808,43 @@ fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
 }
 
 #[test]
+fn a_used_up_quota_on_a_model_no_route_uses_is_listed_under_its_account() {
+    let sandbox = Sandbox::with_agy();
+    assert!(sandbox.brigade(&["capacity", "--refresh"]).status.success());
+    // agy's Gemini group, used up, names a model none of its agents run on.
+    let held = sandbox.brigade(&["run", "neon", "--model", "gemini-3.8-flash", "--no-fallback", "go"]);
+    assert_eq!(held.status.code(), Some(4));
+    assert!(
+        stderr(&held).contains("gemini-3.8-flash on the agy account is still limited"),
+        "{}",
+        stderr(&held)
+    );
+
+    let agy = account_json(&sandbox, "agy");
+    let other: Vec<_> = agy["other_limits"]
+        .as_array()
+        .expect("what holds the models no agent uses")
+        .iter()
+        .filter(|held| held["limit"]["model"] == "gemini-3.8-flash")
+        .collect();
+    assert_eq!(other.len(), 1, "{agy}");
+    assert_eq!(
+        (&other[0]["state"], &other[0]["limit"]["quota"]["name"]),
+        (&"limited".into(), &"Gemini Models".into()),
+        "{agy}"
+    );
+    assert!(
+        !agy["other_limits"].to_string().contains("gemini-4-neon"),
+        "neon's model is neon's to show: {agy}"
+    );
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(
+        capacity.contains("\n  gemini-3.8-flash (no agent's model): limited until 2030-03-17"),
+        "{capacity}"
+    );
+}
+
+#[test]
 fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
     let sandbox = Sandbox::with_agy();
     let limited = sandbox

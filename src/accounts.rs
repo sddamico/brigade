@@ -113,13 +113,9 @@ impl Covers {
     }
 
     pub fn includes(&self, model: &str) -> bool {
-        let model = comparable(model);
         match self {
             Covers::All => true,
-            Covers::Models(models) => models.iter().any(|m| {
-                let m = comparable(m);
-                model == m || model.contains(&m)
-            }),
+            Covers::Models(models) => models.iter().any(|named| names(named, model)),
         }
     }
 
@@ -212,6 +208,12 @@ impl Quota {
             lifts: self.lifts(read_at, now)?,
         })
     }
+}
+
+/// Whether a quota's name for a model is the model id a route or run uses.
+fn names(named: &str, model: &str) -> bool {
+    let (named, model) = (comparable(named), comparable(model));
+    model == named || model.contains(&named)
 }
 
 /// Harnesses spell one model differently in different places: agy's "Claude
@@ -465,6 +467,44 @@ impl AccountState {
                 Covers::All => None,
                 covers => covers.includes(model).then(|| covers.scope(model)),
             }));
+        }
+        held
+    }
+
+    /// What holds back a model none of `routed` is, one hold a model: the
+    /// limit a run that chose the model hit, or a used-up quota that names
+    /// it, under the harness's name for it. A run reaches these by choosing
+    /// its own model, so no route shows them.
+    pub fn in_effect_off_routes(
+        &self,
+        routed: &[&str],
+        now: u64,
+        alive: &dyn Fn(&RunId) -> bool,
+    ) -> Vec<LimitInEffect> {
+        let hit = self
+            .models
+            .iter()
+            .filter(|(model, _)| !routed.contains(&model.as_str()))
+            .filter_map(|(model, limit)| limit.hold(Scope::Model(model.clone()), None, now, alive));
+        let named = self
+            .quotas
+            .iter()
+            .flat_map(|reading| reading.quotas.iter().map(|quota| (quota, reading.read_at)))
+            .flat_map(|(quota, read_at)| {
+                let named: &[String] = match &quota.covers {
+                    Covers::All => &[],
+                    Covers::Models(named) => named,
+                };
+                named
+                    .iter()
+                    .filter(|named| !routed.iter().any(|model| names(named, model)))
+                    .filter_map(move |named| quota.hold(Scope::Model(named.clone()), read_at, now))
+            });
+        let mut held: Vec<LimitInEffect> = Vec::new();
+        for limit in hit.chain(named) {
+            if !held.iter().any(|other| other.scope == limit.scope) {
+                held.push(limit);
+            }
         }
         held
     }
@@ -1268,6 +1308,44 @@ mod tests {
             1,
             "only the account's limit holds once neon's probe has ended"
         );
+    }
+
+    #[test]
+    fn a_model_no_route_is_on_is_held_by_its_own_limit_or_a_used_up_quota_naming_it() {
+        let state = AccountState {
+            models: BTreeMap::from([
+                ("gemini-4-neon".to_string(), backoff(5_000, None)),
+                ("example-model".to_string(), backoff(5_000, None)),
+            ]),
+            quotas: read_at_1000(vec![
+                quota(
+                    "Gemini Models",
+                    1.0,
+                    Some(5_000),
+                    covering(&["gemini-4-neon", "gemini-3.8-flash", "example-model"]),
+                ),
+                quota("Gemini daily", 1.0, Some(5_000), covering(&["gemini-3.8-flash"])),
+                quota("Claude models", 1.0, Some(5_000), covering(&["Claude Opus 5.5"])),
+                quota("Everything", 1.0, Some(5_000), Covers::All),
+                quota("Spare", 0.4, Some(5_000), covering(&["gemini-4-argon"])),
+            ]),
+            ..AccountState::default()
+        };
+        let routed = ["gemini-4-neon", "claude-opus-5-5"];
+        let held: Vec<(Scope, Cause)> = state
+            .in_effect_off_routes(&routed, 2_000, &going)
+            .into_iter()
+            .map(|limit| (limit.scope, limit.cause))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                (model("example-model"), Cause::Message("credits too low".into())),
+                (model("gemini-3.8-flash"), used_up("Gemini Models")),
+            ],
+            "one hold a model; a routed model, however its quota spells it, is its route's to show"
+        );
+        assert!(state.in_effect_off_routes(&routed, 5_000, &going).is_empty());
     }
 
     #[test]

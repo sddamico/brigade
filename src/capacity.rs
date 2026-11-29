@@ -236,13 +236,10 @@ pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Ac
                     }
                 })
                 .collect();
+            let routed: Vec<&str> = agents.iter().map(|agent| agent.model.as_str()).collect();
             let other_limits = state
-                .in_effect(std::iter::empty(), now, &alive)
+                .in_effect_off_routes(&routed, now, &alive)
                 .into_iter()
-                .filter(|limit| match &limit.scope {
-                    Scope::Model(model) => agents.iter().all(|agent| &agent.model != model),
-                    Scope::Account => false,
-                })
                 .map(LimitHold::of)
                 .collect();
             Ok(AccountCapacity {
