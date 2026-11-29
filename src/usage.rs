@@ -9,9 +9,10 @@ use crate::roster::Account;
 use crate::time::utc_epoch;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
@@ -58,6 +59,7 @@ fn harness_quotas(
         BuiltIn::Claude => {
             let out = output(
                 Command::new(program).args(["-p", "/usage"]).args(&args).envs(env),
+                &format!("`{program}`"),
                 READ_TIMEOUT,
             )?;
             let quotas = claude_quotas(&out, local_zone, now);
@@ -76,6 +78,7 @@ fn harness_quotas(
                     .args(["--print=/usage", "--output-format", "json"])
                     .args(&args)
                     .envs(env),
+                &format!("`{program}`"),
                 READ_TIMEOUT,
             )?;
             agy_quotas(&out)
@@ -98,6 +101,7 @@ pub fn served_models(account: &str, url: &str, env: &Env) -> Result<Vec<String>,
 fn listed_models(url: &str) -> Result<Vec<String>, String> {
     let out = output(
         Command::new("curl").args(["--silent", "--show-error", "--fail", "--max-time", "10", url]),
+        &format!("`curl {url}`"),
         READ_TIMEOUT,
     )?;
     let v: Value = serde_json::from_str(out.trim()).map_err(|_| format!("{url} didn't list models as JSON"))?;
@@ -113,51 +117,89 @@ fn listed_models(url: &str) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
-fn output(command: &mut Command, timeout: Duration) -> Result<String, String> {
-    let program = command.get_program().to_string_lossy().into_owned();
+/// Runs `command`, which messages call `ran`, and returns what it printed.
+/// The read is over when the program exits or `timeout` runs out, and either
+/// way everything it started is stopped then: a read leaves nothing running.
+fn output(command: &mut Command, ran: &str, timeout: Duration) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
-        .map_err(|e| format!("can't run `{program}`: {e}"))?;
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
-            _ => {
-                stop_group(&mut child);
-                return Err(format!("`{program}` didn't report usage within {}s", timeout.as_secs()));
-            }
+        .map_err(|e| format!("can't run {ran}: {e}"))?;
+    let stdout = read_to_end(child.stdout.take().expect("stdout is piped"));
+    let stderr = read_to_end(child.stderr.take().expect("stderr is piped"));
+    let exited = loop {
+        if has_exited(&child) {
+            break true;
         }
+        if Instant::now() >= deadline {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let status = stop_group(&mut child);
+    let timed_out = || format!("{ran} didn't report usage within {}s", timeout.as_secs());
+    if !exited {
+        return Err(timed_out());
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("can't read `{program}`: {e}"))?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if !output.status.success() && stdout.trim().is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let (Ok(stdout), Ok(stderr)) = (stdout.recv_timeout(left()), stderr.recv_timeout(left())) else {
+        return Err(timed_out());
+    };
+    if !status.is_some_and(|status| status.success()) && stdout.trim().is_empty() {
         let said = stderr
             .lines()
             .rev()
             .find(|l| !l.trim().is_empty())
             .unwrap_or("no output");
-        return Err(format!("`{program}` failed: {}", said.trim()));
+        return Err(format!("{ran} failed: {}", said.trim()));
     }
     Ok(stdout)
 }
 
-/// Stops a harness started in a process group of its own, and everything it
-/// started, which a kill of the harness alone would leave running.
-fn stop_group(child: &mut Child) {
+/// Reads `pipe` to its end on a thread of its own, so the read can give up on
+/// it at its deadline, and a program that fills one pipe isn't stuck waiting.
+fn read_to_end(mut pipe: impl Read + Send + 'static) -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = pipe.read_to_end(&mut bytes);
+        let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
+    });
+    rx
+}
+
+/// Whether `child` has exited, leaving it unreaped: until `stop_group` reaps
+/// it, its pid, and so its process group's id, can't go to another process.
+fn has_exited(child: &Child) -> bool {
+    // SAFETY: an all-zero siginfo_t is a valid one, and waitid with WNOHANG
+    // and WNOWAIT only reads the child's state.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let read = libc::waitid(
+            libc::P_PID,
+            child.id() as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        );
+        read == 0 && info.si_pid() != 0
+    }
+}
+
+/// Stops a program started in a process group of its own, and everything it
+/// started, which a kill of the program alone would leave running. The
+/// program must not have been reaped yet; this reaps it and returns how it
+/// exited.
+fn stop_group(child: &mut Child) -> Option<ExitStatus> {
     // SAFETY: killpg only sends a signal. The group is the child's own, and
-    // its id can't be reused before the child is reaped below.
+    // its id can't be reused while the child is unreaped.
     unsafe {
         libc::killpg(child.id() as i32, libc::SIGKILL);
     }
-    let _ = child.wait();
+    child.wait().ok()
 }
 
 /// Claude Code's `/usage` text: "Current week (all models): 37% used · resets
@@ -318,7 +360,6 @@ mod tests {
     use crate::process::is_alive;
     use crate::time::{local_epoch_for_tests, local_time};
     use std::fs;
-    use std::io::Read;
     use std::net::TcpListener;
 
     fn models(names: &[&str]) -> Covers {
@@ -385,9 +426,31 @@ mod tests {
         let child = dir.path().join("child");
         let mut harness = Command::new("sh");
         harness.args(["-c", r#"sleep 30 & echo $! > "$0"; wait"#]).arg(&child);
-        let read = output(&mut harness, Duration::from_secs(1));
+        let read = output(&mut harness, "`sh`", Duration::from_secs(1));
         assert_eq!(read, Err("`sh` didn't report usage within 1s".to_string()));
         assert!(gone(&child), "the harness's child is still running");
+    }
+
+    #[test]
+    fn a_usage_read_is_over_when_the_harness_exits_and_leaves_nothing_running() {
+        let timeout = Duration::from_secs(5);
+        // The first child keeps the harness's stdout open; the second doesn't.
+        for left in ["sleep 30", "sleep 30 > /dev/null 2>&1"] {
+            let dir = tempfile::tempdir().unwrap();
+            let child = dir.path().join("child");
+            let mut harness = Command::new("sh");
+            harness
+                .args(["-c", &format!(r#"echo usage; {left} & echo $! > "$0""#)])
+                .arg(&child);
+            let started = Instant::now();
+            let read = output(&mut harness, "`sh`", timeout);
+            assert_eq!(read, Ok("usage\n".to_string()), "{left}");
+            assert!(
+                started.elapsed() < timeout,
+                "{left}: the read waited for the harness's child"
+            );
+            assert!(gone(&child), "{left}: the harness's child is still running");
+        }
     }
 
     #[test]
@@ -416,7 +479,10 @@ mod tests {
                 stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found");
         });
         let read = listed_models(&url).unwrap_err();
-        assert!(read.contains("`curl` failed") && read.contains("404"), "{read}");
+        assert!(
+            read.starts_with(&format!("`curl {url}` failed: ")) && read.contains("404"),
+            "{read}"
+        );
     }
 
     #[test]
