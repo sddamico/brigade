@@ -48,13 +48,13 @@
 
 **Cancelled run**: a run stopped by `brigade cancel`, by Ctrl-C on a foreground run, or by its lease lapsing. Its worker stops the harness and tidies the run's worktree; a cancel that's still waiting on that after 15 seconds says the run is still stopping and leaves the worker to finish.
 
-**Usage limit**: the harness's account running out of usage, such as Claude Code's session or weekly limit, Codex's usage limit or agy's quota. A run that hits one ends as limited, with exit code 4, apart from other failures, because retrying it before the limit resets fails the same way.
+**Usage limit**: the harness's account running out of usage, such as Claude Code's session or weekly limit, Codex's usage limit or agy's quota. A run that hits one, with no other route or fallback to take it and no `--wait`, ends as limited, with exit code 4, apart from other failures, because retrying it before the limit resets fails the same way.
 
 **Fallback**: the agent a run switches to once every route of its own agent is limited, chosen ahead of time in the user roster's `[fallbacks]` table or with `--fallback` on the call. The fallback gets the same task, in the same directory or worktree, on its own model, and at the effort asked for if it takes it, otherwise its own. While one of the agent's routes is only full, the run waits there for a slot instead. The fallback's routes follow the agent's among the run's candidates, so a run that looks again goes back to an agent's route that freed up. A fallback's own fallback is never followed, and a resumed session never falls back.
 
 **Account**: credentials runs draw on, and so share usage limits and slots with: a Claude subscription, a ChatGPT plan, an agy login, a local model server. It names its harness, the catalog agents it offers and agents of its own, `max_runs`, and environment and arguments for every run on it.
 
-**Quota**: a usage window a set of models on an account share, as the harness reports it when brigade reads it (`capacity --refresh`): Claude Code's weekly windows, agy's model groups, Codex's five-hour and weekly limits. Only the built-in harnesses report quotas; an account on a custom harness has none brigade can read. brigade keeps the harness's name for it and its window (a length in minutes, or the harness's own word such as "weekly"), and shows the two together, as in "codex, 5-hour". A used-up quota holds back every model it covers until it resets.
+**Quota**: a usage window a set of models on an account share, as the harness reports it when brigade reads it (`capacity --refresh`): Claude Code's weekly windows, agy's model groups, Codex's five-hour and weekly limits. Only the built-in harnesses report quotas; an account on a custom harness has none brigade can read. brigade keeps the harness's name for it and its window when the harness gives one apart from the name (a length in minutes, or the harness's own word such as "weekly"), and shows the two together, as in "codex, 5-hour". A used-up quota holds back every model it covers until it resets.
 
 **Capacity**: whether an account can take another run now: not while it's limited or a probe is trying its limit, or while it has its `max_runs` running.
 
@@ -68,7 +68,7 @@
 
 **Waiting run**: a run brigade has accepted but holds until one of its routes has capacity: for a slot on a full account, or, when the run asked to `--wait`, for a limit to reset or for the probe trying it to end. `brigade runs` and `brigade capacity` list and count it under the route holding it.
 
-**Event**: something an orchestrator may want to act on, kept in brigade's event log: `run_finished` (a run's state), `limit_hit` (an account or model ran out of usage, or its limit changed, and when it lifts) and `limit_lifted`. Each has an id one higher than the last, which serves as the cursor for reading what came after it.
+**Event**: something an orchestrator may want to act on, kept in brigade's event log: `run_finished` (a run's state), `limit_hit` (an account or model ran out of usage, or its limit changed, and when it lifts) and `limit_lifted`. A run logs `run_finished` as it ends; the MCP server logs the limit events when a client asks it for events, so they say when a server noticed the change. Each has an id one higher than the last, which serves as the cursor for reading what came after it.
 
 **MCP server**: `brigade mcp`, which the plugin registers with each host. It offers brigade's commands as tools, which do what the commands do and return what their `--json` prints, and its events through a blocking `next_event` tool and MCP's Events extension. Runs it starts live as long as it does.
 

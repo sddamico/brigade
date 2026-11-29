@@ -14,7 +14,7 @@ The catalog has more (haiku, terra, carbon, argon, flash, and opus and sonnet th
 
 ## How it works
 
-brigade is two pieces:
+brigade is three pieces:
 
 - A CLI, `brigade`, that runs a task on a roster agent headless (`claude -p`, `codex exec`, `agy -p`) and prints its final reply, plus a session id to continue it with
 - A plugin for all three harnesses. It has a skill that teaches the host agent the roster and how to start agents, and a subagent definition per agent in each harness's own format
@@ -30,7 +30,7 @@ brigade only stands in for agents that live in another CLI. An agent from the ho
 
 agy's own subagents can only pick a model tier, so a native "neon subagent" runs on the session's model; when that isn't neon, the generic `forward` forwarder runs neon exactly.
 
-Runs are read-only unless asked to write, and use the agent's model at the harness's default effort unless the call picks a model or effort. A run with `--worktree` gets its own git worktree on a `brigade/<run id>` branch, which is how a team of writers avoids editing the same checkout. See [GLOSSARY.md](GLOSSARY.md) for the terms.
+Runs are read-only unless asked to write. They use the agent's model unless the call picks one, and the effort the call picks, else the agent's `effort` in the roster, else the harness's default. A run with `--worktree` gets its own git worktree on a `brigade/<run id>` branch, which is how a team of writers avoids editing the same checkout. See [GLOSSARY.md](GLOSSARY.md) for the terms.
 
 ## Install
 
@@ -54,8 +54,19 @@ claude plugin install brigade@brigade
 
 codex plugin marketplace add https://github.com/sddamico/brigade.git
 codex plugin add brigade@brigade
+```
 
+agy installs plugins from a directory. With Claude Code's copy of the plugin, installed as above:
+
+```sh
 agy plugin install ~/.claude/plugins/cache/brigade/brigade/<version>
+```
+
+Without Claude Code, from a clone of this repo at the release's tag:
+
+```sh
+git clone --depth 1 --branch v<version> https://github.com/sddamico/brigade.git
+agy plugin install brigade/plugin
 ```
 
 Codex plugins can't ship subagent roles, so link the roles from Codex's copy of the plugin into `~/.codex/agents`, which Codex searches recursively. Re-point it after a plugin update:
@@ -90,7 +101,7 @@ brigade wait "$id" --timeout 100
 brigade cancel "$id"
 ```
 
-Each reply ends with `[brigade]` lines naming the run, and for a session the command that continues it. A run that hits its harness's usage limit says so in a `[brigade] <agent> hit a usage limit` line, with when the account frees up, and exits with 4 rather than 1.
+Each reply ends with `[brigade]` lines. A run that's done names the agent, where it ran and the run's id, and for a session the command that continues it. One that failed, was limited or was cancelled says why, names the harness's session if it started one, and gives the run's logs directory. A run that hits its harness's usage limit says so in a `[brigade] <agent> hit a usage limit` line, with when the limit lifts, and exits with 4 rather than 1.
 
 Every run belongs to whoever waits on it. `brigade wait` and a foreground `brigade run` renew the run's lease while they wait; a run nobody has waited on for 90 seconds is cancelled, along with everything its harness started. So stopping a forwarder subagent, or the session it was in, stops the agent it started. Ctrl-C, SIGTERM or closing the terminal on a foreground run, and `brigade cancel <run id>`, stop one at once. A worker still tidying a run after 15 seconds finishes on its own: `cancel` says the run is still stopping and exits 3, and `brigade wait` then reports how it ended. If brigade's own worker process dies, the next `brigade wait`, or the MCP server that started the run, stops what the harness left running and reports the run as failed. If a signal kills the harness, the worker stops what it left running; a harness that exits by itself leaves what it started in the background, such as a server the task asked for.
 
@@ -141,9 +152,9 @@ best_for = "private work that mustn't leave the machine"
 env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
 ```
 
-An agent more than one account offers has a route through each. `brigade run opus` takes the first route with capacity, in account order: built-in accounts first, a user account that replaces one keeping its place, then the user's others. A route that's limited or full is passed over without spending a call, but stays a candidate: each time a run looks for a slot it goes through all its routes in order, so a route it passed over is taken later if it frees up first. A run that hits a limit while running looks again the same way, and waits while any of its routes is full. `--account <account>` pins a route. `env` and `args` go to the harness's CLI, and `$VAR` and `${VAR}` expand from brigade's environment. Catalog entries of your own (`[[catalog]]`, as in [roster.toml](roster.toml)) add agents any account can opt into. `brigade agents` shows every agent, what it's best for, how its model scored on a benchmark (by default the Artificial Analysis Intelligence Index score, and the cost and minutes of one of its tasks), and its routes: whether each would take a run now, or is full, limited and until when, probing, or needs a variable that isn't set, and the quotas covering it. `--json` gives the same for an orchestrator, and `--refresh` reads the quotas first. Each `benchmark = { source = "aa", ... }` names one of the roster's `[benchmark_sources]`, so your own figures stay labelled as yours.
+An agent more than one account offers has a route through each. `brigade run opus` takes the first route with capacity, in account order: built-in accounts first, a user account that replaces one keeping its place, then the user's others. A route that's limited or full is passed over without spending a call, but stays a candidate: each time a run looks for a slot it goes through its agent's routes in order, then its fallback's once all of those are limited, so a route it passed over is taken later if it frees up first. A run that hits a limit while running looks again the same way, and waits while any of its routes is full. `--account <account>` pins a route. `env` and `args` go to the harness's CLI, and `$VAR` and `${VAR}` expand from brigade's environment. A `$` followed by a name always expands, so a value can't hold a literal `$NAME`. Catalog entries of your own (`[[catalog]]`, as in [roster.toml](roster.toml)) add agents any account can opt into. `brigade agents` shows every agent, what it's best for, how its model scored on a benchmark (by default the Artificial Analysis Intelligence Index score, and the cost and minutes of one of its tasks), and its routes: whether each would take a run now, or is full, limited and until when, probing, or needs a variable that isn't set, and the quotas covering it. `--json` gives the same for an orchestrator, and `--refresh` reads the quotas first. Each `benchmark = { source = "aa", ... }` names one of the roster's `[benchmark_sources]`, so your own figures stay labelled as yours.
 
-An account on a server that switches models, like a local one, names its model list with `models_url`. `brigade capacity --refresh` asks it which model is loaded, and each agent whose first route is on the account takes the best-for and benchmark of that model's `[[served_model]]` entry, and its description when the entry has one, so switching models needs no roster edit. An agent another account describes, such as a catalog agent the account also offers, stays as the roster has it. That takes a server that lists only the model it has loaded: when it lists several, as a router listing every model it can load does, the agents keep their own. A failed read forgets what the server served before:
+An account on a server that switches models, like a local one, names its model list with `models_url`. `brigade capacity --refresh` asks it which model is loaded, and each agent whose first route is on the account takes the best-for and benchmark of that model's `[[served_model]]` entry, and its description when the entry has one, so switching models needs no roster edit. An agent another account describes, such as a catalog agent the account also offers, stays as the roster has it. That takes a server that lists only the model it has loaded: when it lists several, as a router listing every model it can load does, the agents keep their own. A failed read forgets what the server served before. For the `local` account above:
 
 ```toml
 [benchmark_sources.mine]
@@ -160,7 +171,12 @@ benchmark = { source = "mine", intelligence = 30 }
 
 [[account]]
 name = "local"
-models_url = "$MY_MODEL_ENDPOINT/v1/models"
+max_runs = 2
+models_url = "$MY_MODEL_SERVER/v1/models"
+
+[[account.agent]]
+name = "local-claude"
+# ...as above
 ```
 
 ## Limits and quotas
@@ -173,9 +189,9 @@ brigade remembers when a route hits a usage limit and until when, so the next ru
 
 The reset time comes from Claude Code's `rate_limit_event`s (it streams them with every run, along with how much of the usage window is gone), from Codex's limit message, or, where the harness gives none, from a backoff: 30 minutes, doubling each time the one run let through to try it (the probe) is limited again. While the probe is going, its route shows as `probing` and holds other runs like a limit. A run that gets through clears its model's limit and any on the account, except one recorded after the run started.
 
-In `--json` output a held route has a `limit`: the harness's `message` about it, or the `quota` that is used up (its `name` and `window`); `since` when; the `model` it's on (left out when it covers the whole account); and one of `until` (the reset time), `retry_at` (when the backoff runs out) or `probe` (the run trying it now). A run that ends as limited has the same, with the harness's message as its `error`, and the `limit_hit` event has all of them but `since`. A route whose model, env or args need a variable that isn't set, or whose model's variable is blank, has the state `unset_var` and names the variable in `var`. `run` refuses a run that would plan such a route, so an agent's `free` is false while one of its routes, or of its fallback's, is in that state. `brigade capacity --json` lists the roster's accounts in the order runs try them and gives each a `state`: `free`, `full`, `limited` or `probing` with the `limit` on the whole account, `every_model_limited`, `every_agent_unset_var`, or `no_agents`. A limit on a model none of the account's agents use, which a run reaches with `--model`, is in the account's `other_limits`, each with its `state` and `limit`.
+In `--json` output a held route has a `limit`: the harness's `message` about it, or the `quota` that is used up (its `name` and `window`); `since` when; the `model` it's on (left out when it covers the whole account); and one of `until` (the reset time), `retry_at` (when the backoff runs out) or `probe` (the run trying it now). A run that ends as limited has them at the top level, beside its `status`, with the harness's message as `error` and no `since`, plus `ran`, false when brigade knew of the limit and didn't start the harness. The `limit_hit` event has the `account` and all of them but `since`. A route whose model, env or args need a variable that isn't set, or whose model's variable is blank, has the state `unset_var` and names the variable in `var`. `run` refuses a run that would plan such a route, so an agent's `free` is false while one of its routes, or of its fallback's, is in that state. `brigade capacity --json` lists the roster's accounts in the order runs try them and gives each a `state`: `free`, `full`, `limited` or `probing` with the `limit` on the whole account, `every_model_limited`, `every_agent_unset_var`, or `no_agents`. A limit on a model none of the account's agents use, which a run reaches with `--model`, is in the account's `other_limits`, each with its `state` and `limit`.
 
-`brigade capacity --refresh` (or `brigade agents --refresh`) reads each account's quotas from its harness, without spending a run: Claude Code's `/usage`, agy's `/usage` and the Codex app server's rate limits. A custom harness has no way to report them, so its accounts are skipped. They count every session on the account, not just brigade's, so usage from your other sessions shows. A used-up quota holds back every model it covers until it resets, or until `capacity --clear`. `capacity --clear` is also the way out when brigade can't read an account's state file: commands that need the file fail and name it, and the clear replaces it and says so. In `--json` output a quota has the harness's `name` for it, its `window` (`{"minutes": 300}`, or `{"named": "weekly"}` in the harness's own word), the share `used`, `resets_at`, and the `models` it covers when that isn't all of them. brigade reads them only when asked, and once a quota resets, forgets what it read about it. `brigade agents --json` prints `{"agents": [...], "refresh_failures": [...]}` and `brigade capacity --json` `{"accounts": [...], "refresh_failures": [...]}`. A refresh failure names the `account`, `what` wasn't read (`usage` or `served_models`), its `kind` and a `message`; without `--json` the message goes to stderr.
+`brigade capacity --refresh` (or `brigade agents --refresh`) reads each account's quotas from its harness, without spending a run: Claude Code's `/usage`, agy's `/usage` and the Codex app server's rate limits. A custom harness has no way to report them, so accounts on one are skipped, and so are accounts with no harness of their own, like `local` above, whatever their agents run in. They count every session on the account, not just brigade's, so usage from your other sessions shows. A used-up quota holds back every model it covers until it resets, or until `capacity --clear`. `capacity --clear` is also the way out when brigade can't read an account's state file: commands that need the file fail and name it, and the clear replaces it and says so. In `--json` output a quota has the harness's `name` for it, its `window` when the harness gives one apart from the name (`{"minutes": 300}`, or `{"named": "weekly"}` in the harness's own word; Claude Code's `/usage` doesn't, and names its quotas like `Current week (all models)`), the share `used`, `resets_at`, and the `models` it covers when that isn't all of them. brigade reads them only when asked, and once a quota resets, forgets what it read about it. `brigade agents --json` prints `{"agents": [...], "refresh_failures": [...]}` and `brigade capacity --json` `{"accounts": [...], "refresh_failures": [...]}`. A refresh failure names the `account`, `what` wasn't read (`usage` or `served_models`), its `kind` and a `message`; without `--json` the message goes to stderr.
 
 ```sh
 brigade capacity                 # every account and agent: free, full, limited until when, or probing
@@ -191,13 +207,13 @@ brigade run opus --account agy "..."
 
 `brigade mcp` serves brigade on stdio, and the plugin registers it with Claude Code, Codex and agy. Its tools are `agents`, `capacity`, `run`, `wait`, `cancel`, `runs` and `next_event`, each making the same calls as its command, so they behave as the commands do and return what `--json` prints. A tool that can't do what it was asked returns an `error` with a `kind`, such as `no_such_agent` or `unset_var`, and a `message`. An argument of the wrong type, one the tool doesn't have, or a value it can't read comes back the same way, as `invalid_arguments`, so the model that made the call can put it right. `run` returns at once with the run's id; the server renews the run's lease while it's up, so a run lives as long as the session that started it, and is cancelled once its lease runs out after that: 90 seconds by default, or `BRIGADE_LEASE_SECS`.
 
-brigade keeps an event log in its state directory (`events.jsonl`, pruned after a week): `run_finished` when a run ends, `limit_hit` when an account or model runs out of usage, and `limit_lifted` when it can take runs again. A limit that changes before it lifts logs `limit_hit` again: a new reset time or cause, or a probe limited again, which doubles the backoff. A backoff that runs out logs `limit_lifted`, since one run may try it, and `limit_hit` with the `probe` once a probe does. `next_event` waits for the next one after a cursor, which `run` and `next_event` both return, so an orchestrator hears about every run it started without polling. Hosts that speak MCP's Events extension (2026-07-28) can also `events/poll` or `events/stream` them by name.
+brigade keeps an event log in its state directory (`events.jsonl`, pruned after a week): `run_finished` when a run ends, `limit_hit` when an account or model runs out of usage, and `limit_lifted` when it can take runs again. A run logs `run_finished` itself as it ends. The limit events come from the MCP server: each time a client asks it for events (`next_event`, `events/poll`, `events/stream`), at most once a second, it compares the accounts' limits with what the log last said and logs what changed. So a limit event's time is when a server noticed it, which can come after the `run_finished` of the run that hit it, and a limit that came and went while no client was asking leaves no events. A limit that changes before it lifts logs `limit_hit` again: a new reset time or cause, or a probe limited again, which doubles the backoff. A backoff that runs out logs `limit_lifted`, since one run may try it, and `limit_hit` with the `probe` once a probe does. `next_event` waits for the next one after a cursor, which `run` and `next_event` both return, so an orchestrator hears about every run it started without polling. Hosts that speak MCP's Events extension (2026-07-28) can also `events/poll` or `events/stream` them by name.
 
 Codex starts MCP servers with only a few environment variables (`HOME`, `PATH` and the like). The plugin asks it to pass the ones brigade reads (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `BRIGADE_DEPTH`, `BRIGADE_LEASE_SECS`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`), but a roster that reads others, like `$MY_MODEL_SERVER`, can't expand them there: write those values into the roster itself. `agents` and `capacity` show a route that needs one as `unset_var`.
 
 ## Your own agents
 
-`brigade install-agents` gives each of your agents a subagent of its own in every harness but the one its first route runs in, and in that one too when its env or args set it apart, so a host can pick it by name like a built-in one. It writes them to `~/.claude/agents`, `~/.codex/agents` and `~/.gemini/config/agents`, and only ever rewrites or removes files it wrote. Run it again after changing the roster or upgrading brigade. Until then, the generic `forward` subagent runs your agents.
+`brigade install-agents` gives each of your agents a subagent of its own in every harness but the one its first route runs in, and in that one too when its env or args set it apart, so a host can pick it by name like a built-in one. It writes them to `~/.claude/agents` (or `$CLAUDE_CONFIG_DIR/agents`), `~/.codex/agents` (or `$CODEX_HOME/agents`) and `~/.gemini/config/agents`, and only ever rewrites or removes files it wrote. Run it again after changing the roster or upgrading brigade. Until then, the generic `forward` subagent runs your agents.
 
 A `[fallbacks]` table names the agent a run switches to once every route of its own agent is limited. While one of them is only full, the run waits there for a slot. The fallback gets the same task and reports the switch. Its routes come after the agent's, which stay candidates, so a run that looks again, after a limit or while waiting, goes back to one of its agent's routes that has freed up.
 

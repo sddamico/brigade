@@ -23,7 +23,7 @@ The agent knows only what you put in the task. Write it for a colleague who hasn
 
 Write the task for the agent itself, not for the forwarder that carries it: no "via brigade", "ask sol to" or "return the [brigade] lines". The forwarder hands the task over as written and returns the `[brigade]` lines anyway, and an agent asked to run brigade starts a second run of itself.
 
-Runs are read-only unless the task has to change files. Ask for a write run only then. Name a model or effort only when the user did: without one an agent runs on its roster model, at the harness's default effort.
+Runs are read-only unless the task has to change files. Ask for a write run only then. Name a model or effort only when the user did: without one an agent runs on its roster model, at its roster effort, or the harness's default when the roster names none.
 
 ## The full brigade
 
@@ -99,7 +99,7 @@ An agent more than one account offers (opus on both the Claude subscription and 
 
 `brigade capacity` shows every account and agent: free, full (at its `max_runs`), limited and until when, or probing, plus how much of Claude's usage window is gone. In `brigade capacity --json` each account, under `accounts`, has a `state`: `free`, `full`, `limited` or `probing` (with the `limit` on the whole account), `every_model_limited`, `every_agent_unset_var` or `no_agents`; `brigade capacity --refresh` (or `brigade agents --refresh`) first reads every account's quotas from its harness, free, counting usage from every session on the account. `--wait` on a run holds it until a route frees up instead of ending as limited; a run whose routes are only full always waits for a slot. `brigade runs` lists runs and their state.
 
-The user can choose a fallback ahead of time: for every run of an agent in the `[fallbacks]` table of their roster (`brigade agents` shows them), or for one request ("fall back to opus if sol hits its limit"), which goes into the forwarder's prompt in those words, or `--fallback <agent>` from the shell. "Don't fall back" turns it off for a request. A limited run then hands the same task to the fallback, and its `[brigade]` lines start with `<agent> on the <account> account is limited: ...`, followed by `<fallback> ran in <product> on the <account> account`. Tell the user about the switch. Its `continue it with` line names the fallback, so follow-ups go to the fallback. A resumed session never falls back, since only its own harness can continue it.
+The user can choose a fallback ahead of time: for every run of an agent in the `[fallbacks]` table of their roster (`brigade agents` shows them), or for one request ("fall back to opus if sol hits its limit"), which goes into the forwarder's prompt in those words, or `--fallback <agent>` from the shell. "Don't fall back" turns it off for a request. Once every route of the agent is limited, the run hands the same task to the fallback; while a route is only full, it waits for that slot instead. Its `[brigade]` lines then start with `<agent> on the <account> account is limited: ...`, followed by `<fallback> ran in <product> on the <account> account`. Tell the user about the switch. Its `continue it with` line names the fallback, so follow-ups go to the fallback. A resumed session never falls back, since only its own harness can continue it.
 
 ## Following up
 

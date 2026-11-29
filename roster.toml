@@ -23,7 +23,8 @@
 #
 # A user roster can also declare harnesses of its own in [[harness]] tables
 # (see the README), and have a [fallbacks] table, `sol = "opus"`, naming the
-# agent a run switches to when every route of its agent is limited.
+# agent a run switches to once every route of its agent is limited. While one
+# of them is only full, the run waits for its slot.
 
 [benchmark_sources.aa]
 name = "Artificial Analysis Intelligence Index v5.0.2"

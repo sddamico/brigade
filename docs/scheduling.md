@@ -1,5 +1,7 @@
 # Scheduling across accounts
 
+The original design note for limits, capacity and scheduling, kept for its reasoning. README.md and GLOSSARY.md describe brigade as it is now.
+
 ## Goal
 
 A user runs one long-lived scheduling agent. It takes in work, breaks it into tasks, and hands each task to an agent on whichever account has capacity for it. When an account hits a usage limit, work stops going there and moves to another account, or waits for the reset. Tasks keep moving without the user watching limits.
@@ -13,9 +15,9 @@ A user runs one long-lived scheduling agent. It takes in work, breaks it into ta
 ## Terms
 
 - **Account**: the credentials an agent's runs draw on, and so share limits with. sol and astra share a ChatGPT account; opus, fable and sonnet a Claude subscription; agents on a local model server share that server.
-- **Capacity**: whether an account can take another run now. Not when it's limited, or when it already has its `max_runs` running.
+- **Capacity**: whether an account can take another run now. Not when it's limited or a probe is trying its limit, or when it already has its `max_runs` running.
 - **Limit state**: what brigade remembers about a limit: since when, until when (if known) and the harness's message. It covers one model on an account, or the whole account when the harness says so (Claude Code's five-hour and seven-day windows): usage can run out for one model and not another, as agy credits did for hydrogen while neon still worked.
-- **Waiting run**: a run brigade has accepted but holds until its account has capacity.
+- **Waiting run**: a run brigade has accepted but holds until one of its routes has capacity.
 - **Scheduler**: the long-lived agent that assigns tasks using brigade's commands.
 
 ## Where reset times come from
@@ -29,15 +31,15 @@ A user runs one long-lived scheduling agent. It takes in work, breaks it into ta
 
 ## Phase 1: accounts and limit state
 
-- **Roster**: agents get `account`. It defaults to the harness name (`claude`, `codex`, `agy`, or the custom harness's). An agent on other credentials, like one on a local model server, names its own. An optional `[[account]]` table sets `max_runs`, e.g. a local server that serves two runs at once
+- **Roster**: agents get `account`. It defaults to the harness name (`claude`, `codex`, `agy`, or the custom harness's). An agent on other credentials, like one on a local model server, names its own. An optional `[[account]]` table sets `max_runs`, e.g. a local server that serves two runs at once. Phase 2 turned this around: accounts name their agents
 - **Limit state** lives in `~/.local/state/brigade/accounts/<account>.json`:
   - written when a run ends limited, or when Claude reports `rejected`
-  - cleared once the reset time passes, or when a run on the account succeeds
-  - with no reset time, the account counts as limited for a backoff (30 minutes, then doubling), then gets one probing run
+  - cleared once the reset time passes, or when a run it covers gets through, unless it was recorded after that run started
+  - with no reset time, the model or account counts as limited for a backoff (30 minutes, then doubling), then gets one probing run
 - **Claude Code** runs switch to `stream-json`, so every run records `rate_limit_event`. The reply comes from the stream's final `result` event, which has the same fields as today's single object
 - **Codex** limit messages and Claude's `resets ...` text are read into a reset time where the harness gives none in structured form
-- **Before a run starts**, brigade checks its account:
-  - limited, with a fallback: falls back at once, without spending a call
+- **Before a run starts**, brigade checks its agent's routes:
+  - every one limited, with a fallback: falls back at once, without spending a call
   - limited or full, with `--wait`: the run waits, then starts when capacity frees. It's kept alive by its waiter's lease, like any run
   - limited, otherwise: ends at once as limited, naming the reset time
   - full, otherwise: waits, since a free slot is usually minutes away
@@ -47,8 +49,8 @@ A user runs one long-lived scheduling agent. It takes in work, breaks it into ta
   - limited since and until, with the message
   - Claude's last utilization warning
 - **`brigade capacity --clear <account>`** is for a limit the user knows is over, like agy credits topped up
-- **`brigade runs [--json] [--state ...]`** lists runs with agent, account, state (waiting, running, done, failed, limited, cancelled) and age
-- **Limited replies** name the reset time when brigade knows it: `[brigade] sol hit a usage limit in Codex; the chatgpt account is limited until 00:09`
+- **`brigade runs [--json] [--state ...]`** lists runs with agent, account, state (waiting, running, done, failed, limited, cancelled, lost) and age
+- **Limited replies** name the reset time when brigade knows it: `[brigade] sol hit a usage limit in Codex: <its message>`, then `[brigade] the codex account is limited until 2026-11-27 00:09 EST`
 
 **Done when**:
 - A second run on a limited account doesn't spend a call
