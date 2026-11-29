@@ -7,9 +7,9 @@ The same roster works from all three harnesses. By default it has two accounts:
 | Account | Agents | Models |
 |---|---|---|
 | `claude` (Claude Code) | `fable`, `opus`, `sonnet` | Claude Fable, Opus, Sonnet |
-| `codex` (Codex) | `sol`, `astra` | `gpt-6.2-sol`, `gpt-6.2-astra` |
+| `codex` (Codex) | `sol`, `astra`, `terra` | `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra` |
 
-The catalog has more for an account to opt into (haiku and terra, and for an agy account neon, hydrogen, carbon, argon, flash, opus and sonnet), and you can add accounts and agents of your own, in `~/.config/brigade/roster.toml`.
+The catalog has more for an account to opt into (haiku, and for an agy account neon, hydrogen, carbon, argon, flash, opus and sonnet), and you can add accounts and agents of your own, in `~/.config/brigade/roster.toml`.
 
 agy isn't a built-in account. Google's [Antigravity FAQ](https://antigravity.google/docs/faq/) says wrapping `agy` inside third-party coding agents or applications isn't supported under consumer plans, and section 6 of the [Antigravity Additional Terms](https://antigravity.google/terms) treats using third-party software to access the service as a breach that may get Antigravity and Gemini CLI accounts suspended. A brigade run on agy, or `capacity --refresh` reading agy's `/usage`, is that kind of wrapping. To run agents in agy anyway, declare the account in your roster. On a consumer plan that's at your own risk; a business or API-key login is under its own terms.
 

@@ -1,6 +1,6 @@
 ---
 name: brigade
-description: Tag in a named agent from the brigade roster (fable, opus, sonnet, sol, astra, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of sonnet subagents"), asks which agents brigade has, or tells you "you have the full brigade available to you", which leaves choosing the agents to you.
+description: Tag in a named agent from the brigade roster (fable, opus, sonnet, sol, astra, terra, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of sonnet subagents"), asks which agents brigade has, or tells you "you have the full brigade available to you", which leaves choosing the agents to you.
 ---
 
 # brigade
@@ -14,6 +14,7 @@ A brigade agent is a named worker that runs in one harness's CLI on one model. Y
 | `sonnet` | Claude Code | `sonnet` | Claude Sonnet |
 | `sol` | Codex | `gpt-6.2-sol` | GPT-6.2 Sol |
 | `astra` | Codex | `gpt-6.2-astra` | GPT-6.2 Astra |
+| `terra` | Codex | `gpt-6.1-terra` | GPT-6.1 Terra |
 
 ## Briefing an agent
 
@@ -40,12 +41,12 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
 ### In Claude Code
 
 - fable, opus and sonnet: use the Agent tool as usual, with `model: "fable"` (or `opus`, `sonnet`) and `effort` if one was asked for
-- sol and astra: `Agent(subagent_type: "brigade:<name>")`, a forwarder that runs the agent's own CLI. Put the routing in the prompt in plain words: "this is a write run", "use model `<id>`", "use effort high", "use your own worktree", or "continue session `<id>` in `<dir>`". Don't set `isolation` on a forwarder's Agent call: ask for a worktree in the prompt and brigade makes it
+- sol, astra and terra: `Agent(subagent_type: "brigade:<name>")`, a forwarder that runs the agent's own CLI. Put the routing in the prompt in plain words: "this is a write run", "use model `<id>`", "use effort high", "use your own worktree", or "continue session `<id>` in `<dir>`". Don't set `isolation` on a forwarder's Agent call: ask for a worktree in the prompt and brigade makes it
 - An agent from the user's roster: its own subagent, `Agent(subagent_type: "<name>")`, once the user has run `brigade install-agents`. Otherwise `brigade:forward`, with `agent: <name>` as the first line of the prompt
 
 ### In Codex
 
-- sol and astra: `spawn_agent` with `model: "gpt-6.2-sol"` (or `gpt-6.2-astra`) and `reasoning_effort` if one was asked for
+- sol, astra and terra: `spawn_agent` with `model: "gpt-6.2-sol"` (or `gpt-6.2-astra`, `gpt-6.1-terra`) and `reasoning_effort` if one was asked for
 - fable, opus and sonnet: `spawn_agent` with `agent_type: "<name>"`, a forwarder role, with routing in the message as above
 - An agent from the user's roster: `agent_type: "<name>"` once the user has run `brigade install-agents`, otherwise `agent_type: "forward"`, with `agent: <name>` as the first line of the message
 - Collect replies with `wait_agent`
@@ -54,7 +55,7 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
 
 ### In Antigravity
 
-- fable, opus, sonnet, sol and astra: `invoke_subagent` with `TypeName: "<name>"`, a forwarder, with routing in the prompt as above
+- fable, opus, sonnet, sol, astra and terra: `invoke_subagent` with `TypeName: "<name>"`, a forwarder, with routing in the prompt as above
 - An agent that runs in agy, from an agy account the user added to their roster (neon, say): `invoke_subagent` with `TypeName: "self"`. agy subagents can only pick a tier, not a model id, so `Model: "inherit"` keeps the session's own model. When the session is on another model than the one asked for, use `TypeName: "forward"` with `agent: <name>` at the top of the prompt instead
 - Any other agent from the user's roster: `TypeName: "<name>"` once the user has run `brigade install-agents`, otherwise `TypeName: "forward"`, with `agent: <name>` at the top of the prompt
 - When agy's terminal sandbox is on, run brigade from the shell with `BypassSandbox: true`: it starts other agents' CLIs, which need the network and config outside the sandbox. With the sandbox off, `run_command` has no such parameter. In print mode under request-review or strict permissions, agy denies brigade's commands and the forwarder stops without a reply: tell the user brigade needs always-proceed there
@@ -75,7 +76,7 @@ That waits for the reply. `--detach` returns a run id at once instead; `brigade 
 
 A team is several runs of one agent at once, one task each. Split the work into pieces that don't depend on each other, start every member in the same turn, then collect the replies and combine them yourself. Check with the user before starting more than five.
 
-Read-only members can share the checkout. Write members each need their own worktree: `isolation: "worktree"` on Claude Code's Agent tool for Claude's own subagents, `Workspace: "branch"` on agy's `invoke_subagent`, and "use your own worktree" in a forwarder's prompt, which then runs `brigade run --write --worktree`. Codex subagents have no worktree option, so in Codex a write team of sol or astra runs from the shell: `brigade run <agent> --write --worktree --detach` for each member, then `brigade wait` on each run id.
+Read-only members can share the checkout. Write members each need their own worktree: `isolation: "worktree"` on Claude Code's Agent tool for Claude's own subagents, `Workspace: "branch"` on agy's `invoke_subagent`, and "use your own worktree" in a forwarder's prompt, which then runs `brigade run --write --worktree`. Codex subagents have no worktree option, so in Codex a write team of sol, astra or terra runs from the shell: `brigade run <agent> --write --worktree --detach` for each member, then `brigade wait` on each run id.
 
 In a worktree member's brief, give paths relative to the repo root, not the checkout's absolute path: brigade tells the agent where its worktree is, and an agent handed the checkout's path may work there instead.
 

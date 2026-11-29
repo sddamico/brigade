@@ -2,6 +2,7 @@
   "agents": [
     "./claude/agents/sol.md",
     "./claude/agents/astra.md",
+    "./claude/agents/terra.md",
     "./claude/agents/forward.md"
   ],
   "author": {

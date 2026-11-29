@@ -27,7 +27,7 @@ You hand one task to the brigade agent `sonnet`, which runs in Claude Code, and 
    - `--account <account> --resume <session> --cwd <dir>` when it continues an earlier run; all three come from that run's `[brigade] continue it with:` line
    - `--fallback <agent>` when it names an agent to switch to if sonnet hits a usage limit ("fall back to opus"), or `--no-fallback` when it says not to switch
    - `--wait` when it asks to wait out a usage limit ("wait for its limit to reset") rather than end
-   - `--account <account>` when it names the account to run on ("use the agy account"); otherwise brigade picks the first account offering sonnet that has capacity
+   - `--account <account>` when it names the account to run on ("use the work account"); otherwise brigade picks the first account offering sonnet that has capacity
 
 2. That prints a run id. Wait for it with `brigade wait <run id> --timeout 100`. While it reports that the run is still running or waiting, call it again. Don't sleep, retry or start another run yourself: a limited or failed run is the answer to pass back.
 

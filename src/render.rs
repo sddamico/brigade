@@ -529,7 +529,7 @@ from that run's `[brigade] continue it with:` line
    - `--fallback <agent>` when it names an agent to switch to if {name} hits a usage limit (\"fall back to \
 opus\"), or `--no-fallback` when it says not to switch
    - `--wait` when it asks to wait out a usage limit (\"wait for its limit to reset\") rather than end
-   - `--account <account>` when it names the account to run on (\"use the agy account\"); otherwise brigade \
+   - `--account <account>` when it names the account to run on (\"use the work account\"); otherwise brigade \
 picks the first account offering {name} that has capacity
 
 2. That prints a run id. Wait for it with `brigade wait <run id> --timeout {WAIT_SLICE_SECS}`. While it reports \

@@ -14,7 +14,7 @@ A user runs one long-lived scheduling agent. It takes in work, breaks it into ta
 
 ## Terms
 
-- **Account**: the credentials an agent's runs draw on, and so share limits with. sol and astra share a ChatGPT account; opus, fable and sonnet a Claude subscription; agents on a local model server share that server.
+- **Account**: the credentials an agent's runs draw on, and so share limits with. sol, astra and terra share a ChatGPT account; opus, fable and sonnet a Claude subscription; agents on a local model server share that server.
 - **Capacity**: whether an account can take another run now. Not when it's limited or a probe is trying its limit, or when it already has its `max_runs` running.
 - **Limit state**: what brigade remembers about a limit: since when, until when (if known) and the harness's message. It covers one model on an account, or the whole account when the harness says so (Claude Code's five-hour and seven-day windows): usage can run out for one model and not another, as agy credits did for hydrogen while neon still worked.
 - **Waiting run**: a run brigade has accepted but holds until one of its routes has capacity.
