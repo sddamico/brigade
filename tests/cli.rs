@@ -1240,7 +1240,10 @@ fn work_committed_on_the_agents_own_branch_lands_on_the_runs_branch() {
         "agent's own commit"
     );
     assert!(
-        out.contains("[brigade] the agent also made branch own at the same commit"),
+        out.contains(&format!(
+            "[brigade] the agent also made branch own; anything it committed there is on {branch} too, so delete it \
+             once {branch} is merged\n"
+        )),
         "{out}"
     );
     assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), branch);
@@ -1296,6 +1299,50 @@ fn a_follow_up_after_a_branch_switch_commits_on_the_runs_branch() {
             .git_in(&work, &["log", "--format=%s", &format!("main..{branch}")])
             .trim(),
         "more"
+    );
+    assert!(sandbox.git_in(&path, &["status", "--porcelain"]).is_empty());
+}
+
+#[test]
+fn a_failed_run_that_switched_branch_is_put_back_on_the_runs_branch_with_its_changes() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let started = detach_with(
+        &sandbox,
+        &["neon", "--write", "--worktree", "go"],
+        &[
+            ("FAKE_BRANCH", "own"),
+            ("FAKE_WRITE", "half.txt"),
+            ("FAKE_FAIL", "boom"),
+        ],
+    );
+    let StartedWorktree { branch, path } = started.worktree.unwrap();
+    let failed = sandbox.brigade(&["wait", &started.id]);
+    assert_eq!(failed.status.code(), Some(1), "{}", stderr(&failed));
+    let err = stderr(&failed);
+    assert!(
+        err.contains(&format!(
+            "[brigade] its worktree {} on branch {branch} is still there\n\
+             [brigade] the agent also made branch own; anything it committed there is on {branch} too, so delete it \
+             once {branch} is merged\n",
+            path.display()
+        )),
+        "{err}"
+    );
+    assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), branch);
+    assert!(path.join("half.txt").exists());
+
+    let follow_up = sandbox
+        .command(&["run", "neon", "--write", "--cwd", path.to_str().unwrap(), "finish it"])
+        .env("FAKE_WRITE", "fix.txt")
+        .output()
+        .unwrap();
+    assert!(follow_up.status.success(), "{}", stderr(&follow_up));
+    assert_eq!(
+        sandbox
+            .git_in(&work, &["log", "--format=%s", &format!("main..{branch}")])
+            .trim(),
+        "finish it"
     );
     assert!(sandbox.git_in(&path, &["status", "--porcelain"]).is_empty());
 }

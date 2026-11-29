@@ -242,28 +242,15 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
     };
     let state = report.map(|r| &r.worktree);
     out.push_str(&match state {
-        Some(WorktreeState::Committed { commit, agent_branch }) => {
-            let mut out =
-                format!("[brigade] its changes are committed as {commit} on branch {branch}, in worktree {path}\n");
-            if let Some(own) = agent_branch {
-                out.push_str(&format!(
-                    "[brigade] the agent also made branch {own} at the same commit; delete it too once {branch} is merged\n"
-                ));
-            }
-            out
+        Some(WorktreeState::Committed { commit }) => {
+            format!("[brigade] its changes are committed as {commit} on branch {branch}, in worktree {path}\n")
         }
-        Some(WorktreeState::Unchanged { agent_branch }) => {
-            let mut out = format!("[brigade] it changed nothing; its worktree {path} is on branch {branch}\n");
-            if let Some(own) = agent_branch {
-                out.push_str(&format!(
-                    "[brigade] the agent also made branch {own}, with nothing committed on it; delete it if it isn't needed\n"
-                ));
-            }
-            out
+        Some(WorktreeState::Unchanged) => {
+            format!("[brigade] it changed nothing; its worktree {path} is on branch {branch}\n")
         }
-        Some(WorktreeState::Uncommitted { error }) => format!(
-            "[brigade] its changes are uncommitted in worktree {path} on branch {branch}, because {error}\n"
-        ),
+        Some(WorktreeState::Uncommitted { error }) => {
+            format!("[brigade] its changes are uncommitted in worktree {path} on branch {branch}, because {error}\n")
+        }
         Some(WorktreeState::Removed) => {
             format!("[brigade] it left no changes, so its worktree and branch {branch} were removed\n")
         }
@@ -271,6 +258,17 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
             format!("[brigade] its worktree {path} on branch {branch} is still there\n")
         }
     });
+    if let Some(own) = report.and_then(|r| r.agent_branch.as_ref()) {
+        out.push_str(&match state {
+            Some(WorktreeState::Unchanged | WorktreeState::Removed) => format!(
+                "[brigade] the agent also made branch {own}, with nothing committed on it; delete it if it isn't needed\n"
+            ),
+            _ => format!(
+                "[brigade] the agent also made branch {own}; anything it committed there is on {branch} too, so delete it \
+                 once {branch} is merged\n"
+            ),
+        });
+    }
     if worktree.left_out_uncommitted && state != Some(&WorktreeState::Removed) {
         out.push_str(&format!(
             "[brigade] note: the worktree started from HEAD, so uncommitted changes in {} aren't in it\n",

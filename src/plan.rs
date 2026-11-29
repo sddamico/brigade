@@ -1058,18 +1058,18 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_needs_a_repo_with_a_commit() {
+    fn a_worktree_needs_a_repo_with_a_commit_that_has_the_directory_it_runs_in() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = test_settings(dir.path());
         let roster = Roster::from_test_toml(ROSTER);
         let repo = dir.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let repo = repo.canonicalize().unwrap();
-        let in_a_worktree = || {
+        let in_a_worktree_from = |cwd: &Path| {
             let request = RunRequest {
                 worktree: true,
                 access: Access::Write,
-                ..request("writer", &repo)
+                ..request("writer", cwd)
             };
             plan(&roster, &settings, request).map(|run| run.worktree)
         };
@@ -1086,15 +1086,27 @@ mod tests {
         };
 
         assert_eq!(
-            in_a_worktree(),
+            in_a_worktree_from(&repo),
             Err(PlanError::Worktree(CantBranch::NotInARepo { cwd: repo.clone() }))
         );
         git(&["init", "-q", "-b", "main"]);
         assert_eq!(
-            in_a_worktree(),
+            in_a_worktree_from(&repo),
             Err(PlanError::Worktree(CantBranch::NoCommit { repo: repo.clone() }))
         );
         git(&["commit", "-q", "--allow-empty", "-m", "start"]);
-        assert_eq!(in_a_worktree(), Ok(true));
+        assert_eq!(in_a_worktree_from(&repo), Ok(true));
+
+        let deep = repo.join("sub/deep");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(
+            in_a_worktree_from(&deep),
+            Err(PlanError::Worktree(CantBranch::NotInHead { cwd: deep.clone() })),
+            "a directory HEAD doesn't have, which the worktree wouldn't have either"
+        );
+        std::fs::write(deep.join("file.txt"), "x").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "add deep"]);
+        assert_eq!(in_a_worktree_from(&deep), Ok(true));
     }
 }

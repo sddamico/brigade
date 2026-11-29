@@ -89,9 +89,17 @@ pub struct RunView<'a> {
     pub logs: &'a Path,
     /// What became of the run's worktree, once it ended.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<&'a WorktreeState>,
+    pub worktree: Option<WorktreeView<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkout_changed: Option<&'a CheckoutChange>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorktreeView<'a> {
+    #[serde(flatten)]
+    pub state: &'a WorktreeState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_branch: Option<&'a str>,
 }
 
 /// The run itself, on the route it took last.
@@ -251,7 +259,10 @@ impl<'a> RunView<'a> {
                 },
             },
             logs,
-            worktree: worktree.map(|report| &report.worktree),
+            worktree: worktree.map(|report| WorktreeView {
+                state: &report.worktree,
+                agent_branch: report.agent_branch.as_deref(),
+            }),
             checkout_changed: worktree.and_then(|report| report.checkout_changed.as_ref()),
         }
     }

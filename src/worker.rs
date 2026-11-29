@@ -7,12 +7,12 @@ use crate::accounts::{
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::process::{SignalTrap, Tree, signal_name, stop};
 use crate::runs::{
-    CancelReason, Finish, HarnessSession, LeftBehind, Limited, Outcome, POLL, Run, RunDir, RunRecord, State,
-    StoredRoute, TERM_GRACE, Waited, WaitedOn, Why, is_going, running,
+    CancelReason, HarnessSession, LeftBehind, Limited, Outcome, POLL, Run, RunDir, RunRecord, State, StoredRoute,
+    TERM_GRACE, Waited, WaitedOn, Why, is_going, running,
 };
 use crate::settings::{DEPTH_VAR, Settings};
 use crate::worker_log::note;
-use crate::worktree;
+use crate::worktree::{self, Finish};
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};

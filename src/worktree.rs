@@ -38,6 +38,10 @@ pub struct Worktree {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorktreeReport {
     pub worktree: WorktreeState,
+    /// A branch the agent switched the worktree to, which it was switched back
+    /// from when the run ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_branch: Option<String>,
     /// How the checkout changed during the run, which it never should.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout_changed: Option<CheckoutChange>,
@@ -60,15 +64,8 @@ pub enum CheckoutChange {
 pub enum WorktreeState {
     Committed {
         commit: String,
-        /// A branch the agent made and committed on, which points at the same commit.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent_branch: Option<String>,
     },
-    Unchanged {
-        /// A branch the agent switched to and left at the commit the run started from.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent_branch: Option<String>,
-    },
+    Unchanged,
     Uncommitted {
         error: String,
     },
@@ -84,6 +81,7 @@ pub enum WorktreeState {
 pub enum CantBranch {
     NotInARepo { cwd: PathBuf },
     NoCommit { repo: PathBuf },
+    NotInHead { cwd: PathBuf },
 }
 
 impl Kinded for CantBranch {
@@ -91,6 +89,7 @@ impl Kinded for CantBranch {
         match self {
             CantBranch::NotInARepo { .. } => "worktree_needs_a_repo",
             CantBranch::NoCommit { .. } => "worktree_needs_a_commit",
+            CantBranch::NotInHead { .. } => "worktree_needs_a_committed_dir",
         }
     }
 
@@ -106,6 +105,11 @@ impl Kinded for CantBranch {
                     repo.display()
                 )
             }
+            CantBranch::NotInHead { cwd } => format!(
+                "{worktree} makes the worktree from HEAD, and {} isn't in that commit; run from a directory \
+                 that is, or commit this one first",
+                cwd.display()
+            ),
         }
     }
 }
@@ -132,11 +136,16 @@ impl fmt::Display for CantBranch {
 }
 
 /// The checkout containing `cwd`, when a worktree can be made from it: a git
-/// repo with a commit to branch from.
+/// repo with a commit to branch from, which has `cwd` in it. The run runs in
+/// the same directory of the worktree, which starts from HEAD, so it has no
+/// directory that's empty or untracked there.
 pub fn branchable(cwd: &Path) -> Result<PathBuf, CantBranch> {
     let root = toplevel(cwd).ok_or_else(|| CantBranch::NotInARepo { cwd: cwd.to_path_buf() })?;
     if git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
         return Err(CantBranch::NoCommit { repo: root });
+    }
+    if git(cwd, &["rev-parse", "--verify", "--quiet", "HEAD:./"]).is_err() {
+        return Err(CantBranch::NotInHead { cwd: cwd.to_path_buf() });
     }
     Ok(root)
 }
@@ -300,11 +309,42 @@ fn subject(task: &str) -> String {
     }
 }
 
-/// Commits whatever a finished write run left uncommitted, on the worktree's
-/// branch. An agent that committed its work itself has nothing left to commit,
-/// but its commits still count as the run's changes. Either way the worktree
-/// ends on the run's branch, so a follow-up there is known as this run's.
-pub fn commit(worktree: &Worktree, message: &str) -> WorktreeState {
+/// How a run's worktree is left once the run ends.
+pub enum Finish {
+    /// Its changes are committed on its branch.
+    Commit { message: String },
+    /// It's removed if the run left nothing in it.
+    Tidy,
+}
+
+/// Leaves a write run's worktree as its outcome asks, back on the run's branch
+/// whatever that is, so the reply names the branch the worktree is on and a
+/// follow-up there is known as the run's.
+pub fn finish(worktree: &Worktree, finish: Finish) -> WorktreeReport {
+    let (state, agent_branch) = match reclaim_branch(worktree) {
+        Ok(agent_branch) => {
+            let state = match finish {
+                Finish::Commit { message } => commit(worktree, &message),
+                Finish::Tidy => tidy(worktree),
+            };
+            (state, agent_branch)
+        }
+        Err(error) => match finish {
+            Finish::Commit { .. } => (WorktreeState::Uncommitted { error }, None),
+            Finish::Tidy => (WorktreeState::Kept, None),
+        },
+    };
+    WorktreeReport {
+        worktree: state,
+        agent_branch,
+        checkout_changed: checkout_change(worktree),
+    }
+}
+
+/// Commits whatever a finished write run left uncommitted. An agent that
+/// committed its work itself has nothing left to commit, but its commits still
+/// count as the run's changes.
+fn commit(worktree: &Worktree, message: &str) -> WorktreeState {
     let dirty = match git(&worktree.path, &["status", "--porcelain"]) {
         Ok(status) => !status.trim().is_empty(),
         Err(error) => return WorktreeState::Uncommitted { error },
@@ -315,22 +355,20 @@ pub fn commit(worktree: &Worktree, message: &str) -> WorktreeState {
     {
         return WorktreeState::Uncommitted { error };
     }
-    let reclaimed = reclaim_branch(worktree)
-        .and_then(|agent_branch| Ok((git(&worktree.path, &["rev-parse", "HEAD"])?, agent_branch)));
-    match reclaimed {
-        Ok((head, agent_branch)) if head.trim() == worktree.base => WorktreeState::Unchanged { agent_branch },
-        Ok((head, agent_branch)) => WorktreeState::Committed {
+    match git(&worktree.path, &["rev-parse", "HEAD"]) {
+        Ok(head) if head.trim() == worktree.base => WorktreeState::Unchanged,
+        Ok(head) => WorktreeState::Committed {
             commit: short_sha(head.trim()).to_string(),
-            agent_branch,
         },
         Err(error) => WorktreeState::Uncommitted { error },
     }
 }
 
 /// An agent may switch to a branch of its own (users' instructions often name
-/// a branch convention) and leave its commits there. The run's branch is moved
-/// to that commit and checked out again, so the branch the reply names has the
-/// work. Returns the agent's branch, if it made one.
+/// a branch convention) and leave its work there. The run's branch is moved to
+/// that commit and checked out again, with any uncommitted changes, so the
+/// branch the reply names has the work. Returns the agent's branch, if it made
+/// one.
 fn reclaim_branch(worktree: &Worktree) -> Result<Option<String>, String> {
     let current = current_branch(&worktree.path)?;
     if current.as_deref() == Some(worktree.branch.as_str()) {
@@ -344,7 +382,7 @@ fn reclaim_branch(worktree: &Worktree) -> Result<Option<String>, String> {
 /// After a run failed or was cancelled: removes its worktree and branch if the
 /// run left nothing in them, so an abandoned run doesn't litter the repo. A
 /// worktree an earlier run made is that run's to remove.
-pub fn tidy(worktree: &Worktree) -> WorktreeState {
+fn tidy(worktree: &Worktree) -> WorktreeState {
     if worktree.reused {
         return WorktreeState::Kept;
     }

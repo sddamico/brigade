@@ -26,7 +26,7 @@ use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 use crate::worker_log::note;
 #[cfg(test)]
 use crate::worktree::WorktreeState;
-use crate::worktree::{self, CantBranch, CreateError, Worktree, WorktreeReport};
+use crate::worktree::{self, CantBranch, CreateError, Finish, Worktree, WorktreeReport};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -495,14 +495,6 @@ impl CancelOutcome {
     }
 }
 
-/// How a run's worktree is left once the run ends.
-pub enum Finish {
-    /// Its changes are committed on its branch.
-    Commit { message: String },
-    /// It's removed if the run left nothing in it.
-    Tidy,
-}
-
 /// Where one harness attempt writes.
 pub(crate) struct HarnessLogs {
     pub(crate) stdout: PathBuf,
@@ -706,14 +698,7 @@ impl RunDir {
         let Some(worktree) = record.owned_worktree() else {
             return;
         };
-        let state = match finish {
-            Finish::Commit { message } => worktree::commit(worktree, &message),
-            Finish::Tidy => worktree::tidy(worktree),
-        };
-        let report = WorktreeReport {
-            worktree: state,
-            checkout_changed: worktree::checkout_change(worktree),
-        };
+        let report = worktree::finish(worktree, finish);
         let _ = write_atomic(
             &self.file("worktree.json"),
             &serde_json::to_vec_pretty(&report).expect("reports serialize"),
@@ -1338,6 +1323,7 @@ pub(crate) mod tests {
         // The first reaper removed the worktree, and recorded that and the outcome.
         let removed = WorktreeReport {
             worktree: WorktreeState::Removed,
+            agent_branch: None,
             checkout_changed: None,
         };
         write_atomic(&run.file("worktree.json"), &serde_json::to_vec(&removed).unwrap()).unwrap();
