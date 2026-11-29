@@ -188,6 +188,8 @@ pub struct Roster {
     /// The catalog's agents no account offers, each with the harnesses the
     /// catalog has a model for it in.
     unoffered: BTreeMap<String, Vec<String>>,
+    /// Harness name to the model ids the catalog has in it.
+    catalog_models: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -721,6 +723,22 @@ impl Roster {
     pub fn routes_on(&self, account: &str) -> Vec<&Route> {
         self.routes.iter().filter(|route| route.account == account).collect()
     }
+
+    /// The model ids runs on the account can name: its routes' models, then
+    /// the catalog's in its harness.
+    pub fn model_ids(&self, account: &Account) -> Vec<&str> {
+        let catalog = account
+            .harness
+            .as_ref()
+            .and_then(|harness| self.catalog_models.get(harness.name()))
+            .into_iter()
+            .flatten();
+        self.routes_on(&account.name)
+            .into_iter()
+            .map(|route| route.model.as_str())
+            .chain(catalog.map(String::as_str))
+            .collect()
+    }
 }
 
 fn parse(text: &str, origin: Origin) -> Result<Loaded, RosterError> {
@@ -867,6 +885,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         routes: Vec::new(),
         served_models: Vec::new(),
         unoffered: BTreeMap::new(),
+        catalog_models: BTreeMap::new(),
         hosts: BuiltIn::ALL
             .into_iter()
             .map(Host::BuiltIn)
@@ -1006,6 +1025,13 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         .chain(catalog.harnesses.iter().map(|harness| harness.name.as_str()))
         .collect();
     for CatalogAgent { entry, .. } in &catalog.agents {
+        for (harness, model) in &entry.models {
+            roster
+                .catalog_models
+                .entry(harness.clone())
+                .or_default()
+                .push(model.clone());
+        }
         if roster.agent(&entry.name).is_none() {
             let harnesses = harness_names.iter().filter(|name| entry.models.contains_key(**name));
             roster

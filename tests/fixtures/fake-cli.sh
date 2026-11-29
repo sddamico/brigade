@@ -24,13 +24,15 @@ for arg in "$@"; do
   printf '%s\n--\n' "$arg" >> "$log/args"
 done
 
+usage=usage
+case " ${FAKE_USED_UP:-} " in *" $name "*) usage=used-up-usage ;; esac
 case "$name:$1:${2:-}" in
   codex:app-server:*)
     head -n 3 > /dev/null
-    fixture usage.stdout
+    fixture "$usage.stdout"
     exit 0 ;;
   claude:-p:/usage|agy:--print=/usage:*)
-    fixture usage.stdout
+    fixture "$usage.stdout"
     exit 0 ;;
 esac
 

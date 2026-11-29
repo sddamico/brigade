@@ -2932,6 +2932,38 @@ fn a_used_up_quota_on_a_model_no_route_uses_is_listed_under_its_account() {
 }
 
 #[test]
+fn a_used_up_quota_names_a_model_no_route_uses_as_a_run_on_it_does() {
+    let sandbox = Sandbox::with_agy();
+    let refreshed = sandbox
+        .command(&["capacity", "--refresh"])
+        .env("FAKE_USED_UP", "agy")
+        .output()
+        .unwrap();
+    assert!(stderr(&refreshed).is_empty(), "{}", stderr(&refreshed));
+    // agy's usage lists "Claude Opus 5.5", the model runs name claude-opus-5-5.
+    let held = sandbox.brigade(&["run", "neon", "--model", "claude-opus-5-5", "--no-fallback", "go"]);
+    assert!(
+        stderr(&held).contains("claude-opus-5-5 on the agy account is still limited"),
+        "{}",
+        stderr(&held)
+    );
+
+    let agy = account_json(&sandbox, "agy");
+    let other: Vec<_> = agy["other_limits"]
+        .as_array()
+        .expect("what holds the models no agent uses")
+        .iter()
+        .map(|held| held["limit"]["model"].clone())
+        .collect();
+    assert_eq!(other, ["gemini-3.8-flash", "claude-opus-5-5"], "{agy}");
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(
+        capacity.contains("\n  claude-opus-5-5 (no agent's model): limited until 2030-03-17"),
+        "{capacity}"
+    );
+}
+
+#[test]
 fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
     let sandbox = Sandbox::with_agy();
     let limited = sandbox

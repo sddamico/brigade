@@ -103,7 +103,8 @@ impl From<Scope> for Option<String> {
 pub enum Covers {
     #[default]
     All,
-    /// By the harness's names for them.
+    /// By the model ids runs name them by, where the roster has one, and
+    /// otherwise by the harness's names for them.
     Models(Vec<String>),
 }
 
@@ -182,6 +183,21 @@ pub struct Quota {
 }
 
 impl Quota {
+    /// The quota with each model it covers named by the one of `ids` that is
+    /// the same model spelled another way, so what it holds back is named as
+    /// runs name it.
+    pub fn naming_models_by(mut self, ids: &[&str]) -> Quota {
+        if let Covers::Models(models) = &mut self.covers {
+            for named in models {
+                let same = comparable(named);
+                if let Some(id) = ids.iter().find(|id| comparable(id) == same) {
+                    *named = id.to_string();
+                }
+            }
+        }
+        self
+    }
+
     /// When a used-up quota stops holding runs back: when it resets, or when
     /// the harness gave no reset time, a backoff after brigade read it. None
     /// for one that has room or holds nothing any more.
@@ -489,7 +505,7 @@ impl AccountState {
 
     /// What holds back a model none of `routed` is: the limit a run that
     /// chose the model hit, or a used-up quota that names it, under the
-    /// harness's name for it. Of several on one model, the one that lifts
+    /// quota's name for it. Of several on one model, the one that lifts
     /// last. A run reaches these by choosing its own model, so no route shows
     /// them.
     pub fn in_effect_off_routes(
@@ -1621,6 +1637,21 @@ mod tests {
             panic!("a used-up quota with no reset time holds its models")
         };
         assert_eq!(limit.lifts, Lifts::RetryAt(1_000 + FIRST_BACKOFF_SECS));
+    }
+
+    #[test]
+    fn a_quota_names_each_model_by_the_id_that_is_the_same_model() {
+        let read = quota(
+            "Claude and GPT models",
+            1.0,
+            None,
+            covering(&["claude-opus-5.5", "gemini-4", "gpt-oss-120b"]),
+        );
+        assert_eq!(
+            read.naming_models_by(&["gemini-4-neon", "claude-opus-5-5"]).covers,
+            covering(&["claude-opus-5-5", "gemini-4", "gpt-oss-120b"]),
+            "a name that only covers an id, or that no id is, stays the harness's"
+        );
     }
 
     #[test]

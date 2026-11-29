@@ -35,16 +35,22 @@ pub fn readable(account: &Account) -> Option<BuiltIn> {
 }
 
 /// The account's quotas, as `harness`, the one `readable` gives, reports them
-/// now. Reset times are read in `local_zone`, the machine's.
+/// now, with the models they cover named by `model_ids` where one is the same
+/// model. Reset times are read in `local_zone`, the machine's.
 pub fn read(
     account: &Account,
     harness: BuiltIn,
+    model_ids: &[&str],
     env: &Env,
     local_zone: Option<&str>,
     now: u64,
 ) -> Result<Vec<Quota>, ReadError> {
     let Resolved { env, args, .. } = account.resolve(env).map_err(ReadError::Unset)?;
-    harness_quotas(harness, env, args, local_zone, now).map_err(ReadError::Failed)
+    let quotas = harness_quotas(harness, env, args, local_zone, now).map_err(ReadError::Failed)?;
+    Ok(quotas
+        .into_iter()
+        .map(|quota| quota.naming_models_by(model_ids))
+        .collect())
 }
 
 fn harness_quotas(
