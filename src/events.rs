@@ -104,22 +104,47 @@ fn lock(state_dir: &Path) -> Result<crate::lock::FileLock, String> {
     crate::lock::lock(&state_dir.join("events.lock"))
 }
 
-/// Every event in the log, oldest first.
-pub fn all(settings: &Settings) -> Vec<Event> {
-    read(&settings.state_dir)
+/// The log as this brigade reads it.
+#[derive(Debug, Default)]
+struct Log {
+    /// The events it can read, oldest first.
+    events: Vec<Event>,
+    /// The highest id of any line, read or not, or 0 before the first.
+    newest: u64,
 }
 
-fn read(state_dir: &Path) -> Vec<Event> {
-    fs::read_to_string(log_file(state_dir))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
+/// What every line of the log has, whatever its event. Read apart from the
+/// event, so a line this brigade can't read, such as an event an older one
+/// wrote, still holds its id, and the next event doesn't reuse it.
+#[derive(Deserialize)]
+struct Stamp {
+    id: u64,
+    at: u64,
+}
+
+/// Each line of the log with its stamp, leaving out any that has none.
+fn stamped(text: &str) -> impl Iterator<Item = (&str, Stamp)> {
+    text.lines()
+        .filter_map(|line| Some((line, serde_json::from_str(line).ok()?)))
+}
+
+fn read_text(state_dir: &Path) -> String {
+    fs::read_to_string(log_file(state_dir)).unwrap_or_default()
+}
+
+fn read(state_dir: &Path) -> Log {
+    let text = read_text(state_dir);
+    let mut log = Log::default();
+    for (line, stamp) in stamped(&text) {
+        log.newest = log.newest.max(stamp.id);
+        log.events.extend(serde_json::from_str(line).ok());
+    }
+    log
 }
 
 /// The newest event's id, or 0 before the first.
 pub fn latest(settings: &Settings) -> u64 {
-    all(settings).last().map_or(0, |e| e.id)
+    read(&settings.state_dir).newest
 }
 
 /// Some of the events after a cursor, and the cursor to ask again with.
@@ -145,27 +170,21 @@ pub fn after(
     max_age: Option<Duration>,
     now: u64,
 ) -> Page {
-    page(&all(settings), cursor, filter, max, max_age, now)
+    page(&read(&settings.state_dir), cursor, filter, max, max_age, now)
 }
 
-fn page(
-    log: &[Event],
-    cursor: u64,
-    filter: Option<EventName>,
-    max: usize,
-    max_age: Option<Duration>,
-    now: u64,
-) -> Page {
-    let pruned = log.first().is_some_and(|first| first.id > cursor + 1);
+fn page(log: &Log, cursor: u64, filter: Option<EventName>, max: usize, max_age: Option<Duration>, now: u64) -> Page {
+    let pruned = log.events.first().is_some_and(|first| first.id > cursor + 1);
     let oldest = max_age.map(|age| now.saturating_sub(age.as_secs()));
     let wanted = |event: &&Event| event.id > cursor && filter.is_none_or(|name| event.kind.name() == name);
     let (fresh, too_old): (Vec<&Event>, Vec<&Event>) = log
+        .events
         .iter()
         .filter(wanted)
         .partition(|event| oldest.is_none_or(|oldest| event.at >= oldest));
     let has_more = fresh.len() > max;
     let events: Vec<Event> = fresh.into_iter().take(max).cloned().collect();
-    let end = log.last().map_or(cursor, |last| last.id.max(cursor));
+    let end = log.newest.max(cursor);
     Page {
         next: match events.last() {
             Some(last) if has_more => last.id,
@@ -178,15 +197,16 @@ fn page(
 }
 
 /// Appends events for what happened, leaving out a run already reported.
-fn append(state_dir: &Path, log: &[Event], kinds: Vec<Kind>, now: u64) -> Result<(), String> {
+fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(), String> {
     let reported: BTreeSet<&RunId> = log
+        .events
         .iter()
         .filter_map(|e| match &e.kind {
             Kind::RunFinished { run, .. } => Some(run),
             _ => None,
         })
         .collect();
-    let mut next = log.last().map_or(1, |e| e.id + 1);
+    let mut next = log.newest + 1;
     let mut lines = String::new();
     for kind in kinds {
         if let Kind::RunFinished { run, .. } = &kind
@@ -224,14 +244,15 @@ pub fn run_finished(
     account: &str,
     state: RunStatus,
 ) -> Result<(), String> {
-    let _lock = lock(&settings.state_dir)?;
+    let state_dir = &settings.state_dir;
+    let _lock = lock(state_dir)?;
     let kind = Kind::RunFinished {
         run: run.clone(),
         agent: agent.to_string(),
         account: account.to_string(),
         state,
     };
-    append(&settings.state_dir, &all(settings), vec![kind], settings.now())
+    append(state_dir, &read(state_dir), vec![kind], settings.now())
 }
 
 /// Appends a `limit_hit` for each limit in effect that the log doesn't have
@@ -240,9 +261,9 @@ pub fn run_finished(
 /// probe run is still going.
 pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Result<(), String> {
     let _lock = lock(&settings.state_dir)?;
-    let log = all(settings);
+    let log = read(&settings.state_dir);
     let mut latest: BTreeMap<LimitKey, &Kind> = BTreeMap::new();
-    for event in &log {
+    for event in &log.events {
         if let Kind::LimitHit { account, scope, .. } | Kind::LimitLifted { account, scope } = &event.kind {
             latest.insert((account.clone(), scope.clone()), &event.kind);
         }
@@ -309,24 +330,27 @@ pub fn prune_or_warn(settings: &Settings, keep: Duration) {
     }
 }
 
-/// Drops events older than `keep`, but never the newest, so ids keep counting
+/// Drops lines older than `keep`, but never the newest, so ids keep counting
 /// up from it.
 pub fn prune(settings: &Settings, keep: Duration) -> Result<(), String> {
     let state_dir = &settings.state_dir;
     let _lock = lock(state_dir)?;
-    let log = read(state_dir);
+    let text = read_text(state_dir);
     let cutoff = settings.now().saturating_sub(keep.as_secs());
-    let last = log.last().map(|e| e.id);
-    let kept: Vec<&Event> = log.iter().filter(|e| e.at > cutoff || Some(e.id) == last).collect();
-    if kept.len() == log.len() {
+    let newest = stamped(&text).map(|(_, stamp)| stamp.id).max();
+    let kept: Vec<&str> = stamped(&text)
+        .filter(|(_, stamp)| stamp.at > cutoff || Some(stamp.id) == newest)
+        .map(|(line, _)| line)
+        .collect();
+    if kept.len() == text.lines().count() {
         return Ok(());
     }
-    let mut text = String::new();
-    for event in kept {
-        text.push_str(&serde_json::to_string(event).expect("events serialize"));
-        text.push('\n');
+    let mut pruned = String::new();
+    for line in kept {
+        pruned.push_str(line);
+        pruned.push('\n');
     }
-    write_atomic(&log_file(state_dir), text.as_bytes())
+    write_atomic(&log_file(state_dir), pruned.as_bytes())
 }
 
 #[cfg(test)]
@@ -346,6 +370,29 @@ mod tests {
 
     fn run(id: &str) -> RunId {
         RunId::parse(id).unwrap()
+    }
+
+    fn all(settings: &Settings) -> Vec<Event> {
+        read(&settings.state_dir).events
+    }
+
+    fn logged(events: impl Into<Vec<Event>>) -> Log {
+        let events = events.into();
+        let newest = events.last().map_or(0, |e| e.id);
+        Log { events, newest }
+    }
+
+    /// Appends a `limit_hit` as brigade 0.13.0 logged a backoff limit, with
+    /// none of `until`, `retry_at` and `probe`, which this brigade can't read.
+    fn log_old_backoff_hit(settings: &Settings, id: u64, at: u64) {
+        let line = format!(
+            r#"{{"id":{id},"at":{at},"name":"limit_hit","data":{{"account":"agy","model":"gemini-4-neon","message":"credits too low"}}}}"#
+        );
+        let mut file = fs::OpenOptions::new()
+            .append(true)
+            .open(log_file(&settings.state_dir))
+            .unwrap();
+        writeln!(file, "{line}").unwrap();
     }
 
     fn limit_events(settings: &Settings) -> Vec<EventName> {
@@ -375,14 +422,14 @@ mod tests {
 
     #[test]
     fn a_page_stops_at_max_and_says_there_is_more() {
-        let log = [
+        let log = logged([
             finish(1, 0),
             lift(2, 0),
             finish(3, 0),
             lift(4, 0),
             finish(5, 0),
             lift(6, 0),
-        ];
+        ]);
         let first = page(&log, 0, Some(EventName::RunFinished), 2, None, 0);
         assert_eq!(ids(&first), [1, 3]);
         assert!(first.has_more);
@@ -405,12 +452,15 @@ mod tests {
 
     #[test]
     fn a_cursor_older_than_the_log_is_truncated() {
-        let pruned = [finish(4, 0), finish(5, 0)];
+        let pruned = logged([finish(4, 0), finish(5, 0)]);
         assert!(page(&pruned, 1, None, 10, None, 0).truncated, "events 2 and 3 are gone");
         assert!(!page(&pruned, 3, None, 10, None, 0).truncated);
-        assert!(!page(&[], 3, None, 10, None, 0).truncated, "an empty log lost nothing");
+        assert!(
+            !page(&Log::default(), 3, None, 10, None, 0).truncated,
+            "an empty log lost nothing"
+        );
 
-        let log = [finish(1, 100), finish(2, 900)];
+        let log = logged([finish(1, 100), finish(2, 900)]);
         let recent = page(&log, 0, None, 10, Some(Duration::from_secs(200)), 1_000);
         assert_eq!(ids(&recent), [2]);
         assert!(recent.truncated, "event 1 is older than the caller asked for");
@@ -418,10 +468,14 @@ mod tests {
 
     #[test]
     fn an_empty_page_moves_the_cursor_to_the_logs_end() {
-        let log = [finish(1, 0), lift(2, 0), lift(3, 0)];
+        let log = logged([finish(1, 0), lift(2, 0), lift(3, 0)]);
         let none = page(&log, 1, Some(EventName::RunFinished), 10, None, 0);
         assert_eq!((ids(&none), none.next, none.has_more), (vec![], 3, false));
-        assert_eq!(page(&[], 7, None, 10, None, 0).next, 7, "a cursor never moves back");
+        assert_eq!(
+            page(&Log::default(), 7, None, 10, None, 0).next,
+            7,
+            "a cursor never moves back"
+        );
     }
 
     const NEON: &str = "gemini-4-neon";
@@ -702,6 +756,41 @@ mod tests {
         clock.set(3_000);
         run_finished(&settings, &run("sol-00000c"), "sol", "codex", RunStatus::Done).unwrap();
         assert_eq!(latest(&settings), 3);
+    }
+
+    #[test]
+    fn an_event_after_a_line_brigade_cant_read_takes_the_next_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        clock.set(1_000);
+        run_finished(&settings, &run("sol-00000a"), "sol", "codex", RunStatus::Done).unwrap();
+        log_old_backoff_hit(&settings, 2, 1_000);
+        assert_eq!(latest(&settings), 2, "a cursor for now passes the line");
+
+        run_finished(&settings, &run("sol-00000b"), "sol", "codex", RunStatus::Done).unwrap();
+        let logged: Vec<u64> = all(&settings).iter().map(|e| e.id).collect();
+        assert_eq!(logged, [1, 3]);
+        let page = after(&settings, 2, None, 10, None, 1_000);
+        assert_eq!(
+            ids(&page),
+            [3],
+            "a client holding the line's id hears of the next event"
+        );
+    }
+
+    #[test]
+    fn pruning_keeps_the_newest_line_even_one_brigade_cant_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        let week = Duration::from_secs(7 * 24 * 60 * 60);
+        clock.set(1_000);
+        run_finished(&settings, &run("sol-00000a"), "sol", "codex", RunStatus::Done).unwrap();
+        log_old_backoff_hit(&settings, 2, 2_000);
+        clock.set(2_000 + week.as_secs() + 1);
+        prune(&settings, week).unwrap();
+        run_finished(&settings, &run("sol-00000b"), "sol", "codex", RunStatus::Done).unwrap();
+        assert_eq!(latest(&settings), 3);
+        assert_eq!(all(&settings)[0].id, 3, "event 1 was pruned");
     }
 
     #[test]
