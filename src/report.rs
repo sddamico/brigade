@@ -2,9 +2,7 @@
 //! footer carries everything the orchestrating agent needs to continue a run.
 
 use crate::access::Access;
-use crate::accounts::{
-    Cause, Cleared, FIVE_HOURS_MINS, Lifts, Quota, Scope, Unreadable, Usage, UsageStatus, WEEK_MINS, Window,
-};
+use crate::accounts::{Cause, Cleared, Lifts, Quota, Scope, Unreadable, Usage, UsageStatus, WEEK_MINS, Window};
 use crate::capacity::{AccountAvailability, AccountCapacity, AgentView, ClearError, LimitView, RouteState, RouteView};
 use crate::effort::Effort;
 use crate::process::signal_name;
@@ -441,13 +439,12 @@ pub fn agents(agents: &[AgentView], now: u64) -> String {
             Some(fallback) => format!(" Falls back to {fallback} on a usage limit."),
             None => String::new(),
         };
-        let said = format!("{best_for}{score}{fallback}");
-        let stop = if said.is_empty() || agent.description.ends_with('.') {
-            ""
-        } else {
-            "."
-        };
-        out.push_str(&format!("{}: {}{stop}{said}\n", agent.name, agent.description));
+        // A roster may end a description with a period or leave it off.
+        let stop = if agent.description.ends_with('.') { "" } else { "." };
+        out.push_str(&format!(
+            "{}: {}{stop}{best_for}{score}{fallback}\n",
+            agent.name, agent.description
+        ));
         for route in &agent.routes {
             out.push_str(&format!("  {}\n", route_line(route, now)));
         }
@@ -613,15 +610,27 @@ fn quota_label(name: &str, window: &Window) -> String {
     }
 }
 
-/// What people call a window: "5-hour", "weekly", or the harness's own word.
+/// What people call a window: "5-hour", "weekly", or the harness's own word
+/// when it doesn't say how long the window is.
 fn window_label(window: &Window) -> Option<String> {
-    match window {
-        Window::Minutes(FIVE_HOURS_MINS) => Some("5-hour".to_string()),
-        Window::Minutes(WEEK_MINS) => Some("weekly".to_string()),
-        Window::Minutes(mins) => Some(format!("{mins}-minute")),
-        Window::Named(window) => Some(window.clone()),
-        Window::Unnamed => None,
-    }
+    let minutes = match window {
+        Window::Minutes(minutes) => *minutes,
+        Window::Named(word) => match hours(word) {
+            Some(hours) => hours * 60,
+            None => return Some(word.clone()),
+        },
+        Window::Unnamed => return None,
+    };
+    Some(match minutes {
+        WEEK_MINS => "weekly".to_string(),
+        whole if whole % 60 == 0 => format!("{}-hour", whole / 60),
+        minutes => format!("{minutes}-minute"),
+    })
+}
+
+/// The length of a window a harness names by its hours, as agy's "5h" is.
+fn hours(word: &str) -> Option<u64> {
+    word.strip_suffix('h')?.parse().ok()
 }
 
 /// The account's latest usage report: "weekly window: 82% used, resets ...".
@@ -815,7 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn an_agents_line_has_one_period_between_its_description_and_the_rest() {
+    fn an_agents_description_ends_in_one_period_however_the_roster_wrote_it() {
         let line = |description: &str, best_for: Option<&str>| {
             let agent = AgentView {
                 name: "reader".into(),
@@ -838,7 +847,8 @@ mod tests {
             "reader: A test agent. Best for reading.\n",
             "a description that ends in a period gets no second one"
         );
-        assert_eq!(line("A test agent", None), "reader: A test agent\n");
+        assert_eq!(line("A test agent", None), "reader: A test agent.\n");
+        assert_eq!(line("A test agent.", None), "reader: A test agent.\n");
     }
 
     #[test]
@@ -1028,13 +1038,23 @@ mod tests {
     }
 
     #[test]
-    fn a_300_minute_window_reads_as_5_hour() {
+    fn a_window_reads_by_its_length_whichever_way_the_harness_gave_it() {
         assert_eq!(quota_label("codex", &Window::Minutes(300)), "codex, 5-hour");
         assert_eq!(quota_label("codex", &Window::Minutes(10_080)), "codex, weekly");
         assert_eq!(quota_label("codex", &Window::Minutes(90)), "codex, 90-minute");
         assert_eq!(
             quota_label("Gemini Models", &Window::Named("5h".into())),
-            "Gemini Models, 5h"
+            "Gemini Models, 5-hour",
+            "agy's word for the window Codex gives as 300 minutes"
+        );
+        assert_eq!(
+            quota_label("Gemini Models", &Window::Named("weekly".into())),
+            "Gemini Models, weekly"
+        );
+        assert_eq!(
+            quota_label("Opus", &Window::Named("seven_day_opus".into())),
+            "Opus, seven_day_opus",
+            "a word that gives no length stays the harness's own"
         );
         assert_eq!(
             quota_label("Current week (all models)", &Window::Unnamed),

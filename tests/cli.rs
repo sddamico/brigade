@@ -274,7 +274,7 @@ fn user_roster_agents_get_their_env_expanded() {
 
     let listed = stdout(&sandbox.brigade(&["agents"]));
     assert!(
-        listed.contains("lab-claude: A local model\n  local account: Claude Code (local, effort medium, from "),
+        listed.contains("lab-claude: A local model.\n  local account: Claude Code (local, effort medium, from "),
         "{listed}"
     );
 
@@ -2290,7 +2290,7 @@ agents = ["neon", "hydrogen", "opus"]
     let listed = stdout(&sandbox.brigade(&["agents"]));
     assert!(
         listed.contains(
-            "opus: Test agent offered through two harnesses\n  claude account: Claude Code (example-claude-model, "
+            "opus: Test agent offered through two harnesses.\n  claude account: Claude Code (example-claude-model, "
         ) && listed.contains("\n  agy account: Antigravity (example-agy-model, "),
         "{listed}"
     );
@@ -2818,7 +2818,7 @@ models = { agy = "gemini-4-neon" }
     assert_eq!(sol["routes"][0]["state"], "free", "{sol}");
     assert!(!sol.to_string().contains("300"), "{sol}");
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
-    assert!(!capacity.contains("5-hour"), "{capacity}");
+    assert!(!capacity.contains("codex, 5-hour"), "{capacity}");
 }
 
 #[test]
@@ -2952,7 +2952,7 @@ description = "The local model"
 
     let before = stdout(&sandbox.brigade(&["agents"]));
     assert!(
-        before.contains("lab-claude: The local model\n  local account:"),
+        before.contains("lab-claude: The local model.\n  local account:"),
         "nothing known before a refresh: {before}"
     );
 
@@ -2987,7 +2987,7 @@ description = "The local model"
     sandbox.brigade(&["capacity", "--refresh"]);
     let switched = stdout(&sandbox.brigade(&["agents"]));
     assert!(
-        switched.contains("lab-claude: The local model\n"),
+        switched.contains("lab-claude: The local model.\n"),
         "a model with no entry leaves the agent as the roster has it: {switched}"
     );
     assert!(switched.contains(", serving lab-model-b)"), "{switched}");
@@ -2996,7 +2996,7 @@ description = "The local model"
     fs::write(&models, r#"{"data":[{"id":"lab-model-b"},{"id":"lab-model-a"}]}"#).unwrap();
     sandbox.brigade(&["capacity", "--refresh"]);
     let several = stdout(&sandbox.brigade(&["agents"]));
-    assert!(several.contains("lab-claude: The local model\n"), "{several}");
+    assert!(several.contains("lab-claude: The local model.\n"), "{several}");
     assert!(several.contains(", serving lab-model-b, lab-model-a)"), "{several}");
 
     // A failed read forgets what the server served before.
@@ -3010,7 +3010,7 @@ description = "The local model"
         stderr(&failed)
     );
     let forgotten = stdout(&sandbox.brigade(&["agents"]));
-    assert!(forgotten.contains("lab-claude: The local model\n"), "{forgotten}");
+    assert!(forgotten.contains("lab-claude: The local model.\n"), "{forgotten}");
     assert!(!forgotten.contains("serving"), "{forgotten}");
 }
 
