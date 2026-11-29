@@ -62,8 +62,8 @@ pub struct RunRecord {
     pub version: u32,
     pub id: RunId,
     /// Every route the run may take, in order: the agent's routes, then its
-    /// fallback's. Each look for a slot goes through all of them, so a route
-    /// the run passed over is taken later if it frees up first.
+    /// fallback's. Each look for a slot starts from the first again, so a
+    /// route the run passed over is taken later if it frees up first.
     pub routes: Vec<StoredRoute>,
     /// The index in `routes` of the route the run took last, or of the first
     /// before it has taken one.
@@ -260,6 +260,13 @@ impl RunRecord {
             (0, Some(model)) => model,
             _ => &self.routes[route].model,
         }
+    }
+
+    /// How many of the run's routes, from the first, are its own agent's. The
+    /// ones after them are its fallback's.
+    pub(crate) fn own_routes(&self) -> usize {
+        let agent = &self.routes[0].agent;
+        self.routes.iter().take_while(|route| route.agent == *agent).count()
     }
 
     /// None leaves the effort to the harness's own default.

@@ -5,7 +5,7 @@ use crate::accounts::{
     WEEK_MINS, Window,
 };
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
-use crate::process::{SignalTrap, Tree, stop};
+use crate::process::{SignalTrap, Tree, signal_name, stop};
 use crate::runs::{
     CancelReason, Finish, HarnessSession, LeftBehind, Limited, Outcome, POLL, Run, RunDir, RunRecord, State,
     StoredRoute, TERM_GRACE, Waited, WaitedOn, Why, is_going, running,
@@ -15,7 +15,7 @@ use crate::worker_log::note;
 use crate::worktree;
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -30,9 +30,10 @@ const MAX_ARG_BYTES: usize = 128 * 1024;
 const SLOT_POLL: Duration = Duration::from_secs(2);
 
 /// The worker's job: takes a slot on the first of the run's routes that has
-/// capacity, runs the harness CLI until it exits, the run is cancelled or its
+/// capacity, its fallback's only once every route of its own agent is
+/// limited, runs the harness CLI until it exits, the run is cancelled or its
 /// lease lapses, and records the outcome. A limit hit during the run sends it
-/// back to look at every route again.
+/// back to look at its routes again.
 pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Duration) -> Outcome {
     let signals = SignalTrap::install(&[libc::SIGTERM, libc::SIGHUP]);
     let mut record = record;
@@ -173,7 +174,8 @@ impl Held {
     }
 }
 
-/// What holds a run none of whose routes can take it.
+/// What holds a run none of whose routes can take it, given what held each
+/// route it looked at.
 #[derive(Debug, PartialEq)]
 enum Holding {
     /// A slot on `routes[route]`, which is full. A slot frees up whenever a
@@ -181,6 +183,40 @@ enum Holding {
     Slot { route: usize, max_runs: u32 },
     /// Every route is limited: each one's limit, in order.
     Limits(Vec<LimitInEffect>),
+}
+
+/// How a look at a run's routes came out.
+enum Look {
+    /// A route had capacity. The worker's look took its slot, and the run's
+    /// record names the route.
+    Free,
+    /// What held each route looked at, in order.
+    Held(Vec<Held>),
+}
+
+/// Looks at a run's routes in order, the first `own` of which are its own
+/// agent's and the rest its fallback's, until `look_at` finds one that nothing
+/// holds. `look_at` gets the route and what held the ones before it.
+///
+/// The fallback's routes are looked at only once every own route is limited.
+/// A full route frees a slot when a run on it ends, so the run waits there
+/// rather than hand its task to another agent.
+fn look_over(
+    own: usize,
+    routes: usize,
+    mut look_at: impl FnMut(usize, &[Held]) -> Result<Option<Held>, String>,
+) -> Result<Look, String> {
+    let mut looked = Vec::new();
+    for route in 0..routes {
+        if route == own && looked.iter().any(|held| matches!(held, Held::Full { .. })) {
+            break;
+        }
+        match look_at(route, &looked)? {
+            Some(held) => looked.push(held),
+            None => return Ok(Look::Free),
+        }
+    }
+    Ok(Look::Held(looked))
 }
 
 fn holding(looked: Vec<Held>) -> Holding {
@@ -206,15 +242,14 @@ pub struct Hold<'a> {
 /// What a waiting run waits on now, by the rule its worker looks by; None when
 /// a route is free and the worker takes it on its next look.
 pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, String> {
-    let mut looked = Vec::new();
-    for route in 0..record.routes.len() {
+    let looked = look_over(record.own_routes(), record.routes.len(), |route, _| {
         let state = accounts::load(settings, &record.routes[route].account)?;
         let availability = availability(settings, record, route, &state, settings.now());
-        match Held::of(availability, record.routes[route].max_runs) {
-            Some(held) => looked.push(held),
-            None => return Ok(None),
-        }
-    }
+        Ok(Held::of(availability, record.routes[route].max_runs))
+    })?;
+    let Look::Held(looked) = looked else {
+        return Ok(None);
+    };
     let (route, held) = match holding(looked) {
         Holding::Slot { route, max_runs } => (route, Held::Full { max_runs }),
         // A run that waits out its limits waits on its first route's.
@@ -242,9 +277,9 @@ pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> Result<&'a StoredRout
     Ok(hold.map_or(run.record.route(), |hold| hold.route))
 }
 
-/// Takes a slot on the first route that has capacity, looking at every route
-/// each time. Waits while a route is full, or when the run asked to wait out
-/// its limits.
+/// Takes a slot on the first route that has capacity, looking at the run's
+/// routes afresh each time. Waits while a route is full, or when the run asked
+/// to wait out its limits.
 fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Slot {
     let started = Instant::now();
     let mut next_look = started;
@@ -257,7 +292,7 @@ fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: D
         if Instant::now() >= next_look {
             let waited = last.as_deref().map(|last| (last, started.elapsed().as_secs()));
             let looked = match look(settings, record, dir, waited) {
-                Ok(Look::Took) => return Slot::Taken,
+                Ok(Look::Free) => return Slot::Taken,
                 Ok(Look::Held(looked)) => looked,
                 Err(error) => return Slot::Ended(Outcome::Failed { error }),
             };
@@ -276,14 +311,7 @@ fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: D
     }
 }
 
-enum Look {
-    /// The run took a slot; its record names the route it's on.
-    Took,
-    /// What held each route.
-    Held(Vec<Held>),
-}
-
-/// One look at every route, in order, taking a slot on the first that has
+/// One look at the run's routes, taking a slot on the first that has
 /// capacity. `waited` is what held each route at the run's last look and how
 /// long it has waited since it started looking.
 fn look(
@@ -292,12 +320,11 @@ fn look(
     dir: &RunDir,
     waited: Option<(&[Held], u64)>,
 ) -> Result<Look, String> {
-    let mut looked = Vec::new();
-    for route in 0..record.routes.len() {
-        let left = left_behind(record, &looked);
+    look_over(record.own_routes(), record.routes.len(), |route, looked| {
+        let left = left_behind(record, looked);
         let waited = waited.map(|(last, secs)| Waited {
             secs,
-            on: last[route].waited_on(),
+            on: waited_on(last, route),
         });
         let taking = |record: &mut RunRecord| {
             record.switch(route, left);
@@ -306,12 +333,16 @@ fn look(
             }
             dir.take_slot(record)
         };
-        match claim(settings, record, route, taking)? {
-            None => return Ok(Look::Took),
-            Some(held) => looked.push(held),
-        }
-    }
-    Ok(Look::Held(looked))
+        claim(settings, record, route, taking)
+    })
+}
+
+/// What a run that takes `routes[route]` waited for, given what held each
+/// route at its last look: what held that route, or a slot when the look
+/// stopped before it, as it does at the fallback's routes while an own route
+/// is full.
+fn waited_on(last: &[Held], route: usize) -> WaitedOn {
+    last.get(route).map_or(WaitedOn::Slot, Held::waited_on)
 }
 
 /// Why each of the first routes, in order, couldn't take the run.
@@ -461,6 +492,7 @@ fn run_harness_once(
             Ok(())
         });
     }
+    let started = settings.now();
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) if e.kind() == ErrorKind::NotFound && !invocation.cwd.is_dir() => {
@@ -483,10 +515,12 @@ fn run_harness_once(
         });
     }
 
+    let mut saved = Vec::new();
     let mut next_save = Instant::now();
     let exit = loop {
         if Instant::now() >= next_save {
-            let _ = dir.save_tree(&Tree::of(child.id() as i32).saved());
+            saved = Tree::of(child.id() as i32).saved();
+            let _ = dir.save_tree(&saved);
             next_save = Instant::now() + TREE_SAVE;
         }
         match child.try_wait() {
@@ -514,7 +548,15 @@ fn run_harness_once(
         // A stopped harness may already have named the conversation it began.
         HarnessExit::Stopped(reason) => return (Outcome::Cancelled { reason }, parsed.session),
     };
-    note(&format!("it exited with {status}"));
+    note(&format!("it {}", ending(status)));
+    // A harness a signal killed never got to stop the commands it was
+    // running. One that exits by itself chose what to leave, such as a server
+    // the task asked it to start.
+    if status.signal().is_some()
+        && let Err(error) = Tree::kill_left(&saved, child.id() as i32)
+    {
+        note(&format!("couldn't stop what it left running: {error}"));
+    }
     let attempt = match parsed.result {
         Ok(reply) => Attempt::Ended(match (&record.resume, &parsed.session) {
             (Some(asked), Some(got)) if asked != got => Outcome::Failed {
@@ -541,11 +583,24 @@ fn run_harness_once(
                 format!("\n{tail}")
             };
             Attempt::Ended(Outcome::Failed {
-                error: format!("`{}` exited with {status}: {error}{detail}", invocation.program),
+                error: format!("`{}` {}: {error}{detail}", invocation.program, ending(status)),
             })
         }
     };
-    (note_account(settings, record, attempt, parsed.usage), parsed.session)
+    (
+        note_account(settings, record, attempt, started, parsed.usage),
+        parsed.session,
+    )
+}
+
+/// How a harness that wasn't stopped ended, to follow its name: "exited with
+/// code 1", "was killed by SIGKILL".
+fn ending(status: ExitStatus) -> String {
+    match (status.signal(), status.code()) {
+        (Some(signal), _) => format!("was killed by {}", signal_name(signal)),
+        (None, Some(code)) => format!("exited with code {code}"),
+        (None, None) => format!("ended with {status}"),
+    }
 }
 
 /// How a harness attempt ended, as its reply showed.
@@ -555,23 +610,27 @@ enum Attempt {
     HitLimit(HarnessLimit),
 }
 
-/// Records what the attempt showed about the run's account, and gives the
-/// run's outcome: for a limit it hit, with when the limit lifts.
-fn note_account(settings: &Settings, record: &RunRecord, attempt: Attempt, usage: Option<RunUsage>) -> Outcome {
+/// Records what the attempt, which began at `started`, showed about the run's
+/// account, and gives the run's outcome: for a limit it hit, with when the
+/// limit lifts.
+fn note_account(
+    settings: &Settings,
+    record: &RunRecord,
+    attempt: Attempt,
+    started: u64,
+    usage: Option<RunUsage>,
+) -> Outcome {
     let route = record.route();
     let now = settings.now();
     let usage = usage.map(|usage| stored_usage(usage, now));
-    let note_usage = |state: &mut AccountState| {
-        if let Some(usage) = &usage {
-            state.usage = Some(usage.clone());
-        }
-    };
     match attempt {
         Attempt::Ended(outcome) => {
             record_on_account(settings, &route.account, |state| {
-                note_usage(state);
+                if let Some(usage) = &usage {
+                    state.record_usage(usage.clone(), record.model(), started);
+                }
                 if let Outcome::Done { .. } = &outcome {
-                    state.record_success(record.model());
+                    state.record_success(record.model(), started);
                 }
             });
             outcome
@@ -582,7 +641,9 @@ fn note_account(settings: &Settings, record: &RunRecord, attempt: Attempt, usage
                 LimitScope::Model => Scope::Model(record.model().to_string()),
             };
             let in_effect = record_on_account(settings, &route.account, |state| {
-                note_usage(state);
+                if let Some(usage) = &usage {
+                    state.usage = Some(usage.clone());
+                }
                 state.record_limit(&scope, &limit.message, limit.resets_at, now)
             });
             Outcome::Limited(Limited::new(true, in_effect))
@@ -696,7 +757,7 @@ mod tests {
                     .map(|run| {
                         scope.spawn(|| {
                             let mut record = run.record().unwrap();
-                            matches!(look(&settings, &mut record, run, None), Ok(Look::Took))
+                            matches!(look(&settings, &mut record, run, None), Ok(Look::Free))
                         })
                     })
                     .collect();

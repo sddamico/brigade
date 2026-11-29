@@ -114,6 +114,15 @@ impl Tree {
         Ok(killed)
     }
 
+    /// SIGKILLs what a harness that is gone left running: its process group
+    /// `harness`, then whatever of its saved tree is still running in a
+    /// session of its own.
+    pub fn kill_left(saved: &[(i32, String)], harness: i32) -> Result<(), String> {
+        Tree::kill_saved_group(saved, harness)?;
+        Tree::kill_saved(saved)?;
+        Ok(())
+    }
+
     pub fn signal(&self, signal: libc::c_int) {
         // SAFETY: kill and killpg only send signals; a process that is already
         // gone just fails with ESRCH.
@@ -152,6 +161,26 @@ pub fn stop(child: &mut Child, grace: Duration) {
     tree.merge(Tree::of(pid));
     tree.signal(libc::SIGKILL);
     let _ = child.wait();
+}
+
+/// A signal by its name, or by its number when it's one that rarely ends a
+/// process.
+pub fn signal_name(signal: i32) -> String {
+    let name = match signal {
+        libc::SIGHUP => "SIGHUP",
+        libc::SIGINT => "SIGINT",
+        libc::SIGQUIT => "SIGQUIT",
+        libc::SIGILL => "SIGILL",
+        libc::SIGABRT => "SIGABRT",
+        libc::SIGBUS => "SIGBUS",
+        libc::SIGFPE => "SIGFPE",
+        libc::SIGKILL => "SIGKILL",
+        libc::SIGSEGV => "SIGSEGV",
+        libc::SIGPIPE => "SIGPIPE",
+        libc::SIGTERM => "SIGTERM",
+        other => return format!("signal {other}"),
+    };
+    name.to_string()
 }
 
 pub fn is_alive(pid: i32) -> bool {

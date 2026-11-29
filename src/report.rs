@@ -7,6 +7,7 @@ use crate::accounts::{
 };
 use crate::capacity::{AccountAvailability, AccountCapacity, AgentView, ClearError, LimitView, RouteState, RouteView};
 use crate::effort::Effort;
+use crate::process::signal_name;
 use crate::roster::{Benchmark, BenchmarkSource, Source};
 use crate::run_status::RunStatus;
 use crate::runs::{CancelReason, Limited, RunRecord, WaitedOn, Why};
@@ -221,15 +222,6 @@ pub fn cancelled(record: &RunRecord, reason: &CancelReason, logs: &Path, worktre
         worktree_lines(record, worktree),
         logs.display()
     )
-}
-
-fn signal_name(signal: i32) -> String {
-    match signal {
-        libc::SIGINT => "SIGINT".to_string(),
-        libc::SIGHUP => "SIGHUP".to_string(),
-        libc::SIGTERM => "SIGTERM".to_string(),
-        other => format!("signal {other}"),
-    }
 }
 
 /// Where a run's changes ended up, so an orchestrator relaying only the text

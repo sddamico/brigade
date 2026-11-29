@@ -383,7 +383,7 @@ fn a_failing_harness_reports_its_error_and_logs() {
     assert_eq!(output.status.code(), Some(1));
     let err = stderr(&output);
     assert!(
-        err.contains("[brigade] astra failed on the codex account: `codex` exited with exit status: 1"),
+        err.contains("[brigade] astra failed on the codex account: `codex` exited with code 1: "),
         "{err}"
     );
     assert!(err.contains("fake codex: disk full"), "{err}");
@@ -466,6 +466,88 @@ fn a_limited_run_switches_to_its_fallback() {
         !err.contains("opus on the claude account is limited: "),
         "the run ended on the route it last ran on, so it didn't leave that one behind: {err}"
     );
+}
+
+#[test]
+fn a_run_whose_routes_are_only_full_waits_rather_than_falling_back() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n\n\
+         [fallbacks]\nsol = \"opus\"\n",
+    );
+    let filler = detach_with(&sandbox, &["astra", "go"], &[("FAKE_SLEEP", "3")]).id;
+    sandbox.harness_pid("codex");
+
+    let run = detach(&sandbox, &["sol", "go"]).id;
+    let view = view_once(&sandbox, &run, |view| view["status"] == "waiting");
+    assert_eq!(view["waiting_for"]["account"], "codex", "{view}");
+    assert_eq!(view["waiting_for"]["state"], "full", "{view}");
+
+    assert!(sandbox.brigade(&["wait", &filler]).status.success());
+    let done = sandbox.brigade(&["wait", &run]);
+    assert!(stdout(&done).starts_with("codex reply\n"), "{}", stderr(&done));
+    assert_eq!(
+        calls(&sandbox, "claude"),
+        0,
+        "no limit, so nothing went to sol's fallback"
+    );
+}
+
+#[test]
+fn a_run_with_a_full_route_and_a_limited_one_waits_for_the_slot_rather_than_falling_back() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        "[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\nmax_runs = 1\n\n\
+         [fallbacks]\nopus = \"sol\"\n",
+    );
+    let limited = sandbox
+        .command(&["run", "sonnet", "go"])
+        .env("FAKE_LIMIT", "claude")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4), "{}", stderr(&limited));
+    let filler = detach_with(&sandbox, &["neon", "go"], &[("FAKE_SLEEP", "3")]).id;
+    sandbox.harness_pid("agy");
+
+    // opus's route on claude is limited, and its route on agy only full.
+    let run = detach(&sandbox, &["opus", "go"]).id;
+    let view = view_once(&sandbox, &run, |view| view["status"] == "waiting");
+    assert_eq!(view["waiting_for"]["account"], "agy", "{view}");
+    assert_eq!(view["waiting_for"]["state"], "full", "{view}");
+
+    assert!(sandbox.brigade(&["wait", &filler]).status.success());
+    let done = sandbox.brigade(&["wait", &run]);
+    assert!(stdout(&done).starts_with("agy reply\n"), "{}", stderr(&done));
+    assert_eq!(
+        calls(&sandbox, "codex"),
+        0,
+        "one of opus's own routes wasn't limited, so nothing went to its fallback"
+    );
+}
+
+#[test]
+fn a_run_waiting_for_a_slot_falls_back_once_its_route_is_limited() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n\n\
+         [fallbacks]\nsol = \"opus\"\n",
+    );
+    // The run holding codex's one slot ends on a usage limit.
+    detach_with(
+        &sandbox,
+        &["astra", "go"],
+        &[("FAKE_SLEEP", "3"), ("FAKE_LIMIT", "codex")],
+    );
+    sandbox.harness_pid("codex");
+
+    let run = detach(&sandbox, &["sol", "go"]).id;
+    view_once(&sandbox, &run, |view| view["waiting_for"]["state"] == "full");
+    let done = sandbox.brigade(&["wait", &run, "--json"]);
+    let view = json_of(&done);
+    assert_eq!(view["message"], "claude reply", "{view}");
+    assert_eq!(left_behind(&view), [("codex", "limited")], "{view}");
+    assert_eq!(view["run"]["waited"]["on"], "slot", "{view}");
+    assert_eq!(calls(&sandbox, "codex"), 1, "sol never ran on codex");
 }
 
 #[test]
@@ -1651,6 +1733,53 @@ fn an_agy_limit_is_on_its_model_alone() {
     assert_eq!((&agy["state"], &neon["state"]), (&"free".into(), &"limited".into()));
 }
 
+#[test]
+fn a_models_own_limit_outlasts_a_shorter_account_limit_in_capacity_agents_and_the_run() {
+    let sandbox = Sandbox::new();
+    let roster = Roster::built_in();
+    let model = &roster.routes("opus")[0].model;
+    let on_opus = sandbox
+        .command(&["run", "opus", "go"])
+        .env("FAKE_CASE", "model-limited")
+        .output()
+        .unwrap();
+    assert_eq!(on_opus.status.code(), Some(4), "{}", stderr(&on_opus));
+    let account_reset = now() + 3600;
+    let on_account = sandbox
+        .command(&["run", "sonnet", "go"])
+        .env("FAKE_LIMIT", "claude")
+        .env("FAKE_RESETS_AT", account_reset.to_string())
+        .output()
+        .unwrap();
+    assert_eq!(on_account.status.code(), Some(4), "{}", stderr(&on_account));
+    let Reset::At(opus_reset) = account_state(&sandbox, "claude").models[model].reset else {
+        panic!("Claude Code said when the model's limit resets")
+    };
+    assert!(opus_reset > account_reset);
+
+    let claude = account_json(&sandbox, "claude");
+    let limit_on = |agent: &str| {
+        let agents = claude["agents"].as_array().unwrap();
+        agents.iter().find(|a| a["name"] == agent).unwrap()["limit"].clone()
+    };
+    assert_eq!(claude["limit"]["until"], account_reset, "{claude}");
+    assert_eq!(limit_on("sonnet")["until"], account_reset, "{claude}");
+    assert_eq!(limit_on("opus")["until"], opus_reset, "{claude}");
+    assert_eq!(limit_on("opus")["model"], model.as_str(), "{claude}");
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(
+        capacity.contains(&format!("  opus ({model}): limited until 2030-03-17 13:46 EDT: ")),
+        "{capacity}"
+    );
+
+    let route = &agent_json(&sandbox, "opus")["routes"][0];
+    assert_eq!(route["limit"]["until"], opus_reset, "{route}");
+    let run = json_of(&sandbox.brigade(&["run", "opus", "--json", "go"]));
+    assert_eq!((&run["status"], &run["ran"]), (&"limited".into(), &false.into()));
+    assert_eq!(run["until"], opus_reset, "{run}");
+    assert_eq!(run["model"], model.as_str(), "{run}");
+}
+
 /// The account's state, as brigade stored it.
 fn account_state(sandbox: &Sandbox, account: &str) -> AccountState {
     let path = sandbox.root().join(format!("state/brigade/accounts/{account}.json"));
@@ -1790,6 +1919,30 @@ fn claude_reports_usage_and_the_reset_in_its_stream() {
         stderr(&limited).contains("[brigade] the claude account is limited until 2030-03-17"),
         "{}",
         stderr(&limited)
+    );
+}
+
+#[test]
+fn a_run_that_started_before_a_limit_leaves_the_limit_and_its_usage_reading() {
+    let sandbox = Sandbox::new();
+    let early = detach_with(&sandbox, &["opus", "go"], &[("FAKE_SLEEP", "3")]).id;
+    sandbox.harness_pid("claude");
+    let limited = sandbox
+        .command(&["run", "sonnet", "go"])
+        .env("FAKE_LIMIT", "claude")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4), "{}", stderr(&limited));
+    let hit = account_state(&sandbox, "claude");
+    assert!(hit.limit.is_some(), "{hit:?}");
+
+    // The opus run was let through before the limit hit, and gets through.
+    let done = sandbox.brigade(&["wait", &early]);
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert_eq!(
+        account_state(&sandbox, "claude"),
+        hit,
+        "it says nothing about a limit that hit after it started, and its usage reading is the older one"
     );
 }
 
@@ -3446,16 +3599,7 @@ fn a_run_whose_worker_died_has_what_it_left_running_stopped() {
     )
     .id;
     let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
-    let saved_tree = sandbox.run_dir(&id).join("tree.json");
-    assert!(
-        eventually(Duration::from_secs(10), || {
-            fs::read(&saved_tree)
-                .ok()
-                .and_then(|json| serde_json::from_slice::<Vec<(i32, String)>>(&json).ok())
-                .is_some_and(|tree| tree.iter().any(|(pid, _)| *pid == detached))
-        }),
-        "the worker never saved the detached child in its tree"
-    );
+    await_in_saved_tree(&sandbox, &id, detached);
     kill_worker(&sandbox, &id);
     assert!(is_alive(detached));
 
@@ -3469,6 +3613,72 @@ fn a_run_whose_worker_died_has_what_it_left_running_stopped() {
         eventually(Duration::from_secs(5), || !is_alive(detached)),
         "a command the harness started outlived its dead worker"
     );
+}
+
+/// Waits until the run's worker has saved its harness's process tree with
+/// `pid` in it.
+fn await_in_saved_tree(sandbox: &Sandbox, id: &str, pid: i32) {
+    let saved_tree = sandbox.run_dir(id).join("tree.json");
+    assert!(
+        eventually(Duration::from_secs(10), || {
+            fs::read(&saved_tree)
+                .ok()
+                .and_then(|json| serde_json::from_slice::<Vec<(i32, String)>>(&json).ok())
+                .is_some_and(|tree| tree.iter().any(|(saved, _)| *saved == pid))
+        }),
+        "the worker never saved process {pid} in its tree"
+    );
+}
+
+#[test]
+fn a_harness_that_is_killed_has_what_it_started_stopped() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(
+        &sandbox,
+        &["astra", "job"],
+        &[("FAKE_SLEEP", "30"), ("FAKE_DETACHED_CHILD", "1")],
+    )
+    .id;
+    let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
+    await_in_saved_tree(&sandbox, &id, detached);
+    let harness = sandbox.harness_pid("codex");
+    assert_eq!(unsafe { libc::kill(harness, libc::SIGKILL) }, 0);
+
+    let waited = sandbox.brigade(&["wait", &id]);
+    assert!(
+        stderr(&waited).contains("astra failed on the codex account: `codex` was killed by SIGKILL: "),
+        "{}",
+        stderr(&waited)
+    );
+    assert!(
+        eventually(Duration::from_secs(5), || group_is_gone(harness)),
+        "the command the harness was running outlived it"
+    );
+    assert!(
+        eventually(Duration::from_secs(5), || !is_alive(detached)),
+        "a command in its own session outlived the killed harness"
+    );
+}
+
+#[test]
+fn a_harness_that_exits_by_itself_leaves_what_it_detached() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(
+        &sandbox,
+        &["astra", "job"],
+        &[("FAKE_SLEEP", "3"), ("FAKE_DETACHED_CHILD", "1")],
+    )
+    .id;
+    let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
+    await_in_saved_tree(&sandbox, &id, detached);
+
+    assert!(sandbox.brigade(&["wait", &id]).status.success());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        is_alive(detached),
+        "such as a server the task asked the agent to leave running"
+    );
+    unsafe { libc::kill(detached, libc::SIGKILL) };
 }
 
 #[test]

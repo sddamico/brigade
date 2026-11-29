@@ -271,6 +271,24 @@ pub enum Lifts {
     Probe(RunId),
 }
 
+impl Lifts {
+    /// The time set for it to let runs through; None while a probe tries it.
+    fn at(&self) -> Option<u64> {
+        match self {
+            Lifts::Until(at) | Lifts::RetryAt(at) => Some(*at),
+            Lifts::Probe(_) => None,
+        }
+    }
+}
+
+/// Of the limits holding one run back, the one that lifts last, which is how
+/// long the run is held: the latest time, and the first of those with the
+/// same one. A probe is a run going now, so a limit with a time still ahead
+/// outlasts it.
+fn lifting_last(held: impl Iterator<Item = LimitInEffect>) -> Option<LimitInEffect> {
+    held.reduce(|last, next| if next.lifts.at() > last.lifts.at() { next } else { last })
+}
+
 /// How many limits and used-up quotas a clear forgot.
 #[derive(Debug, PartialEq)]
 pub struct Forgot {
@@ -333,12 +351,13 @@ impl AccountState {
     }
 
     /// Whether a run on `model` would start now: held by a limit on the
-    /// account, then one on the model, then a used-up quota covering it, and
-    /// otherwise full once the account has `max_runs` running. `asking` is the
-    /// run that asks, which a probe it is itself doesn't hold back; readers
-    /// that aren't a run pass None. `running` counts the account's running
-    /// runs, which reads every run, so it's only called for an account with
-    /// `max_runs`.
+    /// account or on the model, or by a used-up quota covering it, and
+    /// otherwise full once the account has `max_runs` running. Of several
+    /// holding it at once, it's held by the one that lifts last. `asking` is
+    /// the run that asks, which a probe it is itself doesn't hold back;
+    /// readers that aren't a run pass None. `running` counts the account's
+    /// running runs, which reads every run, so it's only called for an account
+    /// with `max_runs`.
     pub fn availability(
         &self,
         model: &str,
@@ -353,35 +372,31 @@ impl AccountState {
             .models
             .get(model)
             .map(|limit| (limit, Scope::Model(model.to_string())));
-        on_account
+        let limits = on_account
             .into_iter()
             .chain(on_model)
-            .find_map(|(limit, scope)| limit.hold(scope, asking, now, alive))
-            .or_else(|| {
-                self.used_up(now, |quota| {
-                    quota.covers.includes(model).then(|| quota.covers.scope(model))
-                })
-                .next()
-            })
-            .map_or_else(
-                || match max_runs {
-                    Some(max) if running() >= max as usize => Availability::Full,
-                    _ => Availability::Free,
-                },
-                Availability::Limited,
-            )
+            .filter_map(|(limit, scope)| limit.hold(scope, asking, now, alive));
+        let quotas = self.used_up(now, |quota| {
+            quota.covers.includes(model).then(|| quota.covers.scope(model))
+        });
+        lifting_last(limits.chain(quotas)).map_or_else(
+            || match max_runs {
+                Some(max) if running() >= max as usize => Availability::Full,
+                _ => Availability::Free,
+            },
+            Availability::Limited,
+        )
     }
 
     /// The limit holding the whole account back now, if one does: its own, or
-    /// a used-up quota on every model.
+    /// a used-up quota on every model, whichever lifts last.
     pub fn account_limit(&self, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Option<LimitInEffect> {
-        self.limit
+        let limit = self
+            .limit
             .as_ref()
-            .and_then(|limit| limit.hold(Scope::Account, None, now, alive))
-            .or_else(|| {
-                self.used_up(now, |quota| quota.covers.is_all().then_some(Scope::Account))
-                    .next()
-            })
+            .and_then(|limit| limit.hold(Scope::Account, None, now, alive));
+        let quotas = self.used_up(now, |quota| quota.covers.is_all().then_some(Scope::Account));
+        lifting_last(limit.into_iter().chain(quotas))
     }
 
     /// Each used-up quota still holding runs back, as the limit it puts on
@@ -494,8 +509,11 @@ impl AccountState {
             },
             (None, _) => first,
         };
+        // A hit after the earlier limit's reset time is a new limit: the
+        // one that reset is over.
+        let continued = previous.filter(|limit| !matches!(limit.reset, Reset::At(at) if now >= at));
         let limit = Limit {
-            since: previous.map_or(now, |limit| limit.since),
+            since: continued.map_or(now, |limit| limit.since),
             message: message.to_string(),
             reset,
         };
@@ -514,11 +532,33 @@ impl AccountState {
         in_effect
     }
 
-    /// Records that a run on `model` got through, so neither it nor the
-    /// account is limited.
-    pub fn record_success(&mut self, model: &str) {
-        self.limit = None;
-        self.models.remove(model);
+    /// Records that a run on `model` got through an attempt that began at
+    /// `started`, so neither the model nor the account is under a limit
+    /// recorded before then. A limit recorded since stays: the attempt was
+    /// let through before it hit, and says nothing about it.
+    pub fn record_success(&mut self, model: &str, started: u64) {
+        let before = |limit: &Limit| limit.since < started;
+        if self.limit.as_ref().is_some_and(before) {
+            self.limit = None;
+        }
+        if self.models.get(model).is_some_and(before) {
+            self.models.remove(model);
+        }
+    }
+
+    /// Keeps the usage an attempt on `model` that began at `started` reported
+    /// when it ended without a limit. Not once a limit on the model or the
+    /// account was recorded since: what the harness said of the account then
+    /// is the newer word.
+    pub fn record_usage(&mut self, usage: Usage, model: &str, started: u64) {
+        let limited_since = self
+            .limit
+            .iter()
+            .chain(self.models.get(model))
+            .any(|limit| limit.since >= started);
+        if !limited_since {
+            self.usage = Some(usage);
+        }
     }
 
     pub fn record_quotas(&mut self, quotas: Vec<Quota>, now: u64) {
@@ -877,7 +917,7 @@ mod tests {
             Availability::Free,
             "other models aren't limited"
         );
-        state.record_success("hydrogen");
+        state.record_success("hydrogen", hit_at + 1);
         assert_eq!(available(&state, "hydrogen", hit_at), Availability::Free);
     }
 
@@ -947,6 +987,143 @@ mod tests {
         );
         assert_eq!(available(&state, "any-model", 9_000), Availability::Free);
         assert_eq!(state.account_limit(9_000, &going), None);
+    }
+
+    #[test]
+    fn a_model_under_its_own_limit_and_the_accounts_is_held_by_the_one_that_lifts_last() {
+        let on = |account: Limit, neon: Limit| AccountState {
+            limit: Some(account),
+            models: BTreeMap::from([("neon".to_string(), neon)]),
+            ..AccountState::default()
+        };
+        let state = on(reset_at(3_000), reset_at(9_000));
+        let on_account = held(Scope::Account, &reset_at(3_000), Lifts::Until(3_000));
+        let on_neon = held(model("neon"), &reset_at(9_000), Lifts::Until(9_000));
+        assert_eq!(
+            available(&state, "neon", 2_000),
+            on_neon,
+            "the account's limit lifts first, and neon's still holds it"
+        );
+        assert_eq!(available(&state, "hydrogen", 2_000), on_account);
+        assert_eq!(available(&state, "neon", 3_000), on_neon);
+        assert_eq!(
+            available(&on(reset_at(9_000), reset_at(3_000)), "neon", 2_000),
+            held(Scope::Account, &reset_at(9_000), Lifts::Until(9_000))
+        );
+        assert_eq!(
+            available(&on(reset_at(3_000), backoff(9_000, None)), "neon", 2_000),
+            held(model("neon"), &backoff(9_000, None), Lifts::RetryAt(9_000)),
+            "a backoff is a time like a reset"
+        );
+        assert_eq!(
+            available(&on(backoff(1_000, Some("neon-1")), reset_at(3_000)), "neon", 2_000),
+            held(model("neon"), &reset_at(3_000), Lifts::Until(3_000)),
+            "a probe is a run going now, and the reset is still ahead"
+        );
+
+        let weekly = AccountState {
+            quotas: read_at_1000(vec![quota("weekly", 1.0, Some(9_000), Covers::All)]),
+            ..on(reset_at(3_000), reset_at(4_000))
+        };
+        let used_up = LimitInEffect {
+            scope: Scope::Account,
+            since: 1_000,
+            cause: used_up("weekly"),
+            lifts: Lifts::Until(9_000),
+        };
+        assert_eq!(
+            available(&weekly, "neon", 2_000),
+            Availability::Limited(used_up.clone()),
+            "a used-up quota that resets after both limits holds it longest"
+        );
+        assert_eq!(
+            weekly.account_limit(2_000, &going),
+            Some(used_up),
+            "and the account as a whole"
+        );
+    }
+
+    #[test]
+    fn a_run_that_gets_through_clears_only_limits_recorded_before_it_started() {
+        let limited_at = |account: u64, neon: u64| {
+            let mut state = AccountState::default();
+            state.record_limit(&Scope::Account, "try again later", Some(9_000), account);
+            state.record_limit(&model("neon"), "credits too low", None, neon);
+            state.record_limit(&model("hydrogen"), "credits too low", None, 1_000);
+            state
+        };
+        let limits = |state: &AccountState| (state.limit.is_some(), state.models.contains_key("neon"));
+
+        let mut state = limited_at(1_000, 1_000);
+        state.record_success("neon", 1_001);
+        assert_eq!(limits(&state), (false, false));
+        assert!(
+            state.models.contains_key("hydrogen"),
+            "a run on neon says nothing about hydrogen"
+        );
+
+        let mut state = limited_at(1_000, 2_000);
+        state.record_success("neon", 1_500);
+        assert_eq!(
+            limits(&state),
+            (false, true),
+            "the run was let through before neon's limit hit"
+        );
+
+        let mut state = limited_at(2_000, 1_000);
+        state.record_success("neon", 2_000);
+        assert_eq!(
+            limits(&state),
+            (true, false),
+            "a limit recorded the second the run started came after the run was let through"
+        );
+    }
+
+    #[test]
+    fn a_limit_hit_after_the_last_ones_reset_time_is_a_new_limit() {
+        let mut state = AccountState::default();
+        state.record_limit(&Scope::Account, "try again later", Some(5_000), 1_000);
+        assert_eq!(
+            state
+                .record_limit(&Scope::Account, "try again later", Some(5_000), 2_000)
+                .since,
+            1_000,
+            "a run already going found the same limit"
+        );
+        let again = state.record_limit(&Scope::Account, "try again later", Some(9_000), 6_000);
+        assert_eq!(again.since, 6_000);
+        state.record_success("any-model", 5_500);
+        assert!(
+            state.limit.is_some(),
+            "a run that started before the new limit hit doesn't clear it"
+        );
+    }
+
+    #[test]
+    fn a_usage_reading_from_before_a_limit_doesnt_replace_the_one_that_came_with_it() {
+        let reading = |at: u64, status: UsageStatus| Usage {
+            at,
+            status,
+            window: Window::Minutes(FIVE_HOURS_MINS),
+            utilization: None,
+            resets_at: None,
+        };
+        let mut state = AccountState::default();
+        state.record_usage(reading(1_000, UsageStatus::Allowed), "opus", 900);
+        assert_eq!(state.usage, Some(reading(1_000, UsageStatus::Allowed)));
+
+        state.usage = Some(reading(2_000, UsageStatus::Rejected));
+        state.record_limit(&Scope::Account, "try again later", Some(9_000), 2_000);
+        state.record_usage(reading(2_500, UsageStatus::AllowedWarning), "opus", 1_500);
+        assert_eq!(
+            state.usage,
+            Some(reading(2_000, UsageStatus::Rejected)),
+            "the attempt began before the limit hit"
+        );
+
+        // The limit's reset passed and a run started after it.
+        state.record_usage(reading(9_500, UsageStatus::Allowed), "opus", 9_100);
+        assert_eq!(state.usage, Some(reading(9_500, UsageStatus::Allowed)));
     }
 
     #[test]
@@ -1277,7 +1454,7 @@ mod tests {
         );
         assert!(
             matches!(
-                update(&settings, "agy", |state| state.record_success("any-model")),
+                update(&settings, "agy", |state| state.record_success("any-model", 2_000)),
                 Update::NotRun(_)
             ),
             "a change would overwrite what the file holds"
