@@ -454,6 +454,19 @@ fn a_detached_run_reports_waiting_on_a_limit_only_when_it_will_wait_it_out() {
 }
 
 #[test]
+fn a_detached_run_whose_hold_cant_be_read_still_returns_its_id() {
+    let sandbox = Sandbox::new();
+    let state = sandbox.root().join("state/brigade/accounts/claude.json");
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    fs::write(&state, "not json").unwrap();
+
+    let output = sandbox.brigade(&["run", "sonnet", "--detach", "--json", "go"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let id = json_of(&output)["run"]["id"].as_str().unwrap().to_string();
+    assert_eq!(run_rows(&sandbox)[0]["id"], id.as_str(), "the run it started");
+}
+
+#[test]
 fn a_failing_harness_reports_its_error_and_logs() {
     let sandbox = Sandbox::new();
     let output = sandbox
@@ -5159,6 +5172,43 @@ fn an_mcp_server_reaps_a_lost_run_and_logs_its_end_without_a_wait() {
         eventually(Duration::from_secs(5), || group_is_gone(harness)),
         "the harness outlived the server's reaping"
     );
+}
+
+#[test]
+fn a_slow_reap_doesnt_keep_the_server_from_renewing_its_other_runs() {
+    let sandbox = Sandbox::new();
+    let mut server = sandbox.command(&[]);
+    server.env("FAKE_SLEEP", "30").env("BRIGADE_LEASE_SECS", "2");
+    let mut mcp = Mcp::start(server);
+    let mut start = |agent: &str| {
+        let (started, failed) = mcp.call("run", serde_json::json!({ "agent": agent, "task": "job" }));
+        assert!(!failed, "{started}");
+        started["run"]["id"].as_str().unwrap().to_string()
+    };
+    let (lost, kept) = (start("sol"), start("astra"));
+    for run in [&lost, &kept] {
+        await_pid(&sandbox.run_dir(run).join("harness.pid"));
+    }
+
+    // Another reaper holds the lost run's lock for longer than a lease.
+    let reaping = fs::File::open(sandbox.run_dir(&lost)).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&reaping), libc::LOCK_EX) },
+        0
+    );
+    kill_worker(&sandbox, &lost);
+    std::thread::sleep(Duration::from_secs(5));
+    assert_eq!(
+        run_state(&sandbox, &kept),
+        "running",
+        "its lease lapsed during the reap"
+    );
+    drop(reaping);
+    assert!(
+        eventually(Duration::from_secs(10), || run_state(&sandbox, &lost) == "failed"),
+        "the lost run was never reaped"
+    );
+    mcp.call("cancel", serde_json::json!({ "run": kept }));
 }
 
 #[test]

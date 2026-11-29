@@ -545,8 +545,7 @@ impl Server {
         std::thread::spawn(move || worker.wait());
         let _ = dir.renew_lease();
         self.held.lock().expect("held lock").insert(record.id.clone());
-        let mut started =
-            views::started(&self.settings, &record, &dir, |run| to_json(&run.view())).map_err(StateError)?;
+        let mut started = views::started(&self.settings, &record, &dir, |run| to_json(&run.view()));
         started["cursor"] = json!(cursor.to_string());
         Ok(started)
     }
@@ -729,8 +728,10 @@ impl Server {
 }
 
 /// Renews the lease of a run that's going, and says whether it is. A run
-/// whose worker died is reaped here, though nobody waits on it, so its end is
-/// logged for `next_event` and what its harness left running is stopped.
+/// whose worker died is reaped, though nobody waits on it, so its end is
+/// logged for `next_event` and what its harness left running is stopped. The
+/// reap gets a thread of its own: it can wait on another reaper or on git for
+/// longer than the other runs' leases last.
 fn renew(settings: &Settings, run: &RunId) -> bool {
     let Ok((_, dir)) = RunDir::open(settings, run) else {
         return false;
@@ -738,9 +739,12 @@ fn renew(settings: &Settings, run: &RunId) -> bool {
     match dir.state() {
         State::Running | State::Waiting => dir.renew_lease().is_ok(),
         State::Lost => {
-            if let Err(error) = dir.reap_lost() {
-                eprintln!("brigade: couldn't reap run {run}, whose worker died: {error}");
-            }
+            let run = run.clone();
+            std::thread::spawn(move || {
+                if let Err(error) = dir.reap_lost() {
+                    eprintln!("brigade: couldn't reap run {run}, whose worker died: {error}");
+                }
+            });
             false
         }
         State::Finished(_) => false,

@@ -337,7 +337,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
             } else {
                 print!("{}", report::started(run.record, run.hold));
             }
-        })?;
+        });
         return Ok(ExitCode::SUCCESS);
     }
 
