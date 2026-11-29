@@ -436,7 +436,24 @@ pub fn agents(agents: &[AgentView], now: u64) -> String {
             .unwrap_or_default();
         let score = agent.benchmark.as_ref().map(score).unwrap_or_default();
         let fallback = match &agent.fallback {
-            Some(fallback) => format!(" Falls back to {fallback} on a usage limit."),
+            Some(fallback) => {
+                // A run plans its fallback's routes with its own, and none of
+                // this agent's route lines shows what one of those needs.
+                let refused = agents
+                    .iter()
+                    .filter(|other| &other.name == fallback)
+                    .flat_map(|other| &other.routes)
+                    .find_map(|route| match &route.state {
+                        RouteState::UnsetVar { var } => Some(format!(
+                            " A run is refused while {fallback} on the {} account {}: --no-fallback runs without it.",
+                            route.account,
+                            needs(var)
+                        )),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                format!(" Falls back to {fallback} on a usage limit.{refused}")
+            }
             None => String::new(),
         };
         // A roster may end a description with a period or leave it off.
@@ -977,6 +994,49 @@ mod tests {
             capacity(&[listed], 0),
             "lab: free, 0 running\n  example-model-70b (no agent's model): probing, run reader-000001 is trying it \
              now: out of usage.\n"
+        );
+    }
+
+    #[test]
+    fn an_agent_whose_fallback_needs_an_unset_variable_says_why_a_run_is_refused() {
+        let agent = |name: &str, fallback: Option<&str>, state: RouteState| AgentView {
+            name: name.into(),
+            description: "A test agent".into(),
+            best_for: None,
+            benchmark: None,
+            served_model: None,
+            fallback: fallback.map(String::from),
+            free: false,
+            routes: vec![route(state)],
+        };
+        let unset = RouteState::UnsetVar {
+            var: "LAB_MODEL".into(),
+        };
+        let listed = agents(
+            &[
+                agent("reader", Some("writer"), RouteState::Free),
+                agent("writer", None, unset),
+            ],
+            0,
+        );
+        assert!(
+            listed.starts_with(
+                "reader: A test agent. Falls back to writer on a usage limit. A run is refused while writer on the \
+                 lab account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.\n"
+            ),
+            "{listed}"
+        );
+
+        let set = agents(
+            &[
+                agent("reader", Some("writer"), RouteState::Free),
+                agent("writer", None, RouteState::Full),
+            ],
+            0,
+        );
+        assert!(
+            set.starts_with("reader: A test agent. Falls back to writer on a usage limit.\n"),
+            "{set}"
         );
     }
 
