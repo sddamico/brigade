@@ -70,7 +70,7 @@ pub enum CheckoutChange {
 
 /// What became of a run's worktree once the run ended.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "kebab-case")]
+#[serde(tag = "state", rename_all = "snake_case")]
 pub enum WorktreeState {
     Committed {
         commit: String,
@@ -84,6 +84,32 @@ pub enum WorktreeState {
     /// A failed or cancelled run's worktree, kept because it has changes or
     /// belongs to an earlier run.
     Kept,
+    /// The agent left the worktree where brigade couldn't put it back on the
+    /// run's branch, so its work is there and not on that branch.
+    OffBranch(OffBranch),
+}
+
+/// Where a worktree that isn't on its run's branch was left, and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OffBranch {
+    /// HEAD, as the agent left it.
+    pub commit: String,
+    /// None for a detached HEAD.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_branch: Option<String>,
+    pub reason: OffBranchReason,
+}
+
+/// Why brigade couldn't check the run's branch back out in its worktree.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OffBranchReason {
+    /// The agent committed on a detached HEAD, off the run's branch: checking
+    /// that branch out would leave those commits on no branch.
+    DetachedCommits,
+    /// Checking the run's branch out would overwrite changes the agent left
+    /// uncommitted.
+    UncommittedInTheWay,
 }
 
 /// Why a directory has nothing to make a worktree from.
@@ -329,7 +355,8 @@ pub enum Finish {
 
 /// Leaves a write run's worktree as its outcome asks, back on the run's branch
 /// whatever that is, so the reply names the branch the worktree is on and a
-/// follow-up there is known as the run's.
+/// follow-up there is known as the run's. A worktree that can't go back is
+/// left as the agent left it, with nothing committed or removed.
 pub fn finish(worktree: &Worktree, finish: Finish) -> WorktreeReport {
     let (state, agent_branch) = match reclaim_branch(worktree) {
         Ok(agent_branch) => {
@@ -339,7 +366,8 @@ pub fn finish(worktree: &Worktree, finish: Finish) -> WorktreeReport {
             };
             (state, agent_branch)
         }
-        Err(error) => match finish {
+        Err(Unreclaimed::OffBranch(off)) => (WorktreeState::OffBranch(off), None),
+        Err(Unreclaimed::Git(error)) => match finish {
             Finish::Commit { .. } => (WorktreeState::Uncommitted { error }, None),
             Finish::Tidy => (WorktreeState::Kept, None),
         },
@@ -381,7 +409,7 @@ fn commit(worktree: &Worktree, message: &str) -> WorktreeState {
 /// would drop the run's own commits, so when the agent's branch went another
 /// way, the run's branch is checked out as it is and the agent's commits stay
 /// on its branch. Returns the agent's branch, if it made one.
-fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, String> {
+fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaimed> {
     let current = current_branch(&worktree.path)?;
     if current.as_deref() == Some(worktree.branch.as_str()) {
         return Ok(None);
@@ -396,20 +424,40 @@ fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, String> {
             .map(|sha| short_sha(sha).to_string())
             .collect()
     };
-    let Some(name) = current else {
-        // A detached HEAD's commits are on no branch, so leaving it would lose them.
-        if !diverged.is_empty() {
-            return Err(format!(
-                "the agent left HEAD detached at {}, with commits {} doesn't have, so brigade left the worktree there",
-                diverged[diverged.len() - 1],
-                worktree.branch
-            ));
-        }
-        git(&worktree.path, &["checkout", "--quiet", &worktree.branch])?;
-        return Ok(None);
+    let off_branch = |reason| -> Result<Unreclaimed, String> {
+        Ok(Unreclaimed::OffBranch(OffBranch {
+            commit: short_sha(git(&worktree.path, &["rev-parse", "HEAD"])?.trim()).to_string(),
+            on_branch: current.clone(),
+            reason,
+        }))
     };
-    git(&worktree.path, &["checkout", "--quiet", &worktree.branch])?;
-    Ok(Some(AgentBranch { name, diverged }))
+    // A detached HEAD's commits are on no branch, so leaving it would lose them.
+    if current.is_none() && !diverged.is_empty() {
+        return Err(off_branch(OffBranchReason::DetachedCommits)?);
+    }
+    if let Err(error) = git(&worktree.path, &["checkout", "--quiet", &worktree.branch]) {
+        // git refuses to check a branch out over changes it would overwrite.
+        let dirty = git(&worktree.path, &["status", "--porcelain"]).is_ok_and(|s| !s.trim().is_empty());
+        return Err(if dirty {
+            off_branch(OffBranchReason::UncommittedInTheWay)?
+        } else {
+            Unreclaimed::Git(error)
+        });
+    }
+    Ok(current.map(|name| AgentBranch { name, diverged }))
+}
+
+/// Why a worktree wasn't put back on its run's branch.
+enum Unreclaimed {
+    OffBranch(OffBranch),
+    /// git failed, with what it said.
+    Git(String),
+}
+
+impl From<String> for Unreclaimed {
+    fn from(error: String) -> Unreclaimed {
+        Unreclaimed::Git(error)
+    }
 }
 
 /// After a run failed or was cancelled: removes its worktree and branch if the
@@ -542,7 +590,15 @@ mod tests {
             checkout_head: base,
             checkout_branch: None,
         };
-        assert!(reclaim_branch(&worktree).is_err());
+        let short = short_sha(&detached).to_string();
+        assert!(matches!(
+            reclaim_branch(&worktree),
+            Err(Unreclaimed::OffBranch(OffBranch {
+                commit,
+                on_branch: None,
+                reason: OffBranchReason::DetachedCommits,
+            })) if commit == short
+        ));
         assert_eq!(
             git(&["rev-parse", "HEAD"]),
             detached,

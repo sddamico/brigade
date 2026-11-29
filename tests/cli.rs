@@ -1547,6 +1547,79 @@ fn an_agents_branch_that_went_another_way_keeps_its_commits_and_is_named_as_dive
 }
 
 #[test]
+fn work_committed_on_a_detached_head_is_reported_where_it_is_and_not_on_the_runs_branch() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    for (fail, code) in [(None, 0), (Some(("FAKE_FAIL", "boom")), 1)] {
+        let mut env = vec![
+            ("FAKE_COMMIT", "self.txt"),
+            ("FAKE_DETACH", "1"),
+            ("FAKE_OTHER_COMMIT", "other.txt"),
+        ];
+        env.extend(fail);
+        let started = detach_with(&sandbox, &["sol", "--write", "--worktree", "go"], &env);
+        let StartedWorktree { branch, path } = started.worktree.unwrap();
+        let output = sandbox.brigade(&["wait", &started.id]);
+        assert_eq!(output.status.code(), Some(code), "{}", stderr(&output));
+        assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), "");
+        let head = sandbox.git_in(&path, &["rev-parse", "--short=7", "HEAD"]);
+        let head = head.trim();
+        let reply = format!("{}{}", stdout(&output), stderr(&output));
+        assert!(
+            reply.contains(&format!(
+                "[brigade] its changes are committed as {head} in worktree {}, but not on branch {branch}: the agent \
+                 committed on a detached HEAD, which checking out {branch} would leave on no branch\n",
+                path.display()
+            )),
+            "{reply}"
+        );
+        let view = json_of(&sandbox.brigade(&["wait", &started.id, "--json"]));
+        assert_eq!(
+            view["worktree"],
+            serde_json::json!({ "state": "off_branch", "commit": head, "reason": "detached_commits" }),
+            "{view}"
+        );
+    }
+}
+
+#[test]
+fn work_that_uncommitted_changes_keep_off_the_runs_branch_is_reported_on_the_branch_it_is_on() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    let (done, StartedWorktree { branch, path }) = left_after_committing(
+        &sandbox,
+        "own",
+        &[("FAKE_OTHER_COMMIT", "other.txt"), ("FAKE_DIRTY", "self.txt")],
+    );
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), "own");
+    let head = sandbox.git_in(&path, &["rev-parse", "--short=7", "HEAD"]);
+    let head = head.trim();
+    let out = stdout(&done);
+    assert!(
+        out.contains(&format!(
+            "[brigade] its changes are in worktree {}, at {head} on branch own, but not on branch {branch}: \
+             checking out {branch} would overwrite what the agent left uncommitted there\n",
+            path.display()
+        )),
+        "{out}"
+    );
+    assert!(!out.contains("the agent also made branch own"), "{out}");
+    let id = branch.trim_start_matches("brigade/");
+    let view = json_of(&sandbox.brigade(&["wait", id, "--json"]));
+    assert_eq!(
+        view["worktree"],
+        serde_json::json!({
+            "state": "off_branch",
+            "commit": head,
+            "on_branch": "own",
+            "reason": "uncommitted_in_the_way",
+        }),
+        "{view}"
+    );
+}
+
+#[test]
 fn a_follow_up_that_changes_nothing_in_a_reused_worktree_reports_no_commit() {
     let sandbox = Sandbox::with_agy();
     sandbox.repo();

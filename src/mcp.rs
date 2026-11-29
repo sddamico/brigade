@@ -890,7 +890,9 @@ impl Tool {
                         "worktree": {
                             "type": "boolean",
                             "description": "With `write`, run in a new git worktree on branch brigade/<run id>; \
-                                brigade commits the changes there",
+                                brigade commits the changes there. The run's `worktree` `state` is off_branch when \
+                                the agent left its work where brigade can't put it on that branch, with the \
+                                `commit` that has it",
                         },
                         "model": {
                             "type": "string",

@@ -64,16 +64,24 @@ if [ -n "${FAKE_COMMIT:-}" ]; then
   git add -A
   git commit -qm "agent's own commit"
 fi
-# An agent that goes another way after its commit: a new branch from the commit
-# before it, with a commit of its own there when FAKE_OTHER_COMMIT names a file.
-if [ -n "${FAKE_LEAVE:-}" ]; then
-  git checkout -qb "$FAKE_LEAVE" HEAD~1
+# An agent that goes another way after its commit: a new branch FAKE_LEAVE, or
+# with FAKE_DETACH a detached HEAD, from the commit before it, with a commit of
+# its own there when FAKE_OTHER_COMMIT names a file.
+if [ -n "${FAKE_LEAVE:-}" ] || [ -n "${FAKE_DETACH:-}" ]; then
+  if [ -n "${FAKE_LEAVE:-}" ]; then
+    git checkout -qb "$FAKE_LEAVE" HEAD~1
+  else
+    git checkout -q --detach HEAD~1
+  fi
   if [ -n "${FAKE_OTHER_COMMIT:-}" ]; then
     printf 'other\n' > "$FAKE_OTHER_COMMIT"
     git add -A
     git commit -qm "agent's other commit"
   fi
 fi
+# What the agent leaves uncommitted at the end. A file the run's branch has and
+# the agent's commit doesn't stops brigade checking that branch out over it.
+[ -n "${FAKE_DIRTY:-}" ] && printf 'dirty\n' > "$FAKE_DIRTY"
 if [ -n "${FAKE_FAIL:-}" ]; then
   printf 'fake %s: %s\n' "$name" "$FAKE_FAIL" >&2
   exit 1

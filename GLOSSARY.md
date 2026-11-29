@@ -76,6 +76,6 @@
 
 **Team**: several runs of one agent at once, one task each.
 
-**Worktree**: a git worktree brigade makes for a run started with `--worktree`, on branch `brigade/<run id>`, so the members of a write team don't edit the same checkout.
+**Worktree**: a git worktree brigade makes for a run started with `--worktree`, on branch `brigade/<run id>`, so the members of a write team don't edit the same checkout. One the agent left where brigade can't check that branch back out, with commits on a detached HEAD or uncommitted changes in the way, is off-branch: its work is in the worktree but not on the run's branch.
 
 **Depth**: how many brigade runs deep a worker is. The host's own session is depth 0 and a run it starts is depth 1; a worker at depth 2 can't start a run.

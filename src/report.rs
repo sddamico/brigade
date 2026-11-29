@@ -14,7 +14,9 @@ use crate::vars::needs;
 use crate::views::RunRow;
 use crate::words::listing;
 use crate::worker::{Held, Hold};
-use crate::worktree::{AgentBranch, CheckoutChange, WorktreeReport, WorktreeState, short_sha};
+use crate::worktree::{
+    AgentBranch, CheckoutChange, OffBranch, OffBranchReason, WorktreeReport, WorktreeState, short_sha,
+};
 use std::path::Path;
 
 /// A detached run's wait slice. It stays under the 2 minute default timeout of
@@ -258,6 +260,21 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
         Some(WorktreeState::Kept) | None => {
             format!("[brigade] its worktree {path} on branch {branch} is still there\n")
         }
+        Some(WorktreeState::OffBranch(OffBranch {
+            commit,
+            on_branch,
+            reason,
+        })) => match reason {
+            OffBranchReason::DetachedCommits => format!(
+                "[brigade] its changes are committed as {commit} in worktree {path}, but not on branch {branch}: the \
+                 agent committed on a detached HEAD, which checking out {branch} would leave on no branch\n"
+            ),
+            OffBranchReason::UncommittedInTheWay => format!(
+                "[brigade] its changes are in worktree {path}, at {commit} on {}, but not on branch {branch}: \
+                 checking out {branch} would overwrite what the agent left uncommitted there\n",
+                head_of(on_branch)
+            ),
+        },
     });
     if let Some(AgentBranch { name: own, diverged }) = report.and_then(|r| r.agent_branch.as_ref()) {
         out.push_str(&match (state, diverged.as_slice()) {
@@ -287,13 +304,17 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
     out
 }
 
-fn checkout_change(change: &CheckoutChange) -> String {
-    let on = |branch: &Option<String>| match branch {
+/// What a checkout's HEAD is on: a branch, or None for a detached HEAD.
+fn head_of(branch: &Option<String>) -> String {
+    match branch {
         Some(branch) => format!("branch {branch}"),
         None => "a detached HEAD".to_string(),
-    };
+    }
+}
+
+fn checkout_change(change: &CheckoutChange) -> String {
     match change {
-        CheckoutChange::Branch { was, now } => format!("it's on {} now, not {}", on(now), on(was)),
+        CheckoutChange::Branch { was, now } => format!("it's on {} now, not {}", head_of(now), head_of(was)),
         CheckoutChange::Head { was, now } => format!("its HEAD moved from {} to {}", short_sha(was), short_sha(now)),
     }
 }

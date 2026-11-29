@@ -117,7 +117,7 @@ Every run belongs to whoever waits on it. `brigade wait` and a foreground `briga
 
 A run's directory under `$XDG_STATE_HOME/brigade/runs` (`~/.local/state/brigade/runs`) holds its task and the harness's whole output, readable only by you. Finished runs are deleted after a week; `brigade runs --prune` deletes them all now. A run another brigade version started can't be waited on or cancelled after an upgrade, and is deleted once its worker has exited.
 
-A write run in a worktree commits its changes with the task's first line as the subject. A read-only run never commits, even inside a worktree. A run that changed nothing keeps its worktree, so its session can be continued there, until the run is deleted.
+A write run in a worktree commits its changes with the task's first line as the subject. A read-only run never commits, even inside a worktree. An agent that commits on a detached HEAD, or leaves uncommitted changes that stop brigade checking the run's branch back out, leaves the worktree off that branch: brigade leaves it as it is, and the reply names the commit and worktree that have the work. A run that changed nothing keeps its worktree, so its session can be continued there, until the run is deleted.
 
 brigade can't start a run from inside a host's sandbox, since the agent's CLI needs the network and its own config. Its forwarders ask to run outside it: with `BypassSandbox` in agy, and with `sandbox_permissions: "require_escalated"` in Codex, which asks you to approve it unless your approval settings already allow `brigade`. agy in print mode (`agy --print`) under request-review or strict permissions denies those commands without telling the session, so headless agy needs always-proceed for brigade.
 
