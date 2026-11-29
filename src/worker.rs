@@ -227,13 +227,19 @@ pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Opt
     }))
 }
 
+/// What holds a run in `state` back now: nothing, unless it's waiting.
+pub fn hold<'a>(settings: &Settings, record: &'a RunRecord, state: &State) -> Result<Option<Hold<'a>>, String> {
+    match state {
+        State::Waiting => waiting_for(settings, record),
+        _ => Ok(None),
+    }
+}
+
 /// The route a run is counted and listed under: the one holding it while it
 /// waits, otherwise the one it's on.
 pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> Result<&'a StoredRoute, String> {
-    Ok(match run.state {
-        State::Waiting => waiting_for(settings, &run.record)?.map_or(run.record.route(), |hold| hold.route),
-        _ => run.record.route(),
-    })
+    let hold = hold(settings, &run.record, &run.state)?;
+    Ok(hold.map_or(run.record.route(), |hold| hold.route))
 }
 
 /// Takes a slot on the first route that has capacity, looking at every route

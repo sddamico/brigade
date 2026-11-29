@@ -6,6 +6,7 @@
 use crate::custom::CustomHarness;
 use crate::effort::{Effort, Efforts};
 use crate::harness::{BuiltIn, Harness, Host};
+use crate::kinded::Kinded;
 use crate::names::is_valid_name;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, expand};
 use serde::{Deserialize, Serialize};
@@ -230,6 +231,16 @@ impl fmt::Display for Subject {
             Subject::ServedModel(id) => write!(f, "served model `{id}`"),
             Subject::Harness(name) => write!(f, "harness `{name}`"),
             Subject::BenchmarkSource(key) => write!(f, "benchmark source `{key}`"),
+        }
+    }
+}
+
+impl Kinded for RosterError {
+    fn kind(&self) -> &'static str {
+        match self {
+            RosterError::Read { .. } => "roster_unreadable",
+            RosterError::Parse { .. } => "roster_not_toml",
+            RosterError::Invalid { .. } => "roster_invalid",
         }
     }
 }

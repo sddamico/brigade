@@ -10,6 +10,11 @@ pub enum Access {
 }
 
 impl Access {
+    /// What a run that was or wasn't asked to write may do.
+    pub fn of(write: bool) -> Access {
+        if write { Access::Write } else { Access::ReadOnly }
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Access::ReadOnly => "read-only",

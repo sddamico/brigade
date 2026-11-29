@@ -317,16 +317,11 @@ fn a_model_override_is_expanded_once_before_the_run_is_recorded() {
             .any(|w| w == ["-m", "example-$literal"])
     );
 
-    let unset = sandbox
-        .command(&["run", "sol", "--model", "$MY_MODEL", "hello"])
-        .env("BRIGADE_MCP_HOST", "Codex")
-        .output()
-        .unwrap();
+    let unset = sandbox.brigade(&["run", "sol", "--model", "$MY_MODEL", "hello"]);
     assert_eq!(unset.status.code(), Some(1));
     assert_eq!(
         stderr(&unset),
-        "brigade: the model the run asked for needs $MY_MODEL, which isn't set in the environment Codex gave \
-         brigade's MCP server\n"
+        "brigade: the model the run asked for needs $MY_MODEL, which isn't set\n"
     );
 }
 
@@ -1330,13 +1325,7 @@ fn a_limited_account_is_remembered_so_the_next_run_spends_no_call() {
         capacity.contains(&format!("codex ({names}): limited until 2030-11-14 07:50")),
         "{capacity}"
     );
-    let json: serde_json::Value = serde_json::from_str(&stdout(&sandbox.brigade(&["capacity", "--json"]))).unwrap();
-    let codex = json
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["account"] == "codex")
-        .unwrap();
+    let codex = &account_json(&sandbox, "codex");
     assert_eq!(codex["state"], "limited");
     assert_eq!(codex["limit"]["until"].as_u64(), stored_reset(&sandbox, "codex"));
 
@@ -1384,11 +1373,11 @@ fn wait_and_cancel_refuse_an_id_that_points_outside_the_runs_directory() {
     }
     let mut mcp = Mcp::start(sandbox.command(&[]));
     for tool in ["wait", "cancel"] {
-        let refused = mcp.request(
-            "tools/call",
-            serde_json::json!({ "name": tool, "arguments": { "run": relative } }),
-        );
-        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+        let (refused, failed) = mcp.call(tool, serde_json::json!({ "run": relative }));
+        assert!(failed, "{refused}");
+        assert_eq!(refused["error"]["kind"], "invalid_arguments", "{refused}");
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains("isn't a run id"), "{message}");
     }
     assert!(!elsewhere.join("result.json").exists(), "nothing reaped the copy");
     assert!(!elsewhere.join("cancel").exists());
@@ -1425,8 +1414,7 @@ fn an_agy_limit_is_on_its_model_alone() {
         capacity.contains(&format!("  neon ({model}): limited, tries again after ")),
         "{capacity}"
     );
-    let json: serde_json::Value = serde_json::from_str(&stdout(&sandbox.brigade(&["capacity", "--json"]))).unwrap();
-    let agy = json.as_array().unwrap().iter().find(|a| a["account"] == "agy").unwrap();
+    let agy = &account_json(&sandbox, "agy");
     let neon = agy["agents"]
         .as_array()
         .unwrap()
@@ -1797,13 +1785,7 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
         agents.contains(&format!("): probing, run {probe} is trying it now: ")),
         "{agents}"
     );
-    let capacity: serde_json::Value = serde_json::from_str(&stdout(&sandbox.brigade(&["capacity", "--json"]))).unwrap();
-    let agy = capacity
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["account"] == "agy")
-        .unwrap();
+    let agy = &account_json(&sandbox, "agy");
     let agent = agy["agents"]
         .as_array()
         .unwrap()
@@ -1873,13 +1855,7 @@ fn capacity_json_has_no_backoff_internals() {
         panic!("agy gives no reset time, so brigade backs off")
     };
 
-    let capacity = json_of(&sandbox.brigade(&["capacity", "--json"]));
-    let agy = capacity
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|a| a["account"] == "agy")
-        .unwrap();
+    let agy = &account_json(&sandbox, "agy");
     assert_eq!(agy["state"], "free", "its other models take runs: {agy}");
     assert!(agy.get("limit").is_none(), "{agy}");
     let agent = agy["agents"]
@@ -2112,13 +2088,22 @@ fn clear_replaces_a_state_file_brigade_cant_read() {
 }
 
 fn agent_json(sandbox: &Sandbox, name: &str) -> serde_json::Value {
-    let agents: serde_json::Value = serde_json::from_str(&stdout(&sandbox.brigade(&["agents", "--json"]))).unwrap();
+    let report = json_of(&sandbox.brigade(&["agents", "--json"]));
+    let agents = report["agents"].as_array().unwrap();
     agents
-        .as_array()
-        .unwrap()
         .iter()
         .find(|a| a["name"] == name)
-        .unwrap_or_else(|| panic!("no {name} in {agents}"))
+        .unwrap_or_else(|| panic!("no {name} in {report}"))
+        .clone()
+}
+
+fn account_json(sandbox: &Sandbox, name: &str) -> serde_json::Value {
+    let report = json_of(&sandbox.brigade(&["capacity", "--json"]));
+    let accounts = report["accounts"].as_array().unwrap();
+    accounts
+        .iter()
+        .find(|a| a["account"] == name)
+        .unwrap_or_else(|| panic!("no {name} in {report}"))
         .clone()
 }
 
@@ -3826,7 +3811,7 @@ fn an_event_stream_pushes_each_event_until_it_is_cancelled() {
 fn a_variable_an_mcp_host_held_back_is_named_as_missing_from_its_environment() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(
-        "[[account]]\nname = \"lab\"\n\n[[account.agent]]\nname = \"lab-codex\"\nharness = \"codex\"\nmodel = \"$LAB_MODEL\"\ndescription = \"Codex on a lab model\"\n",
+        "[[account]]\nname = \"lab\"\nmodels_url = \"$LAB_SERVER/v1/models\"\n\n[[account.agent]]\nname = \"lab-codex\"\nharness = \"codex\"\nmodel = \"$LAB_MODEL\"\ndescription = \"Codex on a lab model\"\n",
     );
     let mut mcp = Mcp::start(sandbox.command(&[]));
     mcp.request(
@@ -3836,7 +3821,307 @@ fn a_variable_an_mcp_host_held_back_is_named_as_missing_from_its_environment() {
     let (refused, failed) = mcp.call("run", serde_json::json!({ "agent": "lab-codex", "task": "go" }));
     assert!(failed);
     assert_eq!(
-        refused,
-        "`lab-codex` on the lab account needs $LAB_MODEL, which isn't set in the environment Codex gave brigade's MCP server"
+        refused["error"],
+        serde_json::json!({
+            "kind": "unset_var",
+            "message": "`lab-codex` on the lab account needs $LAB_MODEL, which isn't set in the environment Codex \
+                        gave brigade's MCP server",
+        })
     );
+    let (refused, _) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "model": "$MY_MODEL", "task": "go" }),
+    );
+    assert_eq!(
+        refused["error"]["message"],
+        "the model the run asked for needs $MY_MODEL, which isn't set in the environment Codex gave brigade's MCP \
+         server"
+    );
+    let (agents, failed) = mcp.call("agents", serde_json::json!({ "refresh": true }));
+    assert!(!failed, "{agents}");
+    assert_eq!(
+        agents["refresh_failures"],
+        serde_json::json!([{
+            "account": "lab",
+            "what": "served_models",
+            "kind": "unset_var",
+            "message": "the lab account's models_url needs $LAB_SERVER, which isn't set in the environment Codex \
+                        gave brigade's MCP server",
+        }])
+    );
+}
+
+#[test]
+fn an_mcp_run_takes_every_option_the_command_does() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        "[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\n\n[fallbacks]\nopus = \"neon\"\n",
+    );
+    let repo = sandbox.repo();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let record = |started: &serde_json::Value| -> serde_json::Value {
+        let dir = sandbox.run_dir(started["run"]["id"].as_str().unwrap());
+        serde_json::from_str(&fs::read_to_string(dir.join("run.json")).unwrap()).unwrap()
+    };
+    let routes = |kept: &serde_json::Value| -> Vec<(String, String)> {
+        let route = |route: &serde_json::Value| {
+            let name = |key: &str| route[key].as_str().unwrap().to_string();
+            (name("agent"), name("account"))
+        };
+        kept["routes"].as_array().unwrap().iter().map(route).collect()
+    };
+    let on = |agent: &str, account: &str| (agent.to_string(), account.to_string());
+
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({
+            "agent": "opus",
+            "task": "  apply the fix\n",
+            "cwd": repo.display().to_string(),
+            "write": true,
+            "worktree": true,
+            "model": "example-model-30b",
+            "effort": "high",
+            "account": "agy",
+            "fallback": "sol",
+            "wait": true,
+        }),
+    );
+    assert!(!failed, "{started}");
+    let id = started["run"]["id"].as_str().unwrap();
+    let kept = record(&started);
+    assert_eq!(
+        (
+            &kept["asked_model"],
+            &kept["asked_effort"],
+            &kept["access"],
+            &kept["wait"]
+        ),
+        (
+            &"example-model-30b".into(),
+            &"high".into(),
+            &"write".into(),
+            &true.into()
+        ),
+        "{kept}"
+    );
+    assert_eq!(kept["worktree"]["branch"], format!("brigade/{id}"), "{kept}");
+    assert!(
+        kept["cwd"].as_str().unwrap().ends_with(&format!("/{id}")),
+        "the run is in its worktree: {kept}"
+    );
+    assert_eq!(
+        routes(&kept),
+        [on("opus", "agy"), on("sol", "codex")],
+        "the account the call named, not opus's first, then the call's fallback, not the roster's"
+    );
+    assert_eq!(
+        fs::read_to_string(sandbox.run_dir(id).join("task.txt")).unwrap(),
+        "apply the fix"
+    );
+
+    // The options that can't go with the ones above.
+    let (resumed, failed) = mcp.call(
+        "run",
+        serde_json::json!({
+            "agent": "opus",
+            "task": "go on",
+            "account": "claude",
+            "resume": "claude-session",
+            "no_fallback": true,
+        }),
+    );
+    assert!(!failed, "{resumed}");
+    let kept = record(&resumed);
+    assert_eq!(kept["resume"], "claude-session", "{kept}");
+    assert_eq!(routes(&kept), [on("opus", "claude")], "no fallback");
+    assert_eq!(
+        kept["cwd"],
+        sandbox.work().canonicalize().unwrap().display().to_string(),
+        "where the server started"
+    );
+
+    for started in [&started, &resumed] {
+        let (ended, _) = mcp.call("wait", serde_json::json!({ "run": started["run"]["id"] }));
+        assert_eq!(ended["status"], "done", "{ended}");
+    }
+}
+
+#[test]
+fn a_tool_argument_the_tool_cant_take_is_refused_in_its_result() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let run_with = |extra: serde_json::Value| {
+        let mut arguments = serde_json::json!({ "agent": "sol", "task": "go" });
+        arguments
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        arguments
+    };
+    for (extra, named) in [
+        (
+            serde_json::json!({ "write": "yes" }),
+            "invalid type: string \"yes\", expected a boolean",
+        ),
+        (serde_json::json!({ "bogus_key": 1 }), "unknown field `bogus_key`"),
+        (serde_json::json!({ "effort": "extreme" }), "unknown variant `extreme`"),
+    ] {
+        let (refused, failed) = mcp.call("run", run_with(extra));
+        assert!(failed, "{refused}");
+        assert_eq!(refused["error"]["kind"], "invalid_arguments", "{refused}");
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains(named), "{message}");
+    }
+    let (refused, failed) = mcp.call("next_event", serde_json::json!({ "cursor": "soon" }));
+    assert!(failed, "{refused}");
+    assert_eq!(refused["error"]["kind"], "invalid_arguments", "{refused}");
+
+    // Arguments that aren't an object aren't a tool call.
+    for arguments in [serde_json::json!(["sol", "go", null, true]), serde_json::json!("sol")] {
+        let refused = mcp.request(
+            "tools/call",
+            serde_json::json!({ "name": "run", "arguments": arguments }),
+        );
+        assert_eq!(refused["error"]["code"], -32602, "{refused}");
+    }
+    assert_eq!(run_rows(&sandbox).len(), 0, "a refused call started a run");
+
+    let (started, failed) = mcp.call(
+        "run",
+        run_with(serde_json::json!({ "model": "", "effort": "", "cwd": "" })),
+    );
+    assert!(!failed, "an empty string is an option left out: {started}");
+    let kept = fs::read_to_string(sandbox.run_dir(started["run"]["id"].as_str().unwrap()).join("run.json")).unwrap();
+    let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
+    assert_eq!(
+        (kept.get("asked_model"), kept.get("asked_effort")),
+        (None, None),
+        "{kept}"
+    );
+    let (ended, _) = mcp.call("wait", serde_json::json!({ "run": started["run"]["id"] }));
+    assert_eq!(ended["status"], "done", "{ended}");
+}
+
+#[test]
+fn a_worker_the_mcp_server_started_reads_as_gone_once_it_dies() {
+    let sandbox = Sandbox::new();
+    let mut server = sandbox.command(&[]);
+    server.env("FAKE_SLEEP", "30");
+    let mut mcp = Mcp::start(server);
+    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "astra", "task": "job" }));
+    assert!(!failed, "{started}");
+    let id = started["run"]["id"].as_str().unwrap();
+    let harness = sandbox.harness_pid("codex");
+    let worker = await_pid(&sandbox.run_dir(id).join("pid"));
+    assert_eq!(unsafe { libc::kill(worker, libc::SIGKILL) }, 0);
+
+    // The server is the worker's parent, so it's the one to reap it.
+    let (ended, _) = mcp.call("wait", serde_json::json!({ "run": id, "timeout": 10 }));
+    assert_eq!(
+        ended["status"], "failed",
+        "a killed worker still reads as going: {ended}"
+    );
+    assert!(
+        ended["error"]
+            .as_str()
+            .unwrap()
+            .contains("brigade's worker process died before the run finished"),
+        "{ended}"
+    );
+    assert!(
+        eventually(Duration::from_secs(5), || group_is_gone(harness)),
+        "the harness outlived the reaping"
+    );
+}
+
+#[test]
+fn what_a_refresh_couldnt_read_comes_back_in_the_result() {
+    let sandbox = Sandbox::new();
+    let gone = sandbox.root().join("no-models.json");
+    sandbox.user_roster(&format!(
+        "[[account]]\nname = \"local\"\nmodels_url = \"file://{}\"\n",
+        gone.display()
+    ));
+
+    let refreshed = sandbox.brigade(&["capacity", "--refresh", "--json"]);
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+    let failures = json_of(&refreshed)["refresh_failures"].clone();
+    let [failure] = failures.as_array().unwrap().as_slice() else {
+        panic!("one failure: {failures}")
+    };
+    assert_eq!(
+        (&failure["account"], &failure["what"], &failure["kind"]),
+        (&"local".into(), &"served_models".into(), &"unread".into())
+    );
+    let message = failure["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("couldn't read which models the local account serves: "),
+        "{message}"
+    );
+    assert_eq!(stderr(&refreshed), "", "with --json the failures are in the data alone");
+    assert_eq!(
+        json_of(&sandbox.brigade(&["agents", "--refresh", "--json"]))["refresh_failures"],
+        failures
+    );
+    assert_eq!(
+        json_of(&sandbox.brigade(&["capacity", "--json"]))["refresh_failures"],
+        serde_json::json!([]),
+        "nothing was refreshed"
+    );
+    let text = sandbox.brigade(&["capacity", "--refresh"]);
+    assert_eq!(stderr(&text), format!("brigade: {message}\n"));
+
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    for tool in ["capacity", "agents"] {
+        let (report, failed) = mcp.call(tool, serde_json::json!({ "refresh": true }));
+        assert!(!failed, "{report}");
+        assert_eq!(report["refresh_failures"], failures, "the {tool} tool");
+    }
+}
+
+#[test]
+fn a_request_for_another_protocol_version_is_refused_with_the_one_supported() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let refused = mcp.request(
+        "tools/list",
+        serde_json::json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2027-01-01" } }),
+    );
+    assert_eq!(refused["error"]["code"], -32022, "{refused}");
+    assert_eq!(
+        refused["error"]["data"],
+        serde_json::json!({ "supported": ["2026-07-28"], "requested": "2027-01-01" })
+    );
+    let listed = mcp.request(
+        "tools/list",
+        serde_json::json!({ "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } }),
+    );
+    assert!(listed["result"]["tools"].is_array(), "{listed}");
+}
+
+#[test]
+fn a_tool_error_names_its_kind() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let (unknown, failed) = mcp.call("run", serde_json::json!({ "agent": "gpt", "task": "go" }));
+    assert!(failed, "{unknown}");
+    assert_eq!(unknown["error"]["kind"], "no_such_agent");
+    let names = Roster::built_in().names().join(", ");
+    assert_eq!(
+        unknown["error"]["message"],
+        format!("no agent `gpt` in the roster; try one of: {names}")
+    );
+
+    let (no_run, failed) = mcp.call("wait", serde_json::json!({ "run": "sol-000000" }));
+    assert!(failed, "{no_run}");
+    assert_eq!(
+        no_run["error"],
+        serde_json::json!({ "kind": "no_such_run", "message": "there's no run `sol-000000`" })
+    );
+
+    sandbox.user_roster("[[broken");
+    let (broken, failed) = mcp.call("agents", serde_json::json!({}));
+    assert!(failed, "{broken}");
+    assert_eq!(broken["error"]["kind"], "roster_not_toml");
 }

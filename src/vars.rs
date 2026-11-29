@@ -90,6 +90,17 @@ pub struct UnsetVar {
     pub needed_by: NeededBy,
 }
 
+impl UnsetVar {
+    /// What isn't set and what needs it, as a session in `mcp_host` reads it,
+    /// or as the command line says it when there is none.
+    pub fn message_for(&self, mcp_host: Option<&str>) -> String {
+        match mcp_host {
+            Some(host) => format!("{self} in the environment {host} gave brigade's MCP server"),
+            None => self.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for UnsetVar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.needed_by {
@@ -183,6 +194,23 @@ mod tests {
         );
         let account = roster.accounts()[0].resolve(&vars).unwrap_err();
         assert_eq!(account.to_string(), "the lab account needs $SERVER, which isn't set");
+    }
+
+    #[test]
+    fn an_unset_variable_names_the_mcp_host_whose_environment_lacked_it() {
+        let unset = NeededBy::ModelsUrl("lab".into())
+            .expand("$SERVER/v1/models", &Env::default())
+            .unwrap_err();
+        assert_eq!(
+            unset.message_for(Some("Codex")),
+            "the lab account's models_url needs $SERVER, which isn't set in the environment Codex gave brigade's \
+             MCP server"
+        );
+        assert_eq!(
+            unset.message_for(None),
+            "the lab account's models_url needs $SERVER, which isn't set",
+            "the command line has the user's own environment"
+        );
     }
 
     #[test]

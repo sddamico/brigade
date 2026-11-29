@@ -1,5 +1,5 @@
 use brigade::access::Access;
-use brigade::capacity;
+use brigade::capacity::{self, RefreshFailureView};
 use brigade::effort::Effort;
 use brigade::events;
 use brigade::install::{self, Change};
@@ -9,12 +9,12 @@ use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
 use brigade::roster::Roster;
 use brigade::run_id::RunId;
 use brigade::run_status::RunStatus;
-use brigade::runs::{self, CancelOutcome, CancelReason, Outcome, RunDir, RunRecord, State};
-use brigade::settings::{Probes, Settings};
-use brigade::time::{SystemClock, system_zone};
+use brigade::runs::{self, CancelOutcome, CancelReason, Outcome, RunDir, State};
+use brigade::settings::{DEFAULT_LEASE_SECS, LEASE_VAR, Probes, Settings};
+use brigade::time::{DAY_SECS, SystemClock, system_zone};
 use brigade::vars::Env;
-use brigade::views::{CancelStatus, CancelView, RunRow, RunView};
-use brigade::worker::{self, Hold};
+use brigade::views::{self, CancelStatus, CancelView, RunView, Standing};
+use brigade::worker;
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
@@ -83,15 +83,13 @@ enum Command {
         /// Only runs in this state
         #[arg(long, value_enum)]
         state: Option<RunStatus>,
-        /// Delete every finished run's directory. Finished runs older than a week are deleted anyway
-        #[arg(long, conflicts_with = "state")]
+        #[arg(long, conflicts_with = "state", help = prune_help())]
         prune: bool,
         /// Print the result as JSON
         #[arg(long)]
         json: bool,
     },
-    /// Serve brigade's commands as MCP tools on stdio, with events as runs finish and limits change. Hosts start
-    /// it from the plugin; runs it starts are cancelled about 90s after it exits
+    #[command(about = mcp_about())]
     Mcp,
     /// Give each agent from your own roster a subagent of its own in Claude Code, Codex and agy. Run it again
     /// after changing the roster or upgrading brigade
@@ -135,9 +133,7 @@ struct RunArgs {
     /// If the agent's account is limited, wait for it to free up instead of ending as limited
     #[arg(long)]
     wait: bool,
-    /// Start the run in the background, print its id and return. It's cancelled if nobody waits on it for
-    /// 90s ($BRIGADE_LEASE_SECS)
-    #[arg(long)]
+    #[arg(long, help = detach_help())]
     detach: bool,
     /// Print the result as JSON
     #[arg(long)]
@@ -146,6 +142,27 @@ struct RunArgs {
     /// words in it like `--write` stay words. A task that starts with `-` goes after `--`
     #[arg(trailing_var_arg = true)]
     task: Vec<String>,
+}
+
+fn prune_help() -> String {
+    format!(
+        "Delete every finished run's directory. Finished runs older than {} days are deleted anyway",
+        runs::KEEP_RUNS.as_secs() / DAY_SECS
+    )
+}
+
+fn mcp_about() -> String {
+    format!(
+        "Serve brigade's commands as MCP tools on stdio, with events as runs finish and limits change. Hosts start \
+         it from the plugin; runs it starts are cancelled about {DEFAULT_LEASE_SECS}s after it exits"
+    )
+}
+
+fn detach_help() -> String {
+    format!(
+        "Start the run in the background, print its id and return. It's cancelled if nobody waits on it for \
+         {DEFAULT_LEASE_SECS}s (${LEASE_VAR})"
+    )
 }
 
 fn main() -> ExitCode {
@@ -169,24 +186,20 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
     match command {
         Command::Agents { refresh, json } => {
             let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
-            if refresh {
-                for failure in capacity::refresh(&settings, &roster, settings.now()) {
-                    eprintln!("brigade: {failure}");
-                }
-            }
-            let agents = capacity::agents(&settings, &roster, settings.now())?;
+            let report = capacity::agents_report(&settings, &roster, refresh, None)?;
             if json {
-                print_json(&agents);
+                print_json(&report);
             } else {
-                print!("{}", report::agents(&agents, &settings.roster_file, settings.now()));
+                warn_of(&report.refresh_failures);
+                let agents = report::agents(&report.agents, &settings.roster_file, settings.now());
+                print!("{agents}");
             }
             Ok(ExitCode::SUCCESS)
         }
         Command::Run(args) => run(&settings, args),
         Command::Mcp => {
-            let exe = std::env::current_exe().map_err(|e| format!("can't find brigade's own binary: {e}"))?;
             let cwd = std::env::current_dir().map_err(|e| format!("can't read the current directory: {e}"))?;
-            brigade::mcp::serve(settings, exe, cwd)?;
+            brigade::mcp::serve(settings, cwd)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Wait { run, timeout, json } => {
@@ -200,36 +213,25 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             let (_, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
             let cancelled = dir.cancel(CancelReason::User, runs::CANCEL_GRACE)?;
             let status = CancelStatus::of(&cancelled);
-            let (state, code) = match cancelled {
+            let state = cancelled.state(&dir);
+            let code = match status {
                 // The run ended as the caller wanted.
-                CancelOutcome::Stopped(outcome) => (State::Finished(outcome), ExitCode::SUCCESS),
-                CancelOutcome::AlreadyFinished(outcome) => {
-                    let state = State::Finished(outcome);
-                    let code = exit_code(&state);
-                    (state, code)
-                }
-                CancelOutcome::StillStopping => (dir.state(), ExitCode::from(EXIT_STILL_RUNNING)),
+                CancelStatus::Stopped => ExitCode::SUCCESS,
+                CancelStatus::AlreadyFinished => exit_code(&state),
+                CancelStatus::StillStopping => ExitCode::from(EXIT_STILL_RUNNING),
             };
-            let record = dir.record().map_err(|e| e.to_string())?;
-            if json {
-                let report = dir.worktree_report();
-                let hold = waiting_for(&settings, &record, &state)?;
-                print_json(&CancelView {
-                    run: RunView::new(&record, &state, dir.path(), report.as_ref(), hold.as_ref()),
+            views::standing(&settings, &dir, &state, |run| match status {
+                _ if json => print_json(&CancelView {
+                    run: run.view(),
                     cancel: status,
-                });
-                return Ok(code);
-            }
-            match status {
-                CancelStatus::Stopped => {
-                    print_state(&settings, &dir, &state, false, 0)?;
-                }
+                }),
+                CancelStatus::Stopped => print_text(run, 0),
                 CancelStatus::AlreadyFinished => {
-                    eprintln!("{}", report::already_finished(&record));
-                    print_state(&settings, &dir, &state, false, 0)?;
+                    eprintln!("{}", report::already_finished(run.record));
+                    print_text(run, 0);
                 }
-                CancelStatus::StillStopping => print!("{}", report::still_stopping(&record)),
-            }
+                CancelStatus::StillStopping => print!("{}", report::still_stopping(run.record)),
+            })?;
             Ok(code)
         }
         Command::Capacity { clear, refresh, json } => {
@@ -239,16 +241,12 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 println!("{}", report::cleared(&account, &cleared));
                 return Ok(ExitCode::SUCCESS);
             }
-            if refresh {
-                for failure in capacity::refresh(&settings, &roster, settings.now()) {
-                    eprintln!("brigade: {failure}");
-                }
-            }
-            let accounts = capacity::capacity(&settings, &roster, settings.now())?;
+            let report = capacity::capacity_report(&settings, &roster, refresh, None)?;
             if json {
-                print_json(&accounts);
+                print_json(&report);
             } else {
-                print!("{}", report::capacity(&accounts, settings.now()));
+                warn_of(&report.refresh_failures);
+                print!("{}", report::capacity(&report.accounts, settings.now()));
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -259,14 +257,8 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Runs { state, json, .. } => {
-            let runs: Vec<_> = runs::list(&settings)
-                .into_iter()
-                .filter(|run| state.is_none_or(|s| run.state.status() == s))
-                .collect();
-            let rows = runs
-                .iter()
-                .map(|run| Ok(RunRow::new(run, worker::listed_on(&settings, run)?)))
-                .collect::<Result<Vec<RunRow>, String>>()?;
+            let runs = runs::list_in(&settings, state);
+            let rows = views::rows(&settings, &runs)?;
             if json {
                 print_json(&rows);
             } else {
@@ -313,7 +305,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         agent: args.agent,
         model: args.model,
         effort: args.effort,
-        access: if args.write { Access::Write } else { Access::ReadOnly },
+        access: Access::of(args.write),
         worktree: args.worktree,
         resume: args.resume,
         account: args.account,
@@ -324,7 +316,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // doesn't wait for stdin to close.
     let task = plan::task(&read_task(&args.task)?).map_err(|e| e.to_string())?;
     if args.detach {
-        let (record, dir, _) = runs::start(settings, new_run, &task, &runs::spawn_worker)?;
+        let (record, dir, _) = runs::start(settings, new_run, &task, &runs::spawn_worker).map_err(|e| e.to_string())?;
         if args.json {
             print_json(&RunView::new(&record, &State::Running, dir.path(), None, None));
         } else {
@@ -338,7 +330,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // comes while it starts cancels it once it has, rather than killing
     // brigade and leaving the worker unwatched.
     let signals = SignalTrap::install(&[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
-    let (_, dir, mut worker) = runs::start(settings, new_run, &task, &runs::spawn_worker)?;
+    let (_, dir, mut worker) = runs::start(settings, new_run, &task, &runs::spawn_worker).map_err(|e| e.to_string())?;
     // Reaped here so a worker that dies shows up as gone rather than as a zombie.
     std::thread::spawn(move || worker.wait());
     let orphaned = orphan_check();
@@ -362,11 +354,11 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     })
 }
 
-/// What holds a waiting run back now.
-fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord, state: &State) -> Result<Option<Hold<'a>>, String> {
-    match state {
-        State::Waiting => worker::waiting_for(settings, record),
-        _ => Ok(None),
+/// In text, what a refresh couldn't read goes to stderr, apart from what it
+/// could.
+fn warn_of(failures: &[RefreshFailureView]) {
+    for failure in failures {
+        eprintln!("brigade: {}", failure.message);
     }
 }
 
@@ -404,34 +396,38 @@ fn orphan_check() -> impl Fn() -> bool {
     }
 }
 
-/// Reads the run afresh, since a run that fell back now names its fallback's route.
 fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, waited: u64) -> Result<(), String> {
-    let record = &dir.record().map_err(|e| e.to_string())?;
-    let worktree = dir.worktree_report();
-    let worktree = worktree.as_ref();
-    let hold = waiting_for(settings, record, state)?;
-    if json {
-        print_json(&RunView::new(record, state, dir.path(), worktree, hold.as_ref()));
-        return Ok(());
-    }
-    match state {
+    views::standing(settings, dir, state, |run| {
+        if json {
+            print_json(&run.view());
+        } else {
+            print_text(run, waited);
+        }
+    })
+}
+
+/// `waited` is how long the caller has waited on the run, in seconds.
+fn print_text(run: &Standing, waited: u64) {
+    let Standing {
+        record, logs, worktree, ..
+    } = *run;
+    match run.state {
         State::Finished(Outcome::Done { session, message }) => {
             print!("{}", report::done(record, session.as_deref(), message, worktree));
         }
         State::Finished(Outcome::Failed { error }) => {
-            eprint!("{}", report::failed(record, error, dir.path(), worktree));
+            eprint!("{}", report::failed(record, error, logs, worktree));
         }
         State::Finished(Outcome::Limited(limited)) => {
-            eprint!("{}", report::limited(record, limited, dir.path(), worktree));
+            eprint!("{}", report::limited(record, limited, logs, worktree));
         }
         State::Finished(Outcome::Cancelled { reason }) => {
-            eprint!("{}", report::cancelled(record, reason, dir.path(), worktree));
+            eprint!("{}", report::cancelled(record, reason, logs, worktree));
         }
         State::Running => print!("{}", report::still_running(record, waited)),
-        State::Waiting => print!("{}", report::still_waiting(record, hold.as_ref(), waited)),
-        State::Lost => eprint!("{}", report::lost(record, dir.path())),
+        State::Waiting => print!("{}", report::still_waiting(record, run.hold, waited)),
+        State::Lost => eprint!("{}", report::lost(record, logs)),
     }
-    Ok(())
 }
 
 fn print_json(value: &impl Serialize) {

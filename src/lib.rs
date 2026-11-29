@@ -7,6 +7,7 @@ pub mod events;
 pub mod harness;
 pub mod install;
 pub mod invocation;
+pub mod kinded;
 pub mod lock;
 pub mod mcp;
 pub mod names;

@@ -70,6 +70,8 @@ pub enum EventName {
 }
 
 impl EventName {
+    pub const ALL: [EventName; 3] = [EventName::RunFinished, EventName::LimitHit, EventName::LimitLifted];
+
     /// The event called `name`, as an MCP client names it.
     pub fn parse(name: &str) -> Option<EventName> {
         EventName::deserialize(StrDeserializer::<serde::de::value::Error>::new(name)).ok()
@@ -118,6 +120,61 @@ fn read(state_dir: &Path) -> Vec<Event> {
 /// The newest event's id, or 0 before the first.
 pub fn latest(settings: &Settings) -> u64 {
     all(settings).last().map_or(0, |e| e.id)
+}
+
+/// Some of the events after a cursor, and the cursor to ask again with.
+#[derive(Debug, PartialEq)]
+pub struct Page {
+    pub events: Vec<Event>,
+    /// The last event here when there are more to come, otherwise the log's
+    /// end, so asking again never rereads events the filter left out.
+    pub next: u64,
+    /// Some events after the cursor are gone: pruned from the log, or older
+    /// than the caller wanted.
+    pub truncated: bool,
+    pub has_more: bool,
+}
+
+/// The events after `cursor`, oldest first: at most `max` of them, only those
+/// named `filter` when one is given, and none older than `max_age` at `now`.
+pub fn after(
+    settings: &Settings,
+    cursor: u64,
+    filter: Option<EventName>,
+    max: usize,
+    max_age: Option<Duration>,
+    now: u64,
+) -> Page {
+    page(&all(settings), cursor, filter, max, max_age, now)
+}
+
+fn page(
+    log: &[Event],
+    cursor: u64,
+    filter: Option<EventName>,
+    max: usize,
+    max_age: Option<Duration>,
+    now: u64,
+) -> Page {
+    let pruned = log.first().is_some_and(|first| first.id > cursor + 1);
+    let oldest = max_age.map(|age| now.saturating_sub(age.as_secs()));
+    let wanted = |event: &&Event| event.id > cursor && filter.is_none_or(|name| event.kind.name() == name);
+    let (fresh, too_old): (Vec<&Event>, Vec<&Event>) = log
+        .iter()
+        .filter(wanted)
+        .partition(|event| oldest.is_none_or(|oldest| event.at >= oldest));
+    let has_more = fresh.len() > max;
+    let events: Vec<Event> = fresh.into_iter().take(max).cloned().collect();
+    let end = log.last().map_or(cursor, |last| last.id.max(cursor));
+    Page {
+        next: match events.last() {
+            Some(last) if has_more => last.id,
+            _ => end,
+        },
+        events,
+        truncated: pruned || !too_old.is_empty(),
+        has_more,
+    }
 }
 
 /// Appends events for what happened, leaving out a run already reported.
@@ -298,6 +355,74 @@ mod tests {
             .filter(|e| matches!(e.kind, Kind::LimitHit { .. } | Kind::LimitLifted { .. }))
             .map(|e| e.kind.name())
             .collect()
+    }
+
+    fn finish(id: u64, at: u64) -> Event {
+        let kind = finished("sol-000001");
+        Event { id, at, kind }
+    }
+
+    fn lift(id: u64, at: u64) -> Event {
+        let kind = Kind::LimitLifted {
+            account: "agy".into(),
+            scope: Scope::Account,
+        };
+        Event { id, at, kind }
+    }
+
+    fn ids(page: &Page) -> Vec<u64> {
+        page.events.iter().map(|event| event.id).collect()
+    }
+
+    #[test]
+    fn a_page_stops_at_max_and_says_there_is_more() {
+        let log = [
+            finish(1, 0),
+            lift(2, 0),
+            finish(3, 0),
+            lift(4, 0),
+            finish(5, 0),
+            lift(6, 0),
+        ];
+        let first = page(&log, 0, Some(EventName::RunFinished), 2, None, 0);
+        assert_eq!(ids(&first), [1, 3]);
+        assert!(first.has_more);
+        assert_eq!(first.next, 3, "the next page starts after the last event of this one");
+
+        let rest = page(&log, first.next, Some(EventName::RunFinished), 2, None, 0);
+        assert_eq!(ids(&rest), [5]);
+        assert!(!rest.has_more);
+        assert_eq!(
+            rest.next, 6,
+            "nothing is left, so the cursor passes the other events too"
+        );
+
+        assert_eq!(
+            ids(&page(&log, 2, None, 3, None, 0)),
+            [3, 4, 5],
+            "every name, unfiltered"
+        );
+    }
+
+    #[test]
+    fn a_cursor_older_than_the_log_is_truncated() {
+        let pruned = [finish(4, 0), finish(5, 0)];
+        assert!(page(&pruned, 1, None, 10, None, 0).truncated, "events 2 and 3 are gone");
+        assert!(!page(&pruned, 3, None, 10, None, 0).truncated);
+        assert!(!page(&[], 3, None, 10, None, 0).truncated, "an empty log lost nothing");
+
+        let log = [finish(1, 100), finish(2, 900)];
+        let recent = page(&log, 0, None, 10, Some(Duration::from_secs(200)), 1_000);
+        assert_eq!(ids(&recent), [2]);
+        assert!(recent.truncated, "event 1 is older than the caller asked for");
+    }
+
+    #[test]
+    fn an_empty_page_moves_the_cursor_to_the_logs_end() {
+        let log = [finish(1, 0), lift(2, 0), lift(3, 0)];
+        let none = page(&log, 1, Some(EventName::RunFinished), 10, None, 0);
+        assert_eq!((ids(&none), none.next, none.has_more), (vec![], 3, false));
+        assert_eq!(page(&[], 7, None, 10, None, 0).next, 7, "a cursor never moves back");
     }
 
     const NEON: &str = "gemini-4-neon";

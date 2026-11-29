@@ -70,7 +70,9 @@
 
 **Event**: something an orchestrator may want to act on, kept in brigade's event log: `run_finished` (a run's state), `limit_hit` (an account or model ran out of usage, and until when) and `limit_lifted`. Each has an id one higher than the last, which serves as the cursor for reading what came after it.
 
-**MCP server**: `brigade mcp`, which the plugin registers with each host. It offers brigade's commands as tools, and its events through a blocking `next_event` tool and MCP's Events extension. Runs it starts live as long as it does.
+**MCP server**: `brigade mcp`, which the plugin registers with each host. It offers brigade's commands as tools, which do what the commands do and return what their `--json` prints, and its events through a blocking `next_event` tool and MCP's Events extension. Runs it starts live as long as it does.
+
+**Refresh failure**: something `--refresh` couldn't read from an account (its usage, or the models its server lists) or read and couldn't record. The command line prints it to stderr; `--json` and the MCP tools list it under `refresh_failures`, with what the report shows for that account being as it was last read.
 
 **Team**: several runs of one agent at once, one task each.
 

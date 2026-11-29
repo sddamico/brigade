@@ -1,24 +1,33 @@
 //! `brigade mcp`: brigade as an MCP server on stdio, for orchestrators that
-//! call tools rather than run the CLI. Each tool runs the CLI itself, so tools
-//! and commands behave alike. The server renews the lease of every run it
-//! started, so a run lives as long as the session that started it. It speaks
-//! protocol revision 2026-07-28 (`server/discover`, and the Events extension
-//! for what happens to runs and limits) and the `initialize` handshake of the
-//! revisions before it.
+//! call tools rather than run the CLI. Each tool makes the library calls its
+//! command makes, so tools and commands behave alike. The server renews the
+//! lease of every run it started, so a run lives as long as the session that
+//! started it. It speaks protocol revision 2026-07-28 (`server/discover`, and
+//! the Events extension for what happens to runs and limits) and the
+//! `initialize` handshake of the revisions before it.
 
+use crate::access::Access;
+use crate::capacity;
+use crate::effort::Effort;
 use crate::events::{self, Event, EventName};
-use crate::roster::Roster;
+use crate::kinded::Kinded;
+use crate::plan::{self, FallbackChoice, RunRequest};
+use crate::roster::{Roster, RosterError};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
-use crate::runs::{self, RunDir, State};
-use crate::settings::{MCP_HOST_VAR, Settings};
-use crate::time::utc_timestamp;
+use crate::runs::{self, CancelReason, RunDir, State};
+use crate::settings::Settings;
+use crate::time::{DAY_SECS, utc_timestamp};
+use crate::views::{self, CancelStatus, CancelView, RunView};
 use clap::ValueEnum;
+use serde::de::value::StrDeserializer;
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
+use std::fmt;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,6 +37,18 @@ const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05
 const EVENTS: &str = "io.modelcontextprotocol/events";
 const PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
 const SUBSCRIPTION_ID: &str = "io.modelcontextprotocol/subscriptionId";
+
+const JSONRPC_PARSE_ERROR: i64 = -32700;
+const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
+const JSONRPC_INVALID_PARAMS: i64 = -32602;
+/// MCP's own codes, from revision 2026-07-28 and its Events extension.
+const UNSUPPORTED_VERSION: i64 = -32022;
+const UNKNOWN_EVENT: i64 = -32023;
+
+/// How long a client may keep what the server said about itself and its tools.
+const CACHE_TTL_MS: u64 = 3_600_000;
+/// How soon a client that polls for events should ask again.
+const NEXT_POLL_MS: u64 = 5_000;
 /// The longest one tool call waits. Codex gives an MCP tool call 60 seconds by
 /// default.
 const LONGEST_WAIT_SECS: u64 = 50;
@@ -37,10 +58,16 @@ const EVENT_POLL: Duration = Duration::from_secs(1);
 const HEARTBEAT_MS: (u64, u64, u64) = (5_000, 30_000, 120_000);
 const MAX_EVENTS: usize = 100;
 
-const INSTRUCTIONS: &str = "brigade starts named agents (Claude, GPT and Gemini models, and the user's own) \
-    in their own CLIs. Call `agents` to see each agent, what it's best for and whether it can take a run now; \
-    `run` to start one; then `wait` for its reply, or `next_event` to hear as runs finish and usage limits \
-    change. Runs started here are cancelled about 90 seconds after this session ends.";
+fn instructions(lease: Duration) -> String {
+    format!(
+        "brigade starts named agents (Claude, GPT and Gemini models, and the user's own) in their own CLIs. Call \
+         `agents` to see each agent, what it's best for and whether it can take a run now; `run` to start one; \
+         then `wait` for its reply, or `next_event` to hear as runs finish and usage limits change. Runs started \
+         here are cancelled about {} seconds after this session ends. A tool that can't do what it was asked \
+         returns an `error` with a `kind` and a `message`; `invalid_arguments` means the call itself was wrong.",
+        lease.as_secs()
+    )
+}
 
 /// A JSON-RPC error.
 struct Failure {
@@ -59,8 +86,168 @@ impl Failure {
     }
 
     fn invalid(message: impl Into<String>) -> Failure {
-        Failure::new(-32602, message)
+        Failure::new(JSONRPC_INVALID_PARAMS, message)
     }
+}
+
+/// Why a tool couldn't do what it was asked, which goes back in its result
+/// so the model that called it can put the call right.
+struct ToolError(Box<dyn Kinded>);
+
+impl<E: Kinded + 'static> From<E> for ToolError {
+    fn from(error: E) -> ToolError {
+        ToolError(Box::new(error))
+    }
+}
+
+/// brigade couldn't read or write its own state.
+struct StateError(String);
+
+impl fmt::Display for StateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Kinded for StateError {
+    fn kind(&self) -> &'static str {
+        "state"
+    }
+}
+
+/// The call's arguments aren't ones the tool takes: one of the wrong type, one
+/// it doesn't have, or a value it can't read.
+struct InvalidArguments(String);
+
+impl fmt::Display for InvalidArguments {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Kinded for InvalidArguments {
+    fn kind(&self) -> &'static str {
+        "invalid_arguments"
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Tool {
+    Agents,
+    Capacity,
+    Run,
+    Wait,
+    Cancel,
+    Runs,
+    NextEvent,
+}
+
+impl Tool {
+    const ALL: [Tool; 7] = [
+        Tool::Agents,
+        Tool::Capacity,
+        Tool::Run,
+        Tool::Wait,
+        Tool::Cancel,
+        Tool::Runs,
+        Tool::NextEvent,
+    ];
+
+    fn parse(name: &str) -> Option<Tool> {
+        Tool::deserialize(StrDeserializer::<serde::de::value::Error>::new(name)).ok()
+    }
+}
+
+/// What `agents` and `capacity` take.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(deny_unknown_fields)]
+struct RefreshToolArgs {
+    #[serde(default)]
+    refresh: bool,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(deny_unknown_fields)]
+struct RunToolArgs {
+    agent: String,
+    task: String,
+    #[serde(default, deserialize_with = "blank_is_none")]
+    cwd: Option<PathBuf>,
+    #[serde(default)]
+    write: bool,
+    #[serde(default)]
+    worktree: bool,
+    #[serde(default, deserialize_with = "blank_is_none")]
+    model: Option<String>,
+    #[serde(default, deserialize_with = "blank_is_none")]
+    effort: Option<Effort>,
+    #[serde(default, deserialize_with = "blank_is_none")]
+    resume: Option<String>,
+    #[serde(default, deserialize_with = "blank_is_none")]
+    account: Option<String>,
+    #[serde(default, deserialize_with = "blank_is_none")]
+    fallback: Option<String>,
+    #[serde(default)]
+    no_fallback: bool,
+    #[serde(default)]
+    wait: bool,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(deny_unknown_fields)]
+struct WaitToolArgs {
+    run: RunId,
+    #[serde(default)]
+    timeout: Option<u64>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(deny_unknown_fields)]
+struct CancelToolArgs {
+    run: RunId,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(deny_unknown_fields)]
+struct RunsToolArgs {
+    #[serde(default, deserialize_with = "blank_is_none")]
+    state: Option<RunStatus>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(Serialize))]
+#[serde(deny_unknown_fields)]
+struct NextEventToolArgs {
+    #[serde(default, deserialize_with = "blank_is_none")]
+    cursor: Option<String>,
+    #[serde(default)]
+    timeout: Option<u64>,
+}
+
+/// No option's value is an empty string, so one means the option was left
+/// out.
+fn blank_is_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    match Option::<Value>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(Value::String(text)) if text.is_empty() => Ok(None),
+        Some(value) => serde_json::from_value(value).map(Some).map_err(D::Error::custom),
+    }
+}
+
+/// A tool's arguments as it takes them, from the object the call gave.
+fn arguments<T: DeserializeOwned>(given: &Value) -> Result<T, ToolError> {
+    Ok(serde_json::from_value(given.clone()).map_err(|error| InvalidArguments(error.to_string()))?)
+}
+
+/// How long a tool call waits when it asks for `timeout` seconds.
+fn wait_secs(timeout: Option<u64>) -> u64 {
+    timeout.unwrap_or(LONGEST_WAIT_SECS).min(LONGEST_WAIT_SECS)
 }
 
 #[derive(Default)]
@@ -71,8 +258,6 @@ struct Reconciliation {
 
 struct Server {
     settings: Settings,
-    /// brigade's own binary, which every tool runs.
-    exe: PathBuf,
     /// Where runs start when the call names no directory: the directory the
     /// host started this server in.
     cwd: PathBuf,
@@ -87,10 +272,9 @@ struct Server {
     client: Mutex<Option<String>>,
 }
 
-pub fn serve(settings: Settings, exe: PathBuf, cwd: PathBuf) -> Result<(), String> {
+pub fn serve(settings: Settings, cwd: PathBuf) -> Result<(), String> {
     let server = Arc::new(Server {
         settings,
-        exe,
         cwd,
         out: Mutex::new(io::stdout()),
         held: Mutex::new(BTreeSet::new()),
@@ -111,7 +295,7 @@ pub fn serve(settings: Settings, exe: PathBuf, cwd: PathBuf) -> Result<(), Strin
             Err(error) => server.send(json!({
                 "jsonrpc": "2.0",
                 "id": null,
-                "error": { "code": -32700, "message": format!("not JSON: {error}") },
+                "error": { "code": JSONRPC_PARSE_ERROR, "message": format!("not JSON: {error}") },
             })),
         }
     }
@@ -182,7 +366,7 @@ impl Server {
             && version != MODERN
         {
             return Err(Failure {
-                code: -32022,
+                code: UNSUPPORTED_VERSION,
                 message: "Unsupported protocol version".into(),
                 data: Some(json!({ "supported": [MODERN], "requested": version })),
             });
@@ -195,135 +379,142 @@ impl Server {
                     "protocolVersion": version,
                     "capabilities": { "tools": {} },
                     "serverInfo": server_info(),
-                    "instructions": INSTRUCTIONS,
+                    "instructions": instructions(self.settings.lease),
                 })
             }
             "server/discover" => json!({
                 "supportedVersions": [MODERN],
                 "capabilities": { "tools": {}, "extensions": { EVENTS: {} } },
                 "_meta": { "io.modelcontextprotocol/serverInfo": server_info() },
-                "instructions": INSTRUCTIONS,
-                "ttlMs": 3_600_000,
+                "instructions": instructions(self.settings.lease),
+                "ttlMs": CACHE_TTL_MS,
                 "cacheScope": "public",
             }),
             "ping" => json!({}),
-            "tools/list" => json!({ "tools": tools(), "ttlMs": 3_600_000, "cacheScope": "public" }),
-            "tools/call" => self.call(params)?,
+            "tools/list" => json!({ "tools": tools(), "ttlMs": CACHE_TTL_MS, "cacheScope": "public" }),
+            "tools/call" => self.call(params, id)?,
             "events/list" => json!({ "events": event_types() }),
             "events/poll" => self.poll(params)?,
             "events/stream" => return self.stream(params, id).map(|()| None),
-            _ => return Err(Failure::new(-32601, format!("brigade has no method {method}"))),
+            _ => {
+                return Err(Failure::new(
+                    JSONRPC_METHOD_NOT_FOUND,
+                    format!("brigade has no method {method}"),
+                ));
+            }
         };
         Ok(Some(result))
     }
 
-    fn call(&self, params: &Value) -> Result<Value, Failure> {
+    /// `id` is the request's, which `wait` stops for when the client cancels it.
+    fn call(&self, params: &Value, id: &Value) -> Result<Value, Failure> {
         let name = params["name"].as_str().unwrap_or_default();
-        let args = &params["arguments"];
-        let text = |key: &str| args[key].as_str().filter(|s| !s.is_empty());
-        let flag = |key: &str| args[key].as_bool().unwrap_or(false);
-        let required = |key: &str| text(key).ok_or_else(|| Failure::invalid(format!("`{name}` needs `{key}`")));
-        let run_id = || RunId::parse(required("run")?).map_err(|e| Failure::invalid(e.to_string()));
-        let wait_secs = || {
-            args["timeout"]
-                .as_u64()
-                .unwrap_or(LONGEST_WAIT_SECS)
-                .min(LONGEST_WAIT_SECS)
+        let tool = Tool::parse(name).ok_or_else(|| Failure::invalid(format!("brigade has no tool {name}")))?;
+        // A call whose arguments aren't an object isn't a tool call at all.
+        // What's wrong inside the object is the tool's to say, in its result.
+        let given = match &params["arguments"] {
+            Value::Null => json!({}),
+            given @ Value::Object(_) => given.clone(),
+            _ => return Err(Failure::invalid(format!("`{name}` takes its arguments as an object"))),
         };
-        let mut cli: Vec<String> = Vec::new();
-        let mut task = None;
-        match name {
-            "agents" | "capacity" => {
-                cli.extend([name.to_string(), "--json".into()]);
-                if flag("refresh") {
-                    cli.push("--refresh".into());
-                }
-            }
-            "run" => {
-                let agent = required("agent")?;
-                task = Some(required("task")?.to_string());
-                cli.extend(["run".into(), "--detach".into(), "--json".into()]);
-                for key in ["model", "effort", "resume", "account", "fallback"] {
-                    if let Some(value) = text(key) {
-                        cli.extend([format!("--{key}"), value.to_string()]);
-                    }
-                }
-                let cwd = text("cwd").map(PathBuf::from).unwrap_or_else(|| self.cwd.clone());
-                cli.extend(["--cwd".into(), cwd.display().to_string()]);
-                for (key, option) in [
-                    ("write", "--write"),
-                    ("worktree", "--worktree"),
-                    ("no_fallback", "--no-fallback"),
-                    ("wait", "--wait"),
-                ] {
-                    if flag(key) {
-                        cli.push(option.into());
-                    }
-                }
-                cli.push(agent.to_string());
-            }
-            "wait" => {
-                let run = run_id()?;
-                cli.extend(["wait".into(), run.to_string(), "--json".into()]);
-                cli.extend(["--timeout".into(), wait_secs().to_string()]);
-            }
-            "cancel" => {
-                let run = run_id()?;
-                self.held.lock().expect("held lock").remove(&run);
-                cli.extend(["cancel".into(), run.to_string(), "--json".into()]);
-            }
-            "runs" => {
-                cli.extend(["runs".into(), "--json".into()]);
-                if let Some(state) = text("state") {
-                    cli.extend(["--state".into(), state.into()]);
-                }
-            }
-            "next_event" => return self.next_event(text("cursor"), wait_secs()),
-            _ => return Err(Failure::invalid(format!("brigade has no tool {name}"))),
-        }
-        let cursor = (name == "run").then(|| events::latest(&self.settings));
-        let output = self.brigade(&cli, task.as_deref());
-        let mut value = match output {
-            Ok(value) => value,
-            Err(error) => return Ok(tool_result(json!(error), true)),
+        let done = match tool {
+            Tool::Agents => arguments(&given).and_then(|args| self.agents(args)),
+            Tool::Capacity => arguments(&given).and_then(|args| self.capacity(args)),
+            Tool::Run => arguments(&given).and_then(|args| self.run(args)),
+            Tool::Wait => arguments(&given).and_then(|args| self.wait(args, id)),
+            Tool::Cancel => arguments(&given).and_then(|args| self.cancel(args)),
+            Tool::Runs => arguments(&given).and_then(|args| self.runs(args)),
+            Tool::NextEvent => arguments(&given).and_then(|args| self.next_event(args)),
         };
-        if let Some(cursor) = cursor
-            && let Some(run) = value["run"]["id"].as_str().and_then(|id| RunId::parse(id).ok())
-        {
-            renew(&self.settings, &run);
-            self.held.lock().expect("held lock").insert(run);
-            // Passing it to next_event catches the run finishing, however soon.
-            value["cursor"] = json!(cursor.to_string());
-        }
-        Ok(tool_result(value, false))
+        Ok(match done {
+            Ok(value) => tool_result(value, false),
+            Err(ToolError(error)) => {
+                let message = error.message_for(self.host().as_deref());
+                tool_result(json!({ "error": { "kind": error.kind(), "message": message } }), true)
+            }
+        })
     }
 
-    /// Runs brigade's CLI and parses the JSON it prints, or returns what it
-    /// said went wrong.
-    fn brigade(&self, args: &[String], stdin: Option<&str>) -> Result<Value, String> {
-        let mut command = Command::new(&self.exe);
-        if let Some(client) = self.client.lock().expect("client lock").as_deref() {
-            command.env(MCP_HOST_VAR, client);
-        }
-        let mut child = command
-            .args(args)
-            .current_dir(&self.cwd)
-            .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("can't start {}: {e}", self.exe.display()))?;
-        if let (Some(text), Some(mut pipe)) = (stdin, child.stdin.take()) {
-            let _ = pipe.write_all(text.as_bytes());
-        }
-        let output = child
-            .wait_with_output()
-            .map_err(|e| format!("brigade didn't finish: {e}"))?;
-        serde_json::from_slice(&output.stdout).map_err(|_| {
-            let said = String::from_utf8_lossy(&output.stderr);
-            let said = said.trim();
-            said.strip_prefix("brigade: ").unwrap_or(said).to_string()
-        })
+    /// The host, as it named itself.
+    fn host(&self) -> Option<String> {
+        self.client.lock().expect("client lock").clone()
+    }
+
+    fn roster(&self) -> Result<Roster, RosterError> {
+        Roster::load(&self.settings.roster_file)
+    }
+
+    fn agents(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
+        let host = self.host();
+        let report = capacity::agents_report(&self.settings, &self.roster()?, args.refresh, host.as_deref());
+        Ok(to_json(&report.map_err(StateError)?))
+    }
+
+    fn capacity(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
+        let host = self.host();
+        let report = capacity::capacity_report(&self.settings, &self.roster()?, args.refresh, host.as_deref());
+        Ok(to_json(&report.map_err(StateError)?))
+    }
+
+    fn run(&self, args: RunToolArgs) -> Result<Value, ToolError> {
+        let roster = self.roster()?;
+        let request = RunRequest {
+            fallback: FallbackChoice::from_options(args.fallback, args.no_fallback)?,
+            cwd: args.cwd.unwrap_or_else(|| self.cwd.clone()),
+            agent: args.agent,
+            model: args.model,
+            effort: args.effort,
+            access: Access::of(args.write),
+            worktree: args.worktree,
+            resume: args.resume,
+            account: args.account,
+            wait: args.wait,
+        };
+        let new_run = plan::plan(&roster, &self.settings, request)?;
+        let task = plan::task(&args.task)?;
+        // Taken before the run starts, so passing it to next_event catches
+        // the run finishing, however soon.
+        let cursor = events::latest(&self.settings);
+        let (record, dir, mut worker) = runs::start(&self.settings, new_run, &task, &runs::spawn_worker)?;
+        // Reaped here so a worker that dies shows up as gone rather than as a zombie.
+        std::thread::spawn(move || worker.wait());
+        let _ = dir.renew_lease();
+        self.held.lock().expect("held lock").insert(record.id.clone());
+        let mut started = to_json(&RunView::new(&record, &State::Running, dir.path(), None, None));
+        started["cursor"] = json!(cursor.to_string());
+        Ok(started)
+    }
+
+    fn wait(&self, args: WaitToolArgs, id: &Value) -> Result<Value, ToolError> {
+        let (_, dir) = RunDir::open(&self.settings, &args.run)?;
+        let timeout = Duration::from_secs(wait_secs(args.timeout));
+        let state = dir.wait(Some(timeout), &|| self.is_cancelled(id));
+        self.run_view(&dir, &state, None)
+    }
+
+    fn cancel(&self, args: CancelToolArgs) -> Result<Value, ToolError> {
+        self.held.lock().expect("held lock").remove(&args.run);
+        let (_, dir) = RunDir::open(&self.settings, &args.run)?;
+        let cancelled = dir.cancel(CancelReason::User, runs::CANCEL_GRACE).map_err(StateError)?;
+        let status = CancelStatus::of(&cancelled);
+        self.run_view(&dir, &cancelled.state(&dir), Some(status))
+    }
+
+    fn runs(&self, args: RunsToolArgs) -> Result<Value, ToolError> {
+        let runs = runs::list_in(&self.settings, args.state);
+        let rows = views::rows(&self.settings, &runs).map_err(StateError)?;
+        Ok(to_json(&rows))
+    }
+
+    fn run_view(&self, dir: &RunDir, state: &State, cancel: Option<CancelStatus>) -> Result<Value, ToolError> {
+        let view = views::standing(&self.settings, dir, state, |run| match cancel {
+            Some(cancel) => to_json(&CancelView {
+                run: run.view(),
+                cancel,
+            }),
+            None => to_json(&run.view()),
+        });
+        Ok(view.map_err(StateError)?)
     }
 
     fn hold_leases(&self) {
@@ -346,13 +537,11 @@ impl Server {
             return;
         }
         reconciliation.last = Some(Instant::now());
-        let result = Roster::load(&self.settings.roster_file)
-            .map_err(|e| e.to_string())
-            .and_then(|roster| {
-                events::reconcile(&self.settings, &roster, self.settings.now(), &|id| {
-                    runs::is_going(&self.settings, id)
-                })
-            });
+        let result = self.roster().map_err(|e| e.to_string()).and_then(|roster| {
+            events::reconcile(&self.settings, &roster, self.settings.now(), &|id| {
+                runs::is_going(&self.settings, id)
+            })
+        });
         if let Err(error) = result
             && reconciliation.reported.insert(error.clone())
         {
@@ -360,30 +549,21 @@ impl Server {
         }
     }
 
-    fn next_event(&self, cursor: Option<&str>, wait_secs: u64) -> Result<Value, Failure> {
+    fn next_event(&self, args: NextEventToolArgs) -> Result<Value, ToolError> {
         self.reconcile();
-        let Some(cursor) = cursor else {
-            let latest = events::latest(&self.settings);
-            return Ok(tool_result(
-                json!({ "events": [], "cursor": latest.to_string() }),
-                false,
-            ));
+        let page = |events: &[Event], cursor: u64, truncated: bool| {
+            let occurrences: Vec<Value> = events.iter().map(occurrence).collect();
+            json!({ "events": occurrences, "cursor": cursor.to_string(), "truncated": truncated })
         };
-        let mut cursor = parse_cursor(cursor)?;
-        let deadline = Instant::now() + Duration::from_secs(wait_secs);
+        let Some(cursor) = args.cursor else {
+            return Ok(page(&[], events::latest(&self.settings), false));
+        };
+        let cursor = parse_cursor(&cursor).map_err(InvalidArguments)?;
+        let deadline = Instant::now() + Duration::from_secs(wait_secs(args.timeout));
         loop {
-            let found: Vec<Event> = events::all(&self.settings)
-                .into_iter()
-                .filter(|e| e.id > cursor)
-                .take(MAX_EVENTS)
-                .collect();
-            if !found.is_empty() || Instant::now() >= deadline || self.closed.load(Ordering::SeqCst) {
-                cursor = found.last().map_or(cursor, |e| e.id);
-                let occurrences: Vec<Value> = found.iter().map(occurrence).collect();
-                return Ok(tool_result(
-                    json!({ "events": occurrences, "cursor": cursor.to_string() }),
-                    false,
-                ));
+            let found = events::after(&self.settings, cursor, None, MAX_EVENTS, None, self.settings.now());
+            if !found.events.is_empty() || Instant::now() >= deadline || self.closed.load(Ordering::SeqCst) {
+                return Ok(page(&found.events, found.next, found.truncated));
             }
             std::thread::sleep(EVENT_POLL);
             self.reconcile();
@@ -398,27 +578,21 @@ impl Server {
                 "cursor": events::latest(&self.settings).to_string(),
                 "truncated": false,
                 "hasMore": false,
-                "nextPollMs": 5_000,
+                "nextPollMs": NEXT_POLL_MS,
             }));
         };
-        let cursor = parse_cursor(cursor)?;
+        let cursor = parse_cursor(cursor).map_err(Failure::invalid)?;
         let max_events = params["maxEvents"].as_u64().map_or(MAX_EVENTS, |n| n as usize).max(1);
         self.reconcile();
-        let log = events::all(&self.settings);
-        let (mut found, truncated) = matching(&log, name, cursor, max_age(params), self.settings.now());
-        let has_more = found.len() > max_events;
-        found.truncate(max_events);
-        let next = match found.last() {
-            Some(event) if has_more => event.id,
-            _ => log.last().map_or(cursor, |e| e.id.max(cursor)),
-        };
-        let occurrences: Vec<Value> = found.iter().map(occurrence).collect();
+        let now = self.settings.now();
+        let page = events::after(&self.settings, cursor, Some(name), max_events, max_age(params), now);
+        let occurrences: Vec<Value> = page.events.iter().map(occurrence).collect();
         Ok(json!({
             "events": occurrences,
-            "cursor": next.to_string(),
-            "truncated": truncated,
-            "hasMore": has_more,
-            "nextPollMs": 5_000,
+            "cursor": page.next.to_string(),
+            "truncated": page.truncated,
+            "hasMore": page.has_more,
+            "nextPollMs": NEXT_POLL_MS,
         }))
     }
 
@@ -427,39 +601,48 @@ impl Server {
     fn stream(&self, params: &Value, id: &Value) -> Result<(), Failure> {
         let name = event_name(params)?;
         let mut cursor = match params["cursor"].as_str() {
-            Some(cursor) => parse_cursor(cursor)?,
+            Some(cursor) => parse_cursor(cursor).map_err(Failure::invalid)?,
             None => events::latest(&self.settings),
         };
         let (low, default, high) = HEARTBEAT_MS;
         let heartbeat_ms = params["heartbeatMs"].as_u64().unwrap_or(default).clamp(low, high);
         let meta = json!({ SUBSCRIPTION_ID: id });
-        self.reconcile();
-        let log = events::all(&self.settings);
-        let (mut pending, truncated) = matching(&log, name, cursor, max_age(params), self.settings.now());
+        // A stream pushes every event there is, however many.
+        let after = |cursor: u64, max_age: Option<Duration>| {
+            self.reconcile();
+            events::after(
+                &self.settings,
+                cursor,
+                Some(name),
+                usize::MAX,
+                max_age,
+                self.settings.now(),
+            )
+        };
+        let mut page = after(cursor, max_age(params));
         self.notify(
             "notifications/events/active",
             json!({
                 "cursor": cursor.to_string(),
-                "truncated": truncated,
+                "truncated": page.truncated,
                 "heartbeatMs": heartbeat_ms,
                 "_meta": meta,
             }),
         );
-        // Every event up to here has been delivered or isn't this stream's.
-        let mut seen = log.last().map_or(cursor, |e| e.id.max(cursor));
         let mut quiet_since = Instant::now();
         loop {
             if self.is_cancelled(id) {
                 return Ok(());
             }
-            for event in &pending {
+            for event in &page.events {
                 let mut params = occurrence(event);
                 params["cursor"] = json!(event.id.to_string());
                 params["_meta"] = meta.clone();
                 self.notify("notifications/events/event", params);
                 quiet_since = Instant::now();
             }
-            cursor = seen;
+            // Every event up to here has been delivered or isn't this stream's.
+            cursor = page.next;
             if quiet_since.elapsed() >= Duration::from_millis(heartbeat_ms) {
                 self.notify(
                     "notifications/events/heartbeat",
@@ -468,10 +651,7 @@ impl Server {
                 quiet_since = Instant::now();
             }
             std::thread::sleep(EVENT_POLL);
-            self.reconcile();
-            let log = events::all(&self.settings);
-            seen = log.last().map_or(cursor, |e| e.id.max(cursor));
-            pending = matching(&log, name, cursor, None, self.settings.now()).0;
+            page = after(cursor, None);
         }
     }
 }
@@ -488,25 +668,26 @@ fn server_info() -> Value {
     json!({ "name": "brigade", "version": env!("CARGO_PKG_VERSION") })
 }
 
+fn to_json(view: &impl Serialize) -> Value {
+    serde_json::to_value(view).expect("views serialize")
+}
+
 fn tool_result(value: Value, is_error: bool) -> Value {
-    let text = match &value {
-        Value::String(text) => text.clone(),
-        other => serde_json::to_string_pretty(other).expect("json values serialize"),
-    };
+    let text = serde_json::to_string_pretty(&value).expect("json values serialize");
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
-fn parse_cursor(cursor: &str) -> Result<u64, Failure> {
+fn parse_cursor(cursor: &str) -> Result<u64, String> {
     cursor
         .parse()
-        .map_err(|_| Failure::invalid(format!("`{cursor}` isn't a cursor brigade gave")))
+        .map_err(|_| format!("`{cursor}` isn't a cursor brigade gave"))
 }
 
 fn event_name(params: &Value) -> Result<EventName, Failure> {
     let name = params["name"].as_str().unwrap_or_default();
     let Some(event) = EventName::parse(name) else {
         return Err(Failure {
-            code: -32023,
+            code: UNKNOWN_EVENT,
             message: format!("brigade has no event {name}"),
             data: Some(json!({ "kind": "event" })),
         });
@@ -521,25 +702,6 @@ fn max_age(params: &Value) -> Option<Duration> {
     params["maxAgeMs"].as_u64().map(Duration::from_millis)
 }
 
-/// The events named `name` after `cursor`, and whether any after it are gone:
-/// pruned from the log, or older than `max_age` at `now`.
-fn matching(log: &[Event], name: EventName, cursor: u64, max_age: Option<Duration>, now: u64) -> (Vec<Event>, bool) {
-    let pruned = log.first().is_some_and(|first| first.id > cursor + 1);
-    let oldest = max_age.map(|age| now.saturating_sub(age.as_secs()));
-    let mut too_old = false;
-    let found = log
-        .iter()
-        .filter(|e| e.id > cursor && e.kind.name() == name)
-        .filter(|e| {
-            let keep = oldest.is_none_or(|oldest| e.at >= oldest);
-            too_old |= !keep;
-            keep
-        })
-        .cloned()
-        .collect();
-    (found, pruned || too_old)
-}
-
 fn occurrence(event: &Event) -> Value {
     json!({
         "eventId": event.id.to_string(),
@@ -549,128 +711,173 @@ fn occurrence(event: &Event) -> Value {
     })
 }
 
-fn tools() -> Value {
-    let refresh = json!({
-        "type": "boolean",
-        "description": "Read every account's quotas from its harness first: free, but takes a few seconds",
-    });
-    let run = json!({ "type": "string", "description": "The run's id, as `run` or `runs` gave it" });
-    let timeout = json!({
-        "type": "integer",
-        "minimum": 0,
-        "maximum": LONGEST_WAIT_SECS,
-        "description": format!("Seconds to wait, at most {LONGEST_WAIT_SECS} (the default)"),
-    });
-    json!([
-        {
-            "name": "agents",
-            "title": "Agents",
-            "description": "Every brigade agent: its `description` (what it is), what it's best for, its benchmark (an \
-                intelligence score, and the cost and minutes of one benchmark task), and its routes, each with the \
-                `product` it runs in there and its `state` (free; full, so a run \
-                waits for a slot; limited, with `limit.until` or `limit.retry_at`; or probing, while run `limit.probe` \
-                tries a limit whose backoff ran out and other runs wait for it) and the quotas covering it. Start here to pick an agent \
-                for a task.",
-            "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
-            "annotations": { "readOnlyHint": true },
-        },
-        {
-            "name": "capacity",
-            "title": "Capacity",
-            "description": "Every account: its `state` (free; full; limited or probing, with the `limit` on the \
-                whole account; every_model_limited; no_agents), its agents and what holds each back, runs going \
-                against its max_runs, and its quotas.",
-            "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
-            "annotations": { "readOnlyHint": true },
-        },
-        {
-            "name": "run",
-            "title": "Start a run",
-            "description": "Hands a task to an agent and returns at once with the run's id and a `cursor`. Collect \
-                the reply with `wait`, or pass the cursor to `next_event` to hear when it finishes. The agent knows \
-                only what the task says, so write it for a colleague new to the work. Runs are read-only unless \
-                `write` is set. A run that hits a usage limit ends as limited, says when the limit resets, and \
-                moves to another account offering the agent if there is one.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["agent", "task"],
-                "properties": {
-                    "agent": { "type": "string", "description": "An agent's name, from `agents`" },
-                    "task": { "type": "string", "description": "The whole task, as the agent should read it" },
-                    "cwd": { "type": "string", "description": "Absolute path of the directory to run in; defaults to the directory this server started in" },
-                    "write": { "type": "boolean", "description": "Let the agent change files" },
-                    "worktree": { "type": "boolean", "description": "With `write`, run in a new git worktree on branch brigade/<run id>; brigade commits the changes there" },
-                    "model": { "type": "string", "description": "A model id to use instead of the agent's own" },
-                    "effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max", "ultra"] },
-                    "resume": { "type": "string", "description": "A session a previous run gave, to continue it; pass the same `cwd`" },
-                    "account": { "type": "string", "description": "Run on this account's route alone" },
-                    "fallback": { "type": "string", "description": "An agent to take over if this one hits its usage limit" },
-                    "no_fallback": { "type": "boolean", "description": "Don't switch to the roster's fallback agent on a usage limit" },
-                    "wait": { "type": "boolean", "description": "Wait for a limited agent's limit to reset instead of ending as limited" },
-                },
-            },
-        },
-        {
-            "name": "wait",
-            "title": "Wait for a run",
-            "description": "Waits for a run to finish and returns its reply (`status` done, with `message` and \
-                `session`), or how it failed, was limited or cancelled. A run still going comes back with status \
-                running or waiting; call again.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["run"],
-                "properties": { "run": run, "timeout": timeout },
-            },
-            "annotations": { "readOnlyHint": true },
-        },
-        {
-            "name": "cancel",
-            "title": "Cancel a run",
-            "description": "Stops a run and everything its agent started. `cancel: \"still_stopping\"` means the run is still ending; `wait` gives its outcome.",
-            "inputSchema": { "type": "object", "required": ["run"], "properties": { "run": run } },
-            "annotations": { "destructiveHint": true },
-        },
-        {
-            "name": "runs",
-            "title": "Runs",
-            "description": "Every run brigade has kept (a week's worth), oldest first, with its agent, account and state.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "state": { "type": "string", "enum": RunStatus::value_variants() },
-                },
-            },
-            "annotations": { "readOnlyHint": true },
-        },
-        {
-            "name": "next_event",
-            "title": "Next event",
-            "description": "Waits for something to happen and returns it: run_finished (a run's state: done, \
-                failed, limited or cancelled), limit_hit (an account or model ran out of usage, until when) or \
-                limit_lifted (it can take runs again). Pass the `cursor` from the last `run` or `next_event` \
-                result; without one, it returns a cursor for now at once.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "cursor": { "type": "string", "description": "The cursor from the last `run` or `next_event` result" },
-                    "timeout": timeout,
-                },
-            },
-            "annotations": { "readOnlyHint": true },
-        },
-    ])
+fn tools() -> Vec<Value> {
+    Tool::ALL.into_iter().map(Tool::schema).collect()
 }
 
-fn event_types() -> Value {
+impl Tool {
+    /// The tool as `tools/list` describes it. Its `inputSchema` lists the
+    /// fields of the struct `call` reads its arguments into.
+    fn schema(self) -> Value {
+        let refresh = json!({
+            "type": "boolean",
+            "description": "Read every account's quotas from its harness first: free, but takes a few seconds",
+        });
+        let run = json!({ "type": "string", "description": "The run's id, as `run` or `runs` gave it" });
+        let timeout = json!({
+            "type": "integer",
+            "minimum": 0,
+            "maximum": LONGEST_WAIT_SECS,
+            "description": format!("Seconds to wait, at most {LONGEST_WAIT_SECS} (the default)"),
+        });
+        let refresh_failures = "`refresh_failures` lists what a refresh couldn't read, each with its `account`, \
+            `what` (usage or served_models), `kind` and `message`; the rest is then as it was last read.";
+        match self {
+            Tool::Agents => json!({
+                "name": self,
+                "title": "Agents",
+                "description": format!(
+                    "Every brigade agent, in `agents`: its `description` (what it is), what it's best for, its \
+                     benchmark (an intelligence score, and the cost and minutes of one benchmark task), and its \
+                     routes, each with the `product` it runs in there and its `state` (free; full, so a run waits \
+                     for a slot; limited, with `limit.until` or `limit.retry_at`; or probing, while run \
+                     `limit.probe` tries a limit whose backoff ran out and other runs wait for it) and the quotas \
+                     covering it. {refresh_failures} Start here to pick an agent for a task."
+                ),
+                "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
+                "annotations": { "readOnlyHint": true },
+            }),
+            Tool::Capacity => json!({
+                "name": self,
+                "title": "Capacity",
+                "description": format!(
+                    "Every account, in `accounts`: its `state` (free; full; limited or probing, with the `limit` \
+                     on the whole account; every_model_limited; no_agents), its agents and what holds each back, \
+                     runs going against its max_runs, and its quotas. {refresh_failures}"
+                ),
+                "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
+                "annotations": { "readOnlyHint": true },
+            }),
+            Tool::Run => json!({
+                "name": self,
+                "title": "Start a run",
+                "description": "Hands a task to an agent and returns at once with the run's id and a `cursor`. \
+                    Collect the reply with `wait`, or pass the cursor to `next_event` to hear when it finishes. The \
+                    agent knows only what the task says, so write it for a colleague new to the work. Runs are \
+                    read-only unless `write` is set. A run that hits a usage limit ends as limited, says when the \
+                    limit resets, and moves to another account offering the agent if there is one. A run that \
+                    can't start comes back as an `error` with a `kind` and a `message`.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["agent", "task"],
+                    "properties": {
+                        "agent": { "type": "string", "description": "An agent's name, from `agents`" },
+                        "task": { "type": "string", "description": "The whole task, as the agent should read it" },
+                        "cwd": {
+                            "type": "string",
+                            "description": "Absolute path of the directory to run in; defaults to the directory \
+                                this server started in",
+                        },
+                        "write": { "type": "boolean", "description": "Let the agent change files" },
+                        "worktree": {
+                            "type": "boolean",
+                            "description": "With `write`, run in a new git worktree on branch brigade/<run id>; \
+                                brigade commits the changes there",
+                        },
+                        "model": { "type": "string", "description": "A model id to use instead of the agent's own" },
+                        "effort": { "type": "string", "enum": Effort::value_variants() },
+                        "resume": {
+                            "type": "string",
+                            "description": "A session a previous run gave, to continue it; pass the same `cwd`",
+                        },
+                        "account": { "type": "string", "description": "Run on this account's route alone" },
+                        "fallback": {
+                            "type": "string",
+                            "description": "An agent to take over if this one hits its usage limit",
+                        },
+                        "no_fallback": {
+                            "type": "boolean",
+                            "description": "Don't switch to the roster's fallback agent on a usage limit",
+                        },
+                        "wait": {
+                            "type": "boolean",
+                            "description": "Wait for a limited agent's limit to reset instead of ending as limited",
+                        },
+                    },
+                },
+            }),
+            Tool::Wait => json!({
+                "name": self,
+                "title": "Wait for a run",
+                "description": "Waits for a run to finish and returns its reply (`status` done, with `message` and \
+                    `session`), or how it failed, was limited or cancelled. A run still going comes back with \
+                    status running or waiting; call again.",
+                "inputSchema": {
+                    "type": "object",
+                    "required": ["run"],
+                    "properties": { "run": run, "timeout": timeout },
+                },
+                "annotations": { "readOnlyHint": true },
+            }),
+            Tool::Cancel => json!({
+                "name": self,
+                "title": "Cancel a run",
+                "description": "Stops a run and everything its agent started. `cancel: \"still_stopping\"` means \
+                    the run is still ending; `wait` gives its outcome.",
+                "inputSchema": { "type": "object", "required": ["run"], "properties": { "run": run } },
+                "annotations": { "destructiveHint": true },
+            }),
+            Tool::Runs => json!({
+                "name": self,
+                "title": "Runs",
+                "description": format!(
+                    "Every run brigade has kept ({} days' worth), oldest first, with its agent, account and state.",
+                    runs::KEEP_RUNS.as_secs() / DAY_SECS
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "state": { "type": "string", "enum": RunStatus::value_variants() },
+                    },
+                },
+                "annotations": { "readOnlyHint": true },
+            }),
+            Tool::NextEvent => json!({
+                "name": self,
+                "title": "Next event",
+                "description": "Waits for something to happen and returns it: run_finished (a run's state: done, \
+                    failed, limited or cancelled), limit_hit (an account or model ran out of usage, until when) or \
+                    limit_lifted (it can take runs again). Pass the `cursor` from the last `run` or `next_event` \
+                    result; without one, it returns a cursor for now at once. `truncated` means events after the \
+                    cursor were dropped from the log before this call.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "cursor": {
+                            "type": "string",
+                            "description": "The cursor from the last `run` or `next_event` result",
+                        },
+                        "timeout": timeout,
+                    },
+                },
+                "annotations": { "readOnlyHint": true },
+            }),
+        }
+    }
+}
+
+fn event_types() -> Vec<Value> {
+    EventName::ALL.into_iter().map(event_type).collect()
+}
+
+/// An event as `events/list` describes it. Its `payloadSchema` lists the
+/// fields `events::Kind` gives the event.
+fn event_type(name: EventName) -> Value {
     let model = json!({ "type": "string", "description": "The model it's on; absent when it's on the whole account" });
-    let no_arguments = json!({ "type": "object", "properties": {}, "additionalProperties": false });
-    json!([
-        {
-            "name": "run_finished",
-            "description": "A run ended: done, failed, limited or cancelled. `wait` on it for the reply.",
-            "delivery": ["poll", "push"],
-            "inputSchema": no_arguments,
-            "payloadSchema": {
+    let (description, payload) = match name {
+        EventName::RunFinished => (
+            "A run ended: done, failed, limited or cancelled. `wait` on it for the reply.",
+            json!({
                 "type": "object",
                 "required": ["run", "agent", "account", "state"],
                 "properties": {
@@ -679,14 +886,11 @@ fn event_types() -> Value {
                     "account": { "type": "string" },
                     "state": { "type": "string", "enum": RunStatus::FINISHED },
                 },
-            },
-        },
-        {
-            "name": "limit_hit",
-            "description": "An account, or one model on it, ran out of usage. Runs there end as limited until it lifts.",
-            "delivery": ["poll", "push"],
-            "inputSchema": no_arguments,
-            "payloadSchema": {
+            }),
+        ),
+        EventName::LimitHit => (
+            "An account, or one model on it, ran out of usage. Runs there end as limited until it lifts.",
+            json!({
                 "type": "object",
                 "required": ["account"],
                 "properties": {
@@ -709,19 +913,192 @@ fn event_types() -> Value {
                         },
                     },
                 },
-            },
-        },
-        {
-            "name": "limit_lifted",
-            "description": "A limit reset, was cleared, or its backoff ran out so one run may try it: the account or \
-                model takes runs again. A run that then probes the limit brings a new limit_hit.",
-            "delivery": ["poll", "push"],
-            "inputSchema": no_arguments,
-            "payloadSchema": {
+            }),
+        ),
+        EventName::LimitLifted => (
+            "A limit reset, was cleared, or its backoff ran out so one run may try it: the account or model takes \
+             runs again. A run that then probes the limit brings a new limit_hit.",
+            json!({
                 "type": "object",
                 "required": ["account"],
                 "properties": { "account": { "type": "string" }, "model": model },
-            },
-        },
-    ])
+            }),
+        ),
+    };
+    json!({
+        "name": name,
+        "description": description,
+        "delivery": ["poll", "push"],
+        "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+        "payloadSchema": payload,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::accounts::{Cause, Scope, UsedUp, Window};
+    use crate::events::Kind;
+
+    fn keys(object: &Value) -> BTreeSet<&str> {
+        object
+            .as_object()
+            .unwrap_or_else(|| panic!("not an object: {object}"))
+            .keys()
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn a_wait_longer_than_a_tool_call_may_take_is_cut_to_the_limit() {
+        assert_eq!(wait_secs(Some(600)), LONGEST_WAIT_SECS);
+        assert_eq!(wait_secs(Some(5)), 5);
+        assert_eq!(
+            wait_secs(None),
+            LONGEST_WAIT_SECS,
+            "a call that names none waits as long as it may"
+        );
+    }
+
+    /// The tool's arguments with every one of them given.
+    fn every_argument(tool: Tool) -> Value {
+        let run = || RunId::parse("sol-000001").unwrap();
+        match tool {
+            Tool::Agents | Tool::Capacity => to_json(&RefreshToolArgs { refresh: true }),
+            Tool::Run => to_json(&RunToolArgs {
+                agent: "sol".into(),
+                task: "go".into(),
+                cwd: Some("/work".into()),
+                write: true,
+                worktree: true,
+                model: Some("example-model-30b".into()),
+                effort: Some(Effort::High),
+                resume: Some("session-1".into()),
+                account: Some("codex".into()),
+                fallback: Some("opus".into()),
+                no_fallback: true,
+                wait: true,
+            }),
+            Tool::Wait => to_json(&WaitToolArgs {
+                run: run(),
+                timeout: Some(5),
+            }),
+            Tool::Cancel => to_json(&CancelToolArgs { run: run() }),
+            Tool::Runs => to_json(&RunsToolArgs {
+                state: Some(RunStatus::Running),
+            }),
+            Tool::NextEvent => to_json(&NextEventToolArgs {
+                cursor: Some("7".into()),
+                timeout: Some(5),
+            }),
+        }
+    }
+
+    fn takes(tool: Tool, given: &Value) -> bool {
+        match tool {
+            Tool::Agents | Tool::Capacity => arguments::<RefreshToolArgs>(given).is_ok(),
+            Tool::Run => arguments::<RunToolArgs>(given).is_ok(),
+            Tool::Wait => arguments::<WaitToolArgs>(given).is_ok(),
+            Tool::Cancel => arguments::<CancelToolArgs>(given).is_ok(),
+            Tool::Runs => arguments::<RunsToolArgs>(given).is_ok(),
+            Tool::NextEvent => arguments::<NextEventToolArgs>(given).is_ok(),
+        }
+    }
+
+    #[test]
+    fn each_tools_schema_lists_exactly_the_arguments_it_takes() {
+        for tool in Tool::ALL {
+            let schema = tool.schema();
+            let input = &schema["inputSchema"];
+            let every = every_argument(tool);
+            assert_eq!(keys(&input["properties"]), keys(&every), "{tool:?}");
+            assert!(takes(tool, &every), "{tool:?} doesn't take what its schema lists");
+
+            let required: Vec<&str> = input["required"]
+                .as_array()
+                .map(|names| names.iter().map(|name| name.as_str().unwrap()).collect())
+                .unwrap_or_default();
+            let mut only_required = every.clone();
+            only_required
+                .as_object_mut()
+                .unwrap()
+                .retain(|name, _| required.contains(&name.as_str()));
+            assert!(
+                takes(tool, &only_required),
+                "{tool:?} needs more than its schema requires"
+            );
+            for name in required {
+                let mut without = only_required.clone();
+                without.as_object_mut().unwrap().remove(name);
+                assert!(
+                    !takes(tool, &without),
+                    "{tool:?} doesn't need `{name}`, which its schema requires"
+                );
+            }
+        }
+    }
+
+    /// Events of one name that between them have every field it can have.
+    fn events_named(name: EventName) -> Vec<Kind> {
+        let on_a_model = || Scope::Model("example-model-30b".into());
+        match name {
+            EventName::RunFinished => vec![Kind::RunFinished {
+                run: RunId::parse("sol-000001").unwrap(),
+                agent: "sol".into(),
+                account: "codex".into(),
+                state: RunStatus::Done,
+            }],
+            EventName::LimitHit => vec![
+                Kind::LimitHit {
+                    account: "agy".into(),
+                    scope: on_a_model(),
+                    until: Some(9_000),
+                    cause: Cause::Message("out of usage".into()),
+                },
+                Kind::LimitHit {
+                    account: "agy".into(),
+                    scope: Scope::Account,
+                    until: None,
+                    cause: Cause::Quota(UsedUp {
+                        name: "example quota".into(),
+                        window: Window::Minutes(300),
+                    }),
+                },
+            ],
+            EventName::LimitLifted => vec![
+                Kind::LimitLifted {
+                    account: "agy".into(),
+                    scope: on_a_model(),
+                },
+                Kind::LimitLifted {
+                    account: "agy".into(),
+                    scope: Scope::Account,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn each_events_payload_schema_lists_the_fields_the_event_has() {
+        for name in EventName::ALL {
+            let schema = event_type(name);
+            let payload = &schema["payloadSchema"];
+            let data: Vec<Value> = events_named(name)
+                .iter()
+                .map(|kind| {
+                    assert_eq!(kind.name(), name);
+                    kind.data()
+                })
+                .collect();
+            let had: BTreeSet<&str> = data.iter().flat_map(keys).collect();
+            assert_eq!(keys(&payload["properties"]), had, "{name:?}");
+            for required in payload["required"].as_array().unwrap() {
+                let required = required.as_str().unwrap();
+                assert!(
+                    data.iter().all(|data| data.get(required).is_some()),
+                    "not every {name:?} has `{required}`"
+                );
+            }
+        }
+    }
 }

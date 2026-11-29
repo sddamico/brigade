@@ -1,6 +1,7 @@
 //! Worktrees give each writer on a team its own checkout, on a branch of its
 //! own, so their changes can be reviewed and merged one at a time.
 
+use crate::kinded::Kinded;
 use crate::run_id::RunId;
 use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
@@ -81,6 +82,29 @@ pub enum CantBranch {
     NoCommit { repo: PathBuf },
 }
 
+impl Kinded for CantBranch {
+    fn kind(&self) -> &'static str {
+        match self {
+            CantBranch::NotInARepo { .. } => "worktree_needs_a_repo",
+            CantBranch::NoCommit { .. } => "worktree_needs_a_commit",
+        }
+    }
+}
+
+/// Why a run's worktree wasn't made.
+#[derive(Debug, PartialEq)]
+pub enum CreateError {
+    CantBranch(CantBranch),
+    /// git failed, with what it said.
+    Git(String),
+}
+
+impl From<String> for CreateError {
+    fn from(error: String) -> CreateError {
+        CreateError::Git(error)
+    }
+}
+
 impl fmt::Display for CantBranch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -109,8 +133,8 @@ pub fn branchable(cwd: &Path) -> Result<PathBuf, CantBranch> {
 /// Creates a worktree on a new `brigade/<run id>` branch from the HEAD of the
 /// repo containing `cwd`, and returns it with the directory to run in: the same
 /// subdirectory of the worktree that `cwd` is of the repo.
-pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktree, PathBuf), String> {
-    let root = branchable(cwd).map_err(|e| e.to_string())?;
+pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktree, PathBuf), CreateError> {
+    let root = branchable(cwd).map_err(CreateError::CantBranch)?;
     let prefix = git(cwd, &["rev-parse", "--show-prefix"])?.trim().to_string();
     let left_out_uncommitted = !git(&root, &["status", "--porcelain"])?.trim().is_empty();
     let repo = main_checkout(&root)?;
@@ -128,7 +152,7 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
         if !branch_existed {
             let _ = git(&root, &["branch", "--quiet", "-D", &branch]);
         }
-        return Err(error);
+        return Err(CreateError::Git(error));
     }
     let base = git(&path, &["rev-parse", "HEAD"])?.trim().to_string();
     // Deleting the branch deletes this with it.

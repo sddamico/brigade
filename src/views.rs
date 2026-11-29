@@ -7,11 +7,57 @@ use crate::capacity::LimitHold;
 use crate::effort::Effort;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
-use crate::runs::{CancelOutcome, LeftBehind, Outcome, Run, RunRecord, State, StoredRoute, Waited, Why};
-use crate::worker::{Held, Hold};
+use crate::runs::{CancelOutcome, LeftBehind, Outcome, Run, RunDir, RunRecord, State, StoredRoute, Waited, Why};
+use crate::settings::Settings;
+use crate::worker::{self, Held, Hold};
 use crate::worktree::{CheckoutChange, WorktreeReport, WorktreeState};
 use serde::Serialize;
 use std::path::Path;
+
+/// A run where it stands, with everything there is to say about it.
+pub struct Standing<'a> {
+    pub record: &'a RunRecord,
+    pub state: &'a State,
+    /// The run's directory, with the harness's logs.
+    pub logs: &'a Path,
+    /// What became of its worktree, once it ended.
+    pub worktree: Option<&'a WorktreeReport>,
+    /// What holds it back, while it waits.
+    pub hold: Option<&'a Hold<'a>>,
+}
+
+impl<'a> Standing<'a> {
+    pub fn view(&self) -> RunView<'a> {
+        RunView::new(self.record, self.state, self.logs, self.worktree, self.hold)
+    }
+}
+
+/// Shows `then` the run in `dir` as it stands in `state`. The record is read
+/// afresh, since a run that fell back now names its fallback's route.
+pub fn standing<T>(
+    settings: &Settings,
+    dir: &RunDir,
+    state: &State,
+    then: impl FnOnce(&Standing) -> T,
+) -> Result<T, String> {
+    let record = dir.record().map_err(|e| e.to_string())?;
+    let worktree = dir.worktree_report();
+    let hold = worker::hold(settings, &record, state)?;
+    Ok(then(&Standing {
+        record: &record,
+        state,
+        logs: dir.path(),
+        worktree: worktree.as_ref(),
+        hold: hold.as_ref(),
+    }))
+}
+
+/// Each run as a listing shows it, on the route it's listed under.
+pub fn rows<'a>(settings: &Settings, runs: &'a [Run]) -> Result<Vec<RunRow<'a>>, String> {
+    runs.iter()
+        .map(|run| Ok(RunRow::new(run, worker::listed_on(settings, run)?)))
+        .collect()
+}
 
 /// A run and where it stands: `run --json`, `wait --json` and the MCP `run`
 /// and `wait` tools.

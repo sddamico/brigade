@@ -3,6 +3,7 @@
 
 use crate::accounts::{self, AccountState, Availability, Cause, Cleared, Lifts, LimitInEffect, Quota, Scope, Usage};
 use crate::effort::Effort;
+use crate::kinded::Kinded;
 use crate::roster::{Account, Benchmark, Roster, Route, Source};
 use crate::run_id::RunId;
 use crate::runs::{self, State};
@@ -361,8 +362,19 @@ pub struct RefreshFailure {
     pub error: RefreshError,
 }
 
+/// A refresh failure as `--json` and the MCP tools show it, with the
+/// `message` the command line prints.
+#[derive(Debug, Serialize)]
+pub struct RefreshFailureView {
+    pub account: String,
+    pub what: Refreshed,
+    pub kind: &'static str,
+    pub message: String,
+}
+
 /// What a refresh reads from an account.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Refreshed {
     Usage,
     ServedModels,
@@ -375,6 +387,23 @@ pub enum RefreshError {
     Unread(String),
     /// It was read, but didn't reach the account's state.
     Unrecorded(String),
+}
+
+impl Kinded for RefreshFailure {
+    fn kind(&self) -> &'static str {
+        match self.error {
+            RefreshError::Unset(_) => "unset_var",
+            RefreshError::Unread(_) => "unread",
+            RefreshError::Unrecorded(_) => "unrecorded",
+        }
+    }
+
+    fn message_for(&self, mcp_host: Option<&str>) -> String {
+        match &self.error {
+            RefreshError::Unset(unset) => unset.message_for(mcp_host),
+            _ => self.to_string(),
+        }
+    }
 }
 
 impl From<ReadError> for RefreshError {
@@ -465,6 +494,68 @@ pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFai
         }
     }
     failures
+}
+
+/// What `brigade agents` reports, as `--json` and the MCP tool print it.
+#[derive(Debug, Serialize)]
+pub struct AgentsReport {
+    pub agents: Vec<AgentView>,
+    /// What a refresh couldn't read or record; none unless one was asked for.
+    pub refresh_failures: Vec<RefreshFailureView>,
+}
+
+/// What `brigade capacity` reports, as `--json` and the MCP tool print it.
+#[derive(Debug, Serialize)]
+pub struct CapacityReport {
+    pub accounts: Vec<AccountCapacity>,
+    /// What a refresh couldn't read or record; none unless one was asked for.
+    pub refresh_failures: Vec<RefreshFailureView>,
+}
+
+/// Every agent as it stands now, after reading every account's quotas when
+/// `refresh` asks. `mcp_host` is the host of the session the report is for,
+/// when it's for one.
+pub fn agents_report(
+    settings: &Settings,
+    roster: &Roster,
+    refresh: bool,
+    mcp_host: Option<&str>,
+) -> Result<AgentsReport, String> {
+    let refresh_failures = refreshed(settings, roster, refresh, mcp_host);
+    Ok(AgentsReport {
+        agents: agents(settings, roster, settings.now())?,
+        refresh_failures,
+    })
+}
+
+/// Every account as it stands now, after reading its quotas when `refresh`
+/// asks, for a session in `mcp_host` when it's for one.
+pub fn capacity_report(
+    settings: &Settings,
+    roster: &Roster,
+    refresh: bool,
+    mcp_host: Option<&str>,
+) -> Result<CapacityReport, String> {
+    let refresh_failures = refreshed(settings, roster, refresh, mcp_host);
+    Ok(CapacityReport {
+        accounts: capacity(settings, roster, settings.now())?,
+        refresh_failures,
+    })
+}
+
+fn refreshed(settings: &Settings, roster: &Roster, refresh: bool, mcp_host: Option<&str>) -> Vec<RefreshFailureView> {
+    if !refresh {
+        return Vec::new();
+    }
+    self::refresh(settings, roster, settings.now())
+        .into_iter()
+        .map(|failure| RefreshFailureView {
+            kind: failure.kind(),
+            message: failure.message_for(mcp_host),
+            account: failure.account,
+            what: failure.what,
+        })
+        .collect()
 }
 
 /// Why `clear` changed nothing.

@@ -6,6 +6,7 @@
 use crate::access::Access;
 use crate::effort::{Effort, Efforts};
 use crate::harness::Harness;
+use crate::kinded::Kinded;
 use crate::report::listing;
 use crate::roster::{Agent, FallbackError, Roster, Route};
 use crate::runs::{NewRun, StoredRoute, Task};
@@ -110,9 +111,6 @@ pub enum PlanError {
 pub struct Unset {
     pub var: UnsetVar,
     pub role: RouteRole,
-    /// The host whose MCP server started brigade, which may have passed on
-    /// fewer variables than the user's shell has.
-    pub mcp_host: Option<String>,
 }
 
 /// The efforts one route takes.
@@ -144,10 +142,8 @@ pub enum NamedBy {
     Roster,
 }
 
-impl PlanError {
-    /// A name for the kind of error that stays the same when its wording
-    /// changes.
-    pub fn kind(&self) -> &'static str {
+impl Kinded for PlanError {
+    fn kind(&self) -> &'static str {
         match self {
             PlanError::InCodexSandbox => "in_codex_sandbox",
             PlanError::TooDeep { .. } => "too_deep",
@@ -167,16 +163,45 @@ impl PlanError {
             PlanError::UnsetVar(_) => "unset_var",
             PlanError::WorktreeNeedsWrite => "worktree_needs_write",
             PlanError::WorktreeWithResume => "worktree_with_resume",
-            PlanError::Worktree(CantBranch::NotInARepo { .. }) => "worktree_needs_a_repo",
-            PlanError::Worktree(CantBranch::NoCommit { .. }) => "worktree_needs_a_commit",
+            PlanError::Worktree(cant) => cant.kind(),
             PlanError::FallbackWithResume => "fallback_with_resume",
             PlanError::FallbackAndNoFallback => "fallback_and_no_fallback",
             PlanError::EmptyTask => "empty_task",
             PlanError::BadCwd { .. } => "bad_cwd",
         }
     }
+
+    fn message_for(&self, mcp_host: Option<&str>) -> String {
+        match self {
+            PlanError::UnsetVar(unset) => unset.message_for(mcp_host),
+            other => other.to_string(),
+        }
+    }
 }
 
+impl Unset {
+    /// The variable, in whose environment, and how the run can go ahead
+    /// without the route that needs it.
+    fn message_for(&self, mcp_host: Option<&str>) -> String {
+        let unset = self.var.message_for(mcp_host);
+        match &self.role {
+            RouteRole::First => unset,
+            RouteRole::Later { first_account } => {
+                format!("{unset}; --account {first_account} runs without that route")
+            }
+            RouteRole::Fallback {
+                of,
+                named_by: NamedBy::Call,
+            } => format!("{unset}; it's {of}'s fallback, so leave out --fallback to run without it"),
+            RouteRole::Fallback {
+                of,
+                named_by: NamedBy::Roster,
+            } => format!("{unset}; it's {of}'s fallback, so --no-fallback runs without it"),
+        }
+    }
+}
+
+/// The error as the command line says it.
 impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -230,27 +255,7 @@ impl fmt::Display for PlanError {
                 "{agent} runs in {harness}, which can't continue a session: its harness has no resume_args"
             ),
             PlanError::Fallback { agent, error } => write!(f, "{agent} {error}"),
-            PlanError::UnsetVar(unset) => {
-                let Unset { var, role, mcp_host } = unset.as_ref();
-                write!(f, "{var}")?;
-                if let Some(host) = mcp_host {
-                    write!(f, " in the environment {host} gave brigade's MCP server")?;
-                }
-                match role {
-                    RouteRole::First => Ok(()),
-                    RouteRole::Later { first_account } => {
-                        write!(f, "; --account {first_account} runs without that route")
-                    }
-                    RouteRole::Fallback {
-                        of,
-                        named_by: NamedBy::Call,
-                    } => write!(f, "; it's {of}'s fallback, so leave out --fallback to run without it"),
-                    RouteRole::Fallback {
-                        of,
-                        named_by: NamedBy::Roster,
-                    } => write!(f, "; it's {of}'s fallback, so --no-fallback runs without it"),
-                }
-            }
+            PlanError::UnsetVar(unset) => f.write_str(&unset.message_for(None)),
             PlanError::WorktreeNeedsWrite => {
                 f.write_str("--worktree needs --write: brigade commits the run's changes on the worktree's branch")
             }
@@ -298,15 +303,7 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
         name: request.agent.clone(),
         known: roster.names().into_iter().map(String::from).collect(),
     })?;
-    let unset = |role: RouteRole| {
-        move |var: UnsetVar| {
-            PlanError::UnsetVar(Box::new(Unset {
-                var,
-                role,
-                mcp_host: settings.mcp_host.clone(),
-            }))
-        }
-    };
+    let unset = |role: RouteRole| move |var: UnsetVar| PlanError::UnsetVar(Box::new(Unset { var, role }));
 
     let own = own_routes(roster, agent, &request)?;
     let first_account = own[0].account.clone();
@@ -809,7 +806,6 @@ mod tests {
         let with = |set: &[&str], fallback: FallbackChoice| {
             let settings = Settings {
                 env: Env::from_pairs(set.iter().map(|name| (*name, "example-model-30b"))),
-                mcp_host: None,
                 ..test_settings(dir.path()).0
             };
             let request = RunRequest {

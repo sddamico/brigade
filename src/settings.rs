@@ -10,9 +10,7 @@ use std::time::Duration;
 pub const MAX_DEPTH: u32 = 2;
 
 pub const DEPTH_VAR: &str = "BRIGADE_DEPTH";
-const LEASE_VAR: &str = "BRIGADE_LEASE_SECS";
-/// The host an MCP server's CLI runs under, as it named itself.
-pub const MCP_HOST_VAR: &str = "BRIGADE_MCP_HOST";
+pub const LEASE_VAR: &str = "BRIGADE_LEASE_SECS";
 
 /// What brigade reads beyond HOME. A host that starts MCP servers with few
 /// variables, as Codex does, is asked to pass these.
@@ -58,9 +56,6 @@ pub struct Settings {
     /// dies with the shell call that started it, and a harness may not reach
     /// its API.
     pub in_codex_sandbox: bool,
-    /// The host whose MCP server started this CLI, which may not have passed
-    /// on the user's whole environment.
-    pub mcp_host: Option<String>,
 }
 
 impl Settings {
@@ -107,7 +102,6 @@ impl Settings {
             // sandbox. Not CODEX_SANDBOX_NETWORK_DISABLED: Codex keeps that one for
             // commands the user approved to run outside the sandbox, too.
             in_codex_sandbox: set("CODEX_SANDBOX") == Some("seatbelt") || probes.in_codex_linux_sandbox,
-            mcp_host: set(MCP_HOST_VAR).map(str::to_owned),
             local_zone: probes.local_zone,
             clock,
             env,

@@ -13,6 +13,7 @@ use crate::accounts::{Cause, Lifts, LimitInEffect, Scope};
 use crate::effort::{Effort, Efforts};
 use crate::events;
 use crate::harness::Harness;
+use crate::kinded::Kinded;
 use crate::lock::write_atomic;
 use crate::process::{Tree, is_alive};
 use crate::roster;
@@ -25,7 +26,7 @@ use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 use crate::worker_log::note;
 #[cfg(test)]
 use crate::worktree::WorktreeState;
-use crate::worktree::{self, Worktree, WorktreeReport};
+use crate::worktree::{self, CantBranch, CreateError, Worktree, WorktreeReport};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -423,6 +424,16 @@ pub enum OpenError {
     },
 }
 
+impl Kinded for OpenError {
+    fn kind(&self) -> &'static str {
+        match self {
+            OpenError::NoSuchRun { .. } => "no_such_run",
+            OpenError::OtherVersion { .. } => "run_from_another_version",
+            OpenError::Unreadable { .. } => "run_unreadable",
+        }
+    }
+}
+
 impl fmt::Display for OpenError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -450,6 +461,16 @@ pub enum CancelOutcome {
     /// Its worker is alive but hasn't stopped within the grace period, as
     /// when it's still tidying a large worktree. It stops on its own.
     StillStopping,
+}
+
+impl CancelOutcome {
+    /// Where the run in `dir` stands after the cancel.
+    pub fn state(self, dir: &RunDir) -> State {
+        match self {
+            CancelOutcome::Stopped(outcome) | CancelOutcome::AlreadyFinished(outcome) => State::Finished(outcome),
+            CancelOutcome::StillStopping => dir.state(),
+        }
+    }
 }
 
 /// How a run's worktree is left once the run ends.
@@ -851,6 +872,40 @@ impl Task {
     }
 }
 
+/// Why a planned run didn't start. Each holds what went wrong, as the
+/// system said it.
+#[derive(Debug, PartialEq)]
+pub enum StartError {
+    /// Its directory or its request couldn't be written.
+    RunDir(String),
+    /// Its cwd stopped being somewhere to branch from after it was planned.
+    CantBranch(CantBranch),
+    /// git couldn't make its worktree.
+    Worktree(String),
+    /// Its worker couldn't be started, or couldn't be recorded once it was.
+    Worker(String),
+}
+
+impl Kinded for StartError {
+    fn kind(&self) -> &'static str {
+        match self {
+            StartError::RunDir(_) => "run_dir",
+            StartError::CantBranch(cant) => cant.kind(),
+            StartError::Worktree(_) => "worktree",
+            StartError::Worker(_) => "worker",
+        }
+    }
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            StartError::CantBranch(cant) => write!(f, "{cant}"),
+            StartError::RunDir(error) | StartError::Worktree(error) | StartError::Worker(error) => f.write_str(error),
+        }
+    }
+}
+
 /// Starts a run: prunes old runs, allocates its directory, makes its worktree
 /// if it asked for one, writes the request and starts its worker with `spawn`.
 /// A run that can't start leaves nothing behind: no directory, and no worktree
@@ -860,17 +915,20 @@ pub fn start(
     run: NewRun,
     task: &Task,
     spawn: &dyn Fn(&RunRecord, &RunDir) -> Result<Child, String>,
-) -> Result<(RunRecord, RunDir, Child), String> {
+) -> Result<(RunRecord, RunDir, Child), StartError> {
     prune(settings, KEEP_RUNS, Some(&run.cwd));
     events::prune_or_warn(settings, KEEP_RUNS);
-    let (id, dir) = RunDir::allocate(settings, &run.agent)?;
+    let (id, dir) = RunDir::allocate(settings, &run.agent).map_err(StartError::RunDir)?;
     let made_worktree = run.worktree;
     let (worktree, cwd) = if made_worktree {
         match worktree::create(settings, &run.cwd, &id) {
             Ok((worktree, cwd)) => (Some(worktree), cwd),
             Err(error) => {
                 dir.discard();
-                return Err(error);
+                return Err(match error {
+                    CreateError::CantBranch(cant) => StartError::CantBranch(cant),
+                    CreateError::Git(error) => StartError::Worktree(error),
+                });
             }
         }
     } else {
@@ -894,15 +952,16 @@ pub fn start(
         harness_session: None,
         wait: run.wait,
     };
-    let started = dir.write_request(&record, task.as_str()).and_then(|_| {
-        let mut child = spawn(&record, &dir)?;
+    let request = dir.write_request(&record, task.as_str()).map_err(StartError::RunDir);
+    let started = request.and_then(|_| {
+        let mut child = spawn(&record, &dir).map_err(StartError::Worker)?;
         match dir.write_pid(child.id()) {
             Ok(()) => Ok(child),
             Err(error) => {
                 // A worker nobody can find would run unwatched until its lease lapses.
                 let _ = child.kill();
                 let _ = child.wait();
-                Err(error)
+                Err(StartError::Worker(error))
             }
         }
     });
@@ -958,6 +1017,13 @@ pub struct Run {
     pub record: RunRecord,
     pub dir: RunDir,
     pub state: State,
+}
+
+/// The runs in `status`, or every run when none is asked for, oldest first.
+pub fn list_in(settings: &Settings, status: Option<RunStatus>) -> Vec<Run> {
+    let mut runs = list(settings);
+    runs.retain(|run| status.is_none_or(|status| run.state.status() == status));
+    runs
 }
 
 /// Every run brigade can read, oldest first.
@@ -1141,7 +1207,7 @@ pub(crate) mod tests {
         let started = start(&settings, run, &Task::new("go").unwrap(), &cant_fork);
         assert_eq!(
             started.err(),
-            Some("can't start the worker: out of processes".to_string())
+            Some(StartError::Worker("can't start the worker: out of processes".into()))
         );
         assert_eq!(
             fs::read_dir(settings.runs_dir()).unwrap().count(),
