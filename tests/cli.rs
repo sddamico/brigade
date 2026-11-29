@@ -1,7 +1,7 @@
 //! Drives the brigade binary against fake claude, codex and agy CLIs that
 //! record how they were called and print canned output.
 
-use brigade::accounts::{AccountState, Limit, Reset, Window};
+use brigade::accounts::{AccountState, Covers, Limit, Quota, Reset, Window};
 use brigade::roster::Roster;
 use brigade::run_id::RunId;
 use brigade::time::{Clock, SystemClock};
@@ -4956,6 +4956,52 @@ fn limits_come_as_events_when_they_hit_and_when_they_lift() {
     assert_eq!(fresh["result"]["events"], serde_json::json!([]));
     let unknown = mcp.request("events/poll", serde_json::json!({ "name": "nope", "cursor": null }));
     assert_eq!(unknown["error"]["code"], -32023);
+}
+
+#[test]
+fn a_request_for_events_sees_a_limit_that_changed_since_the_servers_last_look() {
+    let sandbox = Sandbox::new();
+    let used_up = |minutes: u64, resets_at: u64| Quota {
+        name: "codex".into(),
+        window: Window::Minutes(minutes),
+        used: 1.0,
+        resets_at: Some(resets_at),
+        covers: Covers::All,
+    };
+    let (five_hour, weekly) = (used_up(300, now() + 3_600), used_up(10_080, now() + 86_400));
+    let read = |quotas: &[&Quota]| {
+        edit_account(&sandbox, "codex", |state| {
+            state.record_quotas(quotas.iter().copied().cloned().collect(), now())
+        });
+    };
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+
+    read(&[&five_hour]);
+    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": "0", "timeout": 0 }));
+    assert_eq!(
+        next["events"][0]["data"]["until"].as_u64(),
+        five_hour.resets_at,
+        "{next}"
+    );
+    // At once, before the server would look again for a request that waits.
+    read(&[&five_hour, &weekly]);
+    let (next, _) = mcp.call(
+        "next_event",
+        serde_json::json!({ "cursor": next["cursor"], "timeout": 0 }),
+    );
+    assert_eq!(next["events"][0]["name"], "limit_hit", "{next}");
+    assert_eq!(
+        next["events"][0]["data"]["until"].as_u64(),
+        weekly.resets_at,
+        "the weekly quota now holds the account longest: {next}"
+    );
+
+    read(&[]);
+    let polled = mcp.request(
+        "events/poll",
+        serde_json::json!({ "name": "limit_lifted", "cursor": next["cursor"] }),
+    );
+    assert_eq!(polled["result"]["events"][0]["data"]["account"], "codex", "{polled}");
 }
 
 #[test]

@@ -600,13 +600,23 @@ impl Server {
         }
     }
 
-    /// Brings the log's limit events up to date, at most once a second however
-    /// many callers ask.
+    /// Brings the log's limit events up to date. A request for events reads
+    /// the log only after this, so what it gets is never behind the limits
+    /// `capacity` would show it.
     fn reconcile(&self) {
+        self.reconcile_with(&mut self.reconciled.lock().expect("reconciled lock"));
+    }
+
+    /// The same for a request that is waiting and looks again: at most once a
+    /// second however many of them wait.
+    fn reconcile_if_due(&self) {
         let mut reconciliation = self.reconciled.lock().expect("reconciled lock");
-        if reconciliation.last.is_some_and(|at| at.elapsed() < EVENT_POLL) {
-            return;
+        if reconciliation.last.is_none_or(|at| at.elapsed() >= EVENT_POLL) {
+            self.reconcile_with(&mut reconciliation);
         }
+    }
+
+    fn reconcile_with(&self, reconciliation: &mut Reconciliation) {
         reconciliation.last = Some(Instant::now());
         let result = self.roster().map_err(|e| e.to_string()).and_then(|roster| {
             events::reconcile(&self.settings, &roster, self.settings.now(), &|id| {
@@ -637,7 +647,7 @@ impl Server {
                 return Ok(page(&found.events, found.next, found.truncated));
             }
             std::thread::sleep(EVENT_POLL);
-            self.reconcile();
+            self.reconcile_if_due();
         }
     }
 
@@ -680,7 +690,7 @@ impl Server {
         let meta = json!({ SUBSCRIPTION_ID: id });
         // A stream pushes every event there is, however many.
         let after = |cursor: u64, max_age: Option<Duration>| {
-            self.reconcile();
+            self.reconcile_if_due();
             events::after(
                 &self.settings,
                 cursor,
@@ -690,6 +700,7 @@ impl Server {
                 self.settings.now(),
             )
         };
+        self.reconcile();
         let mut page = after(cursor, max_age(params));
         self.notify(
             "notifications/events/active",
