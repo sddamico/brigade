@@ -1,17 +1,19 @@
 # brigade
 
-Tag in a named agent from Claude Code, Codex or Antigravity (agy) and have it run in its own CLI on its own model. Ask for "a sol subagent" from Claude Code and you get GPT-6.2 Sol running in Codex; ask for "a team of three opus subagents" from Codex and you get three Claude Opus runs in Claude Code.
+A Rust CLI and Skills/MCP to unlock tagging named agents from Claude Code, Codex, Antigravity or your own configured harnesses and have them run on their own CLI on their own model. Ask for "a sol subagent" from Claude Code and you get Sol running in Codex; ask for "a team of three opus subagents" from Codex and you get three Claude Opus runs in Claude Code. This project operates under the assumption that models run best under their native harness and helps you track your model usage against limits to maximize subscription usage across accounts with fallbacks for when limits get hit. Easily add your local inference setup to the brigade and have your agent scheduling work utilize it efficiently alongside your cloud subscriptions!
 
-The same roster works from all three harnesses. By default it has two accounts:
+The same roster of agents work from all configured harnesses. By default it assumes two accounts:
 
 | Account | Agents | Models |
 |---|---|---|
 | `claude` (Claude Code) | `fable`, `opus`, `sonnet` | Claude Fable, Opus, Sonnet |
 | `codex` (Codex) | `sol`, `astra`, `terra` | `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra` |
 
-The catalog has more for an account to opt into (haiku, and for an agy account neon, hydrogen, carbon, argon, flash, opus and sonnet), and you can add accounts and agents of your own, in `~/.config/brigade/roster.toml`.
+You can opt into others (e.g. add haiku to claude or add an agy account for neon, hydrogen, carbon, argon agents to your brigade), in your own `~/.config/brigade/roster.toml`.
 
-agy isn't a built-in account. Google's [Antigravity FAQ](https://antigravity.google/docs/faq/) says wrapping `agy` inside third-party coding agents or applications isn't supported under consumer plans, and section 6 of the [Antigravity Additional Terms](https://antigravity.google/terms) treats using third-party software to access the service as a breach that may get Antigravity and Gemini CLI accounts suspended. A brigade run on agy, or `capacity --refresh` reading agy's `/usage`, is that kind of wrapping. To run agents in agy anyway, declare the account in your roster. On a consumer plan that's at your own risk; a business or API-key login is under its own terms.
+agy is API-access only right now. Google's [Antigravity FAQ](https://antigravity.google/docs/faq/) says wrapping `agy` inside third-party coding agents or applications isn't supported under consumer plans, and section 6 of the [Antigravity Additional Terms](https://antigravity.google/terms) treats using third-party software to access the service as a breach that may get Antigravity and Gemini CLI accounts suspended.
+
+if you dare to risk it or have a corporate account that isn't bound by the same usage policy:
 
 ```toml
 [[account]]
@@ -19,8 +21,6 @@ name = "agy"
 harness = "agy"
 agents = ["neon", "hydrogen"]
 ```
-
-Then `brigade install-agents` gives neon and hydrogen subagents of their own in Claude Code and Codex (see [Your own agents](#your-own-agents)). The plugin installs into agy either way, so an agy session can tag in Claude and Codex agents.
 
 ## How it works
 
