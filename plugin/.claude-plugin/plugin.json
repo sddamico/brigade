@@ -3,6 +3,10 @@
     "./claude/agents/sol.md",
     "./claude/agents/astra.md",
     "./claude/agents/terra.md",
+    "./claude/agents/neon.md",
+    "./claude/agents/hydrogen.md",
+    "./claude/agents/carbon.md",
+    "./claude/agents/argon.md",
     "./claude/agents/forward.md"
   ],
   "author": {

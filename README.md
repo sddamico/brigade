@@ -2,24 +2,20 @@
 
 A Rust CLI, skill and MCP server for tagging named agents from Claude Code, Codex, Antigravity or your own configured harnesses and having them run in their own CLI on their own model. Ask for "a sol subagent" from Claude Code and you get Sol running in Codex; ask for "a team of three opus subagents" from Codex and you get three Claude Opus runs in Claude Code. It assumes models run best in their native harness. It tracks each account's usage against its limits so you get the most out of your subscriptions, and moves a run to a fallback agent when a limit gets hit. You can add your local inference setup to the brigade too, and the agent scheduling work will use it alongside your cloud subscriptions.
 
-The same roster of agents works from every configured harness. By default it assumes two accounts:
+The same roster of agents works from every configured harness. By default it assumes three accounts:
 
 | Account | Agents | Models |
 |---|---|---|
 | `claude` (Claude Code) | `fable`, `opus`, `sonnet` | Claude Fable, Opus, Sonnet |
 | `codex` (Codex) | `sol`, `astra`, `terra` | `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra` |
+| `agy` (Antigravity) | `neon`, `hydrogen`, `carbon`, `argon` | Gemini 4 Neon, Hydrogen, Carbon, Argon |
 
-You can opt into others in your own `~/.config/brigade/roster.toml`, e.g. add haiku to the claude account, or add an agy account for the neon, hydrogen, carbon and argon agents.
-
-The built-in roster leaves agy out. Google's [Antigravity FAQ](https://antigravity.google/docs/faq/) says wrapping `agy` inside third-party coding agents or applications isn't supported under consumer plans, and section 6 of the [Antigravity Additional Terms](https://antigravity.google/terms) treats using third-party software to access the service as a breach that may get Antigravity and Gemini CLI accounts suspended.
-
-If you dare to risk it or have a corporate account that isn't bound by the same usage policy:
+You can change these in your own `~/.config/brigade/roster.toml`, e.g. add haiku to the claude account, or turn off an account you don't use:
 
 ```toml
 [[account]]
 name = "agy"
-harness = "agy"
-agents = ["neon", "hydrogen"]
+enabled = false
 ```
 
 ## How it works
@@ -59,7 +55,7 @@ ln -sfn ~/.codex/plugins/cache/brigade/brigade/<version>/codex/agents ~/.codex/a
 agy plugin install ~/.claude/plugins/cache/brigade/brigade/<version>
 ```
 
-Each agent needs its harness's CLI installed and logged in.
+Each agent needs its harness's CLI installed and logged in. Turn off the accounts you don't have, as above.
 
 ## Use
 

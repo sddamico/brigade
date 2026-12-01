@@ -10,7 +10,7 @@
 #               harness its catalog agents run in, which catalog agents it
 #               offers, agents of its own ([[account.agent]]), max_runs, and
 #               env/args for every run on it ($VAR and ${VAR} expand, $$ is
-#               a literal $)
+#               a literal $). `enabled = false` turns an account off
 #
 # An agent more than one account offers has a route through each, and a run
 # takes the first route with capacity, in account order.
@@ -130,5 +130,7 @@ name = "codex"
 harness = "codex"
 agents = ["sol", "astra", "terra"]
 
-# No agy account: Google's terms don't support wrapping agy in other tools on
-# consumer plans (see the README). A user roster that declares one opts in.
+[[account]]
+name = "agy"
+harness = "agy"
+agents = ["neon", "hydrogen", "carbon", "argon"]

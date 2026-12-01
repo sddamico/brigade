@@ -431,6 +431,10 @@ struct CatalogEntry {
 #[serde(deny_unknown_fields)]
 struct AccountEntry {
     name: String,
+    /// False turns the account off, so a user can drop a built-in account they
+    /// have no login for or don't want runs to spend.
+    #[serde(default = "enabled_by_default")]
+    enabled: bool,
     /// The harness its catalog agents run in.
     #[serde(default)]
     harness: Option<String>,
@@ -451,6 +455,10 @@ struct AccountEntry {
     env: BTreeMap<String, String>,
     #[serde(default)]
     args: Vec<String>,
+}
+
+fn enabled_by_default() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -574,18 +582,6 @@ impl Roster {
         let built_in =
             parse(BUILT_IN, Origin::BuiltIn).unwrap_or_else(|e| panic!("the built-in roster doesn't parse: {e}"));
         Roster::build(&built_in, None).unwrap_or_else(|e| panic!("the built-in roster is invalid: {e}"))
-    }
-
-    /// The built-in roster with the agy account a user opts into laid over it.
-    #[cfg(test)]
-    pub(crate) fn with_agy() -> Roster {
-        let built_in = parse(BUILT_IN, Origin::BuiltIn).unwrap();
-        let user = parse(
-            include_str!("../tests/fixtures/agy-account.toml"),
-            Origin::User("roster.toml".into()),
-        )
-        .unwrap();
-        Roster::build(&built_in, Some(&user)).unwrap()
     }
 
     /// `text` alone, standing in for the built-in roster.
@@ -778,6 +774,7 @@ fn merge<'a>(built_in: &'a Loaded, user: Option<&'a Loaded>) -> Result<Merged<'a
             merged.fallbacks.insert(agent.as_str(), (fallback, origin));
         }
     }
+    merged.accounts.retain(|(account, _)| account.enabled);
     Ok(merged)
 }
 
@@ -1551,6 +1548,15 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_account_offers_none_of_its_agents() {
+        let file = user_roster("[[account]]\nname = \"agy\"\nenabled = false\n");
+        let roster = Roster::load(file.path()).unwrap();
+        let accounts: Vec<&str> = roster.accounts().iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(accounts, ["claude", "codex"]);
+        assert!(matches!(roster.find_agent("neon"), Err(NoAgent::NotOffered { .. })));
+    }
+
+    #[test]
     fn a_catalog_agent_no_account_offers_is_told_apart_from_a_name_the_roster_doesnt_know() {
         let roster = Roster::from_test_toml(
             r#"
@@ -1585,8 +1591,8 @@ mod tests {
     #[test]
     fn a_fallback_is_between_two_agents_of_the_roster() {
         let known: Vec<String> = Roster::built_in().names().into_iter().map(String::from).collect();
-        let offer_neon = "the catalog has it for agy, so declare an account in your roster with `harness = \"agy\"` and `agents = \
-             [\"neon\"]`";
+        let offer_flash = "the catalog has it for agy, so declare an account in your roster with `harness = \"agy\"` and `agents = \
+             [\"flash\"]`";
         for (fallbacks, problem) in [
             ("sol = \"sol\"", FallbackError::ItSelf.to_string()),
             (
@@ -1605,12 +1611,12 @@ mod tests {
                 ),
             ),
             (
-                "sol = \"neon\"",
-                format!("can't fall back to `neon`, which isn't offered by any account; {offer_neon}"),
+                "sol = \"flash\"",
+                format!("can't fall back to `flash`, which isn't offered by any account; {offer_flash}"),
             ),
             (
-                "neon = \"sol\"",
-                format!("has a fallback, but isn't offered by any account; {offer_neon}"),
+                "flash = \"sol\"",
+                format!("has a fallback, but isn't offered by any account; {offer_flash}"),
             ),
         ] {
             let (subject, found) = invalid(&format!("[fallbacks]\n{fallbacks}\n"));

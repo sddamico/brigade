@@ -1357,7 +1357,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn neon() -> StoredRoute {
-        let roster = Roster::with_agy();
+        let roster = Roster::built_in();
         let neon = roster.routes("neon")[0];
         StoredRoute::from((neon, roster.account_of(neon)))
     }

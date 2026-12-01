@@ -33,7 +33,7 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/install.rs`: `brigade install-agents`, which writes the forwarders `render::installed_forwarders` gives each host into its user-level agents directory, marked so it only touches its own files
 - `src/render.rs`: renders everything under `plugin/` (and `.claude-plugin/marketplace.json`) from the roster and the skill's template, with the package's description, license and repository from Cargo.toml. A host only gets forwarders for agents from other harnesses; its own family stays on its ordinary subagents, catalog agents whatever login offers them, unless env or args set apart an agent an account defines. `sync_plan` lists the files to write and the stale ones to remove: the generator applies it, and the drift test fails unless it's empty
 - `skills/brigade/SKILL.template.md`: the skill as written. render fills its `{{name}}` placeholders with roster facts and constants (the roster table, each host's own and forwarded agents and their models, the wait slice, depth and lease), and a placeholder it doesn't fill or a value the template doesn't use is an error. `plugin/skills/brigade/SKILL.md` is generated from it in full: edit the template, never the generated file
-- `tests/fixtures/`: harness stdout and stderr cases shared by the fake CLI and parser tests, and `agy-account.toml`, the roster block tests that run agents in agy opt in with, since the built-in roster has no agy account
+- `tests/fixtures/`: harness stdout and stderr cases shared by the fake CLI and parser tests
 - `tests/dst.rs`: a test binary of its own, so it can set `TZ` before anything reads local time
 
 ## Open source
