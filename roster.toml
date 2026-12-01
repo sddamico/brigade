@@ -10,7 +10,9 @@
 #               harness its catalog agents run in, which catalog agents it
 #               offers, agents of its own ([[account.agent]]), max_runs, and
 #               env/args for every run on it ($VAR and ${VAR} expand, $$ is
-#               a literal $). `enabled = false` turns an account off
+#               a literal $). `enabled = false` turns an account off,
+#               and `disabled_agents` some of its agents; an entry that
+#               does only that leaves the rest of the account as it is
 #
 # An agent more than one account offers has a route through each, and a run
 # takes the first route with capacity, in account order.

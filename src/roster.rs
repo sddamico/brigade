@@ -435,6 +435,10 @@ struct AccountEntry {
     /// have no login for or don't want runs to spend.
     #[serde(default = "enabled_by_default")]
     enabled: bool,
+    /// Agents the account offers that runs mustn't use, e.g. ones a plan
+    /// doesn't include.
+    #[serde(default)]
+    disabled_agents: Vec<String>,
     /// The harness its catalog agents run in.
     #[serde(default)]
     harness: Option<String>,
@@ -459,6 +463,33 @@ struct AccountEntry {
 
 fn enabled_by_default() -> bool {
     true
+}
+
+impl AccountEntry {
+    /// Whether the entry only switches an account or its agents off, which
+    /// leaves the definition it's laid over in place, so a user can trim a
+    /// built-in account without restating it.
+    fn only_switches(&self) -> bool {
+        let AccountEntry {
+            name: _,
+            enabled: _,
+            disabled_agents: _,
+            harness,
+            agents,
+            agent,
+            max_runs,
+            models_url,
+            env,
+            args,
+        } = self;
+        harness.is_none()
+            && agents.is_empty()
+            && agent.is_empty()
+            && max_runs.is_none()
+            && models_url.is_none()
+            && env.is_empty()
+            && args.is_empty()
+    }
 }
 
 #[derive(Deserialize)]
@@ -502,8 +533,16 @@ struct Merged<'a> {
     harnesses: Vec<Sourced<'a, CustomHarness>>,
     catalog: Vec<Sourced<'a, CatalogEntry>>,
     served_models: Vec<Sourced<'a, ServedModelEntry>>,
-    accounts: Vec<Sourced<'a, AccountEntry>>,
+    accounts: Vec<MergedAccount<'a>>,
     fallbacks: BTreeMap<&'a str, Sourced<'a, String>>,
+}
+
+/// An account as the roster files lay it out: the entry that defines it, and
+/// the one whose `enabled` and `disabled_agents` hold, which is a later entry
+/// that only switches things off, or the definition itself.
+struct MergedAccount<'a> {
+    definition: Sourced<'a, AccountEntry>,
+    switches: Sourced<'a, AccountEntry>,
 }
 
 /// What accounts draw on, checked and resolved once: the harnesses, the
@@ -767,14 +806,12 @@ fn merge<'a>(built_in: &'a Loaded, user: Option<&'a Loaded>) -> Result<Merged<'a
             Subject::ServedModel,
             |m| &m.id,
         )?;
-        lay_over(&mut merged.accounts, &file.account, origin, Subject::Account, |a| {
-            &a.name
-        })?;
+        lay_accounts_over(&mut merged.accounts, &file.account, origin)?;
         for (agent, fallback) in &file.fallbacks {
             merged.fallbacks.insert(agent.as_str(), (fallback, origin));
         }
     }
-    merged.accounts.retain(|(account, _)| account.enabled);
+    merged.accounts.retain(|account| account.switches.0.enabled);
     Ok(merged)
 }
 
@@ -795,6 +832,39 @@ fn lay_over<'a, T>(
         match merged.iter_mut().find(|(existing, _)| name(existing) == name(entry)) {
             Some(existing) => *existing = (entry, origin),
             None => merged.push((entry, origin)),
+        }
+    }
+    Ok(())
+}
+
+fn lay_accounts_over<'a>(
+    merged: &mut Vec<MergedAccount<'a>>,
+    entries: &'a [AccountEntry],
+    origin: &'a Origin,
+) -> Result<(), RosterError> {
+    let mut seen = HashSet::new();
+    for entry in entries {
+        if !seen.insert(&entry.name) {
+            return Err(problem_with(origin, Subject::Account(entry.name.clone()))(
+                "is defined twice".into(),
+            ));
+        }
+        let layer = (entry, origin);
+        match merged
+            .iter_mut()
+            .find(|account| account.definition.0.name == entry.name)
+        {
+            Some(account) if entry.only_switches() => account.switches = layer,
+            Some(account) => {
+                *account = MergedAccount {
+                    definition: layer,
+                    switches: layer,
+                }
+            }
+            None => merged.push(MergedAccount {
+                definition: layer,
+                switches: layer,
+            }),
         }
     }
     Ok(())
@@ -889,9 +959,27 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
             .chain(catalog.harnesses.iter().filter_map(|harness| Host::custom(harness)))
             .collect(),
     };
-    for &(account, origin) in &merged.accounts {
+    for &MergedAccount {
+        definition: (account, origin),
+        switches: (switches, switches_origin),
+    } in &merged.accounts
+    {
         let invalid = problem_with(origin, Subject::Account(account.name.clone()));
         let runs_in = |name: &str| catalog.known_harness(name).map_err(|e| format!("runs in {e}"));
+        let offers = || account.agents.iter().chain(account.agent.iter().map(|own| &own.name));
+        if let Some(name) = switches
+            .disabled_agents
+            .iter()
+            .find(|name| !offers().any(|n| n == *name))
+        {
+            return Err(problem_with(switches_origin, Subject::Account(account.name.clone()))(
+                with_choices(
+                    format!("turns off `{name}`, which it doesn't offer"),
+                    offers().map(String::as_str),
+                ),
+            ));
+        }
+        let enabled = |name: &String| !switches.disabled_agents.contains(name);
         if !is_valid_name(&account.name) {
             return Err(invalid(name_rule()));
         }
@@ -900,7 +988,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         }
         let harness = account.harness.as_deref().map(runs_in).transpose().map_err(&invalid)?;
         let mut offered = HashSet::new();
-        for name in &account.agents {
+        for name in account.agents.iter().filter(|name| enabled(name)) {
             let harness = harness
                 .clone()
                 .ok_or_else(|| invalid(format!("offers `{name}` but names no harness to run it in")))?;
@@ -951,7 +1039,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
                 },
             );
         }
-        for own in &account.agent {
+        for own in account.agent.iter().filter(|own| enabled(&own.name)) {
             let invalid = problem_with(origin, Subject::Agent(own.name.clone()));
             check_agent_name(&own.name).map_err(&invalid)?;
             if is_blank(&own.model) {
@@ -1554,6 +1642,27 @@ mod tests {
         let accounts: Vec<&str> = roster.accounts().iter().map(|a| a.name.as_str()).collect();
         assert_eq!(accounts, ["claude", "codex"]);
         assert!(matches!(roster.find_agent("neon"), Err(NoAgent::NotOffered { .. })));
+    }
+
+    #[test]
+    fn an_entry_that_only_turns_agents_off_keeps_the_rest_of_the_account() {
+        let file = user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\", \"argon\"]\n");
+        let roster = Roster::load(file.path()).unwrap();
+        assert_eq!(route_accounts(&roster, "neon"), ["agy"]);
+        assert_eq!(route_accounts(&roster, "hydrogen"), ["agy"]);
+        assert!(matches!(roster.find_agent("argon"), Err(NoAgent::NotOffered { .. })));
+        assert!(matches!(roster.find_agent("carbon"), Err(NoAgent::NotOffered { .. })));
+    }
+
+    #[test]
+    fn turning_off_an_agent_the_account_doesnt_offer_is_invalid() {
+        assert_eq!(
+            invalid("[[account]]\nname = \"agy\"\ndisabled_agents = [\"sol\"]\n"),
+            (
+                Subject::Account("agy".into()),
+                "turns off `sol`, which it doesn't offer; try one of: neon, hydrogen, carbon, argon".into()
+            )
+        );
     }
 
     #[test]

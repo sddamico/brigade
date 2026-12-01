@@ -10,12 +10,12 @@ The same roster of agents works from every configured harness. By default it ass
 | `codex` (Codex) | `sol`, `astra`, `terra` | `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra` |
 | `agy` (Antigravity) | `neon`, `hydrogen`, `carbon`, `argon` | Gemini 4 Neon, Hydrogen, Carbon, Argon |
 
-You can change these in your own `~/.config/brigade/roster.toml`, e.g. add haiku to the claude account, or turn off an account you don't use:
+You can change these in your own `~/.config/brigade/roster.toml`, e.g. add haiku to the claude account, or turn off agents your plan doesn't include:
 
 ```toml
 [[account]]
 name = "agy"
-enabled = false
+disabled_agents = ["carbon", "argon"]   # or enabled = false for the whole account
 ```
 
 ## How it works
@@ -55,7 +55,7 @@ ln -sfn ~/.codex/plugins/cache/brigade/brigade/<version>/codex/agents ~/.codex/a
 agy plugin install ~/.claude/plugins/cache/brigade/brigade/<version>
 ```
 
-Each agent needs its harness's CLI installed and logged in. Turn off the accounts you don't have, as above.
+Each agent needs its harness's CLI installed and logged in. Turn off the accounts and agents you don't have, as above.
 
 ## Use
 
@@ -84,7 +84,7 @@ A run lives only while something waits on it. A detached run that nothing waits 
 
 ## Make it yours
 
-Everything below goes in `~/.config/brigade/roster.toml`. An account there replaces the built-in one of the same name; [roster.toml](roster.toml) is the built-in roster to copy from. Run `brigade install-agents` after changing it, so each harness gets a subagent for your agents.
+Everything below goes in `~/.config/brigade/roster.toml`. An account there replaces the built-in one of the same name, unless it only turns things off; [roster.toml](roster.toml) is the built-in roster to copy from. Run `brigade install-agents` after changing it, so each harness gets a subagent for your agents.
 
 ### More accounts
 
