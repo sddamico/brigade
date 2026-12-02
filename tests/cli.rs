@@ -1026,7 +1026,12 @@ fn what_the_roster_turned_off_is_refused_as_turned_off_and_where() {
         r#"
 [[account]]
 name = "agy"
-disabled_agents = ["carbon"]
+disabled_agents = ["carbon", "hydrogen"]
+
+[[account]]
+name = "work"
+harness = "agy"
+agents = ["hydrogen"]
 
 [[account]]
 name = "local"
@@ -1062,6 +1067,13 @@ description = "A test agent"
     assert_eq!(
         refused(&["capacity", "--clear", "local"]),
         format!("brigade: account `local` is turned off by `enabled = false` in {file}\n")
+    );
+    assert_eq!(
+        refused(&["run", "hydrogen", "--account", "agy", "x"]),
+        format!(
+            "brigade: hydrogen is turned off by `disabled_agents` on account `agy` in {file}; the work account offers \
+             it\n"
+        )
     );
     assert_eq!(calls(&sandbox, "agy") + calls(&sandbox, "codex"), 0);
 }

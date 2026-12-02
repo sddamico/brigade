@@ -7,7 +7,7 @@ use crate::access::Access;
 use crate::effort::{Effort, Efforts};
 use crate::harness::Harness;
 use crate::kinded::{Kinded, RunOption};
-use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route};
+use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route, TurnOff, turned_off_by};
 use crate::runs::{NewRun, StoredRoute, Task};
 use crate::settings::{MAX_DEPTH, Settings};
 use crate::vars::{Env, UnsetVar, is_blank};
@@ -75,6 +75,8 @@ pub enum PlanError {
         agent: String,
         /// The accounts that do, in account order.
         offered_by: Vec<String>,
+        /// Set when the account offers it but turned it off.
+        turned_off: Option<Box<TurnOff>>,
     },
     /// A session is on one account, and the agent has routes through several.
     ResumeNeedsAccount {
@@ -156,7 +158,10 @@ impl Kinded for PlanError {
             PlanError::NoAgent(NoAgent::NotOffered { .. }) => "not_offered",
             PlanError::NoAgent(NoAgent::TurnedOff { .. }) => "turned_off",
             PlanError::NoAccount(no_account) => no_account.kind(),
-            PlanError::AccountDoesntOffer { .. } => "account_doesnt_offer",
+            PlanError::AccountDoesntOffer { turned_off: None, .. } => "account_doesnt_offer",
+            PlanError::AccountDoesntOffer {
+                turned_off: Some(_), ..
+            } => "turned_off_on_account",
             PlanError::ResumeNeedsAccount { .. } => "resume_needs_account",
             PlanError::EffortNotTaken { .. } => "effort_not_taken",
             PlanError::CantResume { .. } => "cant_resume",
@@ -207,15 +212,23 @@ impl Kinded for PlanError {
                 account,
                 agent,
                 offered_by,
+                turned_off,
             } => {
-                let they_do = match offered_by.as_slice() {
-                    [_] => "account does",
-                    _ => "accounts do",
+                let one = offered_by.len() == 1;
+                let (doesnt, they_do) = match turned_off {
+                    Some(turn_off) => (
+                        format!(
+                            "{agent} is turned off by {}",
+                            turned_off_by(std::slice::from_ref(&**turn_off), None)
+                        ),
+                        if one { "account offers it" } else { "accounts offer it" },
+                    ),
+                    None => (
+                        format!("the {account} account doesn't offer {agent}"),
+                        if one { "account does" } else { "accounts do" },
+                    ),
                 };
-                format!(
-                    "the {account} account doesn't offer {agent}; the {} {they_do}",
-                    and_list(offered_by)
-                )
+                format!("{doesnt}; the {} {they_do}", and_list(offered_by))
             }
             PlanError::ResumeNeedsAccount { agent, accounts } => format!(
                 "{agent} is offered by the {} accounts; say which one the session is on with {}",
@@ -440,6 +453,7 @@ fn own_routes<'a>(roster: &'a Roster, agent: &Agent, request: &RunRequest) -> Re
                 account: account.clone(),
                 agent: agent.clone(),
                 offered_by,
+                turned_off: roster.turned_off_on(account, agent).cloned().map(Box::new),
             });
         }
     }
@@ -682,6 +696,7 @@ mod tests {
                 account: "side".into(),
                 agent: "reader".into(),
                 offered_by: vec!["work".into(), "home".into()],
+                turned_off: None,
             }
         );
     }
@@ -844,6 +859,12 @@ mod tests {
             harness = "codex"
             agents = ["writer"]
             disabled_agents = ["writer"]
+
+            [[account]]
+            name = "lab"
+            harness = "claude"
+            agents = ["reader"]
+            disabled_agents = ["reader"]
             "#,
         );
         let refused = |request| {
@@ -877,6 +898,18 @@ mod tests {
             (
                 "account_turned_off",
                 "account `home` is turned off by `enabled = false` in built-in roster".into()
+            )
+        );
+        assert_eq!(
+            refused(RunRequest {
+                account: Some("lab".into()),
+                ..request("reader", dir.path())
+            }),
+            (
+                "turned_off_on_account",
+                "reader is turned off by `disabled_agents` on account `lab` in built-in roster; the work account \
+                 offers it"
+                    .into()
             )
         );
     }
@@ -1097,6 +1130,7 @@ mod tests {
                 account: "side".into(),
                 agent: "reader".into(),
                 offered_by: vec!["work".into()],
+                turned_off: None,
             },
             PlanError::ResumeNeedsAccount {
                 agent: "reader".into(),
