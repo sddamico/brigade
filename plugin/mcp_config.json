@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "brigade": {
+      "args": [
+        "mcp"
+      ],
+      "command": "brigade"
+    }
+  }
+}

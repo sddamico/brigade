@@ -177,7 +177,8 @@ fn plugin_files(roster: &Roster, version: &str, skill_template: &str) -> Result<
         ),
         (plugin_path(".codex-plugin/plugin.json"), codex_manifest(version)),
         (plugin_path(".antigravity-plugin/plugin.json"), agy_manifest(version)),
-        (plugin_path(MCP_FILE), mcp_servers()),
+        (plugin_path(CLAUDE_MCP_FILE), mcp_servers()),
+        (plugin_path(AGY_MCP_FILE), mcp_servers()),
         (PathBuf::from(SKILL_FILE), fill(skill_template, &skill_values(&agents))?),
     ];
     for host in BuiltIn::ALL {
@@ -357,9 +358,10 @@ fn codex_manifest(version: &str) -> String {
     }))
 }
 
-/// Claude Code finds the plugin's MCP servers in this file by its name, and the
-/// agy manifest points at it.
-const MCP_FILE: &str = ".mcp.json";
+/// Claude Code and agy each find a plugin's MCP servers in a file by its name
+/// alone, and agy ignores a manifest that points elsewhere.
+const CLAUDE_MCP_FILE: &str = ".mcp.json";
+const AGY_MCP_FILE: &str = "mcp_config.json";
 
 fn mcp_servers() -> String {
     pretty(json!({ "mcpServers": { "brigade": { "command": "brigade", "args": ["mcp"] } } }))
@@ -376,7 +378,6 @@ fn agy_manifest(version: &str) -> String {
         "repository": REPOSITORY,
         "license": LICENSE,
         "keywords": KEYWORDS,
-        "mcpServers": format!("./{MCP_FILE}"),
     }))
 }
 

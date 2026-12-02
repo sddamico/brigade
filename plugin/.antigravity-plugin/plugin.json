@@ -14,7 +14,6 @@
     "claude-code"
   ],
   "license": "MIT",
-  "mcpServers": "./.mcp.json",
   "name": "brigade",
   "repository": "https://github.com/sddamico/brigade",
   "version": "0.17.0"
