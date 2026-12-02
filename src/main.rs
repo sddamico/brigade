@@ -93,8 +93,9 @@ enum Command {
     },
     #[command(about = mcp_about())]
     Mcp,
-    /// Give each agent from your own roster a subagent of its own in Claude Code, Codex and agy. Run it again
-    /// after changing the roster or upgrading brigade
+    /// Give the agents from your own roster subagents in Claude Code, Codex and agy: in each, one for every agent
+    /// from another harness, and for one of its own family that env or args set apart. Run it again after
+    /// changing the roster or upgrading brigade
     InstallAgents,
     #[command(name = "__exec", hide = true)]
     Exec { run: RunId },

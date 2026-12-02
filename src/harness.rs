@@ -59,7 +59,7 @@ impl BuiltIn {
                 shell_tool: "Bash",
                 worktree_hint: " For its own worktree, write \"use your own worktree\" in the prompt and leave the \
                     Agent call's `isolation` unset; brigade makes the worktree.",
-                native_how: Some("the Agent tool with `model` set"),
+                native: Native::AnyModel("the Agent tool with `model` set"),
                 // haiku paraphrased long replies, and once a [brigade] line, despite the instructions.
                 forwarder_model: "sonnet",
             },
@@ -68,7 +68,7 @@ impl BuiltIn {
                 format: Format::Toml { effort: Effort::Low },
                 shell_tool: "shell",
                 worktree_hint: " For its own worktree, write \"use your own worktree\" in the message.",
-                native_how: Some("`spawn_agent` with `model` set"),
+                native: Native::AnyModel("`spawn_agent` with `model` set"),
                 // gpt-6-luna reworded about one relay in four.
                 forwarder_model: "gpt-6.1-terra",
             },
@@ -84,8 +84,7 @@ impl BuiltIn {
                 shell_tool: "run_command",
                 worktree_hint: " For its own worktree, write \"use your own worktree\" in the prompt and leave \
                     `Workspace` unset; brigade makes the worktree.",
-                // agy's subagents can't pick a model.
-                native_how: None,
+                native: Native::SessionModel("`invoke_subagent` and `TypeName: \"self\"`"),
                 // The session's own model: agy's tiers all draw on its Gemini
                 // allowance, which runs out apart from its Claude one, and a
                 // forwarder that can't start leaves a Claude-hosted session with
@@ -107,12 +106,21 @@ pub struct HostFacts {
     /// descriptions every time but load the skill only sometimes, so the one
     /// thing that doubles up worktrees is said there.
     pub worktree_hint: &'static str,
-    /// How the host runs its own family on its ordinary subagents, when they
-    /// can pick a model. Without that, its forwarders cover its own family too.
-    pub native_how: Option<&'static str>,
+    pub native: Native,
     /// Forwarders only pass a task along, so each host runs them on a small
     /// model, the smallest that relays replies faithfully.
     pub forwarder_model: &'static str,
+}
+
+/// How a host runs its own family on its ordinary subagents.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Native {
+    /// Its subagents pick a model, so they run the whole family, as this says.
+    AnyModel(&'static str),
+    /// Its subagents run on the session's model alone, as this says, so they
+    /// run an agent of its family only from a session on that agent's model,
+    /// and its forwarders cover the family from any other.
+    SessionModel(&'static str),
 }
 
 /// How a host reads its subagent definitions.

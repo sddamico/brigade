@@ -26,7 +26,7 @@ brigade is three pieces:
 - A plugin for each harness, with a skill that teaches the host agent the roster and a subagent per agent
 - An MCP server, `brigade mcp`, which the plugin registers. Its tools do what the CLI's commands do, and it tells the host when runs finish and limits change
 
-An agent that already lives in the host stays on the host's own subagents: opus in Claude Code is just the Agent tool with `model: "opus"`. Every other agent gets a forwarder, a small subagent that hands the task to `brigade run` and returns the reply unchanged.
+An agent that already lives in the host stays on the host's own subagents: opus in Claude Code is just the Agent tool with `model: "opus"`. agy's subagents can't pick a model, so there neon stays on them only from a session on neon's model. Every other agent gets a forwarder, a small subagent that hands the task to `brigade run` and returns the reply unchanged.
 
 Runs are read-only unless started with `--write`, or, from a harness, asked to make changes. `--worktree` gives a run its own git worktree on a `brigade/<run id>` branch, so a team of writers doesn't edit the same checkout. [GLOSSARY.md](GLOSSARY.md) defines the terms.
 
@@ -84,7 +84,7 @@ A run lives only while something waits on it. A detached run that nothing waits 
 
 ## Make it yours
 
-Everything below goes in `~/.config/brigade/roster.toml`. An account there replaces the built-in one of the same name, unless it only turns things off (`enabled`, `disabled_agents`). Such an entry needs an account of that name to turn off; for an account defined in the same file, put the two keys in its definition. [roster.toml](roster.toml) is the built-in roster to copy from. Run `brigade install-agents` after changing it, so each harness gets a subagent for your agents.
+Everything below goes in `~/.config/brigade/roster.toml`. An account there replaces the built-in one of the same name, unless it only turns things off (`enabled`, `disabled_agents`). Such an entry needs an account of that name to turn off; for an account defined in the same file, put the two keys in its definition. [roster.toml](roster.toml) is the built-in roster to copy from. Run `brigade install-agents` after changing it, so each harness gets a subagent for your agents from other harnesses, and for those of its own family that env or args set apart.
 
 ### More accounts
 

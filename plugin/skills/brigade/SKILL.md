@@ -39,7 +39,7 @@ Runs are read-only unless the task has to change files. Ask for a write run only
 
 ## Starting one, by harness
 
-An agent from your own harness's family runs on your ordinary subagents; brigade only adds the agents that live in another CLI, and agents the user defines in their roster with env or args of their own (another login or model server), which `brigade install-agents` gives a subagent of their own.
+An agent from your own harness's family runs on your ordinary subagents; brigade only adds the agents that live in another CLI, and agents the user defines in their roster with env or args of their own (another login or model server), which `brigade install-agents` gives a subagent of their own. agy's subagents run on the session's model, so in agy that holds only from a session on the agent's model.
 
 ### In Claude Code
 
@@ -58,9 +58,9 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
 
 ### In Antigravity
 
-- neon, hydrogen and carbon: `invoke_subagent` with `TypeName: "self"`. agy subagents can only pick a tier, not a model id, so `Model: "inherit"` keeps the session's own model. When the session is on another model than the one asked for, use `TypeName: "forward"` with `agent: <name>` (neon, hydrogen or carbon) at the top of the prompt instead
+- neon, hydrogen and carbon, and an agent from the user's roster that runs in Antigravity with no env or args of its own: `invoke_subagent` with `TypeName: "self"` when the session is on the agent's model, at any effort (`gemini-4-neon-low` is neon's). agy subagents can only pick a tier, not a model id, so `Model: "inherit"` keeps the session's own model. When the session is on another model, use `TypeName: "forward"` with `agent: <name>` (neon, hydrogen or carbon, or the roster agent's name) at the top of the prompt instead
 - fable, opus, sonnet, sol, astra and terra: `invoke_subagent` with `TypeName: "<name>"`, a forwarder, with routing in the prompt as above
-- An agent from the user's roster: `TypeName: "<name>"` once the user has run `brigade install-agents`, otherwise `TypeName: "forward"`, with `agent: <name>` at the top of the prompt
+- Any other agent from the user's roster: `TypeName: "<name>"` once the user has run `brigade install-agents`, otherwise `TypeName: "forward"`, with `agent: <name>` at the top of the prompt
 - When agy's terminal sandbox is on, run brigade from the shell with `BypassSandbox: true`: it starts other agents' CLIs, which need the network and config outside the sandbox. With the sandbox off, `run_command` has no such parameter. In print mode under strict permissions, agy denies brigade's commands and the forwarder stops without a reply: tell the user brigade can't run under strict permissions in print mode
 
 ### From a shell
@@ -105,7 +105,7 @@ The user can choose a fallback ahead of time: for every run of an agent in the `
 
 ## Following up
 
-A reply that came through brigade ends with `[brigade]` lines: the run, and for a session the `brigade run ... --resume <session> --cwd <dir>` command that continues it. Send the follow-up to the same forwarder (`SendMessage` in Claude Code, `followup_task` in Codex); it continues the session itself. A new forwarder needs the session and directory in its prompt ("continue session `<id>` in `<dir>`"), or you can run that command yourself. Follow up with your own native subagents the same way.
+A reply that came through brigade ends with `[brigade]` lines: the run, and for a session the `brigade run ... --resume <session> --cwd <dir>` command that continues it. Send the follow-up to the same forwarder (`SendMessage` in Claude Code, `followup_task` in Codex, `send_message` to the forwarder's conversation in agy); it continues the session itself. A new forwarder needs the session and directory in its prompt ("continue session `<id>` in `<dir>`"), or you can run that command yourself. Follow up with your own native subagents the same way.
 
 ## Reporting back
 

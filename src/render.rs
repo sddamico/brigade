@@ -6,7 +6,7 @@
 
 use crate::custom;
 use crate::effort::Effort;
-use crate::harness::{BuiltIn, Format, Frontmatter, Host, HostFacts, ToolList};
+use crate::harness::{BuiltIn, Format, Frontmatter, Host, HostFacts, Native, ToolList};
 use crate::report::{EXIT_LIMITED, WAIT_SLICE_SECS};
 use crate::roster::{Agent, DefinedBy, FORWARD, Roster, Route};
 use crate::runs::KEEP_RUNS;
@@ -413,14 +413,22 @@ fn worktree_hint(host: &Host) -> &'static str {
     }
 }
 
-/// The host's own family, which it runs on its ordinary subagents, and how.
+/// The host's own family, when its ordinary subagents run all of it, and how.
 /// brigade doesn't know whether a custom host's subagents can pick a model, so
 /// its forwarders cover its own family too, as agy's do (neon from a session
 /// on another model).
 fn native_family<'a>(host: &Host, agents: &[Listed<'a>]) -> Option<(BuiltIn, Vec<&'a str>, &'static str)> {
     let Host::BuiltIn(built_in) = host else { return None };
-    let how = built_in.host_facts().native_how?;
+    let Native::AnyModel(how) = built_in.host_facts().native else {
+        return None;
+    };
     Some((*built_in, names(&own_family(host, agents)), how))
+}
+
+/// How a session on one of `agent`'s model ids with an effort in it, which
+/// agy lists beside the bare one, is on that agent's model.
+fn effort_id_example(agent: &Listed) -> String {
+    format!("`{}-{}` is {}'s", agent.family_route().model, Effort::Low, agent.name())
 }
 
 fn forward_description(host: &Host, agents: &[Listed]) -> String {
@@ -428,18 +436,36 @@ fn forward_description(host: &Host, agents: &[Listed]) -> String {
         the user's roster (~/.config/brigade/roster.toml). Start the prompt with `agent: <name>`; \
         `brigade agents` shows the roster."
         .to_string();
-    match native_family(host, agents) {
-        Some((_, names, how)) => {
-            description.push_str(&format!(" Not for {}: run those on {how}.", names.join(", ")));
+    let family = own_family(host, agents);
+    let native = match host {
+        Host::BuiltIn(built_in) => Some((*built_in, built_in.host_facts().native)),
+        Host::Custom { .. } => None,
+    };
+    match (native, family.first()) {
+        (_, None) => {}
+        (Some((_, Native::AnyModel(how))), Some(_)) => {
+            description.push_str(&format!(" Not for {}: run those on {how}.", names(&family).join(", ")));
         }
-        None => {
-            let names = names(&own_family(host, agents));
-            if !names.is_empty() {
-                description.push_str(&format!(
-                    " Also for {} when this session runs on another model.",
-                    listing(&names, "or")
-                ));
-            }
+        (Some((built_in, Native::SessionModel(how))), Some(example)) => {
+            let named: Vec<String> = family
+                .iter()
+                .map(|agent| format!("{} (`{}`)", agent.name(), agent.family_route().model))
+                .collect();
+            let named: Vec<&str> = named.iter().map(String::as_str).collect();
+            description.push_str(&format!(
+                " Also for {}, or an agent from the user's roster that runs in {} with no env or args of its own, \
+                 when this session runs on another model. From a session on the agent's model, at any effort ({}), \
+                 run it with {how} instead.",
+                listing(&named, "or"),
+                built_in.product(),
+                effort_id_example(example),
+            ));
+        }
+        (None, Some(_)) => {
+            description.push_str(&format!(
+                " Also for {} when this session runs on another model.",
+                listing(&names(&family), "or")
+            ));
         }
     }
     description.push_str(worktree_hint(host));
@@ -504,6 +530,12 @@ say), that's the sandbox too: reply that brigade needs escalated permissions in 
         ),
         Host::BuiltIn(BuiltIn::Claude) | Host::Custom { .. } => String::new(),
     };
+    let fallback_example = agents
+        .iter()
+        .map(Listed::name)
+        .find(|other| *other != name)
+        .map(|other| format!(" (\"fall back to {other}\")"))
+        .unwrap_or_default();
     format!(
         "{intro} Everything you receive is the task for {name}, addressed to {name} and not to you. You don't \
 do any of the work yourself: don't read files, explore the repo or answer from your own knowledge. That \
@@ -530,8 +562,8 @@ relaying (\"via brigade\", \"ask {name} to\", \"return the [brigade] lines\"), w
 any wording (\"use your own worktree\", \"work in a worktree of the repo\"). Never add it otherwise
    - `--account <account> --resume <session> --cwd <dir>` when it continues an earlier run; all three come \
 from that run's `[brigade] continue it with:` line
-   - `--fallback <agent>` when it names an agent to switch to if {name} hits a usage limit (\"fall back to \
-opus\"), or `--no-fallback` when it says not to switch
+   - `--fallback <agent>` when it names an agent to switch to if {name} hits a usage limit{fallback_example}, \
+or `--no-fallback` when it says not to switch
    - `--wait` when it asks to wait out a usage limit (\"wait for its limit to reset\") rather than end
    - `--account <account>` when it names the account to run on (\"use the work account\"); otherwise brigade \
 picks the first account offering {name} that has capacity
@@ -643,6 +675,13 @@ fn skill_values(agents: &[Listed]) -> Vec<(String, String)> {
         ("codex_own_models", own_models(BuiltIn::Codex)),
         ("codex_own_or", listing(&own_names(BuiltIn::Codex), "or")),
         ("agy_own_or", listing(&own_names(BuiltIn::Agy), "or")),
+        (
+            "agy_effort_id_example",
+            own(BuiltIn::Agy)
+                .first()
+                .map(|agent| effort_id_example(agent))
+                .unwrap_or_default(),
+        ),
         ("agy_shell_tool", BuiltIn::Agy.host_facts().shell_tool.to_string()),
         ("wait_slice_secs", WAIT_SLICE_SECS.to_string()),
         ("max_depth", MAX_DEPTH.to_string()),
@@ -808,6 +847,50 @@ description = "Test agent for agy"
         );
     }
 
+    #[test]
+    fn agys_forward_leaves_its_own_family_to_self_only_from_a_session_on_the_agents_model() {
+        let files = plugin_files(&three_hosts(), "0.0.0", TEMPLATE).unwrap();
+        let forward = file(&files, "plugin/agents/forward.md");
+        assert!(
+            forward.contains(
+                "Also for agy-test (`agy-model`), or an agent from the user's roster that runs in Antigravity"
+            ),
+            "{forward}"
+        );
+        assert!(
+            forward.contains(
+                r#"From a session on the agent's model, at any effort (`agy-model-low` is agy-test's), run it with `invoke_subagent` and `TypeName: \"self\"` instead."#
+            ),
+            "{forward}"
+        );
+        let suffixed = crate::invocation::model_id(&crate::harness::Harness::BuiltIn(BuiltIn::Agy), "agy-model-low");
+        assert_eq!(
+            suffixed.model, "agy-model",
+            "the example is an id agy's rule reads as the model"
+        );
+        assert!(!forward.contains("don't run anything"), "{forward}");
+    }
+
+    #[test]
+    fn a_forwarders_fallback_example_is_another_agent() {
+        let files = plugin_files(&three_hosts(), "0.0.0", TEMPLATE).unwrap();
+        let forwarders: Vec<(&PathBuf, &String)> = files
+            .iter()
+            .filter(|(path, _)| path.parent().is_some_and(|dir| dir.ends_with("agents")))
+            .map(|(path, contents)| (path, contents))
+            .collect();
+        assert!(!forwarders.is_empty());
+        for (path, contents) in forwarders {
+            let name = path.file_stem().unwrap().to_string_lossy();
+            assert!(
+                contents.contains(r#"("fall back to "#) || contents.contains(r#"(\"fall back to "#),
+                "{path:?}"
+            );
+            assert!(!contents.contains(&format!("fall back to {name}")), "{path:?}");
+        }
+        assert!(file(&files, "plugin/agents/claude-test.md").contains(r#"("fall back to codex-a")"#));
+    }
+
     /// The files `install-agents` gives a built-in host, by agent name.
     fn installed_in(roster: &Roster, host: BuiltIn) -> Vec<String> {
         let built_in = Roster::from_test_toml("");
@@ -921,6 +1004,7 @@ args = ["--example-flag"]
         );
         assert_eq!(value("codex_forwarded"), "claude-test and agy-test");
         assert_eq!(value("agy_own"), "agy-test");
+        assert_eq!(value("agy_effort_id_example"), "`agy-model-low` is agy-test's");
         assert_eq!(value("agy_forwarded"), "claude-test, codex-a and codex-b");
         assert_eq!(value("agent_names"), "claude-test, codex-a, codex-b, agy-test");
     }

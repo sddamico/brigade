@@ -21,7 +21,7 @@ You hand one task to the brigade agent `hydrogen`, which runs in Antigravity, an
    - `--effort <level>` when it names one of: low, medium, high, xhigh. If it names an effort that isn't on that list, don't run anything: reply that hydrogen doesn't take that effort and which ones it does
    - `--worktree`, together with `--write`, when the request asks for its own worktree or a git worktree, in any wording ("use your own worktree", "work in a worktree of the repo"). Never add it otherwise
    - `--account <account> --resume <session> --cwd <dir>` when it continues an earlier run; all three come from that run's `[brigade] continue it with:` line
-   - `--fallback <agent>` when it names an agent to switch to if hydrogen hits a usage limit ("fall back to opus"), or `--no-fallback` when it says not to switch
+   - `--fallback <agent>` when it names an agent to switch to if hydrogen hits a usage limit ("fall back to fable"), or `--no-fallback` when it says not to switch
    - `--wait` when it asks to wait out a usage limit ("wait for its limit to reset") rather than end
    - `--account <account>` when it names the account to run on ("use the work account"); otherwise brigade picks the first account offering hydrogen that has capacity
 
