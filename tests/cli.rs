@@ -675,6 +675,39 @@ fn a_run_waiting_for_a_slot_falls_back_once_its_route_is_limited() {
 }
 
 #[test]
+fn a_run_waiting_for_a_slot_falls_back_once_the_roster_turns_its_agent_off() {
+    let sandbox = Sandbox::new();
+    let roster = "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n";
+    sandbox.user_roster(roster);
+    detach_with(&sandbox, &["astra", "go"], &[("FAKE_SLEEP", "3")]);
+    sandbox.harness_pid("codex");
+
+    let run = detach(&sandbox, &["--fallback", "opus", "sol", "go"]).id;
+    view_once(&sandbox, &run, |view| view["waiting_for"]["state"] == "full");
+    sandbox.user_roster(&format!("{roster}disabled_agents = [\"sol\"]\n"));
+    let view = json_of(&sandbox.brigade(&["wait", &run, "--json"]));
+    assert_eq!(view["message"], "claude reply", "{view}");
+    assert_eq!(left_behind(&view), [("codex", "turned_off")], "{view}");
+    let file = sandbox.user_roster_file();
+    assert_eq!(view["run"]["fell_back_from"][0]["key"], "disabled_agents", "{view}");
+    assert_eq!(
+        view["run"]["fell_back_from"][0]["file"],
+        file.to_str().unwrap(),
+        "{view}"
+    );
+    let text = stdout(&sandbox.brigade(&["wait", &run]));
+    assert!(
+        text.contains(&format!(
+            "[brigade] sol on the codex account was passed over: it's turned off by `disabled_agents` on account \
+             `codex` in {}\n",
+            file.display()
+        )),
+        "{text}"
+    );
+    assert_eq!(calls(&sandbox, "codex"), 1, "sol never ran on codex");
+}
+
+#[test]
 fn a_run_falls_back_to_one_agent_and_no_further() {
     let sandbox = Sandbox::new();
     sandbox.user_roster("[fallbacks]\nsol = \"opus\"\nopus = \"neon\"\n");
@@ -2661,6 +2694,46 @@ fn a_full_account_holds_runs_until_a_slot_frees() {
 }
 
 #[test]
+fn a_run_waiting_for_a_slot_is_cancelled_once_the_roster_turns_off_all_it_could_run_on() {
+    let sandbox = Sandbox::new();
+    let roster = "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n";
+    sandbox.user_roster(roster);
+    let first = detach_with(&sandbox, &["sol", "go"], &[("FAKE_SLEEP", "3")]).id;
+    sandbox.harness_pid("codex");
+    let second = detach(&sandbox, &["astra", "go"]).id;
+    view_once(&sandbox, &second, |view| view["waiting_for"]["state"] == "full");
+    sandbox.user_roster(&format!("{roster}disabled_agents = [\"astra\"]\n"));
+
+    let view = json_of(&sandbox.brigade(&["wait", &second, "--json"]));
+    let file = sandbox.user_roster_file();
+    assert_eq!(view["status"], "cancelled", "{view}");
+    assert_eq!(
+        view["reason"],
+        serde_json::json!({
+            "kind": "turned_off",
+            "routes": [{ "agent": "astra", "account": "codex", "key": "disabled_agents", "file": file }],
+        }),
+        "{view}"
+    );
+    let waited = stderr(&sandbox.brigade(&["wait", &second]));
+    assert!(
+        waited.contains(&format!(
+            "[brigade] run {second} was cancelled because the roster turned off astra on the codex account, all it \
+             could run on, by `disabled_agents` on account `codex` in {}\n",
+            file.display()
+        )),
+        "{waited}"
+    );
+    let done = sandbox.brigade(&["wait", &first]);
+    assert!(
+        done.status.success(),
+        "a run already going carries on: {}",
+        stderr(&done)
+    );
+    assert_eq!(calls(&sandbox, "codex"), 1, "astra never ran");
+}
+
+#[test]
 fn a_foreground_run_that_waits_says_what_holds_it() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(
@@ -2983,6 +3056,34 @@ agents = ["opus"]
         .map(|line| line.split(' ').next().unwrap())
         .collect();
     assert_eq!(lines, order, "{text}");
+}
+
+#[test]
+fn an_account_the_roster_turned_off_is_listed_as_turned_off_while_runs_are_going_on_it() {
+    let sandbox = Sandbox::new();
+    let roster = "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n";
+    sandbox.user_roster(roster);
+    let running = detach_with(&sandbox, &["sol", "go"], &[("FAKE_SLEEP", "3")]).id;
+    sandbox.harness_pid("codex");
+    sandbox.user_roster(&format!("{roster}enabled = false\n"));
+
+    let file = sandbox.user_roster_file();
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(
+        capacity.contains(&format!(
+            "codex: turned off by `enabled = false` in {}, 1 running\n",
+            file.display()
+        )),
+        "{capacity}"
+    );
+    let codex = account_json(&sandbox, "codex");
+    assert_eq!(codex["state"], "turned_off", "{codex}");
+    assert_eq!(codex["file"], file.to_str().unwrap(), "{codex}");
+    assert_eq!(codex["running"], 1, "{codex}");
+
+    assert!(sandbox.brigade(&["wait", &running]).status.success());
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(!capacity.contains("codex"), "gone once nothing is on it: {capacity}");
 }
 
 #[test]

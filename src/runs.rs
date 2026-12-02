@@ -52,9 +52,11 @@ pub const CANCEL_GRACE: Duration = Duration::from_secs(15);
 /// lost its starter before it got one.
 const START_WINDOW: Duration = Duration::from_secs(30);
 
-/// The format of run.json. A run another version wrote is dropped, not read,
-/// so this goes up whenever the record changes.
-pub const RUN_RECORD_VERSION: u32 = 1;
+/// The format of run.json, and of the outcome in result.json, which only a
+/// run of this version is read for. A run another version wrote is dropped,
+/// not read, so this goes up whenever either changes: an older brigade would
+/// otherwise list a run whose outcome it can't parse as lost.
+pub const RUN_RECORD_VERSION: u32 = 2;
 
 /// A run as run.json keeps it. It's brigade's own: what a run prints is a
 /// `views::RunView`, which leaves out the routes' env and args.
@@ -171,6 +173,14 @@ pub enum Why {
     },
     /// The account was running as many runs as it takes.
     Full,
+    /// The roster turned the agent off on the account after the run started,
+    /// with `key` in `file`.
+    TurnedOff {
+        #[serde(rename = "key")]
+        by: roster::Switch,
+        #[serde(rename = "file")]
+        origin: roster::Origin,
+    },
 }
 
 impl LeftBehind {
@@ -227,6 +237,17 @@ pub enum CancelReason {
     LeaseLapsed { secs: u64 },
     /// The worker itself got this signal.
     WorkerSignal { signal: i32 },
+    /// While the run waited, the roster turned off every route it could
+    /// take, as each of `routes` says.
+    TurnedOff { routes: Vec<TurnedOffRoute> },
+}
+
+/// A route of a run's agent the roster turned off, and what turned it off.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TurnedOffRoute {
+    pub agent: String,
+    #[serde(flatten)]
+    pub by: roster::TurnOff,
 }
 
 impl RunRecord {

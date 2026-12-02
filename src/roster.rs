@@ -152,7 +152,9 @@ pub enum Source {
 }
 
 /// The roster file something was read from, for saying where a problem is.
-#[derive(Clone, Debug, PartialEq)]
+/// Written as the file's path, and as null for the built-in roster.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
 pub enum Origin {
     BuiltIn,
     User(PathBuf),
@@ -246,15 +248,18 @@ impl fmt::Display for RosterWarning {
 }
 
 /// An account entry's key that turned something off, and where it is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TurnOff {
     pub account: String,
+    #[serde(rename = "key")]
     pub by: Switch,
+    #[serde(rename = "file")]
     pub origin: Origin,
 }
 
 /// The key of an account entry that turns something off.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Switch {
     /// `enabled = false`: the account, and every agent it offers.
     Enabled,
@@ -911,20 +916,26 @@ impl Roster {
         if let Some(account) = self.account(name) {
             return Ok(account);
         }
-        let turned_off = self
-            .turned_off
+        Err(
+            match self.turned_off_accounts().find(|turn_off| turn_off.account == name) {
+                Some(turn_off) => NoAccount::TurnedOff {
+                    name: name.to_string(),
+                    origin: turn_off.origin.clone(),
+                },
+                None => NoAccount::Unknown {
+                    name: name.to_string(),
+                    known: self.accounts.iter().map(|account| account.name.clone()).collect(),
+                },
+            },
+        )
+    }
+
+    /// The accounts the roster files turned off with `enabled = false`.
+    pub fn turned_off_accounts(&self) -> impl Iterator<Item = &TurnOff> {
+        self.turned_off
             .iter()
-            .find(|switched| switched.turn_off.by == Switch::Enabled && switched.turn_off.account == name);
-        Err(match turned_off {
-            Some(switched) => NoAccount::TurnedOff {
-                name: name.to_string(),
-                origin: switched.turn_off.origin.clone(),
-            },
-            None => NoAccount::Unknown {
-                name: name.to_string(),
-                known: self.accounts.iter().map(|account| account.name.clone()).collect(),
-            },
-        })
+            .map(|switched| &switched.turn_off)
+            .filter(|turn_off| turn_off.by == Switch::Enabled)
     }
 
     /// The agents the roster files turned off that no account offers.

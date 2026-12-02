@@ -7,6 +7,7 @@ use crate::accounts::{self, Scope, Unreadable};
 use crate::capacity::LimitHold;
 use crate::effort::Effort;
 use crate::kinded::Kinded;
+use crate::roster::{Origin, Switch};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::runs::{
@@ -243,6 +244,14 @@ pub enum HeldView {
     Full {
         max_runs: u32,
     },
+    /// The roster turned the route off with `key` in `file`, so the run's
+    /// worker cancels it on its next look.
+    TurnedOff {
+        #[serde(rename = "key")]
+        by: Switch,
+        #[serde(rename = "file")]
+        origin: Origin,
+    },
     #[serde(untagged)]
     Limit(LimitHold),
 }
@@ -252,6 +261,10 @@ impl HeldView {
         match held {
             Held::Full { max_runs } => HeldView::Full { max_runs: *max_runs },
             Held::Limited(limit) => HeldView::Limit(LimitHold::of(limit.clone())),
+            Held::TurnedOff(turn_off) => HeldView::TurnedOff {
+                by: turn_off.by,
+                origin: turn_off.origin.clone(),
+            },
         }
     }
 }

@@ -84,7 +84,7 @@ A run lives only while something waits on it. A detached run that nothing waits 
 
 ## Make it yours
 
-Everything below goes in `~/.config/brigade/roster.toml`. An account there replaces the built-in one of the same name, unless it only turns things off (`enabled`, `disabled_agents`). Such an entry needs an account of that name to turn off; for an account defined in the same file, put the two keys in its definition. A name in `disabled_agents` that the account doesn't offer turns nothing off, and brigade warns about it. [roster.toml](roster.toml) is the built-in roster to copy from. Run `brigade install-agents` after changing it, so each harness gets a subagent for your agents from other harnesses, and for those of its own family that env or args set apart.
+Everything below goes in `~/.config/brigade/roster.toml`. An account there replaces the built-in one of the same name, unless it only turns things off (`enabled`, `disabled_agents`). Such an entry needs an account of that name to turn off; for an account defined in the same file, put the two keys in its definition. A name in `disabled_agents` that the account doesn't offer turns nothing off, and brigade warns about it. Turning something off doesn't stop runs already going on it, and `brigade capacity` lists a turned-off account until they end; a waiting run takes its other routes, or is cancelled when the roster turned them all off. [roster.toml](roster.toml) is the built-in roster to copy from. Run `brigade install-agents` after changing it, so each harness gets a subagent for your agents from other harnesses, and for those of its own family that env or args set apart.
 
 ### More accounts
 

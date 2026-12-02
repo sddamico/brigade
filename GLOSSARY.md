@@ -46,7 +46,7 @@
 
 **Lease**: a run's claim to stay alive, renewed by whoever waits on it. A worker whose lease lapses (90 seconds by default, `BRIGADE_LEASE_SECS`) cancels its run.
 
-**Cancelled run**: a run stopped by `brigade cancel`, by Ctrl-C on a foreground run, or by its lease lapsing. Its worker stops the harness and tidies the run's worktree; a cancel that's still waiting on that after 15 seconds says the run is still stopping and leaves the worker to finish.
+**Cancelled run**: a run stopped by `brigade cancel`, by Ctrl-C on a foreground run or by its lease lapsing, or a waiting run whose every route the roster turned off while it waited. Its worker stops the harness and tidies the run's worktree; a cancel that's still waiting on that after 15 seconds says the run is still stopping and leaves the worker to finish.
 
 **Usage limit**: the harness's account running out of usage, such as Claude Code's session or weekly limit, Codex's usage limit or agy's quota. A run that hits one, with no other route or fallback to take it and no `--wait`, ends as limited, with exit code 4, apart from other failures, because retrying it before the limit resets fails the same way.
 
@@ -66,7 +66,7 @@
 
 **Probe**: the one run brigade lets try a limit the harness gave no reset time for, once its backoff runs out. Other runs on the limit wait for it, or end as limited without `--wait`. A probe that gets through clears the limit, and one that's limited again doubles the backoff. However else its attempt ends, even on a limit on another model or on the account, the next run may try the limit.
 
-**Waiting run**: a run brigade has accepted but holds until one of its routes has capacity: for a slot on a full account, or, when the run asked to `--wait`, for a limit to reset or for the probe trying it to end. `brigade runs` and `brigade capacity` list and count it under the route holding it.
+**Waiting run**: a run brigade has accepted but holds until one of its routes has capacity: for a slot on a full account, or, when the run asked to `--wait`, for a limit to reset or for the probe trying it to end. `brigade runs` and `brigade capacity` list and count it under the route holding it. A route whose agent or account the roster turns off while the run waits stops being one it can take; a run already running carries on.
 
 **Event**: something an orchestrator may want to act on, kept in brigade's event log: `run_finished` (a run's state), `limit_hit` (an account or model ran out of usage, or its limit changed, and when it lifts) and `limit_lifted`. A run logs `run_finished` as it ends; the MCP server logs the limit events when a client asks it for events, so they say when a server noticed the change. Each has an id one higher than the last, which serves as the cursor for reading what came after it.
 

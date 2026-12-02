@@ -7,7 +7,7 @@ use crate::accounts::{
 use crate::effort::Effort;
 use crate::invocation;
 use crate::kinded::Kinded;
-use crate::roster::{Account, Benchmark, NoAccount, Roster, Route, Source};
+use crate::roster::{Account, Benchmark, NoAccount, Origin, Roster, Route, Source};
 use crate::run_id::RunId;
 use crate::runs::{self, State};
 use crate::settings::Settings;
@@ -171,6 +171,12 @@ pub enum AccountAvailability {
     /// Each of its agents needs a variable that isn't set.
     EveryAgentUnsetVar,
     NoAgents,
+    /// `enabled = false` in `file` turned it off while runs were going or
+    /// waiting on it, so it's listed until they end.
+    TurnedOff {
+        #[serde(rename = "file")]
+        origin: Origin,
+    },
     /// A limit on the whole account.
     #[serde(untagged)]
     Held(LimitHold),
@@ -235,55 +241,63 @@ pub struct AgentCapacity {
     pub state: RouteState,
 }
 
-/// Every account of the roster, in the order runs try them. State brigade
-/// holds for an account the roster no longer has is left alone.
+/// Every account of the roster, in the order runs try them, then those it
+/// turned off that runs are still going or waiting on. State brigade holds
+/// for an account the roster no longer has is left alone.
 pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<AccountCapacity>, Unreadable> {
     let (running, waiting) = (runs::running(settings), waiting(settings)?);
     let alive = |id: &RunId| runs::is_going(settings, id);
+    let listing = |name: &str, max_runs: Option<u32>, turned_off: Option<&Origin>| {
+        let running = running.get(name).copied().unwrap_or(0);
+        let waiting = waiting.get(name).copied().unwrap_or(0);
+        let state = accounts::load(settings, name)?;
+        let routes = roster.routes_on(name);
+        let agents: Vec<AgentCapacity> = routes
+            .iter()
+            .map(|route| {
+                let (model, route_state) = listed(settings, route, &state, running, max_runs, now);
+                AgentCapacity {
+                    name: route.agent.clone(),
+                    model,
+                    state: route_state,
+                }
+            })
+            .collect();
+        let routed: Vec<&str> = routes
+            .iter()
+            .zip(&agents)
+            .map(|(route, agent)| invocation::model_id(&route.harness, &agent.model).model)
+            .collect();
+        let other_limits = state
+            .in_effect_off_routes(&routed, now, &alive)
+            .into_iter()
+            .map(LimitHold::of)
+            .collect();
+        Ok(AccountCapacity {
+            state: match turned_off {
+                Some(origin) => AccountAvailability::TurnedOff { origin: origin.clone() },
+                None => AccountAvailability::of(state.account_limit(now, &alive), &agents),
+            },
+            other_limits,
+            account: name.to_string(),
+            agents,
+            max_runs,
+            running,
+            waiting,
+            quotas: shown_quotas(&state, now),
+            quotas_read_at: state.quotas.as_ref().map(|reading| reading.read_at),
+            usage: state.current_usage(now),
+            serving: state.serving,
+        })
+    };
+    let turned_off = roster
+        .turned_off_accounts()
+        .filter(|turn_off| running.contains_key(&turn_off.account) || waiting.contains_key(&turn_off.account));
     roster
         .accounts()
         .iter()
-        .map(|account| {
-            let max_runs = account.max_runs;
-            let running = running.get(&account.name).copied().unwrap_or(0);
-            let waiting = waiting.get(&account.name).copied().unwrap_or(0);
-            let state = accounts::load(settings, &account.name)?;
-            let routes = roster.routes_on(&account.name);
-            let agents: Vec<AgentCapacity> = routes
-                .iter()
-                .map(|route| {
-                    let (model, route_state) = listed(settings, route, &state, running, max_runs, now);
-                    AgentCapacity {
-                        name: route.agent.clone(),
-                        model,
-                        state: route_state,
-                    }
-                })
-                .collect();
-            let routed: Vec<&str> = routes
-                .iter()
-                .zip(&agents)
-                .map(|(route, agent)| invocation::model_id(&route.harness, &agent.model).model)
-                .collect();
-            let other_limits = state
-                .in_effect_off_routes(&routed, now, &alive)
-                .into_iter()
-                .map(LimitHold::of)
-                .collect();
-            Ok(AccountCapacity {
-                state: AccountAvailability::of(state.account_limit(now, &alive), &agents),
-                other_limits,
-                account: account.name.clone(),
-                agents,
-                max_runs,
-                running,
-                waiting,
-                quotas: shown_quotas(&state, now),
-                quotas_read_at: state.quotas.as_ref().map(|reading| reading.read_at),
-                usage: state.current_usage(now),
-                serving: state.serving,
-            })
-        })
+        .map(|account| listing(&account.name, account.max_runs, None))
+        .chain(turned_off.map(|turn_off| listing(&turn_off.account, None, Some(&turn_off.origin))))
         .collect()
 }
 

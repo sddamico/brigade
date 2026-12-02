@@ -6,7 +6,7 @@ use crate::accounts::{Cause, Cleared, Lifts, Quota, Scope, Unreadable, Usage, Us
 use crate::capacity::{AccountAvailability, AccountCapacity, AgentView, ClearError, LimitView, RouteState, RouteView};
 use crate::effort::Effort;
 use crate::process::signal_name;
-use crate::roster::{Benchmark, BenchmarkSource, Source};
+use crate::roster::{Benchmark, BenchmarkSource, Source, TurnOff, turned_off_by};
 use crate::run_status::RunStatus;
 use crate::runs::{CancelReason, Limited, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
@@ -190,6 +190,17 @@ fn fell_back(record: &RunRecord) -> String {
                 "[brigade] {agent} on the {account} account was passed over: the account was running as many runs \
                  as it takes\n"
             ),
+            Why::TurnedOff { by, origin } => {
+                let turn_off = TurnOff {
+                    account: account.clone(),
+                    by: *by,
+                    origin: origin.clone(),
+                };
+                format!(
+                    "[brigade] {agent} on the {account} account was passed over: it's turned off by {}\n",
+                    turned_off_by(&[turn_off], None)
+                )
+            }
         });
     }
     if let Some(waited) = &record.waited {
@@ -216,6 +227,24 @@ pub fn cancelled(record: &RunRecord, reason: &CancelReason, logs: &Path, worktre
         CancelReason::Interrupted { signal } => format!("because brigade got {}", signal_name(*signal)),
         CancelReason::LeaseLapsed { secs } => format!("because nobody waited on it for {secs}s"),
         CancelReason::WorkerSignal { signal } => format!("because brigade's worker got {}", signal_name(*signal)),
+        CancelReason::TurnedOff { routes } => {
+            let mut by: Vec<TurnOff> = Vec::new();
+            for route in routes {
+                if !by.contains(&route.by) {
+                    by.push(route.by.clone());
+                }
+            }
+            let routes: Vec<String> = routes
+                .iter()
+                .map(|route| format!("{} on the {} account", route.agent, route.by.account))
+                .collect();
+            let routes: Vec<&str> = routes.iter().map(String::as_str).collect();
+            format!(
+                "because the roster turned off {}, all it could run on, by {}",
+                listing(&routes, "and"),
+                turned_off_by(&by, None)
+            )
+        }
     };
     format!(
         "{}[brigade] run {} was cancelled {how}\n{}{}[brigade] logs: {}\n",
@@ -405,6 +434,11 @@ fn what_holds(hold: Option<&Hold>) -> String {
         Held::Full { max_runs } => {
             format!("for the {account} account, which is already running as many as it takes ({max_runs})")
         }
+        Held::TurnedOff(turn_off) => format!(
+            "for {} on the {account} account, which is turned off by {}, so brigade is cancelling it",
+            hold.route.agent,
+            turned_off_by(std::slice::from_ref(turn_off), None)
+        ),
         Held::Limited(limit) => {
             let on = limited_on(&limit.scope, account);
             match &limit.lifts {
@@ -593,6 +627,7 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
                 "every agent needs a variable that isn't set or is blank".to_string()
             }
             AccountAvailability::NoAgents => "no agents".to_string(),
+            AccountAvailability::TurnedOff { origin } => format!("turned off by `enabled = false` in {origin}"),
             AccountAvailability::Full => "full".to_string(),
             AccountAvailability::Free => "free".to_string(),
         };

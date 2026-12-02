@@ -6,11 +6,11 @@ use crate::accounts::{
 };
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::process::{SignalTrap, Tree, signal_name, stop};
-use crate::roster::Roster;
+use crate::roster::{Roster, TurnOff};
 use crate::run_id::RunId;
 use crate::runs::{
     CancelReason, HarnessSession, LeftBehind, Limited, Outcome, POLL, Run, RunDir, RunRecord, State, StoredRoute,
-    TERM_GRACE, Waited, WaitedOn, Why, is_going, running,
+    TERM_GRACE, TurnedOffRoute, Waited, WaitedOn, Why, is_going, running,
 };
 use crate::settings::{DEPTH_VAR, Settings};
 use crate::usage;
@@ -57,11 +57,12 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                     }
                     outcome
                 }
-                (Slot::Limited { left, limit }, hit) => {
+                (Slot::Limited { left, route, limit }, hit) => {
                     // The run ends on the route it's on, so it didn't leave that one behind.
-                    if hit.as_ref().is_some_and(|hit| hit.listed) {
+                    if route == record.current && hit.as_ref().is_some_and(|hit| hit.listed) {
                         record.fell_back_from.pop();
                     }
+                    record.current = route;
                     for (route, passed) in left.into_iter().enumerate() {
                         if route != record.current {
                             record.leave(passed);
@@ -125,10 +126,12 @@ struct Hit {
 enum Slot {
     /// The run took a slot; its record names the route it's on.
     Taken,
-    /// Every route is limited and the run won't wait: why each route couldn't
-    /// take it, and the limit on the route the run is on.
+    /// Every route is limited or turned off and the run won't wait: why each
+    /// route couldn't take it, and the limited route the run ends on, with
+    /// its limit.
     Limited {
         left: Vec<LeftBehind>,
+        route: usize,
         limit: LimitInEffect,
     },
     Ended(Outcome),
@@ -142,6 +145,9 @@ pub enum Held {
         max_runs: u32,
     },
     Limited(LimitInEffect),
+    /// The roster turned the route's agent or account off since the run
+    /// started.
+    TurnedOff(TurnOff),
 }
 
 impl Held {
@@ -161,13 +167,17 @@ impl Held {
             Held::Limited(limit) => Why::Limited {
                 cause: limit.cause.clone(),
             },
+            Held::TurnedOff(turn_off) => Why::TurnedOff {
+                by: turn_off.by,
+                origin: turn_off.origin.clone(),
+            },
         }
     }
 
     /// What a run that waited on a route held this way waited for.
     fn waited_on(&self) -> WaitedOn {
         match self {
-            Held::Full { .. } => WaitedOn::Slot,
+            Held::Full { .. } | Held::TurnedOff(_) => WaitedOn::Slot,
             Held::Limited(LimitInEffect {
                 lifts: Lifts::Probe(run),
                 ..
@@ -184,8 +194,11 @@ enum Holding {
     /// A slot on `routes[route]`, which is full. A slot frees up whenever a
     /// run there ends, so a full route holds the run before any limit does.
     Slot { route: usize, max_runs: u32 },
-    /// Every route is limited: each one's limit, in order.
-    Limits(Vec<LimitInEffect>),
+    /// Every route is limited or turned off: each limited route and its
+    /// limit, in order.
+    Limits(Vec<(usize, LimitInEffect)>),
+    /// The roster turned off every route: each one and what turned it off.
+    TurnedOff(Vec<(usize, TurnOff)>),
 }
 
 /// What keeps a route from taking a run, as `look_over` reads it, for the
@@ -238,21 +251,44 @@ pub(crate) fn look_over<H: Holds, E>(
 
 impl Holding {
     /// Whether a run held this way waits rather than ends: a full route frees
-    /// up as runs on it end, but only a run asked to wait outlasts its limits.
+    /// up as runs on it end, but only a run asked to wait outlasts its limits,
+    /// and none outlasts the roster turning off all it could run on.
     fn waits(&self, wait: bool) -> bool {
-        matches!(self, Holding::Slot { .. }) || wait
+        match self {
+            Holding::Slot { .. } => true,
+            Holding::Limits(_) => wait,
+            Holding::TurnedOff(_) => false,
+        }
     }
 }
 
 fn holding(looked: Vec<Held>) -> Holding {
-    let mut limits = Vec::new();
+    let (mut limits, mut turned_off) = (Vec::new(), Vec::new());
     for (route, held) in looked.into_iter().enumerate() {
         match held {
             Held::Full { max_runs } => return Holding::Slot { route, max_runs },
-            Held::Limited(limit) => limits.push(limit),
+            Held::Limited(limit) => limits.push((route, limit)),
+            Held::TurnedOff(turn_off) => turned_off.push((route, turn_off)),
         }
     }
-    Holding::Limits(limits)
+    if limits.is_empty() {
+        Holding::TurnedOff(turned_off)
+    } else {
+        Holding::Limits(limits)
+    }
+}
+
+/// What the roster has turned off of each of the run's routes. A run keeps
+/// the routes it was planned with, so one the user turns off while the run
+/// waits stops being one it can take; a route that only changed is still
+/// taken as planned. A roster that doesn't load, as while the user is
+/// editing it, turns nothing off.
+fn turned_off(settings: &Settings, routes: &[StoredRoute]) -> Vec<Option<TurnOff>> {
+    let roster = Roster::load(&settings.roster_file).ok();
+    routes
+        .iter()
+        .map(|route| roster.as_ref()?.turned_off_on(&route.account, &route.agent).cloned())
+        .collect()
 }
 
 /// The route a waiting run waits on, and what holds it there.
@@ -280,7 +316,11 @@ pub fn will_wait_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<O
 }
 
 fn holding_now(settings: &Settings, record: &RunRecord) -> Result<Option<Holding>, Unreadable> {
+    let turned_off = turned_off(settings, &record.routes);
     let looked = look_over(record.own_routes(), record.routes.len(), |route, _| {
+        if let Some(turn_off) = &turned_off[route] {
+            return Ok(Some(Held::TurnedOff(turn_off.clone())));
+        }
         let state = accounts::load(settings, &record.routes[route].account)?;
         let availability = availability(settings, record, route, &state, settings.now());
         Ok(Held::of(availability, record.routes[route].max_runs))
@@ -294,8 +334,16 @@ fn holding_now(settings: &Settings, record: &RunRecord) -> Result<Option<Holding
 fn hold_on(record: &RunRecord, holding: Holding) -> Hold<'_> {
     let (route, held) = match holding {
         Holding::Slot { route, max_runs } => (route, Held::Full { max_runs }),
-        // A run that waits out its limits waits on its first route's.
-        Holding::Limits(mut limits) => (0, Held::Limited(limits.swap_remove(0))),
+        // A run that waits out its limits waits on its first limited route's.
+        Holding::Limits(mut limits) => {
+            let (route, limit) = limits.swap_remove(0);
+            (route, Held::Limited(limit))
+        }
+        // Its worker cancels it on its next look.
+        Holding::TurnedOff(mut turned_off) => {
+            let (route, turn_off) = turned_off.swap_remove(0);
+            (route, Held::TurnedOff(turn_off))
+        }
     };
     Hold {
         route: &record.routes[route],
@@ -339,13 +387,32 @@ fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: D
                 Err(error) => return Slot::Ended(Outcome::Failed { error }),
             };
             let held = holding(looked.clone());
-            if !held.waits(record.wait)
-                && let Holding::Limits(mut limits) = held
-            {
-                return Slot::Limited {
-                    left: left_behind(record, &looked),
-                    limit: limits.swap_remove(record.current),
-                };
+            if !held.waits(record.wait) {
+                match held {
+                    Holding::Limits(mut limits) => {
+                        // It ends on the route it's on when that one is limited.
+                        let on = limits.iter().position(|(route, _)| *route == record.current);
+                        let (route, limit) = limits.swap_remove(on.unwrap_or(0));
+                        return Slot::Limited {
+                            left: left_behind(record, &looked),
+                            route,
+                            limit,
+                        };
+                    }
+                    Holding::TurnedOff(turned_off) => {
+                        let routes = turned_off
+                            .into_iter()
+                            .map(|(route, by)| TurnedOffRoute {
+                                agent: record.routes[route].agent.clone(),
+                                by,
+                            })
+                            .collect();
+                        return Slot::Ended(Outcome::Cancelled {
+                            reason: CancelReason::TurnedOff { routes },
+                        });
+                    }
+                    Holding::Slot { .. } => {}
+                }
             }
             last = Some(looked);
             next_look = Instant::now() + SLOT_POLL;
@@ -363,7 +430,11 @@ fn look(
     dir: &RunDir,
     waited: Option<(&[Held], u64)>,
 ) -> Result<Look<Held>, String> {
+    let turned_off = turned_off(settings, &record.routes);
     look_over(record.own_routes(), record.routes.len(), |route, looked| {
+        if let Some(turn_off) = &turned_off[route] {
+            return Ok(Some(Held::TurnedOff(turn_off.clone())));
+        }
         let left = left_behind(record, looked);
         let waited = waited.map(|(last, secs)| Waited {
             secs,
@@ -775,6 +846,7 @@ fn tail_lines(text: &str, n: usize) -> String {
 mod tests {
     use super::*;
     use crate::accounts::Reset;
+    use crate::roster::{Origin, Switch};
     use crate::run_id::RunId;
     use crate::runs::State;
     use crate::runs::tests::{neon, settings, waiting_run, waiting_run_on};
@@ -872,8 +944,39 @@ mod tests {
                 Held::Limited(limited(Some("neon-000002"))),
                 Held::Limited(limited(None))
             ]),
-            Holding::Limits(vec![limited(Some("neon-000002")), limited(None)])
+            Holding::Limits(vec![(0, limited(Some("neon-000002"))), (1, limited(None))])
         );
+    }
+
+    #[test]
+    fn a_run_ends_as_turned_off_only_once_the_roster_turned_off_every_route() {
+        let turned_off = |account: &str| TurnOff {
+            account: account.into(),
+            by: Switch::DisabledAgents,
+            origin: Origin::User("roster.toml".into()),
+        };
+        let limit = LimitInEffect {
+            scope: Scope::Account,
+            since: 0,
+            cause: Cause::Message("out of usage".into()),
+            lifts: Lifts::RetryAt(60),
+        };
+        let one_off = holding(vec![Held::TurnedOff(turned_off("agy")), Held::Limited(limit.clone())]);
+        assert_eq!(
+            one_off,
+            Holding::Limits(vec![(1, limit)]),
+            "the routes left still hold the run, as limits it may wait out"
+        );
+        assert!(one_off.waits(true));
+        let every_one = holding(vec![
+            Held::TurnedOff(turned_off("agy")),
+            Held::TurnedOff(turned_off("work")),
+        ]);
+        assert_eq!(
+            every_one,
+            Holding::TurnedOff(vec![(0, turned_off("agy")), (1, turned_off("work"))])
+        );
+        assert!(!every_one.waits(true), "nothing it could wait for is left");
     }
 
     #[test]
