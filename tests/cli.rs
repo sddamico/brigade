@@ -2199,6 +2199,110 @@ fn an_agy_limit_is_on_its_model_alone() {
 }
 
 #[test]
+fn an_agy_limit_with_no_reset_time_holds_until_the_used_up_quota_covering_its_model_resets() {
+    let sandbox = Sandbox::new();
+    let model = sandbox.roster().routes("neon")[0].model.clone();
+    let limited = sandbox
+        .command(&["run", "neon", "--no-fallback", "--json", "go"])
+        .env("FAKE_LIMIT", "agy")
+        .env("FAKE_USED_UP", "agy")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4), "{}", stderr(&limited));
+    let limited = json_of(&limited);
+    assert_eq!(
+        (&limited["error"], &limited["model"], &limited["until"]),
+        (
+            &"Your AI credits balance is too low to continue.".into(),
+            &model.as_str().into(),
+            &1_900_000_000.into()
+        ),
+        "{limited}"
+    );
+    assert!(limited.get("retry_at").is_none(), "{limited}");
+
+    // The quota covers hydrogen's model too, so hydrogen is held without a call.
+    let held = sandbox.brigade(&["run", "hydrogen", "--no-fallback", "go"]);
+    assert_eq!(held.status.code(), Some(4), "{}", stderr(&held));
+    assert!(
+        stderr(&held).contains("on the agy account is limited until 2030-03-17 13:46 EDT"),
+        "{}",
+        stderr(&held)
+    );
+    assert_eq!(calls(&sandbox, "agy"), 1);
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(
+        capacity.contains(&format!(
+            "  neon ({model}): limited until 2030-03-17 13:46 EDT: Gemini Models, weekly is used up"
+        )),
+        "{capacity}"
+    );
+
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": "0", "timeout": 5 }));
+    let hit = next["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["name"] == "limit_hit" && e["data"]["model"] == model.as_str())
+        .unwrap_or_else(|| panic!("no limit_hit on {model}: {next}"));
+    assert_eq!(hit["data"]["until"], 1_900_000_000, "{hit}");
+    assert_eq!(hit["data"]["quota"]["name"], "Gemini Models", "{hit}");
+}
+
+#[test]
+fn a_run_waiting_on_an_agy_limit_with_no_reset_time_waits_for_the_used_up_quotas_reset() {
+    let sandbox = Sandbox::new();
+    let run = detach_with(
+        &sandbox,
+        &["neon", "--no-fallback", "--wait", "go"],
+        &[("FAKE_LIMIT", "agy"), ("FAKE_USED_UP", "agy")],
+    )
+    .id;
+    assert!(
+        eventually(Duration::from_secs(10), || {
+            calls(&sandbox, "agy") == 1 && run_state(&sandbox, &run) == "waiting"
+        }),
+        "the run never went back to waiting on its limit"
+    );
+    let view = json_of(&sandbox.brigade(&["wait", &run, "--json", "--timeout", "1"]));
+    assert_eq!(view["status"], "waiting", "{view}");
+    assert_eq!(view["waiting_for"]["limit"]["until"], 1_900_000_000, "{view}");
+    let waited = sandbox.brigade(&["wait", &run, "--timeout", "1"]);
+    assert!(
+        stdout(&waited).contains("on the agy account, which is limited until 2030-03-17 13:46 EDT;"),
+        "{}",
+        stdout(&waited)
+    );
+    assert!(sandbox.brigade(&["cancel", &run]).status.success());
+}
+
+#[test]
+fn a_claude_limit_with_no_reset_time_it_can_use_holds_until_a_used_up_quota_resets() {
+    let sandbox = Sandbox::new();
+    // The message's reset names a zone other than the machine's, so brigade can't use it.
+    let limited = sandbox
+        .command(&["run", "opus", "--no-fallback", "--json", "go"])
+        .env("TZ", "Europe/London")
+        .env("FAKE_CASE", "message-limited")
+        .env("FAKE_USED_UP", "claude")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4), "{}", stderr(&limited));
+    let limited = json_of(&limited);
+    let claude = account_json(&sandbox, "claude");
+    let weekly = &claude["quotas"][0];
+    assert_eq!(weekly["name"], "Current week (all models)", "{claude}");
+    assert!(weekly["resets_at"].is_u64(), "{claude}");
+    assert_eq!(limited["until"], weekly["resets_at"], "{limited}");
+    assert!(
+        limited.get("model").is_none(),
+        "the quota covers every model: {limited}"
+    );
+    assert_eq!(claude["limit"]["until"], weekly["resets_at"], "{claude}");
+}
+
+#[test]
 fn an_agy_limit_under_an_effort_suffixed_model_id_holds_the_model_at_every_effort() {
     let sandbox = Sandbox::new();
     let model = sandbox.roster().routes("hydrogen")[0].model.clone();
@@ -3145,7 +3249,12 @@ fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
 fn a_used_up_quota_on_a_model_no_route_uses_is_listed_under_its_account() {
     let sandbox = Sandbox::new();
     sandbox.user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\"]\n");
-    assert!(sandbox.brigade(&["capacity", "--refresh"]).status.success());
+    let refreshed = sandbox
+        .command(&["capacity", "--refresh"])
+        .env("FAKE_USED_UP", "agy")
+        .output()
+        .unwrap();
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
     // agy's Gemini group, used up, names a model none of its agents run on.
     let held = sandbox.brigade(&["run", "neon", "--model", "gemini-4-carbon", "--no-fallback", "go"]);
     assert_eq!(held.status.code(), Some(4));
@@ -3292,7 +3401,11 @@ description = "Test agent covered by the Gemini Models quota"
 models = { agy = "gemini-4-neon" }
 "#,
     );
-    let refreshed = sandbox.brigade(&["capacity", "--refresh"]);
+    let refreshed = sandbox
+        .command(&["capacity", "--refresh"])
+        .env("FAKE_USED_UP", "agy")
+        .output()
+        .unwrap();
     assert!(refreshed.status.success(), "{}", stderr(&refreshed));
     let out = stdout(&refreshed);
     let names = built_in_account_agents("codex");
@@ -3374,12 +3487,17 @@ models = { agy = "gemini-4-neon" }
 #[test]
 fn clear_after_a_refresh_lets_the_run_start() {
     let sandbox = Sandbox::new();
-    assert!(sandbox.brigade(&["capacity", "--refresh"]).status.success());
+    let refreshed = sandbox
+        .command(&["capacity", "--refresh"])
+        .env("FAKE_USED_UP", "agy")
+        .output()
+        .unwrap();
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
     let held = sandbox.brigade(&["run", "neon", "go"]);
     assert_eq!(held.status.code(), Some(4), "agy's Gemini group is used up");
 
     let cleared = sandbox.brigade(&["capacity", "--clear", "agy"]);
-    assert_eq!(stdout(&cleared), "forgot 1 used-up quota on the agy account\n");
+    assert_eq!(stdout(&cleared), "forgot 2 used-up quotas on the agy account\n");
     let ran = sandbox.brigade(&["run", "neon", "go"]);
     assert!(ran.status.success(), "{}", stderr(&ran));
     assert!(stdout(&ran).starts_with("agy reply\n"), "{}", stdout(&ran));

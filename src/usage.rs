@@ -5,10 +5,12 @@
 use crate::accounts::{Covers, Quota, Window};
 use crate::harness::{BuiltIn, Harness};
 use crate::invocation::claude_reset;
-use crate::roster::Account;
+use crate::roster::{Account, Roster};
+use crate::settings::Settings;
 use crate::time::utc_epoch;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 use serde_json::{Value, json};
+use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -25,6 +27,15 @@ pub enum ReadError {
     Failed(String),
 }
 
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ReadError::Unset(unset) => f.write_str(&unset.message_for(None)),
+            ReadError::Failed(error) => f.write_str(error),
+        }
+    }
+}
+
 /// The harness an account's quotas can be read from: its own, when that's a
 /// built-in one. A custom harness has no way to report usage.
 pub fn readable(account: &Account) -> Option<BuiltIn> {
@@ -35,21 +46,22 @@ pub fn readable(account: &Account) -> Option<BuiltIn> {
 }
 
 /// The account's quotas, as `harness`, the one `readable` gives, reports them
-/// now, with the models they cover named by `model_ids` where one is the same
-/// model. Reset times are read in `local_zone`, the machine's.
+/// now, with the models they cover named as the roster's runs on the account
+/// name them, where one is the same model. Reset times are read in the
+/// machine's zone.
 pub fn read(
+    settings: &Settings,
+    roster: &Roster,
     account: &Account,
     harness: BuiltIn,
-    model_ids: &[&str],
-    env: &Env,
-    local_zone: Option<&str>,
     now: u64,
 ) -> Result<Vec<Quota>, ReadError> {
-    let Resolved { env, args, .. } = account.resolve(env).map_err(ReadError::Unset)?;
-    let quotas = harness_quotas(harness, env, args, local_zone, now).map_err(ReadError::Failed)?;
+    let Resolved { env, args, .. } = account.resolve(&settings.env).map_err(ReadError::Unset)?;
+    let quotas = harness_quotas(harness, env, args, settings.local_zone.as_deref(), now).map_err(ReadError::Failed)?;
+    let model_ids = roster.model_ids(account);
     Ok(quotas
         .into_iter()
-        .map(|quota| quota.naming_models_by(model_ids))
+        .map(|quota| quota.naming_models_by(&model_ids))
         .collect())
 }
 
@@ -410,7 +422,7 @@ mod tests {
             (quotas[0].name.as_str(), &quotas[0].window),
             ("Gemini Models", &Window::Named("weekly".into()))
         );
-        assert_eq!(quotas[0].used, 1.0);
+        assert!((quotas[0].used - 0.42).abs() < 1e-9, "0.58 remaining");
         assert_eq!(quotas[0].resets_at, Some(1_900_000_000));
         assert_eq!(
             quotas[0].covers,
@@ -422,7 +434,7 @@ mod tests {
     #[test]
     fn a_sliver_of_agy_quota_left_isnt_read_as_used_up() {
         let text = include_str!("../tests/fixtures/agy/usage.stdout").replacen(
-            r#""remaining_fraction":0,"#,
+            r#""remaining_fraction":0.58,"#,
             r#""remaining_fraction":0.00004,"#,
             1,
         );

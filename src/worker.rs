@@ -6,11 +6,14 @@ use crate::accounts::{
 };
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::process::{SignalTrap, Tree, signal_name, stop};
+use crate::roster::Roster;
+use crate::run_id::RunId;
 use crate::runs::{
     CancelReason, HarnessSession, LeftBehind, Limited, Outcome, POLL, Run, RunDir, RunRecord, State, StoredRoute,
     TERM_GRACE, Waited, WaitedOn, Why, is_going, running,
 };
 use crate::settings::{DEPTH_VAR, Settings};
+use crate::usage;
 use crate::worker_log::note;
 use crate::worktree::{self, Finish};
 use std::fs;
@@ -687,9 +690,41 @@ fn note_account(
                 }
                 state.record_limit(&scope, &limit.message, limit.resets_at, now)
             });
-            Outcome::Limited(Limited::new(true, in_effect))
+            let held = match limit.resets_at {
+                Some(_) => None,
+                None => holding_after_quotas(settings, record, model, now),
+            };
+            Outcome::Limited(Limited {
+                cause: Cause::Message(limit.message),
+                ..Limited::new(true, held.unwrap_or(in_effect))
+            })
         }
     }
+}
+
+/// After a limit hit that gave no reset time, reads the account's quotas, as
+/// `capacity --refresh` does, and records them, so that a used-up quota
+/// covering `model` holds runs back until it resets instead of only for the
+/// backoff. Returns what holds a run on `model` back once they're recorded;
+/// None when the account's quotas can't be read, which leaves the backoff.
+fn holding_after_quotas(settings: &Settings, record: &RunRecord, model: &str, now: u64) -> Option<LimitInEffect> {
+    let roster = Roster::load(&settings.roster_file)
+        .map_err(|error| {
+            note(&format!(
+                "couldn't load the roster to read the account's usage: {error}"
+            ))
+        })
+        .ok()?;
+    let account = roster.account(&record.route().account)?;
+    let harness = usage::readable(account)?;
+    let quotas = usage::read(settings, &roster, account, harness, now)
+        .map_err(|error| note(&format!("couldn't read the {} account's usage: {error}", account.name)))
+        .ok()?;
+    let alive = |id: &RunId| is_going(settings, id);
+    record_on_account(settings, &account.name, |state| {
+        state.record_quotas(quotas.clone(), now);
+        state.holding(model, Some(&record.id), now, &alive)
+    })
 }
 
 /// What the account's state keeps of the harness's usage report.

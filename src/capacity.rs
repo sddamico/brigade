@@ -557,14 +557,7 @@ pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFai
                 scope.spawn(move || {
                     (
                         account.name.clone(),
-                        usage::read(
-                            account,
-                            harness,
-                            &roster.model_ids(account),
-                            &settings.env,
-                            settings.local_zone.as_deref(),
-                            now,
-                        ),
+                        usage::read(settings, roster, account, harness, now),
                     )
                 })
             })

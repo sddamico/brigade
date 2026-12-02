@@ -4,12 +4,23 @@ set -e
 name=${0##*/}
 log="$FAKE_LOG/$name"
 mkdir -p "$log"
-printf '%s\n' "$$" > "$log/pid"
-printf 'call\n' >> "$log/calls"
 
 fixture() {
   cat "$FAKE_FIXTURES/$name/$1"
 }
+
+# A usage read isn't a run: it leaves the run's call log alone.
+usage=usage
+case " ${FAKE_USED_UP:-} " in *" $name "*) usage=used-up-usage ;; esac
+case "$name:$1:${2:-}" in
+  codex:app-server:*|claude:-p:/usage|agy:--print=/usage:*)
+    if [ "$name" = codex ]; then head -n 3 > /dev/null; fi
+    fixture "$usage.stdout"
+    exit 0 ;;
+esac
+
+printf '%s\n' "$$" > "$log/pid"
+printf 'call\n' >> "$log/calls"
 
 session=
 out=
@@ -23,18 +34,6 @@ for arg in "$@"; do
   previous=$arg
   printf '%s\n--\n' "$arg" >> "$log/args"
 done
-
-usage=usage
-case " ${FAKE_USED_UP:-} " in *" $name "*) usage=used-up-usage ;; esac
-case "$name:$1:${2:-}" in
-  codex:app-server:*)
-    head -n 3 > /dev/null
-    fixture "$usage.stdout"
-    exit 0 ;;
-  claude:-p:/usage|agy:--print=/usage:*)
-    fixture "$usage.stdout"
-    exit 0 ;;
-esac
 
 if [ "${FAKE_NEW_SESSION:-}" = 1 ]; then
   session="new-$name-session"

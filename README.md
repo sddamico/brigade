@@ -178,7 +178,7 @@ An error containing one of `limit_signs` counts as a usage limit, with the same 
 
 ## Limits
 
-brigade remembers when an account or model hits its usage limit and when it resets, so the next run skips it without spending a call. When an agent's accounts are all limited, a run goes to its fallback, waits with `--wait`, or ends as limited with the reset time. Where a harness gives no reset time, one run tries again after a backoff.
+brigade remembers when an account or model hits its usage limit and when it resets, so the next run skips it without spending a call. When an agent's accounts are all limited, a run goes to its fallback, waits with `--wait`, or ends as limited with the reset time. Where a harness gives no reset time, brigade reads the account's quotas from its harness, and a used-up quota covering the model holds runs until it resets; otherwise one run tries again after a backoff.
 
 ```sh
 brigade capacity                 # every account: free, full, or limited until when

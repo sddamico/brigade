@@ -1,6 +1,6 @@
 {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
   {"name":"Gemini Models","description":"Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 4 Carbon, Orchestrator (Neon)","buckets":[
-    {"window":"weekly","remaining_fraction":0,"reset_time":"2030-03-17T17:46:40Z"},
+    {"window":"weekly","remaining_fraction":0.58,"reset_time":"2030-03-17T17:46:40Z"},
     {"window":"5h","disabled":true,"remaining_fraction":0.64}]},
   {"name":"Claude and GPT models","description":"Models within this group: Claude Opus 5.5","buckets":[
     {"window":"5h","remaining_fraction":0.93,"reset_time":"2030-03-17T17:46:40Z"}]}]}}}

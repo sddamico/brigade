@@ -404,14 +404,10 @@ impl AccountState {
             .filter(|usage| usage.resets_at.is_none_or(|resets| resets > now))
     }
 
-    /// Whether a run on `model` would start now: held by a limit on the
-    /// account or on the model, or by a used-up quota covering it, and
-    /// otherwise full once the account has `max_runs` running. Of several
-    /// holding it at once, it's held by the one that lifts last. `asking` is
-    /// the run that asks, which a probe it is itself doesn't hold back;
-    /// readers that aren't a run pass None. `running` counts the account's
-    /// running runs, which reads every run, so it's only called for an account
-    /// with `max_runs`.
+    /// Whether a run on `model` would start now: held by what `holding`
+    /// gives, and otherwise full once the account has `max_runs` running.
+    /// `running` counts the account's running runs, which reads every run, so
+    /// it's only called for an account with `max_runs`.
     pub fn availability(
         &self,
         model: &str,
@@ -421,6 +417,26 @@ impl AccountState {
         now: u64,
         alive: &dyn Fn(&RunId) -> bool,
     ) -> Availability {
+        self.holding(model, asking, now, alive).map_or_else(
+            || match max_runs {
+                Some(max) if running() >= max as usize => Availability::Full,
+                _ => Availability::Free,
+            },
+            Availability::Limited,
+        )
+    }
+
+    /// What holds a run on `model` back now: a limit on the account or on the
+    /// model, or a used-up quota covering it. Of several at once, the one that
+    /// lifts last. `asking` is the run that asks, which a probe it is itself
+    /// doesn't hold back; readers that aren't a run pass None.
+    pub fn holding(
+        &self,
+        model: &str,
+        asking: Option<&RunId>,
+        now: u64,
+        alive: &dyn Fn(&RunId) -> bool,
+    ) -> Option<LimitInEffect> {
         let on_account = self.limit.as_ref().map(|limit| (limit, Scope::Account));
         let on_model = self
             .models
@@ -433,13 +449,7 @@ impl AccountState {
         let quotas = self.used_up(now, |quota| {
             quota.covers.includes(model).then(|| quota.covers.scope(model))
         });
-        lifting_last(limits.chain(quotas)).map_or_else(
-            || match max_runs {
-                Some(max) if running() >= max as usize => Availability::Full,
-                _ => Availability::Free,
-            },
-            Availability::Limited,
-        )
+        lifting_last(limits.chain(quotas))
     }
 
     /// The limit holding the whole account back now, if one does: its own, or
