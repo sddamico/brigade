@@ -355,7 +355,7 @@ fn a_model_the_call_names_reaches_the_harness_as_written() {
     let mut mcp = Mcp::start(server);
     let (started, failed) = mcp.call(
         "run",
-        serde_json::json!({ "agent": "sol", "model": "$MODEL", "task": "go" }),
+        serde_json::json!({ "agent": "sol", "cwd": sandbox.work(), "model": "$MODEL", "task": "go" }),
     );
     assert!(!failed, "{started}");
     assert_eq!(
@@ -994,7 +994,10 @@ fn an_mcp_server_given_only_the_passed_variables_still_refuses_a_run_at_the_dept
     }
 
     let mut mcp = Mcp::start(server);
-    let (refused, failed) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "nested" }));
+    let (refused, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "cwd": sandbox.work(), "task": "nested" }),
+    );
     assert!(failed, "a depth-2 worker's server started a run: {refused}");
     assert_eq!(refused["error"]["kind"], "too_deep", "{refused}");
 }
@@ -4557,7 +4560,10 @@ fn no_mcp_result_or_event_carries_a_routes_env_or_args() {
     server.env("FAKE_LIMIT", "codex").env("FAKE_SLEEP", "3");
     let mut mcp = Mcp::start(server);
 
-    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "go" }));
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "cwd": sandbox.work(), "task": "go" }),
+    );
     assert!(!failed, "{started}");
     assert_eq!(
         (&started["run"]["agent"], &started["status"]),
@@ -4576,7 +4582,10 @@ fn no_mcp_result_or_event_carries_a_routes_env_or_args() {
     assert_eq!(reply["run"]["agent"], "local-claude", "it took the fallback: {reply}");
     carries_no_secret("the wait tool", &reply.to_string());
 
-    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "go" }));
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "cwd": sandbox.work(), "task": "go" }),
+    );
     assert!(!failed, "{started}");
     let stopped = started["run"]["id"].as_str().unwrap().to_string();
     let (cancelled, failed) = mcp.call("cancel", serde_json::json!({ "run": stopped }));
@@ -4974,6 +4983,54 @@ impl Mcp {
             "tools/call",
             serde_json::json!({ "name": tool, "arguments": arguments }),
         );
+        Mcp::tool_result(&reply)
+    }
+
+    /// Initializes the session as a host that offers its roots.
+    fn offer_roots(&mut self) {
+        let initialized = self.request(
+            "initialize",
+            serde_json::json!({
+                "protocolVersion": "2025-06-18",
+                "capabilities": { "roots": { "listChanged": true } },
+                "clientInfo": { "name": "example-host" },
+            }),
+        );
+        assert!(initialized["result"].is_object(), "{initialized}");
+        self.send(serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    }
+
+    /// Calls `run`, answering the server's `roots/list` with `roots`, and
+    /// says whether the server asked.
+    fn run_in_roots(&mut self, arguments: serde_json::Value, roots: &[&Path]) -> (serde_json::Value, bool, bool) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.send(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "tools/call",
+            "params": { "name": "run", "arguments": arguments },
+        }));
+        let reply_or_ask = |m: &serde_json::Value| m["id"] == id || m["method"] == "roots/list";
+        let mut message = self
+            .next(Duration::from_secs(10), reply_or_ask)
+            .expect("no reply to run");
+        let asked = message["method"] == "roots/list";
+        if asked {
+            let roots: Vec<serde_json::Value> = roots
+                .iter()
+                .map(|root| serde_json::json!({ "uri": format!("file://{}", root.display()) }))
+                .collect();
+            self.send(serde_json::json!({ "jsonrpc": "2.0", "id": message["id"], "result": { "roots": roots } }));
+            message = self
+                .next(Duration::from_secs(10), |m| m["id"] == id)
+                .expect("no reply to run");
+        }
+        let (result, failed) = Mcp::tool_result(&message);
+        (result, failed, asked)
+    }
+
+    fn tool_result(reply: &serde_json::Value) -> (serde_json::Value, bool) {
         let text = reply["result"]["content"][0]["text"]
             .as_str()
             .unwrap_or_else(|| panic!("{reply}"));
@@ -5055,7 +5112,10 @@ fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
         serde_json::json!({})
     );
 
-    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "go" }));
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "cwd": sandbox.work(), "task": "go" }),
+    );
     assert!(!failed, "{started}");
     let run = started["run"]["id"].as_str().unwrap().to_string();
     let cursor = started["cursor"].as_str().unwrap().to_string();
@@ -5084,6 +5144,84 @@ fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
         eventually(Duration::from_secs(10), || run_state(&sandbox, &later) == "cancelled"),
         "a run outlived the session that started it"
     );
+}
+
+#[test]
+fn an_mcp_run_without_a_cwd_starts_in_the_one_root_its_host_offers() {
+    let sandbox = Sandbox::new();
+    let plugin = sandbox.root().join("plugin");
+    fs::create_dir_all(&plugin).unwrap();
+    let mut server = sandbox.command(&[]);
+    server.current_dir(&plugin);
+    let mut mcp = Mcp::start(server);
+    mcp.offer_roots();
+
+    let go = serde_json::json!({ "agent": "sol", "task": "go" });
+    let (started, failed, asked) = mcp.run_in_roots(go.clone(), &[&sandbox.work()]);
+    assert!(!failed && asked, "{started}");
+    let (ended, _) = mcp.call("wait", serde_json::json!({ "run": started["run"]["id"] }));
+    assert_eq!(ended["status"], "done", "{ended}");
+    assert_eq!(sandbox.call("codex", "cwd").trim(), sandbox.work().to_str().unwrap());
+
+    let other = sandbox.root().join("other");
+    let (refused, failed, _) = mcp.run_in_roots(go, &[&sandbox.work(), &other]);
+    assert!(failed, "{refused}");
+    assert_eq!(refused["error"]["kind"], "invalid_arguments", "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(
+        message.starts_with("`cwd`: ") && message.contains(other.to_str().unwrap()),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_absolute_cwd_wins_over_the_hosts_roots_and_a_relative_one_is_refused() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    mcp.offer_roots();
+    let elsewhere = sandbox.root().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+
+    let given = serde_json::json!({ "agent": "sol", "task": "go", "cwd": elsewhere });
+    let (started, failed, asked) = mcp.run_in_roots(given, &[&sandbox.work()]);
+    assert!(!failed, "{started}");
+    assert!(!asked, "the server asked for roots it didn't need");
+    let (ended, _) = mcp.call("wait", serde_json::json!({ "run": started["run"]["id"] }));
+    assert_eq!(ended["status"], "done", "{ended}");
+    assert_eq!(sandbox.call("codex", "cwd").trim(), elsewhere.to_str().unwrap());
+
+    let relative = serde_json::json!({ "agent": "sol", "task": "go", "cwd": "work" });
+    let (refused, failed, asked) = mcp.run_in_roots(relative, &[&sandbox.work()]);
+    assert!(failed && !asked, "{refused}");
+    assert_eq!(refused["error"]["kind"], "invalid_arguments", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("`cwd`: `work` isn't an absolute path"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn an_mcp_run_without_a_cwd_is_refused_when_its_host_offers_no_roots() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    for cwd in [None, Some("")] {
+        let mut arguments = serde_json::json!({ "agent": "sol", "task": "go" });
+        if let Some(cwd) = cwd {
+            arguments["cwd"] = serde_json::json!(cwd);
+        }
+        let (refused, failed) = mcp.call("run", arguments);
+        assert!(failed, "a run started in the server's own directory: {refused}");
+        assert_eq!(refused["error"]["kind"], "invalid_arguments", "{refused}");
+        assert_eq!(
+            refused["error"]["message"],
+            "`cwd`: give the absolute path of the directory to run in; without one, brigade runs in the one \
+             directory the MCP host names as an MCP root, and it names none"
+        );
+    }
+    assert_eq!(run_rows(&sandbox).len(), 0);
 }
 
 #[test]
@@ -5208,7 +5346,10 @@ fn an_event_stream_pushes_each_event_until_it_is_cancelled() {
         "method": "notifications/cancelled",
         "params": { "requestId": 99 },
     }));
-    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "go" }));
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "cwd": sandbox.work(), "task": "go" }),
+    );
     assert!(!failed, "{started}");
     let run = started["run"]["id"].as_str().unwrap();
     assert!(sandbox.brigade(&["wait", run]).status.success());
@@ -5234,7 +5375,10 @@ fn a_variable_an_mcp_host_held_back_is_named_as_missing_from_its_environment() {
         "initialize",
         serde_json::json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "codex-mcp-client", "title": "Codex" } }),
     );
-    let (refused, failed) = mcp.call("run", serde_json::json!({ "agent": "lab-codex", "task": "go" }));
+    let (refused, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "lab-codex", "cwd": sandbox.work(), "task": "go" }),
+    );
     assert!(failed);
     assert_eq!(
         refused["error"],
@@ -5334,6 +5478,7 @@ fn an_mcp_run_takes_every_option_the_command_does() {
         serde_json::json!({
             "agent": "opus",
             "task": "go on",
+            "cwd": sandbox.work(),
             "account": "claude",
             "resume": "claude-session",
             "no_fallback": true,
@@ -5343,11 +5488,7 @@ fn an_mcp_run_takes_every_option_the_command_does() {
     let kept = record(&resumed);
     assert_eq!(kept["resume"], "claude-session", "{kept}");
     assert_eq!(routes(&kept), [on("opus", "claude")], "no fallback");
-    assert_eq!(
-        kept["cwd"],
-        sandbox.work().canonicalize().unwrap().display().to_string(),
-        "where the server started"
-    );
+    assert_eq!(kept["cwd"], sandbox.work().display().to_string());
 
     for started in [&started, &resumed] {
         let (ended, _) = mcp.call("wait", serde_json::json!({ "run": started["run"]["id"] }));
@@ -5360,7 +5501,7 @@ fn a_tool_argument_the_tool_cant_take_is_refused_in_its_result() {
     let sandbox = Sandbox::new();
     let mut mcp = Mcp::start(sandbox.command(&[]));
     let run_with = |extra: serde_json::Value| {
-        let mut arguments = serde_json::json!({ "agent": "sol", "task": "go" });
+        let mut arguments = serde_json::json!({ "agent": "sol", "task": "go", "cwd": sandbox.work() });
         arguments
             .as_object_mut()
             .unwrap()
@@ -5395,10 +5536,7 @@ fn a_tool_argument_the_tool_cant_take_is_refused_in_its_result() {
     }
     assert_eq!(run_rows(&sandbox).len(), 0, "a refused call started a run");
 
-    let (started, failed) = mcp.call(
-        "run",
-        run_with(serde_json::json!({ "model": "", "effort": "", "cwd": "" })),
-    );
+    let (started, failed) = mcp.call("run", run_with(serde_json::json!({ "model": "", "effort": "" })));
     assert!(!failed, "an empty string is an option left out: {started}");
     let kept = fs::read_to_string(sandbox.run_dir(started["run"]["id"].as_str().unwrap()).join("run.json")).unwrap();
     let kept: serde_json::Value = serde_json::from_str(&kept).unwrap();
@@ -5417,7 +5555,10 @@ fn a_worker_the_mcp_server_started_reads_as_gone_once_it_dies() {
     let mut server = sandbox.command(&[]);
     server.env("FAKE_SLEEP", "30");
     let mut mcp = Mcp::start(server);
-    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "astra", "task": "job" }));
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "astra", "cwd": sandbox.work(), "task": "job" }),
+    );
     assert!(!failed, "{started}");
     let id = started["run"]["id"].as_str().unwrap();
     let harness = sandbox.harness_pid("codex");
@@ -5449,7 +5590,10 @@ fn an_mcp_server_reaps_a_lost_run_and_logs_its_end_without_a_wait() {
     let mut server = sandbox.command(&[]);
     server.env("FAKE_SLEEP", "30").env("BRIGADE_LEASE_SECS", "3");
     let mut mcp = Mcp::start(server);
-    let (started, failed) = mcp.call("run", serde_json::json!({ "agent": "astra", "task": "job" }));
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "astra", "cwd": sandbox.work(), "task": "job" }),
+    );
     assert!(!failed, "{started}");
     let (id, cursor) = (started["run"]["id"].clone(), started["cursor"].clone());
     let harness = sandbox.harness_pid("codex");
@@ -5479,7 +5623,10 @@ fn a_slow_reap_doesnt_keep_the_server_from_renewing_its_other_runs() {
     server.env("FAKE_SLEEP", "30").env("BRIGADE_LEASE_SECS", "2");
     let mut mcp = Mcp::start(server);
     let mut start = |agent: &str| {
-        let (started, failed) = mcp.call("run", serde_json::json!({ "agent": agent, "task": "job" }));
+        let (started, failed) = mcp.call(
+            "run",
+            serde_json::json!({ "agent": agent, "cwd": sandbox.work(), "task": "job" }),
+        );
         assert!(!failed, "{started}");
         started["run"]["id"].as_str().unwrap().to_string()
     };
@@ -5518,11 +5665,17 @@ fn an_mcp_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
     let mut server = sandbox.command(&[]);
     server.env("FAKE_SLEEP", "30");
     let mut mcp = Mcp::start(server);
-    let (first, _) = mcp.call("run", serde_json::json!({ "agent": "sol", "task": "go" }));
+    let (first, _) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "cwd": sandbox.work(), "task": "go" }),
+    );
     assert_eq!(first["status"], "running", "{first}");
     sandbox.harness_pid("codex");
 
-    let (second, _) = mcp.call("run", serde_json::json!({ "agent": "astra", "task": "go" }));
+    let (second, _) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "astra", "cwd": sandbox.work(), "task": "go" }),
+    );
     assert_eq!(second["status"], "waiting", "{second}");
     assert_eq!(
         second["waiting_for"],
@@ -5638,7 +5791,10 @@ fn a_tool_error_names_its_kind() {
         "initialize",
         serde_json::json!({ "protocolVersion": "2025-06-18", "clientInfo": { "name": "example-host" } }),
     );
-    let (not_offered, failed) = mcp.call("run", serde_json::json!({ "agent": "flash", "task": "go" }));
+    let (not_offered, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "flash", "cwd": sandbox.work(), "task": "go" }),
+    );
     assert!(failed, "{not_offered}");
     assert_eq!(
         not_offered["error"],
@@ -5648,7 +5804,10 @@ fn a_tool_error_names_its_kind() {
                         with `harness = \"agy\"` and `agents = [\"flash\"]`",
         })
     );
-    let (unknown, failed) = mcp.call("run", serde_json::json!({ "agent": "gpt", "task": "go" }));
+    let (unknown, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "gpt", "cwd": sandbox.work(), "task": "go" }),
+    );
     assert!(failed, "{unknown}");
     assert_eq!(unknown["error"]["kind"], "no_such_agent");
     let names = Roster::built_in().names().join(", ");

@@ -202,8 +202,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         }
         Command::Run(args) => run(&settings, args),
         Command::Mcp => {
-            let cwd = std::env::current_dir().map_err(|e| format!("can't read the current directory: {e}"))?;
-            brigade::mcp::serve(settings, cwd)?;
+            brigade::mcp::serve(settings)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Wait { run, timeout, json } => {

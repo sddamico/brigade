@@ -24,12 +24,14 @@ use serde::de::value::StrDeserializer;
 use serde::de::{DeserializeOwned, Error as _, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
 use std::fmt;
 use std::io::{self, BufRead, Write};
+use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -58,6 +60,10 @@ const LEASE_RENEWAL: Duration = Duration::from_secs(10);
 const EVENT_POLL: Duration = Duration::from_secs(1);
 const HEARTBEAT_MS: (u64, u64, u64) = (5_000, 30_000, 120_000);
 const MAX_EVENTS: usize = 100;
+/// How long a `run` waits for the host to list its roots. A host that offers
+/// roots and never answers would otherwise hold the call until its own
+/// timeout.
+const ROOTS_ANSWER: Duration = Duration::from_secs(10);
 
 fn instructions(lease: Duration) -> String {
     format!(
@@ -313,9 +319,6 @@ struct Reconciliation {
 
 struct Server {
     settings: Settings,
-    /// Where runs start when the call names no directory: the directory the
-    /// host started this server in.
-    cwd: PathBuf,
     out: Mutex<io::Stdout>,
     /// The runs this server started, whose leases it renews.
     held: Mutex<BTreeSet<RunId>>,
@@ -325,18 +328,26 @@ struct Server {
     reconciled: Mutex<Reconciliation>,
     /// The host, as it named itself.
     client: Mutex<Option<String>>,
+    /// Whether the host offered its roots, the directories it works in, when
+    /// it initialized the session.
+    offers_roots: AtomicBool,
+    /// The requests this server sent the client and awaits answers to, by id.
+    asked: Mutex<HashMap<String, mpsc::Sender<Value>>>,
+    last_asked: AtomicU64,
 }
 
-pub fn serve(settings: Settings, cwd: PathBuf) -> Result<(), String> {
+pub fn serve(settings: Settings) -> Result<(), String> {
     let server = Arc::new(Server {
         settings,
-        cwd,
         out: Mutex::new(io::stdout()),
         held: Mutex::new(BTreeSet::new()),
         cancelled: Mutex::new(HashSet::new()),
         closed: AtomicBool::new(false),
         reconciled: Mutex::default(),
         client: Mutex::new(None),
+        offers_roots: AtomicBool::new(false),
+        asked: Mutex::default(),
+        last_asked: AtomicU64::new(0),
     });
     let leases = Arc::clone(&server);
     std::thread::spawn(move || leases.hold_leases());
@@ -361,6 +372,7 @@ pub fn serve(settings: Settings, cwd: PathBuf) -> Result<(), String> {
     // A client may send its requests and close stdin at once. Each request
     // read is answered, and the ones that wait stop waiting.
     server.closed.store(true, Ordering::SeqCst);
+    server.asked.lock().expect("asked lock").clear();
     for request in requests {
         let _ = request.join();
     }
@@ -381,7 +393,15 @@ impl Server {
     /// Handles a request in a thread of its own, which it returns.
     fn receive(self: Arc<Self>, message: Value) -> Option<JoinHandle<()>> {
         let Some(method) = message["method"].as_str().map(String::from) else {
-            return None; // A response to nothing this server asked.
+            let asked = self
+                .asked
+                .lock()
+                .expect("asked lock")
+                .remove(&message["id"].to_string());
+            if let Some(asker) = asked {
+                let _ = asker.send(message);
+            }
+            return None;
         };
         let params = message.get("params").cloned().unwrap_or(json!({}));
         let Some(id) = message.get("id").cloned() else {
@@ -445,6 +465,8 @@ impl Server {
         }
         let result = match method {
             "initialize" => {
+                let offers_roots = params["capabilities"]["roots"].is_object();
+                self.offers_roots.store(offers_roots, Ordering::SeqCst);
                 let asked = params["protocolVersion"].as_str().unwrap_or_default();
                 let version = LEGACY.iter().find(|v| **v == asked).unwrap_or(&LEGACY[0]);
                 json!({
@@ -539,10 +561,12 @@ impl Server {
     }
 
     fn run(&self, args: RunToolArgs) -> Result<Value, ToolError> {
+        let cwd = run_cwd(args.cwd, || self.roots())
+            .map_err(|refusal| InvalidArguments::of("cwd", refusal.message_for(&self.host())))?;
         let roster = self.roster()?;
         let request = RunRequest {
             fallback: FallbackChoice::from_options(args.fallback, args.no_fallback)?,
-            cwd: args.cwd.unwrap_or_else(|| self.cwd.clone()),
+            cwd,
             agent: args.agent,
             model: args.model,
             effort: args.effort,
@@ -565,6 +589,38 @@ impl Server {
         let mut started = views::started(&self.settings, &record, &dir, |run| to_json(&run.view()));
         started["cursor"] = json!(cursor.to_string());
         Ok(started)
+    }
+
+    /// The directories the host works in, as its MCP roots name them: none
+    /// when it doesn't offer roots or doesn't answer. Asked afresh each time,
+    /// so a change of roots needs no tracking.
+    fn roots(&self) -> Vec<PathBuf> {
+        if !self.offers_roots.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        let id = json!(self.last_asked.fetch_add(1, Ordering::SeqCst) + 1);
+        let (asker, answer) = mpsc::channel();
+        self.asked.lock().expect("asked lock").insert(id.to_string(), asker);
+        self.send(json!({ "jsonrpc": "2.0", "id": id, "method": "roots/list" }));
+        let answer = answer.recv_timeout(ROOTS_ANSWER);
+        self.asked.lock().expect("asked lock").remove(&id.to_string());
+        let roots = match answer {
+            Ok(answer) if answer["result"]["roots"].is_array() => answer["result"]["roots"].clone(),
+            Ok(answer) => {
+                eprintln!("brigade: {} didn't list its roots: {}", self.host(), answer["error"]);
+                return Vec::new();
+            }
+            Err(_) => {
+                eprintln!("brigade: {} didn't list its roots in time", self.host());
+                return Vec::new();
+            }
+        };
+        roots
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|root| root["uri"].as_str().and_then(file_path))
+            .collect()
     }
 
     /// The run a call names.
@@ -779,6 +835,65 @@ fn renew(settings: &Settings, run: &RunId) -> bool {
     }
 }
 
+/// Why a `run` that names no usable directory is refused.
+#[derive(Debug, PartialEq)]
+enum CwdRefusal {
+    Relative(PathBuf),
+    NoRoot,
+    SeveralRoots(Vec<PathBuf>),
+}
+
+impl CwdRefusal {
+    fn message_for(&self, host: &str) -> String {
+        let give = "give the absolute path of the directory to run in";
+        let instead = format!("without one, brigade runs in the one directory {host} names as an MCP root");
+        match self {
+            CwdRefusal::Relative(cwd) => format!("`{}` isn't an absolute path; {give}", cwd.display()),
+            CwdRefusal::NoRoot => format!("{give}; {instead}, and it names none"),
+            CwdRefusal::SeveralRoots(roots) => {
+                let roots: Vec<String> = roots.iter().map(|root| root.display().to_string()).collect();
+                format!("{give}; {instead}, and it names {}: {}", roots.len(), roots.join(", "))
+            }
+        }
+    }
+}
+
+/// Where a run starts: the absolute `cwd` the call gives, or else the one
+/// directory the host works in. Never the server's own directory, which is
+/// wherever the host keeps its plugins.
+fn run_cwd(given: Option<PathBuf>, roots: impl FnOnce() -> Vec<PathBuf>) -> Result<PathBuf, CwdRefusal> {
+    match given {
+        Some(cwd) if cwd.is_absolute() => Ok(cwd),
+        Some(cwd) => Err(CwdRefusal::Relative(cwd)),
+        None => match <[PathBuf; 1]>::try_from(roots()) {
+            Ok([root]) => Ok(root),
+            Err(roots) if roots.is_empty() => Err(CwdRefusal::NoRoot),
+            Err(roots) => Err(CwdRefusal::SeveralRoots(roots)),
+        },
+    }
+}
+
+/// The path a root's `file://` URI names on this machine. MCP has roots be
+/// file URIs; any other names no directory here.
+fn file_path(uri: &str) -> Option<PathBuf> {
+    let rest = uri.strip_prefix("file://")?;
+    let path = rest.strip_prefix("localhost").unwrap_or(rest);
+    if !path.starts_with('/') {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(path.len());
+    let mut chars = path.bytes();
+    while let Some(byte) = chars.next() {
+        if byte == b'%' {
+            let hex = [chars.next()?, chars.next()?];
+            bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    Some(PathBuf::from(OsString::from_vec(bytes)))
+}
+
 fn server_info() -> Value {
     json!({ "name": "brigade", "version": env!("CARGO_PKG_VERSION") })
 }
@@ -919,8 +1034,9 @@ impl Tool {
                         "task": { "type": "string", "description": "The whole task, as the agent should read it" },
                         "cwd": {
                             "type": "string",
-                            "description": "Absolute path of the directory to run in; defaults to the directory \
-                                this server started in",
+                            "description": "Absolute path of the directory to run in. Leave it out only when the \
+                                host names exactly one workspace directory as an MCP root, which the run then \
+                                starts in",
                         },
                         "write": { "type": "boolean", "description": "Let the agent change files" },
                         "worktree": {
@@ -1141,6 +1257,16 @@ mod tests {
             LONGEST_WAIT_SECS,
             "a call that names none waits as long as it may"
         );
+    }
+
+    #[test]
+    fn a_root_is_the_local_path_its_file_uri_names() {
+        let path = |uri: &str| file_path(uri).map(|path| path.display().to_string());
+        assert_eq!(path("file:///home/me/my%20repo").as_deref(), Some("/home/me/my repo"));
+        assert_eq!(path("file://localhost/work").as_deref(), Some("/work"));
+        assert_eq!(path("file://server/share"), None, "on another machine");
+        assert_eq!(path("https://example.com/work"), None);
+        assert_eq!(path("file:///work%2"), None, "a broken escape");
     }
 
     /// The tool's arguments with every one of them given.
