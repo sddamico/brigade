@@ -336,8 +336,7 @@ fn claude_reply(stdout: &str, limited: impl Fn(String) -> ParseFailure) -> Read 
     let session = result
         .into_iter()
         .chain(&events)
-        .find_map(|v| v["session_id"].as_str())
-        .map(String::from);
+        .find_map(|v| session_id(&v["session_id"]));
     let Some(v) = result else {
         return (
             Err(ParseFailure::NoResult("Claude Code didn't print a result".to_string())),
@@ -383,7 +382,7 @@ fn codex_reply(output: &Output, limited: impl Fn(String) -> ParseFailure) -> Rea
     let mut last_agent_message = None;
     for v in events(&output.stdout) {
         match v["type"].as_str() {
-            Some("thread.started") => session = v["thread_id"].as_str().map(String::from),
+            Some("thread.started") => session = session_id(&v["thread_id"]),
             Some("turn.completed") => completed = true,
             Some("turn.failed") => {
                 failure = Some(v["error"]["message"].as_str().unwrap_or("the turn failed").to_string())
@@ -435,7 +434,7 @@ fn agy_reply(output: &Output, limited: impl Fn(String) -> ParseFailure) -> Read 
             None,
         );
     };
-    let session = v["conversation_id"].as_str().map(String::from);
+    let session = session_id(&v["conversation_id"]);
     let status = v["status"].as_str().unwrap_or("no status");
     if status != "SUCCESS" {
         // agy's error JSON is only a message ("Your AI credits balance is too
@@ -495,6 +494,13 @@ fn claude_usage(stdout: &str) -> Option<RunUsage> {
         utilization,
         resets_at: info["resetsAt"].as_u64(),
     })
+}
+
+/// A harness's session id. agy names an empty conversation for a run that
+/// failed before one started, such as one on a model it doesn't know, and
+/// there is nothing to resume.
+fn session_id(value: &Value) -> Option<String> {
+    value.as_str().filter(|id| !id.is_empty()).map(String::from)
 }
 
 fn events(stdout: &str) -> impl Iterator<Item = Value> + '_ {
@@ -1025,6 +1031,26 @@ mod tests {
             );
             assert!(parsed.result.is_err(), "{harness}: {stdout}");
             assert_eq!(parsed.session.as_deref(), Some(session), "{harness}: {stdout}");
+        }
+    }
+
+    #[test]
+    fn an_empty_session_id_is_no_session() {
+        let agy = include_str!("../tests/fixtures/agy/unknown-model.stdout");
+        let claude = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":""}"#;
+        let codex = r#"{"type":"thread.started","thread_id":""}"#;
+        for (harness, stdout) in [(&AGY, agy), (&CLAUDE, claude), (&CODEX, codex)] {
+            let parsed = parse(
+                harness,
+                &Output {
+                    succeeded: false,
+                    ..output(stdout)
+                },
+                NOW,
+                None,
+            );
+            assert!(parsed.result.is_err(), "{harness}: {stdout}");
+            assert_eq!(parsed.session, None, "{harness}: {stdout}");
         }
     }
 
