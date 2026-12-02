@@ -58,9 +58,9 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
 
 ### In Antigravity
 
-- neon, hydrogen and carbon, and an agent from the user's roster that runs in Antigravity with no env or args of its own: `invoke_subagent` with `TypeName: "self"` when the session is on the agent's model, at any effort (`gemini-4-neon-low` is neon's). agy subagents can only pick a tier, not a model id, so `Model: "inherit"` keeps the session's own model. When the session is on another model, use `TypeName: "forward"` with `agent: <name>` (neon, hydrogen or carbon, or the roster agent's name) at the top of the prompt instead
+- neon, hydrogen and carbon, and an agent from the user's roster that runs in Antigravity and has no subagent of its own name: `invoke_subagent` with `TypeName: "self"` when the session is on the agent's model, at any effort (`gemini-4-neon-low` is neon's). agy subagents can only pick a tier, not a model id, so `Model: "inherit"` keeps the session's own model. When the session is on another model, use `TypeName: "forward"` with `agent: <name>` (neon, hydrogen or carbon, or the roster agent's name) at the top of the prompt instead
 - fable, opus, sonnet, sol, astra and terra: `invoke_subagent` with `TypeName: "<name>"`, a forwarder, with routing in the prompt as above
-- Any other agent from the user's roster: `TypeName: "<name>"` once the user has run `brigade install-agents`, otherwise `TypeName: "forward"`, with `agent: <name>` at the top of the prompt
+- Any other agent from the user's roster: `TypeName: "<name>"` once the user has run `brigade install-agents`, which also gives one to an agent in Antigravity whose env or args, on it or its account, set it apart; otherwise `TypeName: "forward"`, with `agent: <name>` at the top of the prompt. When you can't tell, `forward` runs any agent on its own account
 - When agy's terminal sandbox is on, run brigade from the shell with `BypassSandbox: true`: it starts other agents' CLIs, which need the network and config outside the sandbox. With the sandbox off, `run_command` has no such parameter. In print mode under strict permissions, agy denies brigade's commands and the forwarder stops without a reply: tell the user brigade can't run under strict permissions in print mode
 
 ### From a shell

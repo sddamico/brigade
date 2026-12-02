@@ -453,7 +453,7 @@ fn forward_description(host: &Host, agents: &[Listed]) -> String {
                 .collect();
             let named: Vec<&str> = named.iter().map(String::as_str).collect();
             description.push_str(&format!(
-                " Also for {}, or an agent from the user's roster that runs in {} with no env or args of its own, \
+                " Also for {}, or an agent from the user's roster that runs in {} with no env or args on it or its account, \
                  when this session runs on another model. From a session on the agent's model, at any effort ({}), \
                  run it with {how} instead.",
                 listing(&named, "or"),

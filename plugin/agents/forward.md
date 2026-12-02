@@ -1,6 +1,6 @@
 ---
 name: forward
-description: "Hands a task to a brigade agent that has no subagent of its own here, such as one from the user's roster (~/.config/brigade/roster.toml). Start the prompt with `agent: <name>`; `brigade agents` shows the roster. Also for neon (`gemini-4-neon`), hydrogen (`gemini-4-hydrogen`) or carbon (`gemini-4-carbon`), or an agent from the user's roster that runs in Antigravity with no env or args of its own, when this session runs on another model. From a session on the agent's model, at any effort (`gemini-4-neon-low` is neon's), run it with `invoke_subagent` and `TypeName: \"self\"` instead. For its own worktree, write \"use your own worktree\" in the prompt and leave `Workspace` unset; brigade makes the worktree."
+description: "Hands a task to a brigade agent that has no subagent of its own here, such as one from the user's roster (~/.config/brigade/roster.toml). Start the prompt with `agent: <name>`; `brigade agents` shows the roster. Also for neon (`gemini-4-neon`), hydrogen (`gemini-4-hydrogen`) or carbon (`gemini-4-carbon`), or an agent from the user's roster that runs in Antigravity with no env or args on it or its account, when this session runs on another model. From a session on the agent's model, at any effort (`gemini-4-neon-low` is neon's), run it with `invoke_subagent` and `TypeName: \"self\"` instead. For its own worktree, write \"use your own worktree\" in the prompt and leave `Workspace` unset; brigade makes the worktree."
 model: inherit
 tools: [run_command]
 commandExecutionPolicy: eager
