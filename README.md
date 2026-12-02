@@ -8,14 +8,14 @@ The same roster of agents works from every configured harness. By default it ass
 |---|---|---|
 | `claude` (Claude Code) | `fable`, `opus`, `sonnet` | Claude Fable, Opus, Sonnet |
 | `codex` (Codex) | `sol`, `astra`, `terra` | `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra` |
-| `agy` (Antigravity) | `neon`, `hydrogen`, `carbon`, `argon` | Gemini 4 Neon, Hydrogen, Carbon, Argon |
+| `agy` (Antigravity) | `neon`, `hydrogen`, `carbon` | Gemini 4 Neon, Hydrogen, Carbon |
 
 You can change these in your own `~/.config/brigade/roster.toml`, e.g. add haiku to the claude account, or turn off agents your plan doesn't include:
 
 ```toml
 [[account]]
 name = "agy"
-disabled_agents = ["carbon", "argon"]   # or enabled = false for the whole account
+disabled_agents = ["carbon"]   # or enabled = false for the whole account
 ```
 
 ## How it works
@@ -84,7 +84,7 @@ A run lives only while something waits on it. A detached run that nothing waits 
 
 ## Make it yours
 
-Everything below goes in `~/.config/brigade/roster.toml`. An account there replaces the built-in one of the same name, unless it only turns things off; [roster.toml](roster.toml) is the built-in roster to copy from. Run `brigade install-agents` after changing it, so each harness gets a subagent for your agents.
+Everything below goes in `~/.config/brigade/roster.toml`. An account there replaces the built-in one of the same name, unless it only turns things off (`enabled`, `disabled_agents`). Such an entry needs an account of that name to turn off; for an account defined in the same file, put the two keys in its definition. [roster.toml](roster.toml) is the built-in roster to copy from. Run `brigade install-agents` after changing it, so each harness gets a subagent for your agents.
 
 ### More accounts
 

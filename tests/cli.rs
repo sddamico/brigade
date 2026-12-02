@@ -732,8 +732,8 @@ fn an_asked_effort_runs_only_on_the_routes_that_take_it() {
     let ultra = sandbox.brigade(&["run", "opus", "--effort", "ultra", "go"]);
     assert!(
         stderr(&ultra).contains(
-            "brigade: opus runs in claude on the claude account, which takes effort low, medium, high, xhigh, max; \
-             and in agy on the agy account, which takes effort low, medium, high"
+            "brigade: opus takes effort low, medium, high, xhigh, max in Claude Code on the claude account, and \
+             effort low, medium, high in Antigravity on the agy account"
         ),
         "{}",
         stderr(&ultra)
@@ -1005,18 +1005,65 @@ fn an_mcp_server_given_only_the_passed_variables_still_refuses_a_run_at_the_dept
 #[test]
 fn a_catalog_agent_no_account_offers_is_refused_with_how_to_offer_it() {
     let sandbox = Sandbox::new();
-    let refused = sandbox.brigade(&["run", "flash", "x"]);
+    let refused = sandbox.brigade(&["run", "haiku", "x"]);
     assert_eq!(
         stderr(&refused),
-        "brigade: no account offers `flash`; the catalog has it for agy, so declare an account in your roster with \
-         `harness = \"agy\"` and `agents = [\"flash\"]`\n"
+        "brigade: no account offers `haiku`; the catalog has it for claude, so declare an account in your roster \
+         with `harness = \"claude\"` and `agents = [\"haiku\"]`\n"
     );
-    let fallback = stderr(&sandbox.brigade(&["run", "sol", "--fallback", "flash", "x"]));
+    let fallback = stderr(&sandbox.brigade(&["run", "sol", "--fallback", "haiku", "x"]));
     assert!(
-        fallback.contains("sol can't fall back to `flash`, which isn't offered by any account; the catalog has it"),
+        fallback.contains("sol can't fall back to `haiku`, which isn't offered by any account; the catalog has it"),
         "{fallback}"
     );
     assert_eq!(calls(&sandbox, "codex"), 0);
+}
+
+#[test]
+fn what_the_roster_turned_off_is_refused_as_turned_off_and_where() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+[[account]]
+name = "agy"
+disabled_agents = ["carbon"]
+
+[[account]]
+name = "local"
+enabled = false
+[[account.agent]]
+name = "mine"
+harness = "claude"
+model = "example-model-30b"
+description = "A test agent"
+"#,
+    );
+    let file = sandbox.user_roster_file();
+    let file = file.display();
+    let refused = |args: &[&str]| stderr(&sandbox.brigade(args));
+    assert_eq!(
+        refused(&["run", "carbon", "x"]),
+        format!("brigade: agent `carbon` is turned off by `disabled_agents` on account `agy` in {file}\n")
+    );
+    assert_eq!(
+        refused(&["run", "sol", "--fallback", "carbon", "x"]),
+        format!(
+            "brigade: sol can't fall back to `carbon`, which is turned off by `disabled_agents` on account `agy` in {file}\n"
+        )
+    );
+    assert_eq!(
+        refused(&["run", "mine", "x"]),
+        format!("brigade: agent `mine` is turned off by `enabled = false` on account `local` in {file}\n")
+    );
+    assert_eq!(
+        refused(&["run", "neon", "--account", "local", "x"]),
+        format!("brigade: account `local` is turned off by `enabled = false` in {file}\n")
+    );
+    assert_eq!(
+        refused(&["capacity", "--clear", "local"]),
+        format!("brigade: account `local` is turned off by `enabled = false` in {file}\n")
+    );
+    assert_eq!(calls(&sandbox, "agy") + calls(&sandbox, "codex"), 0);
 }
 
 #[test]
@@ -1030,7 +1077,7 @@ fn unknown_agents_and_unsupported_efforts_are_rejected() {
     );
     let effort = stderr(&sandbox.brigade(&["run", "neon", "--effort", "ultra", "x"]));
     assert!(
-        effort.contains("neon runs in agy, which takes effort low, medium, high, xhigh"),
+        effort.contains("neon takes effort low, medium, high, xhigh in Antigravity"),
         "{effort}"
     );
 }
@@ -1717,6 +1764,11 @@ env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
         stdout(&sandbox.brigade(&["install-agents"])),
         "your roster has no agents of its own, so there are no subagents to install\n"
     );
+    sandbox.user_roster(&roster.replace("name = \"local\"\n", "name = \"local\"\nenabled = false\n"));
+    assert_eq!(
+        stdout(&sandbox.brigade(&["install-agents"])),
+        "your roster's own agents are all turned off, so there are no subagents to install\n"
+    );
 
     fs::write(home.join(files[0]), "someone else's").unwrap();
     sandbox.user_roster(roster);
@@ -1859,7 +1911,7 @@ fn a_custom_harness_runs_agents_from_its_roster_declaration() {
 
     let effort = sandbox.brigade(&["run", "muse", "--effort", "ultra", "go"]);
     assert!(
-        stderr(&effort).contains("muse runs in muse, which takes effort low, high"),
+        stderr(&effort).contains("muse takes effort low, high in Muse Code"),
         "{}",
         stderr(&effort)
     );
@@ -2997,12 +3049,13 @@ fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
 #[test]
 fn a_used_up_quota_on_a_model_no_route_uses_is_listed_under_its_account() {
     let sandbox = Sandbox::new();
+    sandbox.user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\"]\n");
     assert!(sandbox.brigade(&["capacity", "--refresh"]).status.success());
     // agy's Gemini group, used up, names a model none of its agents run on.
-    let held = sandbox.brigade(&["run", "neon", "--model", "gemini-3.8-flash", "--no-fallback", "go"]);
+    let held = sandbox.brigade(&["run", "neon", "--model", "gemini-4-carbon", "--no-fallback", "go"]);
     assert_eq!(held.status.code(), Some(4));
     assert!(
-        stderr(&held).contains("gemini-3.8-flash on the agy account is still limited"),
+        stderr(&held).contains("gemini-4-carbon on the agy account is still limited"),
         "{}",
         stderr(&held)
     );
@@ -3012,7 +3065,7 @@ fn a_used_up_quota_on_a_model_no_route_uses_is_listed_under_its_account() {
         .as_array()
         .expect("what holds the models no agent uses")
         .iter()
-        .filter(|held| held["limit"]["model"] == "gemini-3.8-flash")
+        .filter(|held| held["limit"]["model"] == "gemini-4-carbon")
         .collect();
     assert_eq!(other.len(), 1, "{agy}");
     assert_eq!(
@@ -3026,7 +3079,7 @@ fn a_used_up_quota_on_a_model_no_route_uses_is_listed_under_its_account() {
     );
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(
-        capacity.contains("\n  gemini-3.8-flash (no agent's model): limited until 2030-03-17"),
+        capacity.contains("\n  gemini-4-carbon (no agent's model): limited until 2030-03-17"),
         "{capacity}"
     );
 }
@@ -3055,7 +3108,7 @@ fn a_used_up_quota_names_a_model_no_route_uses_as_a_run_on_it_does() {
         .iter()
         .map(|held| held["limit"]["model"].clone())
         .collect();
-    assert_eq!(other, ["gemini-3.8-flash", "claude-opus-5-5"], "{agy}");
+    assert_eq!(other, ["claude-opus-5-5"], "{agy}");
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(
         capacity.contains("\n  claude-opus-5-5 (no agent's model): limited until 2030-03-17"),
@@ -5793,15 +5846,15 @@ fn a_tool_error_names_its_kind() {
     );
     let (not_offered, failed) = mcp.call(
         "run",
-        serde_json::json!({ "agent": "flash", "cwd": sandbox.work(), "task": "go" }),
+        serde_json::json!({ "agent": "haiku", "cwd": sandbox.work(), "task": "go" }),
     );
     assert!(failed, "{not_offered}");
     assert_eq!(
         not_offered["error"],
         serde_json::json!({
             "kind": "not_offered",
-            "message": "no account offers `flash`; the catalog has it for agy, so declare an account in your roster \
-                        with `harness = \"agy\"` and `agents = [\"flash\"]`",
+            "message": "no account offers `haiku`; the catalog has it for claude, so declare an account in your \
+                        roster with `harness = \"claude\"` and `agents = [\"haiku\"]`",
         })
     );
     let (unknown, failed) = mcp.call(
@@ -5828,6 +5881,17 @@ fn a_tool_error_names_its_kind() {
     assert_eq!(
         stderr(&sandbox.brigade(&["wait", "sol-000000"])),
         "brigade: there's no run `sol-000000`; `brigade runs` lists them, and finished runs are deleted after 7 days\n"
+    );
+
+    sandbox.user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\"]\n");
+    let (turned_off, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "carbon", "cwd": sandbox.work(), "task": "go" }),
+    );
+    assert!(failed, "{turned_off}");
+    assert_eq!(
+        turned_off["error"]["kind"], "turned_off",
+        "not one an account could offer: {turned_off}"
     );
 
     sandbox.user_roster("[[broken");

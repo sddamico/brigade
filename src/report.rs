@@ -772,14 +772,7 @@ pub fn cleared(account: &str, cleared: &Cleared) -> String {
 impl std::fmt::Display for ClearError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ClearError::NoSuchAccount { account, accounts } => {
-                let accounts: Vec<&str> = accounts.iter().map(String::as_str).collect();
-                write!(
-                    f,
-                    "there's no account `{account}`; the accounts are {}",
-                    listing(&accounts, "and")
-                )
-            }
+            ClearError::NoAccount(no_account) => write!(f, "{no_account}"),
             ClearError::State(error) => f.write_str(error),
         }
     }

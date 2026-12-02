@@ -234,8 +234,8 @@ fn names(named: &str, model: &str) -> bool {
 }
 
 /// Harnesses spell one model differently in different places: agy's "Claude
-/// Opus 5.5" is its `claude-opus-5-5`, and its "Gemini 3.8 Flash" is
-/// `gemini-3.8-flash`.
+/// Opus 5.5" is its `claude-opus-5-5`, and its "Gemini 4 Neon" is
+/// `gemini-4-neon`.
 fn comparable(name: &str) -> String {
     name.to_lowercase().replace(['.', ' ', '_'], "-")
 }
@@ -1453,12 +1453,12 @@ mod tests {
                     "Gemini Models",
                     1.0,
                     Some(5_000),
-                    covering(&["gemini-4-neon", "gemini-3.8-flash", "example-model"]),
+                    covering(&["gemini-4-neon", "gemini-4-carbon", "example-model"]),
                 ),
-                quota("Gemini weekly", 1.0, Some(8_000), covering(&["gemini-3.8-flash"])),
+                quota("Gemini weekly", 1.0, Some(8_000), covering(&["gemini-4-carbon"])),
                 quota("Claude models", 1.0, Some(5_000), covering(&["Claude Opus 5.5"])),
                 quota("Everything", 1.0, Some(5_000), Covers::All),
-                quota("Spare", 0.4, Some(5_000), covering(&["gemini-4-argon"])),
+                quota("Spare", 0.4, Some(5_000), covering(&["gemini-4-hydrogen"])),
             ]),
             ..AccountState::default()
         };
@@ -1472,7 +1472,7 @@ mod tests {
             held,
             [
                 (model("example-model"), Cause::Message("credits too low".into())),
-                (model("gemini-3.8-flash"), used_up("Gemini weekly")),
+                (model("gemini-4-carbon"), used_up("Gemini weekly")),
             ],
             "one hold a model, the one that lifts last; a routed model, however its quota spells it, is its \
              route's to show"
@@ -1610,7 +1610,7 @@ mod tests {
                     "Gemini Models",
                     1.0,
                     Some(5_000),
-                    covering(&["gemini-4-neon", "gemini-3.8-flash"]),
+                    covering(&["gemini-4-neon", "gemini-4-carbon"]),
                 ),
                 quota(
                     "Claude and GPT models",
@@ -1622,9 +1622,9 @@ mod tests {
             ..AccountState::default()
         };
         assert_eq!(
-            available(&state, "gemini-3.8-flash", 2_000),
+            available(&state, "gemini-4-carbon", 2_000),
             Availability::Limited(LimitInEffect {
-                scope: model("gemini-3.8-flash"),
+                scope: model("gemini-4-carbon"),
                 since: 1_000,
                 cause: used_up("Gemini Models"),
                 lifts: Lifts::Until(5_000),

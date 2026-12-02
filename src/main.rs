@@ -294,6 +294,9 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 Ok(Installed::NoneToInstall) => {
                     println!("your roster has no agents of its own, so there are no subagents to install")
                 }
+                Ok(Installed::AllTurnedOff) => {
+                    println!("your roster's own agents are all turned off, so there are no subagents to install")
+                }
                 Err(Failed { done, error }) => {
                     print(done);
                     return Err(error);

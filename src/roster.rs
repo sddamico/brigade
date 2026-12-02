@@ -11,7 +11,7 @@ use crate::names::{NAME_RULE, is_valid_name};
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, is_blank};
 use crate::words::listing;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -190,6 +190,44 @@ pub struct Roster {
     unoffered: BTreeMap<String, Vec<String>>,
     /// Harness name to the model ids the catalog has in it.
     catalog_models: BTreeMap<String, Vec<String>>,
+    /// What the roster files turned off, each with the agents it took off its
+    /// account.
+    turned_off: Vec<Switched>,
+}
+
+/// An account entry's key that turned something off, and where it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnOff {
+    pub account: String,
+    pub by: Switch,
+    pub origin: Origin,
+}
+
+/// The key of an account entry that turns something off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Switch {
+    /// `enabled = false`: the account, and every agent it offers.
+    Enabled,
+    /// `disabled_agents`: the agents it names, on that account alone.
+    DisabledAgents,
+}
+
+/// "`disabled_agents` on account `agy` in ~/.config/brigade/roster.toml".
+impl fmt::Display for TurnOff {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let key = match self.by {
+            Switch::Enabled => "enabled = false",
+            Switch::DisabledAgents => "disabled_agents",
+        };
+        write!(f, "`{key}` on account `{}` in {}", self.account, self.origin)
+    }
+}
+
+/// A turn-off and the agents it took off its account.
+#[derive(Debug)]
+struct Switched {
+    turn_off: TurnOff,
+    agents: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -219,26 +257,35 @@ pub enum NoAgent {
     /// A catalog agent no account opts into, which an account on one of
     /// `harnesses` could.
     NotOffered { name: String, harnesses: Vec<String> },
+    /// Every account that offered it turned it off, as `by` say.
+    TurnedOff { name: String, by: Vec<TurnOff> },
 }
 
 impl NoAgent {
     pub fn name(&self) -> &str {
         match self {
-            NoAgent::Unknown { name, .. } | NoAgent::NotOffered { name, .. } => name,
+            NoAgent::Unknown { name, .. } | NoAgent::NotOffered { name, .. } | NoAgent::TurnedOff { name, .. } => name,
         }
     }
 
     /// Reads on after the name: "neon isn't offered by any account".
-    fn is_not(&self) -> &'static str {
+    fn is_not(&self) -> String {
         match self {
-            NoAgent::Unknown { .. } => "isn't in the roster",
-            NoAgent::NotOffered { .. } => "isn't offered by any account",
+            NoAgent::Unknown { .. } => "isn't in the roster".into(),
+            NoAgent::NotOffered { .. } => "isn't offered by any account".into(),
+            NoAgent::TurnedOff { by, .. } => {
+                let by: Vec<String> = by.iter().map(TurnOff::to_string).collect();
+                let by: Vec<&str> = by.iter().map(String::as_str).collect();
+                format!("is turned off by {}", listing(&by, "and"))
+            }
         }
     }
 
-    /// What to do instead.
-    fn remedy(&self) -> String {
-        match self {
+    /// What to do instead. A user who turned an agent off meant to, so
+    /// nothing is offered that would turn it back on.
+    fn remedy(&self) -> Option<String> {
+        Some(match self {
+            NoAgent::TurnedOff { .. } => return None,
             NoAgent::Unknown { known, .. } => format!("try one of: {}", known.join(", ")),
             NoAgent::NotOffered { name, harnesses } => {
                 let harnesses: Vec<&str> = harnesses.iter().map(String::as_str).collect();
@@ -252,6 +299,14 @@ impl NoAgent {
                     listing(&harnesses, "or")
                 )
             }
+        })
+    }
+
+    /// `is_not`, then the remedy if there is one.
+    fn reason(&self) -> String {
+        match self.remedy() {
+            Some(remedy) => format!("{}; {remedy}", self.is_not()),
+            None => self.is_not(),
         }
     }
 }
@@ -259,9 +314,50 @@ impl NoAgent {
 /// As a refused run says it: "no agent `x` in the roster; try one of: …".
 impl fmt::Display for NoAgent {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let lead = match self {
+            NoAgent::Unknown { name, .. } => format!("no agent `{name}` in the roster"),
+            NoAgent::NotOffered { name, .. } => format!("no account offers `{name}`"),
+            NoAgent::TurnedOff { name, .. } => format!("agent `{name}` {}", self.is_not()),
+        };
+        match self.remedy() {
+            Some(remedy) => write!(f, "{lead}; {remedy}"),
+            None => f.write_str(&lead),
+        }
+    }
+}
+
+/// Why a name isn't one of the roster's accounts.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NoAccount {
+    /// `known` are the roster's accounts.
+    Unknown { name: String, known: Vec<String> },
+    /// `enabled = false` on it, in `origin`.
+    TurnedOff { name: String, origin: Origin },
+}
+
+impl Kinded for NoAccount {
+    fn kind(&self) -> &'static str {
         match self {
-            NoAgent::Unknown { name, .. } => write!(f, "no agent `{name}` in the roster; {}", self.remedy()),
-            NoAgent::NotOffered { name, .. } => write!(f, "no account offers `{name}`; {}", self.remedy()),
+            NoAccount::Unknown { .. } => "no_such_account",
+            NoAccount::TurnedOff { .. } => "account_turned_off",
+        }
+    }
+}
+
+impl fmt::Display for NoAccount {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            NoAccount::Unknown { name, known } => {
+                let known: Vec<&str> = known.iter().map(String::as_str).collect();
+                write!(
+                    f,
+                    "there's no account `{name}`; the accounts are {}",
+                    listing(&known, "and")
+                )
+            }
+            NoAccount::TurnedOff { name, origin } => {
+                write!(f, "account `{name}` is turned off by `enabled = false` in {origin}")
+            }
         }
     }
 }
@@ -278,13 +374,14 @@ impl fmt::Display for FallbackError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             FallbackError::ItSelf => f.write_str("can't fall back to itself"),
-            FallbackError::NoAgent(no_agent) => write!(
-                f,
-                "can't fall back to `{}`, which {}; {}",
-                no_agent.name(),
-                no_agent.is_not(),
-                no_agent.remedy()
-            ),
+            FallbackError::NoAgent(no_agent) => {
+                write!(
+                    f,
+                    "can't fall back to `{}`, which {}",
+                    no_agent.name(),
+                    no_agent.reason()
+                )
+            }
         }
     }
 }
@@ -490,6 +587,12 @@ impl AccountEntry {
             && env.is_empty()
             && args.is_empty()
     }
+
+    /// Whether the entry is there to turn something off: it only switches,
+    /// and switches something off.
+    fn only_turns_off(&self) -> bool {
+        self.only_switches() && (!self.enabled || !self.disabled_agents.is_empty())
+    }
 }
 
 #[derive(Deserialize)]
@@ -666,11 +769,7 @@ impl Roster {
                 Some(agent) => agent.fallback = Some(fallback.clone()),
                 None => {
                     let no_agent = self.find_agent(name).expect_err("not among the agents");
-                    return Err(invalid(format!(
-                        "has a fallback, but {}; {}",
-                        no_agent.is_not(),
-                        no_agent.remedy()
-                    )));
+                    return Err(invalid(format!("has a fallback, but {}", no_agent.reason())));
                 }
             }
         }
@@ -689,16 +788,57 @@ impl Roster {
 
     /// The agent `name`, or why the roster has none by that name.
     pub fn find_agent(&self, name: &str) -> Result<&Agent, NoAgent> {
-        self.agent(name).ok_or_else(|| match self.unoffered.get(name) {
+        if let Some(agent) = self.agent(name) {
+            return Ok(agent);
+        }
+        let by: Vec<TurnOff> = self
+            .turned_off
+            .iter()
+            .filter(|switched| switched.agents.iter().any(|agent| agent == name))
+            .map(|switched| switched.turn_off.clone())
+            .collect();
+        let name = name.to_string();
+        Err(match self.unoffered.get(&name) {
+            _ if !by.is_empty() => NoAgent::TurnedOff { name, by },
             Some(harnesses) => NoAgent::NotOffered {
-                name: name.to_string(),
+                name,
                 harnesses: harnesses.clone(),
             },
             None => NoAgent::Unknown {
-                name: name.to_string(),
+                name,
                 known: self.names().into_iter().map(String::from).collect(),
             },
         })
+    }
+
+    /// The account `name`, or why the roster has none by that name.
+    pub fn find_account(&self, name: &str) -> Result<&Account, NoAccount> {
+        if let Some(account) = self.account(name) {
+            return Ok(account);
+        }
+        let turned_off = self
+            .turned_off
+            .iter()
+            .find(|switched| switched.turn_off.by == Switch::Enabled && switched.turn_off.account == name);
+        Err(match turned_off {
+            Some(switched) => NoAccount::TurnedOff {
+                name: name.to_string(),
+                origin: switched.turn_off.origin.clone(),
+            },
+            None => NoAccount::Unknown {
+                name: name.to_string(),
+                known: self.accounts.iter().map(|account| account.name.clone()).collect(),
+            },
+        })
+    }
+
+    /// The agents the roster files turned off that no account offers.
+    pub fn turned_off_agents(&self) -> impl Iterator<Item = &str> {
+        self.turned_off
+            .iter()
+            .flat_map(|switched| &switched.agents)
+            .map(String::as_str)
+            .filter(|name| self.agent(name).is_none())
     }
 
     /// Adds a route, and its agent if this is the first route of it.
@@ -811,7 +951,6 @@ fn merge<'a>(built_in: &'a Loaded, user: Option<&'a Loaded>) -> Result<Merged<'a
             merged.fallbacks.insert(agent.as_str(), (fallback, origin));
         }
     }
-    merged.accounts.retain(|account| account.switches.0.enabled);
     Ok(merged)
 }
 
@@ -842,12 +981,16 @@ fn lay_accounts_over<'a>(
     entries: &'a [AccountEntry],
     origin: &'a Origin,
 ) -> Result<(), RosterError> {
-    let mut seen = HashSet::new();
+    let mut seen: HashMap<&str, &AccountEntry> = HashMap::new();
     for entry in entries {
-        if !seen.insert(&entry.name) {
-            return Err(problem_with(origin, Subject::Account(entry.name.clone()))(
-                "is defined twice".into(),
-            ));
+        let invalid = problem_with(origin, Subject::Account(entry.name.clone()));
+        if let Some(first) = seen.insert(&entry.name, entry) {
+            return Err(invalid(match (first.only_turns_off(), entry.only_turns_off()) {
+                (true, false) | (false, true) => {
+                    "is defined twice; put `enabled` and `disabled_agents` in its definition".into()
+                }
+                _ => "is defined twice".into(),
+            }));
         }
         let layer = (entry, origin);
         match merged
@@ -860,6 +1003,16 @@ fn lay_accounts_over<'a>(
                     definition: layer,
                     switches: layer,
                 }
+            }
+            None if entry.only_turns_off() => {
+                let known: Vec<&str> = merged
+                    .iter()
+                    .map(|account| account.definition.0.name.as_str())
+                    .collect();
+                return Err(invalid(format!(
+                    "only turns things off, but there's no account of that name; the accounts are {}",
+                    listing(&known, "and")
+                )));
             }
             None => merged.push(MergedAccount {
                 definition: layer,
@@ -953,6 +1106,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         served_models: Vec::new(),
         unoffered: BTreeMap::new(),
         catalog_models: BTreeMap::new(),
+        turned_off: Vec::new(),
         hosts: BuiltIn::ALL
             .into_iter()
             .map(Host::BuiltIn)
@@ -967,17 +1121,41 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         let invalid = problem_with(origin, Subject::Account(account.name.clone()));
         let runs_in = |name: &str| catalog.known_harness(name).map_err(|e| format!("runs in {e}"));
         let offers = || account.agents.iter().chain(account.agent.iter().map(|own| &own.name));
+        let turn_off = |by| TurnOff {
+            account: account.name.clone(),
+            by,
+            origin: switches_origin.clone(),
+        };
+        if !switches.enabled {
+            roster.turned_off.push(Switched {
+                turn_off: turn_off(Switch::Enabled),
+                agents: offers().cloned().collect(),
+            });
+            continue;
+        }
         if let Some(name) = switches
             .disabled_agents
             .iter()
             .find(|name| !offers().any(|n| n == *name))
         {
             return Err(problem_with(switches_origin, Subject::Account(account.name.clone()))(
-                with_choices(
-                    format!("turns off `{name}`, which it doesn't offer"),
-                    offers().map(String::as_str),
-                ),
+                match offers().next() {
+                    Some(_) => with_choices(
+                        format!("turns off `{name}`, which it doesn't offer"),
+                        offers().map(String::as_str),
+                    ),
+                    None => format!(
+                        "turns off `{name}`, but offers no agents; an entry that sets anything besides `enabled` and \
+                         `disabled_agents` replaces the account of its name"
+                    ),
+                },
             ));
+        }
+        if !switches.disabled_agents.is_empty() {
+            roster.turned_off.push(Switched {
+                turn_off: turn_off(Switch::DisabledAgents),
+                agents: switches.disabled_agents.clone(),
+            });
         }
         let enabled = |name: &String| !switches.disabled_agents.contains(name);
         if !is_valid_name(&account.name) {
@@ -1641,17 +1819,83 @@ mod tests {
         let roster = Roster::load(file.path()).unwrap();
         let accounts: Vec<&str> = roster.accounts().iter().map(|a| a.name.as_str()).collect();
         assert_eq!(accounts, ["claude", "codex"]);
-        assert!(matches!(roster.find_agent("neon"), Err(NoAgent::NotOffered { .. })));
+        let turn_off = TurnOff {
+            account: "agy".into(),
+            by: Switch::Enabled,
+            origin: Origin::User(file.path().to_path_buf()),
+        };
+        assert_eq!(
+            roster.find_agent("neon"),
+            Err(NoAgent::TurnedOff {
+                name: "neon".into(),
+                by: vec![turn_off.clone()],
+            })
+        );
+        assert_eq!(
+            roster.find_account("agy"),
+            Err(NoAccount::TurnedOff {
+                name: "agy".into(),
+                origin: turn_off.origin,
+            })
+        );
+        assert_eq!(
+            roster.find_agent("opus").map(|agent| &agent.name),
+            Ok(&"opus".to_string()),
+            "the claude account still offers it"
+        );
     }
 
     #[test]
     fn an_entry_that_only_turns_agents_off_keeps_the_rest_of_the_account() {
-        let file = user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\", \"argon\"]\n");
+        let file = user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\"]\n");
         let roster = Roster::load(file.path()).unwrap();
         assert_eq!(route_accounts(&roster, "neon"), ["agy"]);
         assert_eq!(route_accounts(&roster, "hydrogen"), ["agy"]);
-        assert!(matches!(roster.find_agent("argon"), Err(NoAgent::NotOffered { .. })));
-        assert!(matches!(roster.find_agent("carbon"), Err(NoAgent::NotOffered { .. })));
+        assert_eq!(
+            roster.find_agent("carbon").unwrap_err().to_string(),
+            format!(
+                "agent `carbon` is turned off by `disabled_agents` on account `agy` in {}",
+                file.path().display()
+            )
+        );
+        assert!(roster.find_account("agy").is_ok());
+    }
+
+    #[test]
+    fn an_agent_is_turned_off_only_once_no_account_offers_it() {
+        let file = user_roster(
+            "[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\ndisabled_agents = \
+             [\"opus\"]\n",
+        );
+        let roster = Roster::load(file.path()).unwrap();
+        assert_eq!(route_accounts(&roster, "opus"), ["claude"]);
+        assert_eq!(roster.turned_off_agents().count(), 0);
+
+        let file = user_roster(&format!(
+            "{}[[account]]\nname = \"claude\"\nenabled = false\n",
+            std::fs::read_to_string(file.path()).unwrap()
+        ));
+        let roster = Roster::load(file.path()).unwrap();
+        let origin = Origin::User(file.path().to_path_buf());
+        let Err(NoAgent::TurnedOff { by, .. }) = roster.find_agent("opus") else {
+            panic!("opus is turned off")
+        };
+        assert_eq!(
+            by,
+            [
+                TurnOff {
+                    account: "claude".into(),
+                    by: Switch::Enabled,
+                    origin: origin.clone(),
+                },
+                TurnOff {
+                    account: "agy".into(),
+                    by: Switch::DisabledAgents,
+                    origin,
+                },
+            ],
+            "every account that offered it, in account order"
+        );
     }
 
     #[test]
@@ -1660,8 +1904,54 @@ mod tests {
             invalid("[[account]]\nname = \"agy\"\ndisabled_agents = [\"sol\"]\n"),
             (
                 Subject::Account("agy".into()),
-                "turns off `sol`, which it doesn't offer; try one of: neon, hydrogen, carbon, argon".into()
+                "turns off `sol`, which it doesn't offer; try one of: neon, hydrogen, carbon".into()
             )
+        );
+        assert_eq!(
+            invalid("[[account]]\nname = \"agy\"\nharness = \"agy\"\ndisabled_agents = [\"carbon\"]\n"),
+            (
+                Subject::Account("agy".into()),
+                "turns off `carbon`, but offers no agents; an entry that sets anything besides `enabled` and \
+                 `disabled_agents` replaces the account of its name"
+                    .into()
+            ),
+            "the harness makes the entry a new definition of agy"
+        );
+    }
+
+    #[test]
+    fn an_entry_that_turns_off_an_account_the_roster_doesnt_have_is_invalid() {
+        for entry in ["enabled = false", "disabled_agents = [\"carbon\"]"] {
+            assert_eq!(
+                invalid(&format!("[[account]]\nname = \"agyy\"\n{entry}\n")),
+                (
+                    Subject::Account("agyy".into()),
+                    "only turns things off, but there's no account of that name; the accounts are claude, codex and \
+                     agy"
+                    .into()
+                )
+            );
+        }
+        let file = user_roster("[[account]]\nname = \"lab\"\n");
+        assert!(
+            Roster::load(file.path()).is_ok(),
+            "an entry with only a name defines an empty account"
+        );
+    }
+
+    #[test]
+    fn turning_off_an_account_defined_in_the_same_file_says_where_to_put_the_switch() {
+        let definition = "[[account]]\nname = \"lab\"\nharness = \"claude\"\nagents = [\"opus\"]\n";
+        let turn_off = "[[account]]\nname = \"lab\"\nenabled = false\n";
+        let hint = "is defined twice; put `enabled` and `disabled_agents` in its definition";
+        assert_eq!(
+            invalid(&format!("{definition}{turn_off}")),
+            (Subject::Account("lab".into()), hint.into())
+        );
+        assert_eq!(
+            invalid(&format!("{turn_off}{definition}")).1,
+            "only turns things off, but there's no account of that name; the accounts are claude, codex and agy",
+            "a turn-off has to come after what it turns off"
         );
     }
 
@@ -1700,8 +1990,8 @@ mod tests {
     #[test]
     fn a_fallback_is_between_two_agents_of_the_roster() {
         let known: Vec<String> = Roster::built_in().names().into_iter().map(String::from).collect();
-        let offer_flash = "the catalog has it for agy, so declare an account in your roster with `harness = \"agy\"` and `agents = \
-             [\"flash\"]`";
+        let offer_haiku = "the catalog has it for claude, so declare an account in your roster with `harness = \"claude\"` and \
+             `agents = [\"haiku\"]`";
         for (fallbacks, problem) in [
             ("sol = \"sol\"", FallbackError::ItSelf.to_string()),
             (
@@ -1720,17 +2010,36 @@ mod tests {
                 ),
             ),
             (
-                "sol = \"flash\"",
-                format!("can't fall back to `flash`, which isn't offered by any account; {offer_flash}"),
+                "sol = \"haiku\"",
+                format!("can't fall back to `haiku`, which isn't offered by any account; {offer_haiku}"),
             ),
             (
-                "flash = \"sol\"",
-                format!("has a fallback, but isn't offered by any account; {offer_flash}"),
+                "haiku = \"sol\"",
+                format!("has a fallback, but isn't offered by any account; {offer_haiku}"),
             ),
         ] {
             let (subject, found) = invalid(&format!("[fallbacks]\n{fallbacks}\n"));
             let agent = fallbacks.split(' ').next().unwrap();
             assert_eq!((subject, found), (Subject::Agent(agent.into()), problem));
+        }
+    }
+
+    #[test]
+    fn a_fallback_to_or_from_a_turned_off_agent_says_where_it_was_turned_off() {
+        let turn_off = "[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\"]\n";
+        for (fallbacks, problem) in [
+            ("sol = \"carbon\"", "can't fall back to `carbon`, which is turned off"),
+            ("carbon = \"sol\"", "has a fallback, but is turned off"),
+        ] {
+            let file = user_roster(&format!("{turn_off}[fallbacks]\n{fallbacks}\n"));
+            let error = Roster::load(file.path()).unwrap_err().to_string();
+            assert!(
+                error.ends_with(&format!(
+                    "{problem} by `disabled_agents` on account `agy` in {}",
+                    file.path().display()
+                )),
+                "{error}"
+            );
         }
     }
 }

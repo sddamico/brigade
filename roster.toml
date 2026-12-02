@@ -107,21 +107,6 @@ benchmark = { source = "aa", intelligence = 60, cost_per_task = 7.76, minutes_pe
 models = { agy = "gemini-4-carbon" }
 efforts = { agy = ["low", "medium", "high"] }
 
-[[catalog]]
-name = "argon"
-description = "Gemini 4 Argon"
-best_for = "real-world coding, enterprise knowledge work and cyber defense"
-benchmark = { source = "aa", intelligence = 51, cost_per_task = 7.06, minutes_per_task = 24.8, effort = "high" }
-models = { agy = "gemini-4-argon" }
-efforts = { agy = ["low", "medium", "high"] }
-
-[[catalog]]
-name = "flash"
-description = "Gemini 3.8 Flash"
-best_for = "quick, cheap tasks"
-models = { agy = "gemini-3.8-flash" }
-efforts = { agy = ["low", "medium", "high"] }
-
 [[account]]
 name = "claude"
 harness = "claude"
@@ -135,4 +120,4 @@ agents = ["sol", "astra", "terra"]
 [[account]]
 name = "agy"
 harness = "agy"
-agents = ["neon", "hydrogen", "carbon", "argon"]
+agents = ["neon", "hydrogen", "carbon"]

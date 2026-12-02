@@ -7,7 +7,7 @@ use crate::access::Access;
 use crate::effort::{Effort, Efforts};
 use crate::harness::Harness;
 use crate::kinded::{Kinded, RunOption};
-use crate::roster::{Agent, FallbackError, NoAgent, Roster, Route};
+use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route};
 use crate::runs::{NewRun, StoredRoute, Task};
 use crate::settings::{MAX_DEPTH, Settings};
 use crate::vars::{Env, UnsetVar, is_blank};
@@ -69,10 +69,7 @@ pub enum PlanError {
         depth: u32,
     },
     NoAgent(NoAgent),
-    NoSuchAccount {
-        account: String,
-        known: Vec<String>,
-    },
+    NoAccount(NoAccount),
     AccountDoesntOffer {
         account: String,
         agent: String,
@@ -157,7 +154,8 @@ impl Kinded for PlanError {
             PlanError::TooDeep { .. } => "too_deep",
             PlanError::NoAgent(NoAgent::Unknown { .. }) => "no_such_agent",
             PlanError::NoAgent(NoAgent::NotOffered { .. }) => "not_offered",
-            PlanError::NoSuchAccount { .. } => "no_such_account",
+            PlanError::NoAgent(NoAgent::TurnedOff { .. }) => "turned_off",
+            PlanError::NoAccount(no_account) => no_account.kind(),
             PlanError::AccountDoesntOffer { .. } => "account_doesnt_offer",
             PlanError::ResumeNeedsAccount { .. } => "resume_needs_account",
             PlanError::EffortNotTaken { .. } => "effort_not_taken",
@@ -174,6 +172,10 @@ impl Kinded for PlanError {
                 error: FallbackError::NoAgent(NoAgent::NotOffered { .. }),
                 ..
             } => "fallback_not_offered",
+            PlanError::Fallback {
+                error: FallbackError::NoAgent(NoAgent::TurnedOff { .. }),
+                ..
+            } => "fallback_turned_off",
             PlanError::UnsetVar(_) => "unset_var",
             PlanError::BlankModel => "blank_model",
             PlanError::WorktreeNeedsWrite => "worktree_needs_write",
@@ -200,9 +202,7 @@ impl Kinded for PlanError {
                  yourself"
             ),
             PlanError::NoAgent(no_agent) => no_agent.to_string(),
-            PlanError::NoSuchAccount { account, known } => {
-                format!("there's no account `{account}`; the accounts are {}", and_list(known))
-            }
+            PlanError::NoAccount(no_account) => no_account.to_string(),
             PlanError::AccountDoesntOffer {
                 account,
                 agent,
@@ -223,8 +223,8 @@ impl Kinded for PlanError {
                 option(RunOption::Account)
             ),
             PlanError::EffortNotTaken { agent, routes } => {
-                let runs = match routes.as_slice() {
-                    [only] => format!("in {}, which takes {}", only.harness, Efforts(&only.takes)),
+                let takes = match routes.as_slice() {
+                    [only] => format!("{} in {}", Efforts(&only.takes), only.harness.product()),
                     routes => routes
                         .iter()
                         .map(|route| {
@@ -233,12 +233,12 @@ impl Kinded for PlanError {
                                 harness,
                                 takes,
                             } = route;
-                            format!("in {harness} on the {account} account, which takes {}", Efforts(takes))
+                            format!("{} in {} on the {account} account", Efforts(takes), harness.product())
                         })
                         .collect::<Vec<_>>()
-                        .join("; and "),
+                        .join(", and "),
                 };
-                format!("{agent} runs {runs}")
+                format!("{agent} takes {takes}")
             }
             PlanError::CantResume { agent, harness } => {
                 format!("{agent} runs in {harness}, which can't continue a session: its harness has no resume_args")
@@ -432,12 +432,7 @@ fn own_routes<'a>(roster: &'a Roster, agent: &Agent, request: &RunRequest) -> Re
     let agent = &agent.name;
     let mut routes = roster.routes(agent);
     if let Some(account) = &request.account {
-        if roster.account(account).is_none() {
-            return Err(PlanError::NoSuchAccount {
-                account: account.clone(),
-                known: roster.accounts().iter().map(|account| account.name.clone()).collect(),
-            });
-        }
+        roster.find_account(account).map_err(PlanError::NoAccount)?;
         let offered_by = routes.iter().map(|route| route.account.clone()).collect();
         routes.retain(|route| &route.account == account);
         if routes.is_empty() {
@@ -611,8 +606,8 @@ mod tests {
         );
         assert_eq!(
             none_takes_it.to_string(),
-            "reader runs in claude on the work account, which takes effort low, medium, high, xhigh, max; and in \
-             agy on the home account, which takes effort low, medium, high"
+            "reader takes effort low, medium, high, xhigh, max in Claude Code on the work account, and effort low, \
+             medium, high in Antigravity on the home account"
         );
     }
 
@@ -810,6 +805,80 @@ mod tests {
             }
         );
         assert_eq!(refused.kind(), "fallback_not_offered");
+    }
+
+    #[test]
+    fn an_agent_or_account_the_roster_turned_off_is_refused_as_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = test_settings(dir.path());
+        let roster = Roster::from_test_toml(
+            r#"
+            [[catalog]]
+            name = "reader"
+            description = "A test agent"
+            models = { claude = "example-model-30b", agy = "example-model-30b-agy" }
+
+            [[catalog]]
+            name = "writer"
+            description = "A test agent"
+            models = { codex = "example-model-70b" }
+
+            [[catalog]]
+            name = "checker"
+            description = "A test agent"
+            models = { agy = "example-model-9b" }
+
+            [[account]]
+            name = "work"
+            harness = "claude"
+            agents = ["reader"]
+
+            [[account]]
+            name = "home"
+            enabled = false
+            harness = "agy"
+            agents = ["reader", "checker"]
+
+            [[account]]
+            name = "side"
+            harness = "codex"
+            agents = ["writer"]
+            disabled_agents = ["writer"]
+            "#,
+        );
+        let refused = |request| {
+            let refused = plan(&roster, &settings, request).unwrap_err();
+            (refused.kind(), refused.to_string())
+        };
+        assert_eq!(
+            refused(request("checker", dir.path())),
+            (
+                "turned_off",
+                "agent `checker` is turned off by `enabled = false` on account `home` in built-in roster".into()
+            )
+        );
+        assert_eq!(
+            refused(RunRequest {
+                fallback: FallbackChoice::Agent("writer".into()),
+                ..request("reader", dir.path())
+            }),
+            (
+                "fallback_turned_off",
+                "reader can't fall back to `writer`, which is turned off by `disabled_agents` on account `side` in \
+                 built-in roster"
+                    .into()
+            )
+        );
+        assert_eq!(
+            refused(RunRequest {
+                account: Some("home".into()),
+                ..request("reader", dir.path())
+            }),
+            (
+                "account_turned_off",
+                "account `home` is turned off by `enabled = false` in built-in roster".into()
+            )
+        );
     }
 
     #[test]
@@ -1020,10 +1089,10 @@ mod tests {
                 name: "spare".into(),
                 harnesses: vec!["agy".into()],
             }),
-            PlanError::NoSuchAccount {
-                account: "nope".into(),
+            PlanError::NoAccount(NoAccount::Unknown {
+                name: "nope".into(),
                 known: vec!["work".into()],
-            },
+            }),
             PlanError::AccountDoesntOffer {
                 account: "side".into(),
                 agent: "reader".into(),

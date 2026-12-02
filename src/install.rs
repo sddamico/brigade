@@ -26,6 +26,9 @@ pub enum Installed {
     UpToDate,
     /// The roster gives no host a forwarder, and none was left to remove.
     NoneToInstall,
+    /// As `NoneToInstall`, because the roster turned off every agent of its
+    /// own.
+    AllTurnedOff,
 }
 
 /// An install that stopped part-way: what it changed before the error.
@@ -40,7 +43,8 @@ pub struct Failed {
 /// directory is found before anything is written, so a roster that can't name
 /// one changes nothing.
 pub fn install(roster: &Roster, settings: &Settings) -> Result<Installed, Failed> {
-    let hosts = render::installed_forwarders(roster, &Roster::built_in())
+    let built_in = Roster::built_in();
+    let hosts = render::installed_forwarders(roster, &built_in)
         .into_iter()
         .map(|(host, forwarders)| Ok((settings.agents_dir(&host)?, forwarders)))
         .collect::<Result<Vec<_>, UnsetVar>>()
@@ -56,10 +60,12 @@ pub fn install(roster: &Roster, settings: &Settings) -> Result<Installed, Failed
     }
     Ok(if !changes.is_empty() {
         Installed::Changed(changes)
-    } else if hosts.iter().all(|(_, forwarders)| forwarders.is_empty()) {
-        Installed::NoneToInstall
-    } else {
+    } else if hosts.iter().any(|(_, forwarders)| !forwarders.is_empty()) {
         Installed::UpToDate
+    } else if roster.turned_off_agents().any(|name| built_in.agent(name).is_none()) {
+        Installed::AllTurnedOff
+    } else {
+        Installed::NoneToInstall
     })
 }
 

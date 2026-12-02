@@ -6,7 +6,7 @@ use crate::accounts::{
 };
 use crate::effort::Effort;
 use crate::kinded::Kinded;
-use crate::roster::{Account, Benchmark, Roster, Route, Source};
+use crate::roster::{Account, Benchmark, NoAccount, Roster, Route, Source};
 use crate::run_id::RunId;
 use crate::runs::{self, State};
 use crate::settings::Settings;
@@ -702,8 +702,7 @@ fn refreshed(settings: &Settings, roster: &Roster, refresh: bool, mcp_host: Opti
 /// Why `clear` changed nothing. report.rs words it.
 #[derive(Debug, PartialEq)]
 pub enum ClearError {
-    /// With the accounts the roster has.
-    NoSuchAccount { account: String, accounts: Vec<String> },
+    NoAccount(NoAccount),
     /// The account's state couldn't be locked or saved.
     State(String),
 }
@@ -711,7 +710,7 @@ pub enum ClearError {
 impl Kinded for ClearError {
     fn kind(&self) -> &'static str {
         match self {
-            ClearError::NoSuchAccount { .. } => "no_such_account",
+            ClearError::NoAccount(no_account) => no_account.kind(),
             ClearError::State(_) => "state",
         }
     }
@@ -721,12 +720,7 @@ impl Kinded for ClearError {
 /// State that can't be read is replaced.
 pub fn clear(settings: &Settings, roster: &Roster, account: &str) -> Result<Cleared, ClearError> {
     // The name becomes a file name, so it has to be an account's.
-    if roster.account(account).is_none() {
-        return Err(ClearError::NoSuchAccount {
-            account: account.to_string(),
-            accounts: roster.accounts().iter().map(|a| a.name.clone()).collect(),
-        });
-    }
+    roster.find_account(account).map_err(ClearError::NoAccount)?;
     let alive = |id: &RunId| runs::is_going(settings, id);
     accounts::clear(settings, account, settings.now(), &alive).map_err(ClearError::State)
 }
@@ -1341,10 +1335,10 @@ mod tests {
         let (settings, _) = test_settings(dir.path());
         let roster = Roster::built_in();
         let no_such = |account: &str| {
-            Err(ClearError::NoSuchAccount {
-                account: account.into(),
-                accounts: vec!["claude".into(), "codex".into(), "agy".into()],
-            })
+            Err(ClearError::NoAccount(NoAccount::Unknown {
+                name: account.into(),
+                known: vec!["claude".into(), "codex".into(), "agy".into()],
+            }))
         };
         assert_eq!(clear(&settings, &roster, "../elsewhere"), no_such("../elsewhere"));
         assert!(
