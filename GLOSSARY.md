@@ -74,6 +74,8 @@
 
 **Refresh failure**: something `--refresh` couldn't read from an account (its usage, or the models its server lists) or read and couldn't record. The command line prints it to stderr; `--json` and the MCP tools list it under `refresh_failures`, with what the report shows for that account being as it was last read.
 
+**Roster warning**: something in a roster file that loads but does nothing, such as a `disabled_agents` entry naming an agent the account doesn't offer. Every command that reads the roster prints its warnings on stderr, and `brigade agents --json`, `brigade capacity --json` and their MCP tools list them in `roster_warnings`.
+
 **Team**: several runs of one agent at once, one task each.
 
 **Worktree**: a git worktree brigade makes for a run started with `--worktree`, on branch `brigade/<run id>`, so the members of a write team don't edit the same checkout. One the agent left where brigade can't check that branch back out, with commits on a detached HEAD or uncommitted changes in the way, is off-branch: its work is in the worktree but not on the run's branch.

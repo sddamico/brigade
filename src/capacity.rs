@@ -619,6 +619,26 @@ pub struct AgentsReport {
     pub agents: Vec<AgentView>,
     /// What a refresh couldn't read or record; none unless one was asked for.
     pub refresh_failures: Vec<RefreshFailureView>,
+    pub roster_warnings: Vec<RosterWarningView>,
+}
+
+/// A roster warning as `--json` and the MCP tools show it, with the `message`
+/// the command line prints.
+#[derive(Debug, Serialize)]
+pub struct RosterWarningView {
+    pub kind: &'static str,
+    pub message: String,
+}
+
+fn roster_warnings(roster: &Roster, mcp_host: Option<&str>) -> Vec<RosterWarningView> {
+    roster
+        .warnings()
+        .iter()
+        .map(|warning| RosterWarningView {
+            kind: warning.kind(),
+            message: warning.message_for(mcp_host),
+        })
+        .collect()
 }
 
 /// What `brigade capacity` reports, as `--json` and the MCP tool print it.
@@ -627,6 +647,7 @@ pub struct CapacityReport {
     pub accounts: Vec<AccountCapacity>,
     /// What a refresh couldn't read or record; none unless one was asked for.
     pub refresh_failures: Vec<RefreshFailureView>,
+    pub roster_warnings: Vec<RosterWarningView>,
 }
 
 /// What `brigade capacity --clear` reports, as `--json` and the MCP tool print
@@ -658,6 +679,7 @@ pub fn agents_report(
     Ok(AgentsReport {
         agents: agents(settings, roster, settings.now())?,
         refresh_failures,
+        roster_warnings: roster_warnings(roster, mcp_host),
     })
 }
 
@@ -673,6 +695,7 @@ pub fn capacity_report(
     Ok(CapacityReport {
         accounts: capacity(settings, roster, settings.now())?,
         refresh_failures,
+        roster_warnings: roster_warnings(roster, mcp_host),
     })
 }
 

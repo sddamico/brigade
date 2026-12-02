@@ -190,7 +190,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
     let settings = Settings::new(env, probes, Arc::new(SystemClock))?;
     match command {
         Command::Agents { refresh, json } => {
-            let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
+            let roster = load_roster(&settings)?;
             let report = capacity::agents_report(&settings, &roster, refresh, None)?;
             if json {
                 print_json(&report);
@@ -240,7 +240,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(code)
         }
         Command::Capacity { clear, refresh, json } => {
-            let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
+            let roster = load_roster(&settings)?;
             if let Some(account) = clear {
                 let cleared = capacity::clear(&settings, &roster, &account).map_err(|e| e.to_string())?;
                 if json {
@@ -277,7 +277,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::InstallAgents => {
-            let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
+            let roster = load_roster(&settings)?;
             let print = |changes: Vec<Change>| {
                 for change in changes {
                     match change {
@@ -316,7 +316,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
 }
 
 fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
-    let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
+    let roster = load_roster(settings)?;
     let request = RunRequest {
         fallback: FallbackChoice::from_options(args.fallback, args.no_fallback).map_err(|e| e.to_string())?,
         cwd: args
@@ -400,6 +400,15 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
 
 /// In text, what a refresh couldn't read goes to stderr, apart from what it
 /// could.
+/// The roster, with a line on stderr for each warning it loaded with.
+fn load_roster(settings: &Settings) -> Result<Roster, String> {
+    let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
+    for warning in roster.warnings() {
+        eprintln!("brigade: warning: {warning}");
+    }
+    Ok(roster)
+}
+
 fn warn_of(failures: &[RefreshFailureView]) {
     for failure in failures {
         eprintln!("brigade: {}", failure.message);

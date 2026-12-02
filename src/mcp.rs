@@ -993,7 +993,9 @@ impl Tool {
             "description": format!("Seconds to wait, at most {LONGEST_WAIT_SECS} (the default)"),
         });
         let refresh_failures = "`refresh_failures` lists what a refresh couldn't read, each with its `account`, \
-            `what` (usage or served_models), `kind` and `message`; the rest is then as it was last read.";
+            `what` (usage or served_models), `kind` and `message`; the rest is then as it was last read. \
+            `roster_warnings` lists what in the user's roster loads but does nothing, each with a `kind` and a \
+            `message` to pass on to the user.";
         let mut schema = match self {
             Tool::Agents => json!({
                 "name": self,

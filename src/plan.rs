@@ -97,8 +97,8 @@ pub enum PlanError {
         error: FallbackError,
     },
     UnsetVar(Box<Unset>),
-    /// The call names a model that says nothing.
-    BlankModel,
+    /// The call gives an option whose value says nothing.
+    Blank(Blank),
     WorktreeNeedsWrite,
     WorktreeWithResume,
     /// The run asked for a worktree where there is nothing to make one from.
@@ -110,6 +110,30 @@ pub enum PlanError {
         cwd: PathBuf,
         why: String,
     },
+}
+
+/// An option of a run whose value names something, so can't be blank.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Blank {
+    Model,
+    Resume,
+}
+
+impl Blank {
+    fn option(self) -> RunOption {
+        match self {
+            Blank::Model => RunOption::Model,
+            Blank::Resume => RunOption::Resume,
+        }
+    }
+
+    /// What leaving the option out does.
+    fn without(self) -> &'static str {
+        match self {
+            Blank::Model => "run the agent's own model",
+            Blank::Resume => "start a new session",
+        }
+    }
 }
 
 /// A variable a route of the run needs that isn't set.
@@ -182,7 +206,8 @@ impl Kinded for PlanError {
                 ..
             } => "fallback_turned_off",
             PlanError::UnsetVar(_) => "unset_var",
-            PlanError::BlankModel => "blank_model",
+            PlanError::Blank(Blank::Model) => "blank_model",
+            PlanError::Blank(Blank::Resume) => "blank_resume",
             PlanError::WorktreeNeedsWrite => "worktree_needs_write",
             PlanError::WorktreeWithResume => "worktree_with_resume",
             PlanError::Worktree(cant) => cant.kind(),
@@ -258,9 +283,10 @@ impl Kinded for PlanError {
             }
             PlanError::Fallback { agent, error } => format!("{agent} {error}"),
             PlanError::UnsetVar(unset) => unset.message_for(mcp_host),
-            PlanError::BlankModel => format!(
-                "{} is blank; leave it out to run the agent's own model",
-                option(RunOption::Model)
+            PlanError::Blank(blank) => format!(
+                "{} is blank; leave it out to {}",
+                option(blank.option()),
+                blank.without()
             ),
             PlanError::WorktreeNeedsWrite => format!(
                 "{} needs {}: brigade commits the run's changes on the worktree's branch",
@@ -346,8 +372,10 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
     if settings.depth >= MAX_DEPTH {
         return Err(PlanError::TooDeep { depth: settings.depth });
     }
-    if request.model.as_deref().is_some_and(is_blank) {
-        return Err(PlanError::BlankModel);
+    for (blank, value) in [(Blank::Model, &request.model), (Blank::Resume, &request.resume)] {
+        if value.as_deref().is_some_and(is_blank) {
+            return Err(PlanError::Blank(blank));
+        }
     }
     if request.worktree && request.access != Access::Write {
         return Err(PlanError::WorktreeNeedsWrite);
@@ -649,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_model_the_call_names_is_refused() {
+    fn a_blank_model_or_session_the_call_names_is_refused() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = test_settings(dir.path());
         let roster = Roster::from_test_toml(ROSTER);
@@ -662,7 +690,17 @@ mod tests {
                     ..request("reader", dir.path())
                 },
             );
-            assert_eq!(refused.unwrap_err(), PlanError::BlankModel, "{blank:?}");
+            assert_eq!(refused.unwrap_err(), PlanError::Blank(Blank::Model), "{blank:?}");
+            let refused = plan(
+                &roster,
+                &settings,
+                RunRequest {
+                    resume: Some(blank.into()),
+                    account: Some("work".into()),
+                    ..request("reader", dir.path())
+                },
+            );
+            assert_eq!(refused.unwrap_err(), PlanError::Blank(Blank::Resume), "{blank:?}");
         }
     }
 
@@ -1158,7 +1196,8 @@ mod tests {
             }),
             unset(fallback(NamedBy::Call)),
             unset(fallback(NamedBy::Roster)),
-            PlanError::BlankModel,
+            PlanError::Blank(Blank::Model),
+            PlanError::Blank(Blank::Resume),
             PlanError::WorktreeNeedsWrite,
             PlanError::WorktreeWithResume,
             PlanError::Worktree(CantBranch::NotInARepo { cwd: "/work".into() }),
@@ -1186,10 +1225,17 @@ mod tests {
             )
         );
         assert_eq!(
-            both(&PlanError::BlankModel),
+            both(&PlanError::Blank(Blank::Model)),
             (
                 "--model is blank; leave it out to run the agent's own model".into(),
                 "`model` is blank; leave it out to run the agent's own model".into()
+            )
+        );
+        assert_eq!(
+            both(&PlanError::Blank(Blank::Resume)),
+            (
+                "--resume is blank; leave it out to start a new session".into(),
+                "`resume` is blank; leave it out to start a new session".into()
             )
         );
         assert_eq!(

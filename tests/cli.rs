@@ -368,7 +368,7 @@ fn a_model_the_call_names_reaches_the_harness_as_written() {
 }
 
 #[test]
-fn a_blank_model_is_refused_on_the_call() {
+fn a_blank_model_or_session_is_refused_on_the_call() {
     let sandbox = Sandbox::new();
     for blank in ["", " "] {
         let refused = sandbox.brigade(&["run", "sol", "--model", blank, "hello"]);
@@ -376,8 +376,13 @@ fn a_blank_model_is_refused_on_the_call() {
             stderr(&refused),
             "brigade: --model is blank; leave it out to run the agent's own model\n"
         );
+        let refused = sandbox.brigade(&["run", "neon", "--resume", blank, "hello"]);
+        assert_eq!(
+            stderr(&refused),
+            "brigade: --resume is blank; leave it out to start a new session\n"
+        );
     }
-    assert_eq!(calls(&sandbox, "codex"), 0);
+    assert_eq!(calls(&sandbox, "codex") + calls(&sandbox, "agy"), 0);
 }
 
 #[test]
@@ -1076,6 +1081,44 @@ description = "A test agent"
         )
     );
     assert_eq!(calls(&sandbox, "agy") + calls(&sandbox, "codex"), 0);
+}
+
+#[test]
+fn turning_off_an_agent_an_account_doesnt_offer_is_a_warning_each_command_shows_once() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\", \"argon\"]\n");
+    let file = sandbox.user_roster_file().display().to_string();
+    let warning = format!(
+        "{file}: account `agy` has `argon` in `disabled_agents`, but doesn't offer it, so that turns nothing off; \
+         try one of: neon, hydrogen, carbon"
+    );
+    let ran = sandbox.brigade(&["run", "neon", "go"]);
+    assert!(ran.status.success(), "the roster loads: {}", stderr(&ran));
+    assert_eq!(stderr(&ran), format!("brigade: warning: {warning}\n"));
+    let agents = sandbox.brigade(&["agents", "--json"]);
+    assert_eq!(stderr(&agents), format!("brigade: warning: {warning}\n"));
+    assert_eq!(
+        json_of(&agents)["roster_warnings"],
+        serde_json::json!([{ "kind": "turns_off_what_it_doesnt_offer", "message": warning }])
+    );
+    let refused = stderr(&sandbox.brigade(&["run", "carbon", "go"]));
+    assert!(
+        refused.ends_with(&format!(
+            "agent `carbon` is turned off by `disabled_agents` on account `agy` in {file}\n"
+        )),
+        "the rest of the list still turns agents off: {refused}"
+    );
+
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    for tool in ["agents", "capacity"] {
+        let (report, failed) = mcp.call(tool, serde_json::json!({}));
+        assert!(!failed, "{report}");
+        assert_eq!(
+            report["roster_warnings"][0]["message"],
+            warning.as_str(),
+            "the {tool} tool"
+        );
+    }
 }
 
 #[test]

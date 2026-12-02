@@ -193,6 +193,56 @@ pub struct Roster {
     /// What the roster files turned off, each with the agents it took off its
     /// account.
     turned_off: Vec<Switched>,
+    warnings: Vec<RosterWarning>,
+}
+
+/// Something in a roster file that loads but does nothing, for whoever reads
+/// the roster to tell its user.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RosterWarning {
+    /// A `disabled_agents` entry naming an agent the account doesn't offer: a
+    /// typo, or a catalog agent brigade has since dropped. It's no reason to
+    /// stop brigade in every harness, so the roster loads without it.
+    TurnsOffWhatItDoesntOffer {
+        origin: Origin,
+        account: String,
+        agent: String,
+        /// The agents it does offer.
+        offers: Vec<String>,
+    },
+}
+
+impl Kinded for RosterWarning {
+    fn kind(&self) -> &'static str {
+        match self {
+            RosterWarning::TurnsOffWhatItDoesntOffer { .. } => "turns_off_what_it_doesnt_offer",
+        }
+    }
+}
+
+impl fmt::Display for RosterWarning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RosterWarning::TurnsOffWhatItDoesntOffer {
+                origin,
+                account,
+                agent,
+                offers,
+            } => {
+                let problem = format!(
+                    "account `{account}` has `{agent}` in `disabled_agents`, but doesn't offer it, so that turns \
+                     nothing off"
+                );
+                let hint = match offers.as_slice() {
+                    [] => "it offers no agents: an entry that sets anything besides `enabled` and `disabled_agents` \
+                           replaces the account of its name"
+                        .to_string(),
+                    offers => format!("try one of: {}", offers.join(", ")),
+                };
+                write!(f, "{origin}: {problem}; {hint}")
+            }
+        }
+    }
 }
 
 /// An account entry's key that turned something off, and where it is.
@@ -843,6 +893,11 @@ impl Roster {
         })
     }
 
+    /// What in the roster files loaded but does nothing.
+    pub fn warnings(&self) -> &[RosterWarning] {
+        &self.warnings
+    }
+
     /// What turned `agent` off on `account`, if anything did.
     pub fn turned_off_on(&self, account: &str, agent: &str) -> Option<&TurnOff> {
         self.turned_off
@@ -1147,6 +1202,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         unoffered: BTreeMap::new(),
         catalog_models: BTreeMap::new(),
         turned_off: Vec::new(),
+        warnings: Vec::new(),
         hosts: BuiltIn::ALL
             .into_iter()
             .map(Host::BuiltIn)
@@ -1166,23 +1222,17 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
             by,
             origin: switches_origin.clone(),
         };
-        if let Some(name) = switches
+        let (disabled, not_offered): (Vec<&String>, Vec<&String>) = switches
             .disabled_agents
             .iter()
-            .find(|name| !offers().any(|n| n == *name))
-        {
-            return Err(problem_with(switches_origin, Subject::Account(account.name.clone()))(
-                match offers().next() {
-                    Some(_) => with_choices(
-                        format!("turns off `{name}`, which it doesn't offer"),
-                        offers().map(String::as_str),
-                    ),
-                    None => format!(
-                        "turns off `{name}`, but offers no agents; an entry that sets anything besides `enabled` and \
-                         `disabled_agents` replaces the account of its name"
-                    ),
-                },
-            ));
+            .partition(|name| offers().any(|n| n == *name));
+        for name in not_offered {
+            roster.warnings.push(RosterWarning::TurnsOffWhatItDoesntOffer {
+                origin: switches_origin.clone(),
+                account: account.name.clone(),
+                agent: name.clone(),
+                offers: offers().cloned().collect(),
+            });
         }
         if !switches.enabled {
             roster.turned_off.push(Switched {
@@ -1191,10 +1241,10 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
             });
             continue;
         }
-        if !switches.disabled_agents.is_empty() {
+        if !disabled.is_empty() {
             roster.turned_off.push(Switched {
                 turn_off: turn_off(Switch::DisabledAgents),
-                agents: switches.disabled_agents.clone(),
+                agents: disabled.into_iter().cloned().collect(),
             });
         }
         let enabled = |name: &String| !switches.disabled_agents.contains(name);
@@ -1973,31 +2023,56 @@ mod tests {
     }
 
     #[test]
-    fn turning_off_an_agent_the_account_doesnt_offer_is_invalid() {
+    fn turning_off_an_agent_the_account_doesnt_offer_loads_with_a_warning_and_turns_nothing_off() {
+        let file = user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\", \"argon\", \"sol\"]\n");
+        let roster = Roster::load(file.path()).unwrap();
+        let origin = Origin::User(file.path().to_path_buf());
+        let offers: Vec<String> = ["neon", "hydrogen", "carbon"].map(String::from).into();
+        let warning = |agent: &str| RosterWarning::TurnsOffWhatItDoesntOffer {
+            origin: origin.clone(),
+            account: "agy".into(),
+            agent: agent.into(),
+            offers: offers.clone(),
+        };
+        assert_eq!(roster.warnings(), [warning("argon"), warning("sol")]);
         assert_eq!(
-            invalid("[[account]]\nname = \"agy\"\ndisabled_agents = [\"sol\"]\n"),
-            (
-                Subject::Account("agy".into()),
-                "turns off `sol`, which it doesn't offer; try one of: neon, hydrogen, carbon".into()
+            warning("argon").to_string(),
+            format!(
+                "{}: account `agy` has `argon` in `disabled_agents`, but doesn't offer it, so that turns nothing off; \
+                 try one of: neon, hydrogen, carbon",
+                file.path().display()
             )
         );
-        assert_eq!(
-            invalid("[[account]]\nname = \"agy\"\nenabled = false\ndisabled_agents = [\"carbn\"]\n"),
-            (
-                Subject::Account("agy".into()),
-                "turns off `carbn`, which it doesn't offer; try one of: neon, hydrogen, carbon".into()
-            ),
-            "whether or not the account is on"
+        assert!(
+            matches!(roster.find_agent("carbon"), Err(NoAgent::TurnedOff { .. })),
+            "the rest of the list still holds"
         );
+        assert!(
+            matches!(roster.find_agent("argon"), Err(NoAgent::Unknown { .. })),
+            "what it turned off is only what the account offered"
+        );
+        assert_eq!(route_accounts(&roster, "sol"), ["codex"]);
+
+        let file = user_roster("[[account]]\nname = \"agy\"\nenabled = false\ndisabled_agents = [\"carbn\"]\n");
+        let roster = Roster::load(file.path()).unwrap();
         assert_eq!(
-            invalid("[[account]]\nname = \"agy\"\nharness = \"agy\"\ndisabled_agents = [\"carbon\"]\n"),
-            (
-                Subject::Account("agy".into()),
-                "turns off `carbon`, but offers no agents; an entry that sets anything besides `enabled` and \
+            roster.warnings().len(),
+            1,
+            "whether or not the account is on: {:?}",
+            roster.warnings()
+        );
+
+        let file = user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\ndisabled_agents = [\"carbon\"]\n");
+        let roster = Roster::load(file.path()).unwrap();
+        let [warning] = roster.warnings() else {
+            panic!("one warning")
+        };
+        assert!(
+            warning.to_string().ends_with(
+                "turns nothing off; it offers no agents: an entry that sets anything besides `enabled` and \
                  `disabled_agents` replaces the account of its name"
-                    .into()
             ),
-            "the harness makes the entry a new definition of agy"
+            "the harness makes the entry a new definition of agy: {warning}"
         );
     }
 
