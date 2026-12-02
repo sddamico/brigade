@@ -1,5 +1,5 @@
 //! Reads an account's quotas from its harness without spending a run:
-//! Claude Code's `/usage`, agy's `/usage` and the Codex app server's rate
+//! Claude Code's `/usage`, `agy usage` and the Codex app server's rate
 //! limits. They count every session on the account, not just brigade's.
 
 use crate::accounts::{Covers, Quota, Window};
@@ -91,14 +91,21 @@ fn harness_quotas(
             Ok(quotas)
         }
         BuiltIn::Agy => {
-            let out = output(
-                Command::new(program)
-                    .args(["--print=/usage", "--output-format", "json"])
-                    .args(&args)
-                    .envs(env),
-                &format!("`{program}`"),
-                READ_TIMEOUT,
-            )?;
+            let read = |how: &[&str]| {
+                output(
+                    Command::new(program).args(how).args(&args).envs(env.clone()),
+                    &format!("`{program}`"),
+                    READ_TIMEOUT,
+                )
+            };
+            let out = match read(&["usage", "--output-format", "json"]) {
+                // agy before 1.5.22 has no usage subcommand, only the /usage
+                // command in print mode, which prints the same.
+                Err(Failure::Failed { stderr, .. }) if stderr.contains("unexpected argument \"usage\"") => {
+                    read(&["--print=/usage", "--output-format", "json"])
+                }
+                out => out,
+            }?;
             agy_quotas(&out)
         }
         BuiltIn::Codex => codex_quotas(&codex_rate_limits(
@@ -138,7 +145,7 @@ fn listed_models(url: &str) -> Result<Vec<String>, String> {
 /// Runs `command`, which messages call `ran`, and returns what it printed.
 /// The read is over when the program exits or `timeout` runs out, and either
 /// way everything it started is stopped then: a read leaves nothing running.
-fn output(command: &mut Command, ran: &str, timeout: Duration) -> Result<String, String> {
+fn output(command: &mut Command, ran: &str, timeout: Duration) -> Result<String, Failure> {
     let deadline = Instant::now() + timeout;
     let mut child = command
         .stdin(Stdio::null())
@@ -146,7 +153,7 @@ fn output(command: &mut Command, ran: &str, timeout: Duration) -> Result<String,
         .stderr(Stdio::piped())
         .process_group(0)
         .spawn()
-        .map_err(|e| format!("can't run {ran}: {e}"))?;
+        .map_err(|e| Failure::Other(format!("can't run {ran}: {e}")))?;
     let stdout = read_to_end(child.stdout.take().expect("stdout is piped"));
     let stderr = read_to_end(child.stderr.take().expect("stderr is piped"));
     let exited = loop {
@@ -159,7 +166,7 @@ fn output(command: &mut Command, ran: &str, timeout: Duration) -> Result<String,
         std::thread::sleep(Duration::from_millis(100));
     };
     let status = stop_group(&mut child);
-    let timed_out = || format!("{ran} didn't report usage within {}s", timeout.as_secs());
+    let timed_out = || Failure::Other(format!("{ran} didn't report usage within {}s", timeout.as_secs()));
     if !exited {
         return Err(timed_out());
     }
@@ -168,14 +175,37 @@ fn output(command: &mut Command, ran: &str, timeout: Duration) -> Result<String,
         return Err(timed_out());
     };
     if !status.is_some_and(|status| status.success()) && stdout.trim().is_empty() {
-        let said = stderr
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("no output");
-        return Err(format!("{ran} failed: {}", said.trim()));
+        return Err(Failure::Failed {
+            ran: ran.to_string(),
+            stderr,
+        });
     }
     Ok(stdout)
+}
+
+/// Why `output` got no usage.
+#[derive(Debug, PartialEq)]
+enum Failure {
+    /// The program exited unsuccessfully without printing anything.
+    Failed { ran: String, stderr: String },
+    /// It couldn't start, or didn't finish in time.
+    Other(String),
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> String {
+        match failure {
+            Failure::Failed { ran, stderr } => {
+                let said = stderr
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("no output");
+                format!("{ran} failed: {}", said.trim())
+            }
+            Failure::Other(message) => message,
+        }
+    }
 }
 
 /// Reads `pipe` to its end on a thread of its own, so the read can give up on
@@ -450,7 +480,10 @@ mod tests {
         let mut harness = Command::new("sh");
         harness.args(["-c", r#"sleep 30 & echo $! > "$0"; wait"#]).arg(&child);
         let read = output(&mut harness, "`sh`", Duration::from_secs(1));
-        assert_eq!(read, Err("`sh` didn't report usage within 1s".to_string()));
+        assert_eq!(
+            read.map_err(String::from),
+            Err("`sh` didn't report usage within 1s".to_string())
+        );
         assert!(gone(&child), "the harness's child is still running");
     }
 

@@ -187,7 +187,7 @@ brigade capacity --clear codex   # forget limits you know are over, like topped-
 brigade runs                     # runs and their state
 ```
 
-Quotas come from Claude Code's and agy's `/usage` and Codex's rate limits, and count every session on the account, not only brigade's.
+Quotas come from Claude Code's `/usage`, `agy usage` and Codex's rate limits, and count every session on the account, not only brigade's.
 
 ## Development
 

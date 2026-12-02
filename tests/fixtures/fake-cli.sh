@@ -9,11 +9,18 @@ fixture() {
   cat "$FAKE_FIXTURES/$name/$1"
 }
 
-# A usage read isn't a run: it leaves the run's call log alone.
+# A usage read isn't a run: it leaves the run's call log alone, and is logged
+# on its own, one line of arguments per read.
 usage=usage
 case " ${FAKE_USED_UP:-} " in *" $name "*) usage=used-up-usage ;; esac
 case "$name:$1:${2:-}" in
-  codex:app-server:*|claude:-p:/usage|agy:--print=/usage:*)
+  codex:app-server:*|claude:-p:/usage|agy:--print=/usage:*|agy:usage:*)
+    printf '%s\n' "$*" >> "$log/usage-reads"
+    if [ "$name:$1" = agy:usage ] && [ -n "${FAKE_AGY_WITHOUT_USAGE:-}" ]; then
+      # agy before 1.5.22, which has no usage subcommand.
+      printf 'Error: unexpected argument "usage".\nPrompts are read only from -p/--print, -i/--prompt-interactive, or stdin, so this argument would have been ignored.\n' >&2
+      exit 2
+    fi
     if [ "$name" = codex ]; then head -n 3 > /dev/null; fi
     fixture "$usage.stdout"
     exit 0 ;;

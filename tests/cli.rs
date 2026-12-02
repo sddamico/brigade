@@ -3492,6 +3492,39 @@ fn a_probe_that_hits_a_model_limit_lets_the_next_run_try_the_account_limit() {
 }
 
 #[test]
+fn agys_quotas_are_read_with_its_usage_command_or_in_print_mode_before_it_had_one() {
+    let usage_reads =
+        |sandbox: &Sandbox| fs::read_to_string(sandbox.root().join("calls/agy/usage-reads")).unwrap_or_default();
+    for (without_usage, reads) in [
+        (false, "usage --output-format json\n"),
+        (
+            true,
+            "usage --output-format json\n--print=/usage --output-format json\n",
+        ),
+    ] {
+        let sandbox = Sandbox::new();
+        let mut command = sandbox.command(&["capacity", "--refresh"]);
+        command.env("FAKE_USED_UP", "agy");
+        if without_usage {
+            command.env("FAKE_AGY_WITHOUT_USAGE", "1");
+        }
+        let refreshed = command.output().unwrap();
+        assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+        assert!(
+            stdout(&refreshed).contains("  neon (gemini-4-neon): limited until 2030-03-17"),
+            "{}",
+            stdout(&refreshed)
+        );
+        assert_eq!(
+            usage_reads(&sandbox),
+            reads,
+            "agy without a usage command: {without_usage}"
+        );
+        assert_eq!(calls(&sandbox, "agy"), 0, "a usage read isn't a run");
+    }
+}
+
+#[test]
 fn refresh_reads_quotas_and_a_used_up_one_holds_runs_back() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(
