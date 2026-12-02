@@ -60,10 +60,13 @@ const LEASE_RENEWAL: Duration = Duration::from_secs(10);
 const EVENT_POLL: Duration = Duration::from_secs(1);
 const HEARTBEAT_MS: (u64, u64, u64) = (5_000, 30_000, 120_000);
 const MAX_EVENTS: usize = 100;
-/// How long a `run` waits for the host to list its roots. A host that offers
-/// roots and never answers would otherwise hold the call until its own
-/// timeout.
-const ROOTS_ANSWER: Duration = Duration::from_secs(10);
+/// How long a `run` waits for the host to list its roots. The answer comes
+/// from the host's own process, with no network or person in the way, so one
+/// that hasn't come by then won't: Claude Code declares roots and doesn't
+/// answer in print mode. The refusal that follows tells the session to pass
+/// `cwd`, so a session pays the wait about once.
+const ROOTS_ANSWER: Duration = Duration::from_secs(2);
+const CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 
 fn instructions(lease: Duration) -> String {
     format!(
@@ -328,8 +331,9 @@ struct Server {
     reconciled: Mutex<Reconciliation>,
     /// The host, as it named itself.
     client: Mutex<Option<String>>,
-    /// Whether the host offered its roots, the directories it works in, when
-    /// it initialized the session.
+    /// Whether the host offers its roots, the directories it works in, as
+    /// its `initialize` or the latest request that named its capabilities
+    /// said.
     offers_roots: AtomicBool,
     /// The requests this server sent the client and awaits answers to, by id.
     asked: Mutex<HashMap<String, mpsc::Sender<Value>>>,
@@ -454,6 +458,14 @@ impl Server {
         if let Some(name) = info["title"].as_str().or(info["name"].as_str()) {
             *self.client.lock().expect("client lock") = Some(name.to_string());
         }
+        let capabilities = match method {
+            "initialize" => &params["capabilities"],
+            _ => &params["_meta"][CLIENT_CAPABILITIES],
+        };
+        if capabilities.is_object() {
+            let offers_roots = capabilities["roots"].is_object();
+            self.offers_roots.store(offers_roots, Ordering::SeqCst);
+        }
         if let Some(version) = params["_meta"][PROTOCOL_VERSION].as_str()
             && version != MODERN
         {
@@ -465,8 +477,6 @@ impl Server {
         }
         let result = match method {
             "initialize" => {
-                let offers_roots = params["capabilities"]["roots"].is_object();
-                self.offers_roots.store(offers_roots, Ordering::SeqCst);
                 let asked = params["protocolVersion"].as_str().unwrap_or_default();
                 let version = LEGACY.iter().find(|v| **v == asked).unwrap_or(&LEGACY[0]);
                 json!({
@@ -591,12 +601,15 @@ impl Server {
         Ok(started)
     }
 
-    /// The directories the host works in, as its MCP roots name them: none
-    /// when it doesn't offer roots or doesn't answer. Asked afresh each time,
-    /// so a change of roots needs no tracking.
-    fn roots(&self) -> Vec<PathBuf> {
+    /// The directories the host works in, as its MCP roots name them. Asked
+    /// afresh each time, so a change of roots needs no tracking. Revision
+    /// 2026-07-28 deprecates roots and would ask through an input_required
+    /// result, but hosts speaking it (agy, Claude Code) still declare roots
+    /// and agy answers a plain `roots/list`, so that's how it's asked in
+    /// every revision.
+    fn roots(&self) -> Roots {
         if !self.offers_roots.load(Ordering::SeqCst) {
-            return Vec::new();
+            return Roots::NotOffered;
         }
         let id = json!(self.last_asked.fetch_add(1, Ordering::SeqCst) + 1);
         let (asker, answer) = mpsc::channel();
@@ -608,19 +621,21 @@ impl Server {
             Ok(answer) if answer["result"]["roots"].is_array() => answer["result"]["roots"].clone(),
             Ok(answer) => {
                 eprintln!("brigade: {} didn't list its roots: {}", self.host(), answer["error"]);
-                return Vec::new();
+                return Roots::Unlisted;
             }
             Err(_) => {
                 eprintln!("brigade: {} didn't list its roots in time", self.host());
-                return Vec::new();
+                return Roots::Unlisted;
             }
         };
-        roots
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|root| root["uri"].as_str().and_then(file_path))
-            .collect()
+        Roots::Listed(
+            roots
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|root| root["uri"].as_str().and_then(file_path))
+                .collect(),
+        )
     }
 
     /// The run a call names.
@@ -839,8 +854,18 @@ fn renew(settings: &Settings, run: &RunId) -> bool {
 #[derive(Debug, PartialEq)]
 enum CwdRefusal {
     Relative(PathBuf),
+    RootsNotOffered,
+    RootsUnlisted,
     NoRoot,
     SeveralRoots(Vec<PathBuf>),
+}
+
+/// What the host said when asked for its roots.
+enum Roots {
+    NotOffered,
+    /// It offers roots, and answered with an error or not in time.
+    Unlisted,
+    Listed(Vec<PathBuf>),
 }
 
 impl CwdRefusal {
@@ -849,6 +874,8 @@ impl CwdRefusal {
         let instead = format!("without one, brigade runs in the one directory {host} names as an MCP root");
         match self {
             CwdRefusal::Relative(cwd) => format!("`{}` isn't an absolute path; {give}", cwd.display()),
+            CwdRefusal::RootsNotOffered => format!("{give}; {instead}, and it doesn't offer roots"),
+            CwdRefusal::RootsUnlisted => format!("{give}; {instead}, and it didn't list them when asked"),
             CwdRefusal::NoRoot => format!("{give}; {instead}, and it names none"),
             CwdRefusal::SeveralRoots(roots) => {
                 let roots: Vec<String> = roots.iter().map(|root| root.display().to_string()).collect();
@@ -861,14 +888,18 @@ impl CwdRefusal {
 /// Where a run starts: the absolute `cwd` the call gives, or else the one
 /// directory the host works in. Never the server's own directory, which is
 /// wherever the host keeps its plugins.
-fn run_cwd(given: Option<PathBuf>, roots: impl FnOnce() -> Vec<PathBuf>) -> Result<PathBuf, CwdRefusal> {
+fn run_cwd(given: Option<PathBuf>, roots: impl FnOnce() -> Roots) -> Result<PathBuf, CwdRefusal> {
     match given {
         Some(cwd) if cwd.is_absolute() => Ok(cwd),
         Some(cwd) => Err(CwdRefusal::Relative(cwd)),
-        None => match <[PathBuf; 1]>::try_from(roots()) {
-            Ok([root]) => Ok(root),
-            Err(roots) if roots.is_empty() => Err(CwdRefusal::NoRoot),
-            Err(roots) => Err(CwdRefusal::SeveralRoots(roots)),
+        None => match roots() {
+            Roots::NotOffered => Err(CwdRefusal::RootsNotOffered),
+            Roots::Unlisted => Err(CwdRefusal::RootsUnlisted),
+            Roots::Listed(roots) => match <[PathBuf; 1]>::try_from(roots) {
+                Ok([root]) => Ok(root),
+                Err(roots) if roots.is_empty() => Err(CwdRefusal::NoRoot),
+                Err(roots) => Err(CwdRefusal::SeveralRoots(roots)),
+            },
         },
     }
 }

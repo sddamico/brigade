@@ -5013,6 +5013,22 @@ struct Mcp {
     lines: mpsc::Receiver<serde_json::Value>,
     unread: Vec<serde_json::Value>,
     next_id: u64,
+    /// The `_meta` every request carries, as a 2026-07-28 host sends it.
+    meta: Option<serde_json::Value>,
+}
+
+/// How a host offers its roots.
+#[derive(Clone, Copy)]
+enum RootsOffer {
+    Initialize,
+    Meta,
+}
+
+/// How a host answers the server's `roots/list`.
+enum RootsAnswer<'a> {
+    Roots(&'a [&'a Path]),
+    Error,
+    Silence,
 }
 
 impl Mcp {
@@ -5040,6 +5056,7 @@ impl Mcp {
             lines,
             unread: Vec::new(),
             next_id: 1,
+            meta: None,
         }
     }
 
@@ -5066,11 +5083,20 @@ impl Mcp {
     }
 
     fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        let id = self.ask(method, params);
         self.next(Duration::from_secs(70), |m| m["id"] == id)
             .unwrap_or_else(|| panic!("no reply to {method}"))
+    }
+
+    /// Sends a request and returns its id.
+    fn ask(&mut self, method: &str, mut params: serde_json::Value) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        if let Some(meta) = &self.meta {
+            params["_meta"] = meta.clone();
+        }
+        self.send(serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        id
     }
 
     /// A tool's result, parsed from its text, and whether it's an error.
@@ -5082,42 +5108,64 @@ impl Mcp {
         Mcp::tool_result(&reply)
     }
 
-    /// Initializes the session as a host that offers its roots.
-    fn offer_roots(&mut self) {
-        let initialized = self.request(
-            "initialize",
-            serde_json::json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": { "roots": { "listChanged": true } },
-                "clientInfo": { "name": "example-host" },
-            }),
-        );
-        assert!(initialized["result"].is_object(), "{initialized}");
-        self.send(serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    /// Opens the session as a host that offers its roots: in `initialize`
+    /// before 2026-07-28, in each request's `_meta` since, as agy does.
+    fn offer_roots(&mut self, offer: RootsOffer) {
+        let capabilities = serde_json::json!({ "roots": { "listChanged": true } });
+        let opened = match offer {
+            RootsOffer::Initialize => {
+                let initialized = self.request(
+                    "initialize",
+                    serde_json::json!({
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": capabilities,
+                        "clientInfo": { "name": "example-host" },
+                    }),
+                );
+                self.send(serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+                initialized
+            }
+            RootsOffer::Meta => {
+                self.meta = Some(serde_json::json!({
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": capabilities,
+                    "io.modelcontextprotocol/clientInfo": { "name": "example-host" },
+                }));
+                self.request("server/discover", serde_json::json!({}))
+            }
+        };
+        assert!(opened["result"].is_object(), "{opened}");
     }
 
-    /// Calls `run`, answering the server's `roots/list` with `roots`, and
+    /// Calls `run`, answering the server's `roots/list` as `answer` says, and
     /// says whether the server asked.
-    fn run_in_roots(&mut self, arguments: serde_json::Value, roots: &[&Path]) -> (serde_json::Value, bool, bool) {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(serde_json::json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": "tools/call",
-            "params": { "name": "run", "arguments": arguments },
-        }));
+    fn run_in_roots(&mut self, arguments: serde_json::Value, answer: RootsAnswer) -> (serde_json::Value, bool, bool) {
+        let id = self.ask(
+            "tools/call",
+            serde_json::json!({ "name": "run", "arguments": arguments }),
+        );
         let reply_or_ask = |m: &serde_json::Value| m["id"] == id || m["method"] == "roots/list";
         let mut message = self
             .next(Duration::from_secs(10), reply_or_ask)
             .expect("no reply to run");
         let asked = message["method"] == "roots/list";
         if asked {
-            let roots: Vec<serde_json::Value> = roots
-                .iter()
-                .map(|root| serde_json::json!({ "uri": format!("file://{}", root.display()) }))
-                .collect();
-            self.send(serde_json::json!({ "jsonrpc": "2.0", "id": message["id"], "result": { "roots": roots } }));
+            let reply = match answer {
+                RootsAnswer::Roots(roots) => {
+                    let roots: Vec<serde_json::Value> = roots
+                        .iter()
+                        .map(|root| serde_json::json!({ "uri": format!("file://{}", root.display()) }))
+                        .collect();
+                    Some(serde_json::json!({ "result": { "roots": roots } }))
+                }
+                RootsAnswer::Error => Some(serde_json::json!({ "error": { "code": -32603, "message": "no" } })),
+                RootsAnswer::Silence => None,
+            };
+            if let Some(mut reply) = reply {
+                reply["jsonrpc"] = serde_json::json!("2.0");
+                reply["id"] = message["id"].clone();
+                self.send(reply);
+            }
             message = self
                 .next(Duration::from_secs(10), |m| m["id"] == id)
                 .expect("no reply to run");
@@ -5244,42 +5292,45 @@ fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
 
 #[test]
 fn an_mcp_run_without_a_cwd_starts_in_the_one_root_its_host_offers() {
-    let sandbox = Sandbox::new();
-    let plugin = sandbox.root().join("plugin");
-    fs::create_dir_all(&plugin).unwrap();
-    let mut server = sandbox.command(&[]);
-    server.current_dir(&plugin);
-    let mut mcp = Mcp::start(server);
-    mcp.offer_roots();
+    for offer in [RootsOffer::Initialize, RootsOffer::Meta] {
+        let sandbox = Sandbox::new();
+        let plugin = sandbox.root().join("plugin");
+        fs::create_dir_all(&plugin).unwrap();
+        let mut server = sandbox.command(&[]);
+        server.current_dir(&plugin);
+        let mut mcp = Mcp::start(server);
+        mcp.offer_roots(offer);
 
-    let go = serde_json::json!({ "agent": "sol", "task": "go" });
-    let (started, failed, asked) = mcp.run_in_roots(go.clone(), &[&sandbox.work()]);
-    assert!(!failed && asked, "{started}");
-    let (ended, _) = mcp.call("wait", serde_json::json!({ "run": started["run"]["id"] }));
-    assert_eq!(ended["status"], "done", "{ended}");
-    assert_eq!(sandbox.call("codex", "cwd").trim(), sandbox.work().to_str().unwrap());
+        let go = serde_json::json!({ "agent": "sol", "task": "go" });
+        let work = sandbox.work();
+        let (started, failed, asked) = mcp.run_in_roots(go.clone(), RootsAnswer::Roots(&[&work]));
+        assert!(!failed && asked, "{started}");
+        let (ended, _) = mcp.call("wait", serde_json::json!({ "run": started["run"]["id"] }));
+        assert_eq!(ended["status"], "done", "{ended}");
+        assert_eq!(sandbox.call("codex", "cwd").trim(), work.to_str().unwrap());
 
-    let other = sandbox.root().join("other");
-    let (refused, failed, _) = mcp.run_in_roots(go, &[&sandbox.work(), &other]);
-    assert!(failed, "{refused}");
-    assert_eq!(refused["error"]["kind"], "invalid_arguments", "{refused}");
-    let message = refused["error"]["message"].as_str().unwrap();
-    assert!(
-        message.starts_with("`cwd`: ") && message.contains(other.to_str().unwrap()),
-        "{message}"
-    );
+        let other = sandbox.root().join("other");
+        let (refused, failed, _) = mcp.run_in_roots(go, RootsAnswer::Roots(&[&work, &other]));
+        assert!(failed, "{refused}");
+        assert_eq!(refused["error"]["kind"], "invalid_arguments", "{refused}");
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("`cwd`: ") && message.contains(other.to_str().unwrap()),
+            "{message}"
+        );
+    }
 }
 
 #[test]
 fn an_absolute_cwd_wins_over_the_hosts_roots_and_a_relative_one_is_refused() {
     let sandbox = Sandbox::new();
     let mut mcp = Mcp::start(sandbox.command(&[]));
-    mcp.offer_roots();
-    let elsewhere = sandbox.root().join("elsewhere");
+    mcp.offer_roots(RootsOffer::Meta);
+    let (elsewhere, work) = (sandbox.root().join("elsewhere"), sandbox.work());
     fs::create_dir_all(&elsewhere).unwrap();
 
     let given = serde_json::json!({ "agent": "sol", "task": "go", "cwd": elsewhere });
-    let (started, failed, asked) = mcp.run_in_roots(given, &[&sandbox.work()]);
+    let (started, failed, asked) = mcp.run_in_roots(given, RootsAnswer::Roots(&[&work]));
     assert!(!failed, "{started}");
     assert!(!asked, "the server asked for roots it didn't need");
     let (ended, _) = mcp.call("wait", serde_json::json!({ "run": started["run"]["id"] }));
@@ -5287,7 +5338,7 @@ fn an_absolute_cwd_wins_over_the_hosts_roots_and_a_relative_one_is_refused() {
     assert_eq!(sandbox.call("codex", "cwd").trim(), elsewhere.to_str().unwrap());
 
     let relative = serde_json::json!({ "agent": "sol", "task": "go", "cwd": "work" });
-    let (refused, failed, asked) = mcp.run_in_roots(relative, &[&sandbox.work()]);
+    let (refused, failed, asked) = mcp.run_in_roots(relative, RootsAnswer::Roots(&[&work]));
     assert!(failed && !asked, "{refused}");
     assert_eq!(refused["error"]["kind"], "invalid_arguments", "{refused}");
     assert!(
@@ -5314,7 +5365,25 @@ fn an_mcp_run_without_a_cwd_is_refused_when_its_host_offers_no_roots() {
         assert_eq!(
             refused["error"]["message"],
             "`cwd`: give the absolute path of the directory to run in; without one, brigade runs in the one \
-             directory the MCP host names as an MCP root, and it names none"
+             directory the MCP host names as an MCP root, and it doesn't offer roots"
+        );
+    }
+    assert_eq!(run_rows(&sandbox).len(), 0);
+}
+
+#[test]
+fn a_host_that_offers_roots_and_doesnt_list_them_is_told_to_pass_a_cwd() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    mcp.offer_roots(RootsOffer::Meta);
+    for answer in [RootsAnswer::Error, RootsAnswer::Silence] {
+        let go = serde_json::json!({ "agent": "sol", "task": "go" });
+        let (refused, failed, asked) = mcp.run_in_roots(go, answer);
+        assert!(failed && asked, "{refused}");
+        assert_eq!(
+            refused["error"]["message"],
+            "`cwd`: give the absolute path of the directory to run in; without one, brigade runs in the one \
+             directory example-host names as an MCP root, and it didn't list them when asked"
         );
     }
     assert_eq!(run_rows(&sandbox).len(), 0);
