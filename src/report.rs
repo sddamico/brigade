@@ -624,7 +624,10 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
         for held in &account.other_limits {
             let limit = held.limit();
             if let Scope::Model(model) = &limit.model {
-                out.push_str(&format!("  {model} (no agent's model): {}\n", held_by(limit)));
+                out.push_str(&format!(
+                    "  {model} (no agent on this account uses it): {}\n",
+                    held_by(limit)
+                ));
             }
         }
         if let Some(usage) = &account.usage {
@@ -1046,8 +1049,8 @@ mod tests {
         };
         assert_eq!(
             capacity(&[listed], 0),
-            "lab: free, 0 running\n  example-model-70b (no agent's model): probing, run reader-000001 is trying it \
-             now: out of usage.\n"
+            "lab: free, 0 running\n  example-model-70b (no agent on this account uses it): probing, run reader-000001 \
+             is trying it now: out of usage.\n"
         );
     }
 

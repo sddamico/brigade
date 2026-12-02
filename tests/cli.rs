@@ -3078,7 +3078,7 @@ fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
     );
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(
-        capacity.contains("\n  example-model (no agent's model): limited, tries again after "),
+        capacity.contains("\n  example-model (no agent on this account uses it): limited, tries again after "),
         "{capacity}"
     );
 
@@ -3119,7 +3119,10 @@ fn a_used_up_quota_on_a_model_no_route_uses_is_listed_under_its_account() {
     );
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(
-        capacity.contains("\n  gemini-4-carbon (no agent's model): limited until 2030-03-17"),
+        capacity.contains(
+            "
+  gemini-4-carbon (no agent on this account uses it): limited until 2030-03-17"
+        ),
         "{capacity}"
     );
 }
@@ -3151,7 +3154,7 @@ fn a_used_up_quota_names_a_model_no_route_uses_as_a_run_on_it_does() {
     assert_eq!(other, ["claude-opus-5-5"], "{agy}");
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(
-        capacity.contains("\n  claude-opus-5-5 (no agent's model): limited until 2030-03-17"),
+        capacity.contains("\n  claude-opus-5-5 (no agent on this account uses it): limited until 2030-03-17"),
         "{capacity}"
     );
 }
