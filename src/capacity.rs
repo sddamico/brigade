@@ -5,6 +5,7 @@ use crate::accounts::{
     self, AccountState, Availability, Cause, Cleared, Lifts, LimitInEffect, Quota, Scope, Unreadable, Usage,
 };
 use crate::effort::Effort;
+use crate::invocation;
 use crate::kinded::Kinded;
 use crate::roster::{Account, Benchmark, NoAccount, Roster, Route, Source};
 use crate::run_id::RunId;
@@ -150,7 +151,8 @@ fn listed(
         },
         Ok(_) => {
             let alive = |id: &RunId| runs::is_going(settings, id);
-            RouteState::of(state.availability(&model, None, &|| running, max_runs, now, &alive))
+            let meant = invocation::model_id(&route.harness, &model).model;
+            RouteState::of(state.availability(meant, None, &|| running, max_runs, now, &alive))
         }
     };
     (model, route_state)
@@ -246,9 +248,9 @@ pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Ac
             let running = running.get(&account.name).copied().unwrap_or(0);
             let waiting = waiting.get(&account.name).copied().unwrap_or(0);
             let state = accounts::load(settings, &account.name)?;
-            let agents: Vec<AgentCapacity> = roster
-                .routes_on(&account.name)
-                .into_iter()
+            let routes = roster.routes_on(&account.name);
+            let agents: Vec<AgentCapacity> = routes
+                .iter()
                 .map(|route| {
                     let (model, route_state) = listed(settings, route, &state, running, max_runs, now);
                     AgentCapacity {
@@ -258,7 +260,11 @@ pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Ac
                     }
                 })
                 .collect();
-            let routed: Vec<&str> = agents.iter().map(|agent| agent.model.as_str()).collect();
+            let routed: Vec<&str> = routes
+                .iter()
+                .zip(&agents)
+                .map(|(route, agent)| invocation::model_id(&route.harness, &agent.model).model)
+                .collect();
             let other_limits = state
                 .in_effect_off_routes(&routed, now, &alive)
                 .into_iter()

@@ -11,6 +11,7 @@ use crate::harness::{BuiltIn, Harness};
 use crate::time::{local_date, local_epoch, next_local};
 use crate::vars::Resolved;
 use crate::worktree::Worktree;
+use clap::ValueEnum;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -232,6 +233,34 @@ pub enum LimitScope {
     Account,
     /// The model the run asked for.
     Model,
+}
+
+/// What a model id names in its harness: the model, and the effort the id
+/// picks when it picks one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelId<'a> {
+    pub model: &'a str,
+    pub effort: Option<Effort>,
+}
+
+/// agy lists each model once per effort (`gemini-4-hydrogen-low` and so on)
+/// beside the bare id the catalog names with `--effort`. Each is the one
+/// model, whose usage runs out at every effort at once.
+pub fn model_id<'a>(harness: &Harness, id: &'a str) -> ModelId<'a> {
+    let suffixed = match harness {
+        Harness::BuiltIn(BuiltIn::Agy) => Effort::value_variants().iter().find_map(|effort| {
+            let model = id.strip_suffix(effort.as_str())?.strip_suffix('-')?;
+            Some(ModelId {
+                model,
+                effort: Some(*effort),
+            })
+        }),
+        Harness::BuiltIn(BuiltIn::Claude | BuiltIn::Codex) | Harness::Custom(_) => None,
+    };
+    suffixed.unwrap_or(ModelId {
+        model: id,
+        effort: None,
+    })
 }
 
 /// The harness's latest word on its account's usage. Only Claude Code reports
@@ -761,6 +790,28 @@ mod tests {
 
         let write = invocation(&route(AGY, "example-model"), Access::Write, None);
         assert!(!write.args.contains(&"--settings".to_string()));
+    }
+
+    #[test]
+    fn an_agy_model_id_with_an_effort_suffix_names_the_bare_model_at_that_effort() {
+        let named = |harness, id| {
+            let ModelId { model, effort } = model_id(harness, id);
+            (model, effort)
+        };
+        assert_eq!(
+            named(&AGY, "claude-opus-5-5-low"),
+            ("claude-opus-5-5", Some(Effort::Low))
+        );
+        assert_eq!(
+            named(&AGY, "gemini-4-hydrogen-xhigh"),
+            ("gemini-4-hydrogen", Some(Effort::Xhigh))
+        );
+        assert_eq!(named(&AGY, "gemini-4-hydrogen"), ("gemini-4-hydrogen", None));
+        assert_eq!(
+            named(&AGY, "gemini-pro-orchestrator"),
+            ("gemini-pro-orchestrator", None)
+        );
+        assert_eq!(named(&CLAUDE, "example-model-high"), ("example-model-high", None));
     }
 
     #[test]

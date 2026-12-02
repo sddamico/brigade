@@ -13,6 +13,7 @@ use crate::accounts::{Cause, Lifts, LimitInEffect, Scope};
 use crate::effort::{Effort, Efforts};
 use crate::events;
 use crate::harness::Harness;
+use crate::invocation;
 use crate::kinded::Kinded;
 use crate::lock::{lock_dir, write_atomic};
 use crate::process::{Tree, is_alive};
@@ -262,6 +263,12 @@ impl RunRecord {
         }
     }
 
+    /// The model `model_on(route)` names, which its account keeps the
+    /// model's limits and usage by.
+    pub fn model_meant_on(&self, route: usize) -> &str {
+        invocation::model_id(&self.routes[route].harness, self.model_on(route)).model
+    }
+
     /// How many of the run's routes, from the first, are its own agent's. The
     /// ones after them are its fallback's.
     pub(crate) fn own_routes(&self) -> usize {
@@ -272,6 +279,13 @@ impl RunRecord {
     /// None leaves the effort to the harness's own default.
     pub fn effort(&self) -> Option<Effort> {
         self.route().effort_for(self.asked_effort)
+    }
+
+    /// The effort the run runs at: the one brigade passes, or else the one
+    /// its model id picks. None is the harness's own default.
+    pub fn runs_at(&self) -> Option<Effort> {
+        self.effort()
+            .or(invocation::model_id(&self.route().harness, self.model()).effort)
     }
 
     /// Notes a route the run left behind, unless it has already. Says

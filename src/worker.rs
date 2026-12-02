@@ -397,7 +397,7 @@ fn left_behind(record: &RunRecord, looked: &[Held]) -> Vec<LeftBehind> {
 
 /// `routes[route]`'s availability to the run, given its account's state.
 fn availability(settings: &Settings, record: &RunRecord, route: usize, state: &AccountState, now: u64) -> Availability {
-    let (model, route) = (record.model_on(route), &record.routes[route]);
+    let (model, route) = (record.model_meant_on(route), &record.routes[route]);
     let running = || running(settings).get(&route.account).copied().unwrap_or(0);
     state.availability(model, Some(&record.id), &running, route.max_runs, now, &|id| {
         is_going(settings, id)
@@ -423,7 +423,7 @@ fn claim(
             record.routes[route].max_runs,
         );
         if held.is_none() {
-            state.claim_probe(record.model_on(route), &record.id, now);
+            state.claim_probe(record.model_meant_on(route), &record.id, now);
             taking(record)?;
         }
         Ok(held)
@@ -661,16 +661,17 @@ fn note_account(
     usage: Option<RunUsage>,
 ) -> Outcome {
     let route = record.route();
+    let model = record.model_meant_on(record.current);
     let now = settings.now();
     let usage = usage.map(|usage| stored_usage(usage, now));
     match attempt {
         Attempt::Ended(outcome) => {
             record_on_account(settings, &route.account, |state| {
                 if let Some(usage) = &usage {
-                    state.record_usage(usage.clone(), record.model(), started);
+                    state.record_usage(usage.clone(), model, started);
                 }
                 if let Outcome::Done { .. } = &outcome {
-                    state.record_success(record.model(), started);
+                    state.record_success(model, started);
                 }
             });
             outcome
@@ -678,7 +679,7 @@ fn note_account(
         Attempt::HitLimit(limit) => {
             let scope = match limit.scope {
                 LimitScope::Account => Scope::Account,
-                LimitScope::Model => Scope::Model(record.model().to_string()),
+                LimitScope::Model => Scope::Model(model.to_string()),
             };
             let in_effect = record_on_account(settings, &route.account, |state| {
                 if let Some(usage) = &usage {

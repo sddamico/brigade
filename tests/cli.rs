@@ -1275,6 +1275,20 @@ fn the_call_can_choose_the_model_and_otherwise_leaves_effort_to_the_harness() {
 }
 
 #[test]
+fn an_agy_model_id_with_an_effort_suffix_runs_at_that_effort() {
+    let sandbox = Sandbox::new();
+    let model = sandbox.roster().routes("hydrogen")[0].model.clone();
+    let low = format!("{model}-low");
+    let output = sandbox.brigade(&["run", "hydrogen", "--model", &low, "go"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.contains(&format!("({low}, effort low, read-only)")), "{out}");
+    let args = sandbox.args("agy");
+    assert!(args.windows(2).any(|w| w == ["--model", low.as_str()]), "{args:?}");
+    assert!(!args.contains(&"--effort".to_string()), "the id picks it: {args:?}");
+}
+
+#[test]
 fn a_waiter_whose_caller_was_killed_stops_holding_the_run() {
     let sandbox = Sandbox::new();
     let id = detach_with(
@@ -2127,6 +2141,32 @@ fn an_agy_limit_is_on_its_model_alone() {
         .find(|a| a["name"] == "neon")
         .unwrap();
     assert_eq!((&agy["state"], &neon["state"]), (&"free".into(), &"limited".into()));
+}
+
+#[test]
+fn an_agy_limit_under_an_effort_suffixed_model_id_holds_the_model_at_every_effort() {
+    let sandbox = Sandbox::new();
+    let model = sandbox.roster().routes("hydrogen")[0].model.clone();
+    let low = format!("{model}-low");
+    let limited = sandbox
+        .command(&["run", "hydrogen", "--model", &low, "go"])
+        .env("FAKE_LIMIT", "agy")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4), "{}", stderr(&limited));
+    let high = format!("{model}-high");
+    for asked in [&[][..], &["--model", high.as_str()][..]] {
+        let args = [&["run", "hydrogen", "--no-fallback"][..], asked, &["go"]].concat();
+        let held = sandbox.brigade(&args);
+        assert_eq!(held.status.code(), Some(4), "{asked:?}: {}", stderr(&held));
+    }
+    assert_eq!(calls(&sandbox, "agy"), 1, "only the first run called agy");
+    let capacity = stdout(&sandbox.brigade(&["capacity"]));
+    assert!(
+        capacity.contains(&format!("  hydrogen ({model}): limited, tries again after ")),
+        "{capacity}"
+    );
+    assert!(!capacity.contains(&low), "{capacity}");
 }
 
 #[test]

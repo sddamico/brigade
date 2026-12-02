@@ -38,7 +38,7 @@ pub fn done(record: &RunRecord, session: Option<&str>, message: &str, worktree: 
         route.harness.product(),
         route.account,
         record.model(),
-        effort_label(record.effort()),
+        effort_label(record.runs_at()),
         record.access.as_str(),
         record.id,
     );

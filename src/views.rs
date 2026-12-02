@@ -338,7 +338,7 @@ impl<'a> RunSummary<'a> {
             account: &route.account,
             harness: route.harness.name(),
             model: record.model(),
-            effort: record.effort(),
+            effort: record.runs_at(),
             access: record.access,
             cwd: &record.cwd,
             worktree: record.worktree.as_ref().map(|worktree| WorktreeSummary {
