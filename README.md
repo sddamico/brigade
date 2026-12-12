@@ -7,7 +7,7 @@ The same roster of agents works from every configured harness. By default it ass
 | Account | Agents | Models |
 |---|---|---|
 | `claude` (Claude Code) | `fable`, `opus`, `sonnet` | Claude Fable, Opus, Sonnet |
-| `codex` (Codex) | `sol`, `astra`, `terra` | `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra` |
+| `codex` (Codex) | `sol`, `astra`, `terra` | `gpt-6.2-sol`, `gpt-6.3-astra`, `gpt-6.1-terra` |
 | `agy` (Antigravity) | `neon`, `hydrogen`, `carbon` | Gemini 4 Neon, Hydrogen, Carbon |
 
 You can change these in your own `~/.config/brigade/roster.toml`, e.g. add haiku to the claude account, or turn off agents your plan doesn't include:

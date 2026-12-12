@@ -73,10 +73,10 @@ models = { codex = "gpt-6.2-sol" }
 
 [[catalog]]
 name = "astra"
-description = "GPT-6.2 Astra"
+description = "GPT-6.3 Astra"
 best_for = "the hardest projects and scientific work"
-benchmark = { source = "aa", intelligence = 62, cost_per_task = 4.00, minutes_per_task = 16.8, effort = "max" }
-models = { codex = "gpt-6.2-astra" }
+benchmark = { source = "aa", intelligence = 64, cost_per_task = 6.13, effort = "max" }
+models = { codex = "gpt-6.3-astra" }
 
 [[catalog]]
 name = "terra"

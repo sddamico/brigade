@@ -13,7 +13,7 @@ A brigade agent is a named worker that runs in one harness's CLI on one model. Y
 | `opus` | Claude Code | `opus` | Claude Opus |
 | `sonnet` | Claude Code | `sonnet` | Claude Sonnet |
 | `sol` | Codex | `gpt-6.2-sol` | GPT-6.2 Sol |
-| `astra` | Codex | `gpt-6.2-astra` | GPT-6.2 Astra |
+| `astra` | Codex | `gpt-6.3-astra` | GPT-6.3 Astra |
 | `terra` | Codex | `gpt-6.1-terra` | GPT-6.1 Terra |
 | `neon` | Antigravity | `gemini-4-neon` | Gemini 4 Neon |
 | `hydrogen` | Antigravity | `gemini-4-hydrogen` | Gemini 4 Hydrogen |
@@ -49,7 +49,7 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
 
 ### In Codex
 
-- sol, astra and terra: `spawn_agent` with `model: "gpt-6.2-sol"` (or `gpt-6.2-astra`, `gpt-6.1-terra`) and `reasoning_effort` if one was asked for
+- sol, astra and terra: `spawn_agent` with `model: "gpt-6.2-sol"` (or `gpt-6.3-astra`, `gpt-6.1-terra`) and `reasoning_effort` if one was asked for
 - fable, opus, sonnet, neon, hydrogen and carbon: `spawn_agent` with `agent_type: "<name>"`, a forwarder role, with routing in the message as above
 - An agent from the user's roster: `agent_type: "<name>"` once the user has run `brigade install-agents`, otherwise `agent_type: "forward"`, with `agent: <name>` as the first line of the message
 - Collect replies with `wait_agent`
