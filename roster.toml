@@ -32,20 +32,20 @@
 [benchmark_sources.aa]
 name = "Artificial Analysis Intelligence Index v5.0.2"
 url = "https://artificialanalysis.ai/leaderboards/models"
-read = "2026-11-27"
+read = "2026-12-11"
 
 [[catalog]]
 name = "fable"
 description = "Claude Fable"
 best_for = "the most ambitious, open-ended technical work"
-benchmark = { source = "aa", intelligence = 65, cost_per_task = 26.54, minutes_per_task = 40.4, effort = "max" }
+benchmark = { source = "aa", intelligence = 65, cost_per_task = 26.54, minutes_per_task = 42.2, effort = "max" }
 models = { claude = "fable" }
 
 [[catalog]]
 name = "opus"
 description = "Claude Opus"
 best_for = "agentic coding, computer use and knowledge work; Anthropic's daily driver"
-benchmark = { source = "aa", intelligence = 59, cost_per_task = 10.04, minutes_per_task = 24.7, effort = "max" }
+benchmark = { source = "aa", intelligence = 59, cost_per_task = 10.04, minutes_per_task = 24.8, effort = "max" }
 models = { claude = "opus", agy = "claude-opus-5-5" }
 efforts = { agy = ["low", "medium", "high"] }
 
@@ -53,7 +53,7 @@ efforts = { agy = ["low", "medium", "high"] }
 name = "sonnet"
 description = "Claude Sonnet"
 best_for = "well-scoped everyday tasks, bug fixes and documents"
-benchmark = { source = "aa", intelligence = 55, cost_per_task = 10.02, minutes_per_task = 31.1, effort = "max" }
+benchmark = { source = "aa", intelligence = 55, cost_per_task = 10.02, minutes_per_task = 32.8, effort = "max" }
 models = { claude = "sonnet", agy = "claude-sonnet-5-5" }
 efforts = { agy = ["low", "medium", "high"] }
 
@@ -61,14 +61,14 @@ efforts = { agy = ["low", "medium", "high"] }
 name = "haiku"
 description = "Claude Haiku"
 best_for = "high-volume, cheap tasks: summaries, classification, subagent work"
-benchmark = { source = "aa", intelligence = 37, cost_per_task = 0.41, minutes_per_task = 15.4, effort = "max" }
+benchmark = { source = "aa", intelligence = 37, cost_per_task = 1.87, minutes_per_task = 14.6, effort = "max" }
 models = { claude = "haiku" }
 
 [[catalog]]
 name = "sol"
 description = "GPT-6.2 Sol"
 best_for = "efficient everyday work"
-benchmark = { source = "aa", intelligence = 57, cost_per_task = 1.01, minutes_per_task = 11.7, effort = "max" }
+benchmark = { source = "aa", intelligence = 57, cost_per_task = 1.01, minutes_per_task = 12.5, effort = "max" }
 models = { codex = "gpt-6.2-sol" }
 
 [[catalog]]
@@ -82,28 +82,28 @@ models = { codex = "gpt-6.3-astra" }
 name = "terra"
 description = "GPT-6.1 Terra"
 best_for = "routine work at low cost"
-benchmark = { source = "aa", intelligence = 51, cost_per_task = 0.96, minutes_per_task = 16.3, effort = "max" }
+benchmark = { source = "aa", intelligence = 51, cost_per_task = 0.96, minutes_per_task = 16.4, effort = "max" }
 models = { codex = "gpt-6.1-terra" }
 
 [[catalog]]
 name = "neon"
 description = "Gemini 4 Neon"
 best_for = "frontier-level work, balancing depth and speed; strong on legal and finance"
-benchmark = { source = "aa", intelligence = 62, cost_per_task = 6.44, minutes_per_task = 26.2, effort = "xhigh" }
+benchmark = { source = "aa", intelligence = 62, cost_per_task = 6.44, minutes_per_task = 20.9, effort = "xhigh" }
 models = { agy = "gemini-4-neon" }
 
 [[catalog]]
 name = "hydrogen"
 description = "Gemini 4 Hydrogen"
 best_for = "fast, cheap execution of agent workflows"
-benchmark = { source = "aa", intelligence = 54, cost_per_task = 3.16, minutes_per_task = 14.3, effort = "xhigh" }
+benchmark = { source = "aa", intelligence = 54, cost_per_task = 3.16, minutes_per_task = 13.6, effort = "xhigh" }
 models = { agy = "gemini-4-hydrogen" }
 
 [[catalog]]
 name = "carbon"
 description = "Gemini 4 Carbon"
 best_for = "the hardest long-horizon work, and security"
-benchmark = { source = "aa", intelligence = 60, cost_per_task = 7.76, minutes_per_task = 41.3, effort = "high" }
+benchmark = { source = "aa", intelligence = 60, cost_per_task = 7.76, minutes_per_task = 25.1, effort = "high" }
 models = { agy = "gemini-4-carbon" }
 efforts = { agy = ["low", "medium", "high"] }
 
