@@ -371,12 +371,28 @@ fn codex_rate_limits(server: &mut Command) -> Result<Value, String> {
 }
 
 /// The app server's limits: a five-hour and a weekly window per limit, for
-/// every model unless the limit names one.
+/// every model unless the limit names one. When the backend refuses ordinary
+/// usage, such as once a workspace's credits run out, the account is used up
+/// whatever the windows say. Codex gives no time that ends, and tells clients
+/// not to read one from the windows, so it holds runs for a backoff.
 fn codex_quotas(result: &Value) -> Result<Vec<Quota>, String> {
     let limits = result["rateLimitsByLimitId"]
         .as_object()
         .ok_or("the Codex app server's reply has no rate limits")?;
     let mut quotas = Vec::new();
+    if result["ordinaryUsageAllowed"] == false {
+        let reason = limits.values().find_map(|limit| limit["rateLimitReachedType"].as_str());
+        quotas.push(Quota {
+            name: match reason {
+                Some(reason) => format!("ordinary usage ({})", reason.replace('_', " ")),
+                None => "ordinary usage".to_string(),
+            },
+            window: Window::Unnamed,
+            used: 1.0,
+            resets_at: None,
+            covers: Covers::All,
+        });
+    }
     for (id, limit) in limits {
         let covers = limit["normalModelSlug"]
             .as_str()
@@ -553,5 +569,27 @@ mod tests {
         );
         assert_eq!((quotas[0].used, quotas[0].resets_at), (1.0, Some(1_900_000_000)));
         assert_eq!(quotas[1].covers, Covers::All);
+    }
+
+    #[test]
+    fn codex_refusing_ordinary_usage_uses_up_the_account_whatever_its_windows_say() {
+        let text = include_str!("../tests/fixtures/codex/blocked-usage.stdout");
+        let reply: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+        let quotas = codex_quotas(&reply["result"]).unwrap();
+        let blocked = &quotas[0];
+        assert_eq!(blocked.name, "ordinary usage (workspace owner credits depleted)");
+        assert_eq!(
+            (blocked.used, blocked.resets_at, &blocked.covers),
+            (1.0, None, &Covers::All)
+        );
+        assert!(quotas[1..].iter().all(|q| q.used < 1.0), "every window has room");
+    }
+
+    #[test]
+    fn codex_allowing_ordinary_usage_or_not_saying_adds_no_quota() {
+        for allowed in [json!(true), Value::Null] {
+            let result = json!({"ordinaryUsageAllowed": allowed, "rateLimitsByLimitId": {}});
+            assert_eq!(codex_quotas(&result).unwrap(), []);
+        }
     }
 }
