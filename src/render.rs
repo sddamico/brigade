@@ -1,5 +1,5 @@
 //! Renders the plugin from the built-in roster: each harness's agent
-//! definitions, the plugin manifests and the skill, from its template. The
+//! definitions, the plugin manifests and the skills, from their templates. The
 //! output is committed, because marketplaces install the plugin straight from
 //! git; `cargo run --example generate` applies `sync_plan` and a test fails
 //! while it has anything to do.
@@ -21,10 +21,43 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const PLUGIN_DIR: &str = "plugin";
-const SKILL_FILE: &str = "plugin/skills/brigade/SKILL.md";
-/// The skill as written, with `{{name}}` where render fills in a roster fact
-/// or a constant.
-const SKILL_TEMPLATE: &str = "skills/brigade/SKILL.template.md";
+
+/// The plugin's skills: `brigade`, how to start the agents, and `orchestrate`,
+/// how to share work out across all of them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Skill {
+    Brigade,
+    Orchestrate,
+}
+
+impl Skill {
+    const ALL: [Skill; 2] = [Skill::Brigade, Skill::Orchestrate];
+
+    fn name(self) -> &'static str {
+        match self {
+            Skill::Brigade => "brigade",
+            Skill::Orchestrate => "orchestrate",
+        }
+    }
+
+    /// The skill as written, with `{{name}}` where render fills in a roster
+    /// fact or a constant.
+    fn template(self) -> PathBuf {
+        PathBuf::from(format!("skills/{}/SKILL.template.md", self.name()))
+    }
+
+    fn file(self) -> PathBuf {
+        plugin_path(&format!("skills/{}/SKILL.md", self.name()))
+    }
+
+    /// What render fills the template's placeholders with.
+    fn values(self, agents: &[Listed]) -> Vec<(String, String)> {
+        match self {
+            Skill::Brigade => brigade_skill_values(agents),
+            Skill::Orchestrate => Vec::new(),
+        }
+    }
+}
 
 const DESCRIPTION: &str = env!("CARGO_PKG_DESCRIPTION");
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
@@ -137,9 +170,16 @@ pub struct SyncPlan {
 }
 
 pub fn sync_plan(root: &Path, roster: &Roster, version: &str) -> Result<SyncPlan, String> {
-    let template =
-        fs::read_to_string(root.join(SKILL_TEMPLATE)).map_err(|e| format!("can't read {SKILL_TEMPLATE}: {e}"))?;
-    let files = plugin_files(roster, version, &template)?;
+    let templates = Skill::ALL
+        .into_iter()
+        .map(|skill| {
+            let path = skill.template();
+            fs::read_to_string(root.join(&path))
+                .map(|template| (skill, template))
+                .map_err(|e| format!("can't read {}: {e}", path.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let files = plugin_files(roster, version, &templates)?;
     let mut remove = Vec::new();
     for dir in generated_dirs() {
         let entries = match fs::read_dir(root.join(&dir)) {
@@ -167,7 +207,11 @@ pub fn sync_plan(root: &Path, roster: &Roster, version: &str) -> Result<SyncPlan
     Ok(SyncPlan { write, remove })
 }
 
-fn plugin_files(roster: &Roster, version: &str, skill_template: &str) -> Result<Vec<(PathBuf, String)>, String> {
+fn plugin_files(
+    roster: &Roster,
+    version: &str,
+    skill_templates: &[(Skill, String)],
+) -> Result<Vec<(PathBuf, String)>, String> {
     let agents = listed(roster);
     let mut files = vec![
         (PathBuf::from(".claude-plugin/marketplace.json"), marketplace(version)),
@@ -179,8 +223,10 @@ fn plugin_files(roster: &Roster, version: &str, skill_template: &str) -> Result<
         (plugin_path(".antigravity-plugin/plugin.json"), agy_manifest(version)),
         (plugin_path(CLAUDE_MCP_FILE), mcp_servers()),
         (plugin_path(AGY_MCP_FILE), mcp_servers()),
-        (PathBuf::from(SKILL_FILE), fill(skill_template, &skill_values(&agents))?),
     ];
+    for (skill, template) in skill_templates {
+        files.push((skill.file(), fill(&skill.template(), template, &skill.values(&agents))?));
+    }
     for host in BuiltIn::ALL {
         for agent in forwarded(&Host::BuiltIn(host), &agents) {
             files.push((
@@ -660,8 +706,8 @@ struct CodexRole<'a> {
     developer_instructions: &'a str,
 }
 
-/// The roster facts and constants the skill's template names.
-fn skill_values(agents: &[Listed]) -> Vec<(String, String)> {
+/// The roster facts and constants the brigade skill's template names.
+fn brigade_skill_values(agents: &[Listed]) -> Vec<(String, String)> {
     let own = |host: BuiltIn| own_family(&Host::BuiltIn(host), agents);
     let own_names = |host: BuiltIn| names(&own(host));
     let own_models = |host: BuiltIn| {
@@ -736,10 +782,11 @@ fn placeholder(name: &str) -> String {
     format!("{{{{{name}}}}}")
 }
 
-/// The skill's template with its placeholders filled. A placeholder render
-/// doesn't fill, or a value the template doesn't use, is an error, so a fact
-/// can't drop out of the skill or be left as written.
-fn fill(template: &str, values: &[(String, String)]) -> Result<String, String> {
+/// A skill's template, read from `at`, with its placeholders filled. A
+/// placeholder render doesn't fill, or a value the template doesn't use, is an
+/// error, so a fact can't drop out of the skill or be left as written.
+fn fill(at: &Path, template: &str, values: &[(String, String)]) -> Result<String, String> {
+    let at = at.display();
     let mut out = String::new();
     let mut used = HashSet::new();
     let mut rest = template;
@@ -748,19 +795,19 @@ fn fill(template: &str, values: &[(String, String)]) -> Result<String, String> {
         let after = &rest[start + 2..];
         let end = after
             .find("}}")
-            .ok_or_else(|| format!("{SKILL_TEMPLATE} has a `{{{{` with no `}}}}` after it"))?;
+            .ok_or_else(|| format!("{at} has a `{{{{` with no `}}}}` after it"))?;
         let name = &after[..end];
         let (_, value) = values
             .iter()
             .find(|(n, _)| n == name)
-            .ok_or_else(|| format!("{SKILL_TEMPLATE} has {}, which render doesn't fill", placeholder(name)))?;
+            .ok_or_else(|| format!("{at} has {}, which render doesn't fill", placeholder(name)))?;
         out.push_str(value);
         used.insert(name);
         rest = &after[end + 2..];
     }
     out.push_str(rest);
     match values.iter().find(|(name, _)| !used.contains(name.as_str())) {
-        Some((name, _)) => Err(format!("{SKILL_TEMPLATE} doesn't use {}", placeholder(name))),
+        Some((name, _)) => Err(format!("{at} doesn't use {}", placeholder(name))),
         None => Ok(out),
     }
 }
@@ -769,7 +816,18 @@ fn fill(template: &str, values: &[(String, String)]) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    const TEMPLATE: &str = include_str!("../skills/brigade/SKILL.template.md");
+    fn templates() -> Vec<(Skill, String)> {
+        vec![
+            (
+                Skill::Brigade,
+                include_str!("../skills/brigade/SKILL.template.md").into(),
+            ),
+            (
+                Skill::Orchestrate,
+                include_str!("../skills/orchestrate/SKILL.template.md").into(),
+            ),
+        ]
+    }
 
     /// One agent of its own on each built-in harness, and two on Codex.
     fn three_hosts() -> Roster {
@@ -812,7 +870,7 @@ description = "Test agent for agy"
 
     #[test]
     fn hosts_get_forwarders_only_for_other_harnesses() {
-        let files = plugin_files(&three_hosts(), "0.0.0", TEMPLATE).unwrap();
+        let files = plugin_files(&three_hosts(), "0.0.0", &templates()).unwrap();
         let names_in = |dir: &str| -> Vec<String> {
             let mut names: Vec<String> = files
                 .iter()
@@ -849,7 +907,7 @@ description = "Test agent for agy"
 
     #[test]
     fn agys_forward_leaves_its_own_family_to_self_only_from_a_session_on_the_agents_model() {
-        let files = plugin_files(&three_hosts(), "0.0.0", TEMPLATE).unwrap();
+        let files = plugin_files(&three_hosts(), "0.0.0", &templates()).unwrap();
         let forward = file(&files, "plugin/agents/forward.md");
         assert!(
             forward.contains(
@@ -873,7 +931,7 @@ description = "Test agent for agy"
 
     #[test]
     fn a_forwarders_fallback_example_is_another_agent() {
-        let files = plugin_files(&three_hosts(), "0.0.0", TEMPLATE).unwrap();
+        let files = plugin_files(&three_hosts(), "0.0.0", &templates()).unwrap();
         let forwarders: Vec<(&PathBuf, &String)> = files
             .iter()
             .filter(|(path, _)| path.parent().is_some_and(|dir| dir.ends_with("agents")))
@@ -991,7 +1049,7 @@ args = ["--example-flag"]
     #[test]
     fn the_skill_names_each_hosts_own_agents_and_its_forwarded_ones() {
         let roster = three_hosts();
-        let values = skill_values(&listed(&roster));
+        let values = brigade_skill_values(&listed(&roster));
         let value = |name: &str| values.iter().find(|(n, _)| n == name).unwrap().1.as_str();
         assert_eq!(value("claude_own"), "claude-test");
         assert_eq!(value("claude_own_models"), r#"`model: "claude-model"`"#);
@@ -1012,17 +1070,20 @@ args = ["--example-flag"]
     #[test]
     fn a_placeholder_the_template_uses_and_render_doesnt_know_is_an_error() {
         let values = [("known".to_string(), "filled".to_string())];
-        assert_eq!(fill("{{known}} here", &values), Ok("filled here".to_string()));
-        let error = fill("{{known}} and {{unknown}}", &values).unwrap_err();
+        assert_eq!(
+            fill(Path::new("t"), "{{known}} here", &values),
+            Ok("filled here".to_string())
+        );
+        let error = fill(Path::new("t"), "{{known}} and {{unknown}}", &values).unwrap_err();
         assert!(error.contains("{{unknown}}, which render doesn't fill"), "{error}");
-        let error = fill("{{known}} and {{known", &values).unwrap_err();
+        let error = fill(Path::new("t"), "{{known}} and {{known", &values).unwrap_err();
         assert!(error.contains("has a `{{` with no `}}` after it"), "{error}");
     }
 
     #[test]
     fn a_value_the_template_doesnt_use_is_an_error() {
         let values = [("known".to_string(), "filled".to_string())];
-        let error = fill("no placeholders", &values).unwrap_err();
+        let error = fill(Path::new("t"), "no placeholders", &values).unwrap_err();
         assert!(error.contains("doesn't use {{known}}"), "{error}");
     }
 
@@ -1071,8 +1132,11 @@ args = ["--example-flag"]
     fn a_sync_plan_writes_what_differs_and_removes_only_stale_generated_files() {
         let root = tempfile::tempdir().unwrap();
         let at = |rel: &str| root.path().join(rel);
-        fs::create_dir_all(at("skills/brigade")).unwrap();
-        fs::write(at(SKILL_TEMPLATE), TEMPLATE).unwrap();
+        for (skill, template) in templates() {
+            let path = root.path().join(skill.template());
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, template).unwrap();
+        }
         let roster = three_hosts();
 
         let plan = sync_plan(root.path(), &roster, "0.0.0").unwrap();
@@ -1115,14 +1179,14 @@ description = "Test agent"
 efforts = ["high"]
 "#,
         );
-        let files = plugin_files(&roster, "0.0.0", TEMPLATE).unwrap();
+        let files = plugin_files(&roster, "0.0.0", &templates()).unwrap();
         let forwarder = file(&files, "plugin/codex/agents/lab.toml");
         assert!(
             forwarder.contains("which runs in Claude Code or Antigravity"),
             "{forwarder}"
         );
         assert!(forwarder.contains("when it names one of: low, high."), "{forwarder}");
-        let skill = file(&files, SKILL_FILE);
+        let skill = file(&files, "plugin/skills/brigade/SKILL.md");
         assert!(
             skill.contains("| `lab` | Claude Code or Antigravity | `lab-claude` or `lab-agy` | Test agent |"),
             "{skill}"

@@ -23,7 +23,7 @@ disabled_agents = ["carbon"]   # or enabled = false for the whole account
 brigade is three pieces:
 
 - A CLI, `brigade`, that runs a task on a roster agent headless (`claude -p`, `codex exec`, `agy -p`) and prints its final reply, plus a session id to continue it with
-- A plugin for each harness, with a skill that teaches the host agent the roster and a subagent per agent
+- A plugin for each harness, with a subagent per agent and two skills: `brigade` teaches the host agent the roster and how to start each agent, and `orchestrate` how to share work out across all of them
 - An MCP server, `brigade mcp`, which the plugin registers. Its tools do what the CLI's commands do, and it tells the host when runs finish and limits change
 
 An agent that already lives in the host stays on the host's own subagents: opus in Claude Code is just the Agent tool with `model: "opus"`. agy's subagents can't pick a model, so there neon stays on them only from a session on neon's model. Every other agent gets a forwarder, a small subagent that hands the task to `brigade run` and returns the reply unchanged.
@@ -61,7 +61,7 @@ Each agent needs its harness's CLI installed and logged in. Turn off the account
 
 From inside any of the harnesses, ask for an agent by name: "spin up a sol subagent to review this diff", "have opus check the migration", "use a team of three sonnet subagents to research these libraries".
 
-Or tell the agent you're talking to "you have the full brigade available to you". It reads `brigade agents`, gives each task the cheapest agent that can do it well, and moves a task to another agent when one hits its usage limit, telling you about the switch.
+Or tell the agent you're talking to "you have the full brigade available to you", which loads the `orchestrate` skill. It reads `brigade agents`, gives each task the cheapest agent that can do it well, and moves a task to another agent when one hits its usage limit, telling you about the switch.
 
 From a shell:
 
@@ -195,10 +195,10 @@ The tests need `git`, `curl`, `sh` and `python3` on `PATH`.
 
 ```sh
 cargo test                      # unit tests, CLI tests against fake harness CLIs, generated-file drift
-cargo run --example generate    # rewrite plugin/ after changing roster.toml, src/render.rs or the skill's template
+cargo run --example generate    # rewrite plugin/ after changing roster.toml, src/render.rs or a skill's template
 ```
 
-`plugin/` is generated and committed, because marketplaces install straight from git. Edit the skill in `skills/brigade/SKILL.template.md`, then generate.
+`plugin/` is generated and committed, because marketplaces install straight from git. Edit the skills in `skills/<name>/SKILL.template.md`, then generate.
 
 ## License
 

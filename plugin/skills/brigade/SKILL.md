@@ -1,6 +1,6 @@
 ---
 name: brigade
-description: Tag in a named agent from the brigade roster (fable, opus, sonnet, sol, astra, terra, neon, hydrogen, carbon, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of sonnet subagents"), asks which agents brigade has, or tells you "you have the full brigade available to you", which leaves choosing the agents to you.
+description: Tag in a named agent from the brigade roster (fable, opus, sonnet, sol, astra, terra, neon, hydrogen, carbon, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of sonnet subagents") or asks which agents brigade has. Also how to start, follow up and stop the agents the orchestrate skill picks.
 ---
 
 # brigade
@@ -26,16 +26,6 @@ The agent knows only what you put in the task. Write it for a colleague who hasn
 Write the task for the agent itself, not for the forwarder that carries it: no "via brigade", "ask sol to" or "return the [brigade] lines". The forwarder hands the task over as written and returns the `[brigade]` lines anyway, and an agent asked to run brigade starts a second run of itself.
 
 Runs are read-only unless the task has to change files. Ask for a write run only then. Name a model or effort only when the user did: without one an agent runs on its roster model, at its roster effort, or the harness's default when the roster names none.
-
-## The full brigade
-
-"You have the full brigade available to you", or words like it, means the user leaves choosing agents to you: split the work and give each piece to whichever agent fits, without waiting to be told which.
-
-1. Run `brigade agents --refresh --json` once at the start, and `brigade agents --json` before each later round of runs (or call brigade's MCP tool `agents`, with `refresh` the first time). It prints `agents` and `refresh_failures`: what the refresh couldn't read, so those accounts' quotas are as they were last read. Each agent has a `description` (what it is), `best_for`, a `benchmark` (an intelligence score out of 100, and where known the cost and minutes of one benchmark task) and its `routes`. A route has the `product` it runs in on that account. Its `state` is `free`, `full` (its account is running all the runs it takes, so a run waits for a slot), `limited`, with `limit.until` (or `limit.retry_at` when the reset time isn't known), `probing` (run `limit.probe` is trying a limit whose backoff ran out; treat it as limited until it ends), or `unset_var` (the route needs the variable `var`, which isn't set where brigade runs or leaves its model blank, so brigade refuses a run that would take it; an agent's `free` is false while one of its routes or its fallback's is in that state). `limit.model` names the model the limit is on, and is left out when the limit covers the whole account. A limit has the harness's `message`, or the `quota` that is used up. Its `quotas` say how much of each usage window is used
-2. Give each task the cheapest agent that can do it well. Save the highest scorers for work that needs them: hard debugging, design, ambiguous problems. Well-scoped edits, searches, summaries and high-volume work go to cheaper agents, or to agents on the user's own hardware, which spend no account's usage. Between two that fit, pick the one whose quotas have more room
-3. Start agents from your own family as your ordinary subagents. Start the rest with brigade's MCP tool `run` when you have it (always give `cwd` as an absolute path), otherwise as the next section says for your harness. `run` returns at once with the run's id and a `cursor`: `next_event` with that cursor waits for runs to finish (and for limits to hit or lift), and `wait` returns a run's reply. A tool that can't do what you asked returns an `error` with a `kind` and a `message`: `invalid_arguments` means the call itself was wrong, so correct it and call again. Start independent tasks in the same turn, and follow the Teams rules for worktrees and team size
-4. When a run hits a usage limit, give its task to another free agent that fits it, and tell the user about the switch. Wait for a limited agent only when no other fits
-5. Check each reply before building on it, and tell the user which agent did what
 
 ## Starting one, by harness
 
@@ -95,7 +85,7 @@ Stopping a forwarder stops its run: a run that nobody has waited on for 90 secon
 
 Pass the error on as brigade gave it.
 
-A run that ends with `[brigade] <agent> hit a usage limit in <product>` (exit code 4 from the shell) ran out of usage. brigade remembers the limit: the next run on that model, or on the whole account when the limit covers it, ends at once with `<agent> didn't run: ... is still limited`, without spending a call, until the reset time on the `... is limited until ...` line. Don't retry it, and unless the user gave you the full brigade, don't swap in a different agent either: tell the user which agent hit its limit and when it resets, and let them choose what to do. On a team, report what the other members finished.
+A run that ends with `[brigade] <agent> hit a usage limit in <product>` (exit code 4 from the shell) ran out of usage. brigade remembers the limit: the next run on that model, or on the whole account when the limit covers it, ends at once with `<agent> didn't run: ... is still limited`, without spending a call, until the reset time on the `... is limited until ...` line. Don't retry it, and unless the user left choosing agents to you (the orchestrate skill), don't swap in a different agent either: tell the user which agent hit its limit and when it resets, and let them choose what to do. On a team, report what the other members finished.
 
 An agent more than one account offers (opus on two Claude logins, say) has a route through each, and brigade runs it on the first with capacity: a route that's limited or full is passed over without spending a call, and the reply has a line for each route it left behind (`<agent> on the <account> account is limited: ...`, or `<agent> on the <account> account was passed over: the account was running as many runs as it takes`) and says which account ran it (`<agent> ran in <product> on the <account> account`). "Use the <account> account" in the request pins a route (`--account <account>`).
 

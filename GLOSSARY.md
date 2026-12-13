@@ -22,7 +22,7 @@
 
 **Orchestrator**: an agent that splits work and hands the pieces to brigade agents.
 
-**Full brigade**: the user's word to an orchestrator ("you have the full brigade available to you") that it picks the agents itself: the cheapest agent that can do each task well, and another that fits when one hits a usage limit.
+**Full brigade**: the user's word to an orchestrator ("you have the full brigade available to you") that it picks the agents itself: the cheapest agent that can do each task well, and another that fits when one hits a usage limit. The plugin's orchestrate skill teaches it.
 
 **Host**: the harness the orchestrating agent is working in when it tags an agent in: one of the built-in harnesses, or a custom harness with a host section.
 

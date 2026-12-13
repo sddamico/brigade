@@ -1,5 +1,5 @@
 //! Brings the plugin's generated files in line with roster.toml and the
-//! skill's template.
+//! skills' templates.
 
 use brigade::render::sync_plan;
 use brigade::roster::Roster;
