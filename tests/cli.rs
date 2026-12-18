@@ -404,9 +404,8 @@ fn detached_runs_report_running_until_they_finish() {
 #[test]
 fn a_detached_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
     let sandbox = Sandbox::new();
-    sandbox.user_roster(
-        "[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"hydrogen\"]\nmax_runs = 1\n",
-    );
+    sandbox
+        .user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"helium\"]\nmax_runs = 1\n");
     let start = |agent: &str| {
         let output = sandbox
             .command(&["run", agent, "--detach", "--json", "go"])
@@ -421,18 +420,18 @@ fn a_detached_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
     assert!(first.get("waiting_for").is_none(), "{first}");
     sandbox.harness_pid("agy");
 
-    let second = start("hydrogen");
+    let second = start("helium");
     assert_eq!(second["status"], "waiting", "{second}");
     let id = second["run"]["id"].as_str().unwrap();
     let waited = json_of(&sandbox.brigade(&["wait", id, "--timeout", "0", "--json"]));
     assert_eq!(second["waiting_for"], waited["waiting_for"], "as wait shows it");
     assert_eq!(second["waiting_for"]["state"], "full", "{second}");
 
-    let text = stdout(&sandbox.brigade(&["run", "hydrogen", "--detach", "go"]));
+    let text = stdout(&sandbox.brigade(&["run", "helium", "--detach", "go"]));
     let third = text.split(' ').nth(3).unwrap();
     assert!(
         text.starts_with(&format!(
-            "[brigade] started run {third} (hydrogen in Antigravity); it is waiting for the agy account, which is \
+            "[brigade] started run {third} (helium in Antigravity); it is waiting for the agy account, which is \
              already running as many as it takes (1). Wait for it with: "
         )),
         "{text}"
@@ -839,7 +838,7 @@ fn a_write_run_in_a_worktree_commits_its_changes_on_its_branch() {
     let sandbox = Sandbox::new();
     let work = sandbox.repo();
     let started = sandbox
-        .command(&["run", "hydrogen", "--write", "--worktree", "--json", "build", "it"])
+        .command(&["run", "helium", "--write", "--worktree", "--json", "build", "it"])
         .current_dir(work.join("pkg"))
         .env("FAKE_WRITE", "made.txt")
         .output()
@@ -866,7 +865,7 @@ fn a_write_run_in_a_worktree_commits_its_changes_on_its_branch() {
         sandbox
             .git_in(&work, &["log", "--format=%s%n%b", &format!("main..{branch}")])
             .trim(),
-        format!("build it\nbrigade run {}: hydrogen on the agy account", started.id)
+        format!("build it\nbrigade run {}: helium on the agy account", started.id)
     );
     assert!(sandbox.git_in(&worktree, &["status", "--porcelain"]).is_empty());
     assert!(!work.join("pkg/made.txt").exists(), "the main checkout was changed");
@@ -1064,12 +1063,12 @@ fn what_the_roster_turned_off_is_refused_as_turned_off_and_where() {
         r#"
 [[account]]
 name = "agy"
-disabled_agents = ["carbon", "hydrogen"]
+disabled_agents = ["carbon", "helium"]
 
 [[account]]
 name = "work"
 harness = "agy"
-agents = ["hydrogen"]
+agents = ["helium"]
 
 [[account]]
 name = "local"
@@ -1107,9 +1106,9 @@ description = "A test agent"
         format!("brigade: account `local` is turned off by `enabled = false` in {file}\n")
     );
     assert_eq!(
-        refused(&["run", "hydrogen", "--account", "agy", "x"]),
+        refused(&["run", "helium", "--account", "agy", "x"]),
         format!(
-            "brigade: hydrogen is turned off by `disabled_agents` on account `agy` in {file}; the work account offers \
+            "brigade: helium is turned off by `disabled_agents` on account `agy` in {file}; the work account offers \
              it\n"
         )
     );
@@ -1123,7 +1122,7 @@ fn turning_off_an_agent_an_account_doesnt_offer_is_a_warning_each_command_shows_
     let file = sandbox.user_roster_file().display().to_string();
     let warning = format!(
         "{file}: account `agy` has `argon` in `disabled_agents`, but doesn't offer it, so that turns nothing off; \
-         try one of: neon, hydrogen, carbon"
+         try one of: neon, helium, carbon"
     );
     let ran = sandbox.brigade(&["run", "neon", "go"]);
     assert!(ran.status.success(), "the roster loads: {}", stderr(&ran));
@@ -1365,9 +1364,9 @@ fn the_call_can_choose_the_model_and_otherwise_leaves_effort_to_the_harness() {
 #[test]
 fn an_agy_model_id_with_an_effort_suffix_runs_at_that_effort() {
     let sandbox = Sandbox::new();
-    let model = sandbox.roster().routes("hydrogen")[0].model.clone();
+    let model = sandbox.roster().routes("helium")[0].model.clone();
     let low = format!("{model}-low");
-    let output = sandbox.brigade(&["run", "hydrogen", "--model", &low, "go"]);
+    let output = sandbox.brigade(&["run", "helium", "--model", &low, "go"]);
     assert!(output.status.success(), "{}", stderr(&output));
     let out = stdout(&output);
     assert!(out.contains(&format!("({low}, effort low, read-only)")), "{out}");
@@ -1790,7 +1789,7 @@ fn a_worktree_run_from_a_subdirectory_runs_in_that_subdirectory_with_no_trailing
     let sandbox = Sandbox::new();
     let work = sandbox.repo();
     let output = sandbox
-        .command(&["run", "hydrogen", "--write", "--worktree", "go"])
+        .command(&["run", "helium", "--write", "--worktree", "go"])
         .current_dir(work.join("pkg"))
         .output()
         .unwrap();
@@ -2202,8 +2201,8 @@ fn an_agy_limit_is_on_its_model_alone() {
         stderr(&limited)
     );
     assert!(
-        sandbox.brigade(&["run", "hydrogen", "go"]).status.success(),
-        "hydrogen's model isn't limited"
+        sandbox.brigade(&["run", "helium", "go"]).status.success(),
+        "helium's model isn't limited"
     );
 
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
@@ -2254,8 +2253,8 @@ fn an_agy_limit_with_no_reset_time_holds_until_the_used_up_quota_covering_its_mo
     );
     assert!(limited.get("retry_at").is_none(), "{limited}");
 
-    // The quota covers hydrogen's model too, so hydrogen is held without a call.
-    let held = sandbox.brigade(&["run", "hydrogen", "--no-fallback", "go"]);
+    // The quota covers helium's model too, so helium is held without a call.
+    let held = sandbox.brigade(&["run", "helium", "--no-fallback", "go"]);
     assert_eq!(held.status.code(), Some(4), "{}", stderr(&held));
     assert!(
         stderr(&held).contains("on the agy account is limited until 2030-03-17 13:46 EDT"),
@@ -2338,24 +2337,24 @@ fn a_claude_limit_with_no_reset_time_it_can_use_holds_until_a_used_up_quota_rese
 #[test]
 fn an_agy_limit_under_an_effort_suffixed_model_id_holds_the_model_at_every_effort() {
     let sandbox = Sandbox::new();
-    let model = sandbox.roster().routes("hydrogen")[0].model.clone();
+    let model = sandbox.roster().routes("helium")[0].model.clone();
     let low = format!("{model}-low");
     let limited = sandbox
-        .command(&["run", "hydrogen", "--model", &low, "go"])
+        .command(&["run", "helium", "--model", &low, "go"])
         .env("FAKE_LIMIT", "agy")
         .output()
         .unwrap();
     assert_eq!(limited.status.code(), Some(4), "{}", stderr(&limited));
     let high = format!("{model}-high");
     for asked in [&[][..], &["--model", high.as_str()][..]] {
-        let args = [&["run", "hydrogen", "--no-fallback"][..], asked, &["go"]].concat();
+        let args = [&["run", "helium", "--no-fallback"][..], asked, &["go"]].concat();
         let held = sandbox.brigade(&args);
         assert_eq!(held.status.code(), Some(4), "{asked:?}: {}", stderr(&held));
     }
     assert_eq!(calls(&sandbox, "agy"), 1, "only the first run called agy");
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(
-        capacity.contains(&format!("  hydrogen ({model}): limited, tries again after ")),
+        capacity.contains(&format!("  helium ({model}): limited, tries again after ")),
         "{capacity}"
     );
     assert!(!capacity.contains(&low), "{capacity}");
@@ -2803,7 +2802,7 @@ models = { claude = "example-claude-model", agy = "example-agy-model" }
 [[account]]
 name = "agy"
 harness = "agy"
-agents = ["neon", "hydrogen", "opus"]
+agents = ["neon", "helium", "opus"]
 "#,
     );
 
@@ -2871,7 +2870,7 @@ models = { claude = "example-claude-model", agy = "example-agy-model" }
 [[account]]
 name = "agy"
 harness = "agy"
-agents = ["neon", "hydrogen", "opus"]
+agents = ["neon", "helium", "opus"]
 "#,
     );
 
@@ -3481,12 +3480,12 @@ fn a_probe_that_hits_a_model_limit_lets_the_next_run_try_the_account_limit() {
         }),
         "neon never went back to waiting on its model's limit"
     );
-    let hydrogen = agent_json(&sandbox, "hydrogen");
+    let helium = agent_json(&sandbox, "helium");
     assert_eq!(
-        hydrogen["routes"][0]["state"], "free",
-        "nothing is trying the account's limit: {hydrogen}"
+        helium["routes"][0]["state"], "free",
+        "nothing is trying the account's limit: {helium}"
     );
-    let ran = sandbox.brigade(&["run", "hydrogen", "go"]);
+    let ran = sandbox.brigade(&["run", "helium", "go"]);
     assert!(ran.status.success(), "{}", stderr(&ran));
     assert!(sandbox.brigade(&["cancel", &neon]).status.success());
 }
@@ -3944,7 +3943,7 @@ max_runs = 1
 [[account]]
 name = "agy"
 harness = "agy"
-agents = ["neon", "hydrogen", "opus"]
+agents = ["neon", "helium", "opus"]
 "#;
 
 /// The run's view once `ready` holds for it.
@@ -4020,7 +4019,7 @@ fn a_run_that_passes_a_limited_and_a_full_route_records_both_and_waits_for_the_f
 [[account]]
 name = "agy"
 harness = "agy"
-agents = ["neon", "hydrogen", "opus"]
+agents = ["neon", "helium", "opus"]
 max_runs = 1
 
 [[account]]
@@ -4071,7 +4070,7 @@ agents = ["opus"]
     );
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(
-        capacity.contains("agy (neon, hydrogen, opus): full, 1 of 1 runs going, 1 waiting\n"),
+        capacity.contains("agy (neon, helium, opus): full, 1 of 1 runs going, 1 waiting\n"),
         "{capacity}"
     );
     assert!(
@@ -4239,7 +4238,7 @@ fn a_route_the_run_hits_a_limit_on_twice_is_listed_once() {
 [[account]]
 name = "agy"
 harness = "agy"
-agents = ["neon", "hydrogen", "opus"]
+agents = ["neon", "helium", "opus"]
 
 [[account]]
 name = "claude-work"
@@ -4328,7 +4327,7 @@ fn a_read_only_run_inside_a_worktree_leaves_its_changes_uncommitted() {
     let sandbox = Sandbox::new();
     sandbox.repo();
     let first = sandbox
-        .command(&["run", "hydrogen", "--write", "--worktree", "start"])
+        .command(&["run", "helium", "--write", "--worktree", "start"])
         .env("FAKE_WRITE", "made.txt")
         .output()
         .unwrap();
@@ -4338,7 +4337,7 @@ fn a_read_only_run_inside_a_worktree_leaves_its_changes_uncommitted() {
     fs::write(worktree.join("draft.txt"), "in progress\n").unwrap();
 
     let review = sandbox
-        .command(&["run", "hydrogen", "review", "it"])
+        .command(&["run", "helium", "review", "it"])
         .current_dir(&worktree)
         .output()
         .unwrap();
@@ -4683,7 +4682,7 @@ fn a_failed_worktree_leaves_no_branch_behind() {
     let parent = sandbox.root().join("state/brigade/worktrees/work");
     fs::create_dir_all(&parent).unwrap();
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
-    let output = sandbox.brigade(&["run", "hydrogen", "--write", "--worktree", "build"]);
+    let output = sandbox.brigade(&["run", "helium", "--write", "--worktree", "build"]);
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(!output.status.success());
     assert_eq!(sandbox.git_in(&work, &["branch", "--list", "brigade/*"]), "");
@@ -4693,10 +4692,10 @@ fn a_failed_worktree_leaves_no_branch_behind() {
 fn pruning_a_run_removes_the_worktree_it_left_unchanged() {
     let sandbox = Sandbox::new();
     let work = sandbox.repo();
-    let unchanged = sandbox.brigade(&["run", "hydrogen", "--write", "--worktree", "look"]);
+    let unchanged = sandbox.brigade(&["run", "helium", "--write", "--worktree", "look"]);
     assert!(unchanged.status.success(), "{}", stderr(&unchanged));
     let changed = sandbox
-        .command(&["run", "hydrogen", "--write", "--worktree", "--json", "build"])
+        .command(&["run", "helium", "--write", "--worktree", "--json", "build"])
         .env("FAKE_WRITE", "made.txt")
         .output()
         .unwrap();
@@ -5165,7 +5164,7 @@ fn a_reply_without_a_session_leaves_the_session_out() {
 
 /// A finished worktree run that changed nothing, and its worktree.
 fn unchanged_worktree_run(sandbox: &Sandbox) -> (String, PathBuf) {
-    let output = sandbox.brigade(&["run", "hydrogen", "--write", "--worktree", "--json", "look"]);
+    let output = sandbox.brigade(&["run", "helium", "--write", "--worktree", "--json", "look"]);
     let run = run_from_json(&output);
     let path = run.worktree.unwrap().path;
     assert!(path.is_dir());
@@ -5179,7 +5178,7 @@ fn pruning_keeps_a_worktree_a_running_run_uses() {
     let (_, worktree) = unchanged_worktree_run(&sandbox);
     let id = detach_with(
         &sandbox,
-        &["hydrogen", "--write", "--cwd", worktree.to_str().unwrap(), "more"],
+        &["helium", "--write", "--cwd", worktree.to_str().unwrap(), "more"],
         &[("FAKE_SLEEP", "30")],
     )
     .id;
@@ -5200,14 +5199,7 @@ fn continuing_a_run_past_its_week_keeps_the_worktree_it_runs_in() {
     let (id, worktree) = unchanged_worktree_run(&sandbox);
     age_run(&sandbox, &id, 8);
 
-    let output = sandbox.brigade(&[
-        "run",
-        "hydrogen",
-        "--write",
-        "--cwd",
-        worktree.to_str().unwrap(),
-        "more",
-    ]);
+    let output = sandbox.brigade(&["run", "helium", "--write", "--cwd", worktree.to_str().unwrap(), "more"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert!(worktree.is_dir());
     assert!(
@@ -5228,14 +5220,7 @@ fn a_worktree_left_unchanged_by_a_run_and_its_follow_up_goes_with_the_last_of_th
     let sandbox = Sandbox::new();
     let work = sandbox.repo();
     let (id, worktree) = unchanged_worktree_run(&sandbox);
-    let follow_up = sandbox.brigade(&[
-        "run",
-        "hydrogen",
-        "--write",
-        "--cwd",
-        worktree.to_str().unwrap(),
-        "more",
-    ]);
+    let follow_up = sandbox.brigade(&["run", "helium", "--write", "--cwd", worktree.to_str().unwrap(), "more"]);
     assert!(follow_up.status.success(), "{}", stderr(&follow_up));
     age_run(&sandbox, &id, 8);
     sandbox.brigade(&["run", "opus", "unrelated"]);
@@ -5251,20 +5236,13 @@ fn pruning_keeps_a_worktree_whose_first_run_committed() {
     let sandbox = Sandbox::new();
     sandbox.repo();
     let first = sandbox
-        .command(&["run", "hydrogen", "--write", "--worktree", "--json", "build"])
+        .command(&["run", "helium", "--write", "--worktree", "--json", "build"])
         .env("FAKE_WRITE", "made.txt")
         .output()
         .unwrap();
     let value: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
     let worktree = PathBuf::from(value["run"]["worktree"]["path"].as_str().unwrap());
-    sandbox.brigade(&[
-        "run",
-        "hydrogen",
-        "--write",
-        "--cwd",
-        worktree.to_str().unwrap(),
-        "look",
-    ]);
+    sandbox.brigade(&["run", "helium", "--write", "--cwd", worktree.to_str().unwrap(), "look"]);
     sandbox.brigade(&["runs", "--prune"]);
     assert!(worktree.join("made.txt").exists(), "pruning deleted committed work");
 }
@@ -5278,7 +5256,7 @@ fn a_symlinked_state_dir_still_knows_its_worktrees() {
     let link = sandbox.root().join("state-link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
     let first = sandbox
-        .command(&["run", "hydrogen", "--write", "--worktree", "--json", "start"])
+        .command(&["run", "helium", "--write", "--worktree", "--json", "start"])
         .env("XDG_STATE_HOME", &link)
         .output()
         .unwrap();
@@ -5289,14 +5267,7 @@ fn a_symlinked_state_dir_still_knows_its_worktrees() {
         .join(branch.trim_start_matches("brigade/"));
 
     let edit = sandbox
-        .command(&[
-            "run",
-            "hydrogen",
-            "--write",
-            "--cwd",
-            via_link.to_str().unwrap(),
-            "edit",
-        ])
+        .command(&["run", "helium", "--write", "--cwd", via_link.to_str().unwrap(), "edit"])
         .env("XDG_STATE_HOME", &link)
         .env("FAKE_WRITE", "edit.txt")
         .output()

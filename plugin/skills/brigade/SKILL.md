@@ -1,6 +1,6 @@
 ---
 name: brigade
-description: Tag in a named agent from the brigade roster (fable, opus, sonnet, sol, astra, terra, neon, hydrogen, carbon, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of sonnet subagents") or asks which agents brigade has. Also how to start, follow up and stop the agents the orchestrate skill picks.
+description: Tag in a named agent from the brigade roster (fable, opus, sonnet, sol, astra, terra, neon, helium, carbon, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of sonnet subagents") or asks which agents brigade has. Also how to start, follow up and stop the agents the orchestrate skill picks.
 ---
 
 # brigade
@@ -16,7 +16,7 @@ A brigade agent is a named worker that runs in one harness's CLI on one model. Y
 | `astra` | Codex | `gpt-6.3-astra` | GPT-6.3 Astra |
 | `terra` | Codex | `gpt-6.1-terra` | GPT-6.1 Terra |
 | `neon` | Antigravity | `gemini-4-neon` | Gemini 4 Neon |
-| `hydrogen` | Antigravity | `gemini-4-hydrogen` | Gemini 4 Hydrogen |
+| `helium` | Antigravity | `gemini-helium` | Gemini Helium |
 | `carbon` | Antigravity | `gemini-4-carbon` | Gemini 4 Carbon |
 
 ## Briefing an agent
@@ -34,13 +34,13 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
 ### In Claude Code
 
 - fable, opus and sonnet: use the Agent tool as usual, with `model: "fable"` (or `opus`, `sonnet`) and `effort` if one was asked for
-- sol, astra, terra, neon, hydrogen and carbon: `Agent(subagent_type: "brigade:<name>")`, a forwarder that runs the agent's own CLI. Put the routing in the prompt in plain words: "this is a write run", "use model `<id>`", "use effort high", "use your own worktree", or "continue session `<id>` in `<dir>`". Don't set `isolation` on a forwarder's Agent call: ask for a worktree in the prompt and brigade makes it
+- sol, astra, terra, neon, helium and carbon: `Agent(subagent_type: "brigade:<name>")`, a forwarder that runs the agent's own CLI. Put the routing in the prompt in plain words: "this is a write run", "use model `<id>`", "use effort high", "use your own worktree", or "continue session `<id>` in `<dir>`". Don't set `isolation` on a forwarder's Agent call: ask for a worktree in the prompt and brigade makes it
 - An agent from the user's roster: its own subagent, `Agent(subagent_type: "<name>")`, once the user has run `brigade install-agents`. Otherwise `brigade:forward`, with `agent: <name>` as the first line of the prompt
 
 ### In Codex
 
 - sol, astra and terra: `spawn_agent` with `model: "gpt-6.2-sol"` (or `gpt-6.3-astra`, `gpt-6.1-terra`) and `reasoning_effort` if one was asked for
-- fable, opus, sonnet, neon, hydrogen and carbon: `spawn_agent` with `agent_type: "<name>"`, a forwarder role, with routing in the message as above
+- fable, opus, sonnet, neon, helium and carbon: `spawn_agent` with `agent_type: "<name>"`, a forwarder role, with routing in the message as above
 - An agent from the user's roster: `agent_type: "<name>"` once the user has run `brigade install-agents`, otherwise `agent_type: "forward"`, with `agent: <name>` as the first line of the message
 - Collect replies with `wait_agent`
 - Codex runs only a few subagents at once (`[agents] max_concurrent_threads_per_session` in config.toml). Team members beyond the free slots can run from the shell with `brigade run --detach` and `brigade wait`
@@ -48,7 +48,7 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
 
 ### In Antigravity
 
-- neon, hydrogen and carbon, and an agent from the user's roster that runs in Antigravity and has no subagent of its own name: `invoke_subagent` with `TypeName: "self"` when the session is on the agent's model, at any effort (`gemini-4-neon-low` is neon's). agy subagents can only pick a tier, not a model id, so `Model: "inherit"` keeps the session's own model. When the session is on another model, use `TypeName: "forward"` with `agent: <name>` (neon, hydrogen or carbon, or the roster agent's name) at the top of the prompt instead
+- neon, helium and carbon, and an agent from the user's roster that runs in Antigravity and has no subagent of its own name: `invoke_subagent` with `TypeName: "self"` when the session is on the agent's model, at any effort (`gemini-4-neon-low` is neon's). agy subagents can only pick a tier, not a model id, so `Model: "inherit"` keeps the session's own model. When the session is on another model, use `TypeName: "forward"` with `agent: <name>` (neon, helium or carbon, or the roster agent's name) at the top of the prompt instead
 - fable, opus, sonnet, sol, astra and terra: `invoke_subagent` with `TypeName: "<name>"`, a forwarder, with routing in the prompt as above
 - Any other agent from the user's roster: `TypeName: "<name>"` once the user has run `brigade install-agents`, which also gives one to an agent in Antigravity whose env or args, on it or its account, set it apart; otherwise `TypeName: "forward"`, with `agent: <name>` at the top of the prompt. When you can't tell, `forward` runs any agent on its own account
 - When agy's terminal sandbox is on, run brigade from the shell with `BypassSandbox: true`: it starts other agents' CLIs, which need the network and config outside the sandbox. With the sandbox off, `run_command` has no such parameter. In print mode under strict permissions, agy denies brigade's commands and the forwarder stops without a reply: tell the user brigade can't run under strict permissions in print mode

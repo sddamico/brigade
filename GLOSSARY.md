@@ -16,7 +16,7 @@
 
 **Harness**: a CLI an agent runs in: one of the built-in harnesses, Claude Code (`claude`), Codex (`codex`) and Antigravity (`agy`), which brigade handles in code, or a custom harness.
 
-**Effort**: a reasoning level a harness accepts. An agent can narrow the harness's levels with `efforts` in the roster. A configured `effort` or a run's `--effort` must be one of the agent's available levels. agy also lists each model once per effort, as `gemini-4-hydrogen-low`; a run on such an id runs at the effort it names.
+**Effort**: a reasoning level a harness accepts. An agent can narrow the harness's levels with `efforts` in the roster. A configured `effort` or a run's `--effort` must be one of the agent's available levels. agy also lists each model once per effort, as `gemini-helium-low`; a run on such an id runs at the effort it names.
 
 **Custom harness**: a harness the user declares in a `[[harness]]` table of their roster: its command line as templates, and where its output keeps the reply, session and errors. Agents run in it like a built-in one. A `[harness.host]` section, with an agents directory and a forwarder template, lets it host brigade agents too.
 
@@ -26,7 +26,7 @@
 
 **Host**: the harness the orchestrating agent is working in when it tags an agent in: one of the built-in harnesses, or a custom harness with a host section.
 
-**Native subagent**: the host's ordinary subagent, used for an agent from the host's own family (opus in Claude Code, sol in Codex, neon in agy). brigade ships no definition for these and isn't involved. An agent of your own whose first route has env or args, such as another login or model server, isn't one: a native subagent runs with the session's. A catalog agent stays native in its own host, even where the roster also offers it on another login. agy's subagents run on the session's model, so in agy an agent of its family is native only from a session on that agent's model, at any effort (`gemini-4-hydrogen-low` is hydrogen's); from another, `forward` runs it through brigade.
+**Native subagent**: the host's ordinary subagent, used for an agent from the host's own family (opus in Claude Code, sol in Codex, neon in agy). brigade ships no definition for these and isn't involved. An agent of your own whose first route has env or args, such as another login or model server, isn't one: a native subagent runs with the session's. A catalog agent stays native in its own host, even where the roster also offers it on another login. agy's subagents run on the session's model, so in agy an agent of its family is native only from a session on that agent's model, at any effort (`gemini-helium-low` is helium's); from another, `forward` runs it through brigade.
 
 **Forwarder**: a subagent definition whose only job is to start a run through the brigade CLI and return the reply. A host gets one for each agent from another harness, and for an agent of the user's own in its family that env or args set apart. Forwarders run on a small model of the host's: sonnet in Claude Code and gpt-6.1-terra in Codex. In agy they run on the session's own model, since agy's small tiers are all Gemini, whose allowance runs out apart from its Claude one. `forward` is the generic forwarder, which takes the agent's name from the request and covers user-roster agents, and in agy its own family from a session on another model. `brigade install-agents` gives each user-roster agent a forwarder of its own by the same rule, in each harness's user-level agents directory.
 

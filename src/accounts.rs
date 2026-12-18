@@ -1011,8 +1011,8 @@ mod tests {
     #[test]
     fn a_limit_hit_again_after_its_backoff_doubles_the_backoff_up_to_the_cap() {
         let mut state = AccountState::default();
-        let hydrogen = model("hydrogen");
-        let first = state.record_limit(&hydrogen, "credits too low", None, 1_000);
+        let helium = model("helium");
+        let first = state.record_limit(&helium, "credits too low", None, 1_000);
         assert_eq!(first.lifts, Lifts::RetryAt(1_000 + FIRST_BACKOFF_SECS));
 
         let mut hit_at = 1_000;
@@ -1021,15 +1021,15 @@ mod tests {
             // The probe let through once the backoff ran out is limited too.
             hit_at += secs;
             secs = (secs * 2).min(MAX_BACKOFF_SECS);
-            let again = state.record_limit(&hydrogen, "credits too low", None, hit_at);
+            let again = state.record_limit(&helium, "credits too low", None, hit_at);
             assert_eq!((again.lifts, again.since), (Lifts::RetryAt(hit_at + secs), 1_000));
         }
         hit_at += secs;
-        let capped = state.record_limit(&hydrogen, "credits too low", None, hit_at);
+        let capped = state.record_limit(&helium, "credits too low", None, hit_at);
         assert_eq!(capped.lifts, Lifts::RetryAt(hit_at + MAX_BACKOFF_SECS));
 
         assert_eq!(
-            available(&state, "hydrogen", hit_at),
+            available(&state, "helium", hit_at),
             Availability::Limited(capped),
             "the limit holds the model as it was recorded"
         );
@@ -1038,8 +1038,8 @@ mod tests {
             Availability::Free,
             "other models aren't limited"
         );
-        state.record_success("hydrogen", hit_at + 1);
-        assert_eq!(available(&state, "hydrogen", hit_at), Availability::Free);
+        state.record_success("helium", hit_at + 1);
+        assert_eq!(available(&state, "helium", hit_at), Availability::Free);
     }
 
     #[test]
@@ -1062,9 +1062,9 @@ mod tests {
     #[test]
     fn a_run_already_going_when_the_limit_hit_doesnt_move_the_retry() {
         let mut state = AccountState::default();
-        let hydrogen = model("hydrogen");
-        let first = state.record_limit(&hydrogen, "credits too low", None, 1_000);
-        let second = state.record_limit(&hydrogen, "credits still too low", None, 1_500);
+        let helium = model("helium");
+        let first = state.record_limit(&helium, "credits too low", None, 1_000);
+        let second = state.record_limit(&helium, "credits still too low", None, 1_500);
         assert_eq!(second.lifts, first.lifts);
         assert_eq!(second.cause, Cause::Message("credits still too low".into()));
     }
@@ -1125,7 +1125,7 @@ mod tests {
             on_neon,
             "the account's limit lifts first, and neon's still holds it"
         );
-        assert_eq!(available(&state, "hydrogen", 2_000), on_account);
+        assert_eq!(available(&state, "helium", 2_000), on_account);
         assert_eq!(available(&state, "neon", 3_000), on_neon);
         assert_eq!(
             available(&on(reset_at(9_000), reset_at(3_000)), "neon", 2_000),
@@ -1170,7 +1170,7 @@ mod tests {
             let mut state = AccountState::default();
             state.record_limit(&Scope::Account, "try again later", Some(9_000), account);
             state.record_limit(&model("neon"), "credits too low", None, neon);
-            state.record_limit(&model("hydrogen"), "credits too low", None, 1_000);
+            state.record_limit(&model("helium"), "credits too low", None, 1_000);
             state
         };
         let limits = |state: &AccountState| (state.limit.is_some(), state.models.contains_key("neon"));
@@ -1179,8 +1179,8 @@ mod tests {
         state.record_success("neon", 1_001);
         assert_eq!(limits(&state), (false, false));
         assert!(
-            state.models.contains_key("hydrogen"),
-            "a run on neon says nothing about hydrogen"
+            state.models.contains_key("helium"),
+            "a run on neon says nothing about helium"
         );
 
         let mut state = limited_at(1_000, 2_000);
@@ -1378,15 +1378,15 @@ mod tests {
         let mut state = AccountState {
             models: BTreeMap::from([
                 ("neon".to_string(), backoff(1_000, None)),
-                ("hydrogen".to_string(), backoff(5_000, None)),
+                ("helium".to_string(), backoff(5_000, None)),
             ]),
             ..AccountState::default()
         };
         state.claim_probe("neon", &run("neon-1"), 2_000);
         assert_eq!(state.models["neon"], backoff(1_000, Some("neon-1")));
-        state.claim_probe("hydrogen", &run("hydrogen-1"), 2_000);
+        state.claim_probe("helium", &run("helium-1"), 2_000);
         assert_eq!(
-            state.models["hydrogen"],
+            state.models["helium"],
             backoff(5_000, None),
             "its backoff hasn't run out"
         );
@@ -1431,17 +1431,17 @@ mod tests {
         let state = AccountState {
             limit: Some(reset_at(9_000)),
             models: BTreeMap::from([("neon".to_string(), backoff(1_000, Some("neon-1")))]),
-            quotas: read_at_1000(vec![quota("Gemini Models", 1.0, Some(9_000), covering(&["hydrogen"]))]),
+            quotas: read_at_1000(vec![quota("Gemini Models", 1.0, Some(9_000), covering(&["helium"]))]),
             ..AccountState::default()
         };
-        let in_effect = state.in_effect(["neon", "hydrogen"], 2_000, &going);
+        let in_effect = state.in_effect(["neon", "helium"], 2_000, &going);
         let held: Vec<(&Scope, &Cause)> = in_effect.iter().map(|limit| (&limit.scope, &limit.cause)).collect();
         assert_eq!(
             held,
             [
                 (&Scope::Account, &Cause::Message("try again later".into())),
                 (&model("neon"), &Cause::Message("credits too low".into())),
-                (&model("hydrogen"), &used_up("Gemini Models")),
+                (&model("helium"), &used_up("Gemini Models")),
             ]
         );
         assert_eq!(
@@ -1468,7 +1468,7 @@ mod tests {
                 quota("Gemini weekly", 1.0, Some(8_000), covering(&["gemini-4-carbon"])),
                 quota("Claude models", 1.0, Some(5_000), covering(&["Claude Opus 5.5"])),
                 quota("Everything", 1.0, Some(5_000), Covers::All),
-                quota("Spare", 0.4, Some(5_000), covering(&["gemini-4-hydrogen"])),
+                quota("Spare", 0.4, Some(5_000), covering(&["gemini-helium"])),
             ]),
             ..AccountState::default()
         };
@@ -1495,7 +1495,7 @@ mod tests {
         let on_neon =
             |name: &str, used: f64, resets_at: u64| quota(name, used, Some(resets_at), covering(&["gemini-4-neon"]));
         let mut state = AccountState {
-            models: BTreeMap::from([("gemini-4-hydrogen".to_string(), backoff(5_000, None))]),
+            models: BTreeMap::from([("gemini-helium".to_string(), backoff(5_000, None))]),
             quotas: read_at_1000(vec![
                 on_neon("Gemini weekly", 1.0, 5_000),
                 on_neon("Gemini five-hour", 0.4, 5_000),
@@ -1514,7 +1514,7 @@ mod tests {
         };
         assert_eq!(state.clear(2_000, &going), forgot(1, 1));
         assert_eq!(available(&state, "gemini-4-neon", 2_000), Availability::Free);
-        assert_eq!(available(&state, "gemini-4-hydrogen", 2_000), Availability::Free);
+        assert_eq!(available(&state, "gemini-helium", 2_000), Availability::Free);
         let kept: Vec<&str> = quotas(&state).iter().map(|q| q.name.as_str()).collect();
         assert_eq!(
             kept,

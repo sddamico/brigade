@@ -1227,18 +1227,18 @@ mod tests {
     fn an_account_whose_every_model_is_limited_says_so_in_its_state() {
         let state = |agents: &[AgentCapacity]| AccountAvailability::of(None, agents);
         assert_eq!(
-            state(&[limited("neon"), limited("hydrogen")]),
+            state(&[limited("neon"), limited("helium")]),
             AccountAvailability::EveryModelLimited
         );
         assert_eq!(
-            state(&[limited("neon"), agent("hydrogen", Availability::Free)]),
+            state(&[limited("neon"), agent("helium", Availability::Free)]),
             AccountAvailability::Free,
-            "a run on hydrogen would start"
+            "a run on helium would start"
         );
         assert_eq!(
-            state(&[limited("neon"), agent("hydrogen", Availability::Full)]),
+            state(&[limited("neon"), agent("helium", Availability::Full)]),
             AccountAvailability::Full,
-            "hydrogen waits for a slot, not a limit"
+            "helium waits for a slot, not a limit"
         );
         assert_eq!(state(&[]), AccountAvailability::NoAgents);
     }
@@ -1256,12 +1256,12 @@ mod tests {
         let state = |agents: &[AgentCapacity]| AccountAvailability::of(None, agents);
         assert_eq!(state(&[unset("neon")]), AccountAvailability::EveryAgentUnsetVar);
         assert_eq!(
-            state(&[unset("neon"), limited("hydrogen")]),
+            state(&[unset("neon"), limited("helium")]),
             AccountAvailability::EveryModelLimited,
             "neon waits for no slot, so the account isn't full"
         );
         assert_eq!(
-            state(&[unset("neon"), agent("hydrogen", Availability::Free)]),
+            state(&[unset("neon"), agent("helium", Availability::Free)]),
             AccountAvailability::Free
         );
     }

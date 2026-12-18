@@ -243,7 +243,7 @@ pub struct ModelId<'a> {
     pub effort: Option<Effort>,
 }
 
-/// agy lists each model once per effort (`gemini-4-hydrogen-low` and so on)
+/// agy lists each model once per effort (`gemini-helium-low` and so on)
 /// beside the bare id the catalog names with `--effort`. Each is the one
 /// model, whose usage runs out at every effort at once.
 pub fn model_id<'a>(harness: &Harness, id: &'a str) -> ModelId<'a> {
@@ -803,10 +803,10 @@ mod tests {
             ("claude-opus-5-5", Some(Effort::Low))
         );
         assert_eq!(
-            named(&AGY, "gemini-4-hydrogen-xhigh"),
-            ("gemini-4-hydrogen", Some(Effort::Xhigh))
+            named(&AGY, "gemini-helium-xhigh"),
+            ("gemini-helium", Some(Effort::Xhigh))
         );
-        assert_eq!(named(&AGY, "gemini-4-hydrogen"), ("gemini-4-hydrogen", None));
+        assert_eq!(named(&AGY, "gemini-helium"), ("gemini-helium", None));
         assert_eq!(
             named(&AGY, "gemini-pro-orchestrator"),
             ("gemini-pro-orchestrator", None)

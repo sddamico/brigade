@@ -1498,7 +1498,7 @@ mod tests {
             [[account]]
             name = "agy"
             harness = "agy"
-            agents = ["neon", "hydrogen", "opus"]
+            agents = ["neon", "helium", "opus"]
             "#,
         );
         let roster = Roster::load(file.path()).unwrap();
@@ -1951,7 +1951,7 @@ mod tests {
         let file = user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\"]\n");
         let roster = Roster::load(file.path()).unwrap();
         assert_eq!(route_accounts(&roster, "neon"), ["agy"]);
-        assert_eq!(route_accounts(&roster, "hydrogen"), ["agy"]);
+        assert_eq!(route_accounts(&roster, "helium"), ["agy"]);
         assert_eq!(
             roster.find_agent("carbon").unwrap_err().to_string(),
             format!(
@@ -2038,7 +2038,7 @@ mod tests {
         let file = user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\", \"argon\", \"sol\"]\n");
         let roster = Roster::load(file.path()).unwrap();
         let origin = Origin::User(file.path().to_path_buf());
-        let offers: Vec<String> = ["neon", "hydrogen", "carbon"].map(String::from).into();
+        let offers: Vec<String> = ["neon", "helium", "carbon"].map(String::from).into();
         let warning = |agent: &str| RosterWarning::TurnsOffWhatItDoesntOffer {
             origin: origin.clone(),
             account: "agy".into(),
@@ -2050,7 +2050,7 @@ mod tests {
             warning("argon").to_string(),
             format!(
                 "{}: account `agy` has `argon` in `disabled_agents`, but doesn't offer it, so that turns nothing off; \
-                 try one of: neon, hydrogen, carbon",
+                 try one of: neon, helium, carbon",
                 file.path().display()
             )
         );
