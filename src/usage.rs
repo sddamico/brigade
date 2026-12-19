@@ -472,7 +472,7 @@ mod tests {
         assert_eq!(quotas[0].resets_at, Some(1_900_000_000));
         assert_eq!(
             quotas[0].covers,
-            models(&["gemini-4-neon", "gemini-helium", "gemini-4-carbon"])
+            models(&["gemini-neon", "gemini-helium", "gemini-carbon"])
         );
         assert_eq!(quotas[1].covers, models(&["claude-opus-5.5"]));
     }

@@ -190,8 +190,7 @@ impl Quota {
     pub fn naming_models_by(mut self, ids: &[&str]) -> Quota {
         if let Covers::Models(models) = &mut self.covers {
             for named in models {
-                let same = comparable(named);
-                if let Some(id) = ids.iter().find(|id| comparable(id) == same) {
+                if let Some(id) = ids.iter().find(|id| is_same_model(named, id)) {
                     *named = id.to_string();
                 }
             }
@@ -227,17 +226,42 @@ impl Quota {
     }
 }
 
-/// Whether a quota's name for a model is the model id a route or run uses.
+/// Whether a quota's name for a model covers the model id a route or run
+/// uses: its words appear in the id in order.
 fn names(named: &str, model: &str) -> bool {
-    let (named, model) = (comparable(named), comparable(model));
-    model == named || model.contains(&named)
+    words_left_over(named, model).is_some()
 }
 
-/// Harnesses spell one model differently in different places: agy's "Claude
-/// Opus 5.5" is its `claude-opus-5-5`, and its "Gemini 4 Neon" is
-/// `gemini-4-neon`.
-fn comparable(name: &str) -> String {
-    name.to_lowercase().replace(['.', ' ', '_'], "-")
+/// Whether a quota's name for a model is the model id, spelled another way.
+/// agy's "Claude Opus 5.5" is its `claude-opus-5-5`, and since agy 1.6.1 its
+/// "Gemini Neon" is `gemini-4-neon`, so an id may also carry the generation
+/// the name leaves out.
+fn is_same_model(named: &str, id: &str) -> bool {
+    words_left_over(named, id).is_some_and(|left| left.iter().all(|word| word.chars().all(|c| c.is_ascii_digit())))
+}
+
+/// The words of `id` that `named` leaves out, when all of named's words are
+/// in id in order.
+fn words_left_over(named: &str, id: &str) -> Option<Vec<String>> {
+    let mut id = words(id);
+    let mut left = Vec::new();
+    for word in words(named) {
+        loop {
+            let id_word = id.next()?;
+            if id_word == word {
+                break;
+            }
+            left.push(id_word);
+        }
+    }
+    left.extend(id);
+    Some(left)
+}
+
+fn words(name: &str) -> impl Iterator<Item = String> + '_ {
+    name.split([' ', '-', '.', '_'])
+        .filter(|word| !word.is_empty())
+        .map(str::to_lowercase)
 }
 
 /// Whether a run on a route would start now, and if not, what holds it back.
@@ -1620,7 +1644,7 @@ mod tests {
                     "Gemini Models",
                     1.0,
                     Some(5_000),
-                    covering(&["gemini-4-neon", "gemini-4-carbon"]),
+                    covering(&["gemini-neon", "gemini-carbon"]),
                 ),
                 quota(
                     "Claude and GPT models",
@@ -1674,11 +1698,12 @@ mod tests {
             "Claude and GPT models",
             1.0,
             None,
-            covering(&["claude-opus-5.5", "gemini-4", "gpt-oss-120b"]),
+            covering(&["claude-opus-5.5", "gemini-carbon", "gemini-4", "gpt-oss-120b"]),
         );
         assert_eq!(
-            read.naming_models_by(&["gemini-4-neon", "claude-opus-5-5"]).covers,
-            covering(&["claude-opus-5-5", "gemini-4", "gpt-oss-120b"]),
+            read.naming_models_by(&["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"])
+                .covers,
+            covering(&["claude-opus-5-5", "gemini-4-carbon", "gemini-4", "gpt-oss-120b"]),
             "a name that only covers an id, or that no id is, stays the harness's"
         );
     }

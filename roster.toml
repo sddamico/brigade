@@ -87,7 +87,7 @@ models = { codex = "gpt-6.1-terra" }
 
 [[catalog]]
 name = "neon"
-description = "Gemini 4 Neon"
+description = "Gemini Neon"
 best_for = "frontier-level work, balancing depth and speed; strong on legal and finance"
 benchmark = { source = "aa", intelligence = 59, cost_per_task = 7.52, minutes_per_task = 21.5, effort = "xhigh" }
 models = { agy = "gemini-4-neon" }
@@ -101,7 +101,7 @@ models = { agy = "gemini-helium" }
 
 [[catalog]]
 name = "carbon"
-description = "Gemini 4 Carbon"
+description = "Gemini Carbon"
 best_for = "the hardest long-horizon work, and security"
 benchmark = { source = "aa", intelligence = 55, cost_per_task = 8.80, minutes_per_task = 26.8, effort = "high" }
 models = { agy = "gemini-4-carbon" }

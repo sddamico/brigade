@@ -15,9 +15,9 @@ A brigade agent is a named worker that runs in one harness's CLI on one model. Y
 | `sol` | Codex | `gpt-6.2-sol` | GPT-6.2 Sol |
 | `astra` | Codex | `gpt-6.3-astra` | GPT-6.3 Astra |
 | `terra` | Codex | `gpt-6.1-terra` | GPT-6.1 Terra |
-| `neon` | Antigravity | `gemini-4-neon` | Gemini 4 Neon |
+| `neon` | Antigravity | `gemini-4-neon` | Gemini Neon |
 | `helium` | Antigravity | `gemini-helium` | Gemini Helium |
-| `carbon` | Antigravity | `gemini-4-carbon` | Gemini 4 Carbon |
+| `carbon` | Antigravity | `gemini-4-carbon` | Gemini Carbon |
 
 ## Briefing an agent
 
