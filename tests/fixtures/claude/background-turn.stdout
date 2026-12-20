@@ -1,0 +1,6 @@
+{"type":"system","subtype":"init","session_id":"claude-session","model":"claude-haiku-5-5","claude_code_version":"2.1.353"}
+{"type":"system","subtype":"task_started","task_id":"task-1","session_id":"claude-session"}
+{"type":"result","subtype":"success","is_error":false,"num_turns":2,"result":"FIRST","stop_reason":"end_turn","session_id":"claude-session"}
+{"type":"system","subtype":"task_notification","task_id":"task-1","status":"completed","summary":"Background command \"Sleep 8 seconds then echo marker\" completed (exit code 0)","session_id":"claude-session"}
+{"type":"system","subtype":"init","session_id":"claude-session","model":"claude-haiku-5-5","claude_code_version":"2.1.353"}
+{"type":"result","subtype":"success","is_error":false,"num_turns":1,"result":"SECOND","stop_reason":"end_turn","origin":{"kind":"task-notification","producer":"session-task"},"session_id":"claude-session"}

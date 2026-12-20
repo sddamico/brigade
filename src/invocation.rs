@@ -395,13 +395,22 @@ fn claude_reply(stdout: &str, limited: impl Fn(String) -> ParseFailure) -> Read 
         };
         return (Err(failure), session);
     }
-    let result = match reply {
-        Some(reply) => Ok(Reply {
-            message: reply.to_string(),
-        }),
-        None => Err(ParseFailure::NoResult("Claude Code's result had no reply".to_string())),
-    };
-    (result, session)
+    if reply.is_none() {
+        return (
+            Err(ParseFailure::NoResult("Claude Code's result had no reply".to_string())),
+            session,
+        );
+    }
+    // Background work that finishes after a turn starts another, and each
+    // turn ends in a result of its own, so the reply is every turn's answer.
+    let answers: Vec<&str> = events
+        .iter()
+        .filter(|v| v["type"] == "result" && v["subtype"] == "success" && v["is_error"] != true)
+        .filter_map(|v| v["result"].as_str())
+        .filter(|answer| !answer.is_empty())
+        .collect();
+    let message = answers.join("\n\n");
+    (Ok(Reply { message }), session)
 }
 
 fn codex_reply(output: &Output, limited: impl Fn(String) -> ParseFailure) -> Read {
@@ -812,6 +821,17 @@ mod tests {
             ("gemini-pro-orchestrator", None)
         );
         assert_eq!(named(&CLAUDE, "example-model-high"), ("example-model-high", None));
+    }
+
+    #[test]
+    fn a_claude_reply_keeps_the_answer_of_each_turn_background_work_started() {
+        let both = parsed(&CLAUDE, include_str!("../tests/fixtures/claude/background-turn.stdout"));
+        assert_eq!(
+            both.result,
+            Ok(Reply {
+                message: "FIRST\n\nSECOND".into()
+            })
+        );
     }
 
     #[test]
