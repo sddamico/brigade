@@ -34,6 +34,7 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/render.rs`: renders everything under `plugin/` (and `.claude-plugin/marketplace.json`) from the roster and the skills' templates, with the package's description, license and repository from Cargo.toml. A host only gets forwarders for agents from other harnesses; its own family stays on its ordinary subagents, catalog agents whatever login offers them, unless env or args set apart an agent an account defines. `sync_plan` lists the files to write and the stale ones to remove: the generator applies it, and the drift test fails unless it's empty
 - `skills/<name>/SKILL.template.md`: the plugin's skills as written (`Skill` in render.rs): `brigade`, how to brief, start and follow up each agent, and `orchestrate`, how to share work out across the brigade. render fills the brigade skill's `{{name}}` placeholders with roster facts and constants (the roster table, each host's own and forwarded agents and their models, the wait slice, depth and lease), and a placeholder it doesn't fill or a value the template doesn't use is an error. `plugin/skills/<name>/SKILL.md` is generated from each in full: edit the template, never the generated file
 - `tests/fixtures/`: harness stdout and stderr cases shared by the fake CLI and parser tests
+- `tests/harnesses/`: brigade against the real Claude Code, Codex and agy, ignored by default. `mock.rs` is the model server they call: it plays a script of steps (a reply, a tool call, a usage limit, a refused request), one per model request. `.github/workflows/harnesses.yml` runs it daily with the newest version of each CLI
 - `tests/dst.rs`: a test binary of its own, so it can set `TZ` before anything reads local time
 
 ## Open source
@@ -44,7 +45,7 @@ brigade is public and meant for anyone's setup. Nothing in the code, plugin text
 
 - After changing `roster.toml`, `src/render.rs`, a skill's template or the version, run `cargo run --example generate` and commit the result. `cargo test` fails while `plugin/` is stale
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass; CI runs them on Linux and macOS
-- The CLI tests in `tests/cli.rs` run the binary against `tests/fixtures/fake-cli.sh`. When a harness's flags or output change, update `src/invocation.rs` and the relevant fixture or fake CLI together, and confirm against the real CLI before trusting either
+- The CLI tests in `tests/cli.rs` run the binary against `tests/fixtures/fake-cli.sh`. When a harness's flags or output change, update `src/invocation.rs` and the relevant fixture or fake CLI together, and confirm against the real CLI with `cargo test --test harnesses -- --ignored --skip signed_in` before trusting either. A harness behavior brigade relies on belongs in that suite too
 
 ## Releasing
 

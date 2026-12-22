@@ -1,0 +1,32 @@
+# Runs brigade against the newest Claude Code, Codex and agy each day, since an
+# update to one can break brigade with no change here. A mock model server
+# answers them, so this needs no login.
+name: Harnesses
+on:
+  schedule:
+    - cron: "17 11 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install --no-self-update
+      - uses: jdx/mise-action@v3
+        with:
+          install: false
+      - name: Install the newest harnesses
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise install claude@latest codex@latest agy@latest
+          mise bin-paths claude@latest codex@latest agy@latest >> "$GITHUB_PATH"
+      - name: Versions
+        run: |
+          claude --version
+          codex --version
+          agy --version
+      - run: cargo test --locked --test harnesses -- --ignored --skip signed_in

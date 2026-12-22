@@ -195,8 +195,11 @@ The tests need `git`, `curl`, `sh` and `python3` on `PATH`.
 
 ```sh
 cargo test                      # unit tests, CLI tests against fake harness CLIs, generated-file drift
+cargo test --test harnesses -- --ignored --skip signed_in   # brigade against the real CLIs
 cargo run --example generate    # rewrite plugin/ after changing roster.toml, src/render.rs or a skill's template
 ```
+
+The `harnesses` tests need Claude Code, Codex and agy on `PATH`. The CLIs talk to a mock model server from a temporary home, so the tests take no login and spend no quota. They run daily on GitHub against the newest version of each. Leave out `--skip signed_in` to also check that your own accounts' usage and agy's model list can be read.
 
 `plugin/` is generated and committed, because marketplaces install straight from git. Edit the skills in `skills/<name>/SKILL.template.md`, then generate.
 
