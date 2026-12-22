@@ -1768,6 +1768,95 @@ fn work_that_uncommitted_changes_keep_off_the_runs_branch_is_reported_on_the_bra
 }
 
 #[test]
+fn a_follow_up_on_a_detached_head_commits_there_and_says_its_not_on_the_runs_branch() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    let started = detach_with(
+        &sandbox,
+        &["sol", "--write", "--worktree", "go"],
+        &[
+            ("FAKE_COMMIT", "self.txt"),
+            ("FAKE_DETACH", "1"),
+            ("FAKE_OTHER_COMMIT", "other.txt"),
+        ],
+    );
+    let StartedWorktree { branch, path } = started.worktree.unwrap();
+    assert!(sandbox.brigade(&["wait", &started.id]).status.success());
+
+    let follow_up = sandbox
+        .command(&["run", "neon", "--write", "--cwd", path.to_str().unwrap(), "more"])
+        .env("FAKE_WRITE", "more.txt")
+        .output()
+        .unwrap();
+    assert!(follow_up.status.success(), "{}", stderr(&follow_up));
+    assert!(sandbox.git_in(&path, &["status", "--porcelain"]).is_empty());
+    assert_eq!(
+        sandbox.git_in(&path, &["log", "--format=%s", &format!("{branch}..HEAD")]),
+        "more\nagent's other commit\n"
+    );
+    let head = sandbox.git_in(&path, &["rev-parse", "--short=7", "HEAD"]);
+    let out = stdout(&follow_up);
+    assert!(
+        out.contains(&format!(
+            "[brigade] its changes are committed as {} in worktree {}, but not on branch {branch}: ",
+            head.trim(),
+            path.display()
+        )),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_follow_up_goes_back_on_the_runs_branch_once_nothing_is_in_the_way() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let (done, StartedWorktree { branch, path }) = left_after_committing(
+        &sandbox,
+        "own",
+        &[("FAKE_OTHER_COMMIT", "other.txt"), ("FAKE_DIRTY", "self.txt")],
+    );
+    assert!(done.status.success(), "{}", stderr(&done));
+    fs::remove_file(path.join("self.txt")).unwrap();
+
+    let follow_up = sandbox
+        .command(&["run", "neon", "--write", "--cwd", path.to_str().unwrap(), "more"])
+        .env("FAKE_WRITE", "more.txt")
+        .output()
+        .unwrap();
+    assert!(follow_up.status.success(), "{}", stderr(&follow_up));
+    assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), branch);
+    assert_eq!(
+        sandbox.git_in(&work, &["log", "--format=%s", &format!("main..{branch}")]),
+        "more\nagent's own commit\n"
+    );
+}
+
+#[test]
+fn pruning_keeps_a_branch_with_commits_when_its_worktree_was_left_off_it() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    // Detached at the commit the run started from, with its commit on the branch.
+    let started = detach_with(
+        &sandbox,
+        &["sol", "--write", "--worktree", "go"],
+        &[
+            ("FAKE_COMMIT", "self.txt"),
+            ("FAKE_DETACH", "1"),
+            ("FAKE_DIRTY", "self.txt"),
+        ],
+    );
+    let StartedWorktree { branch, path } = started.worktree.unwrap();
+    assert!(sandbox.brigade(&["wait", &started.id]).status.success());
+    fs::remove_file(path.join("self.txt")).unwrap();
+    age_run(&sandbox, &started.id, 8);
+    sandbox.brigade(&["runs", "--prune"]);
+    assert_eq!(
+        sandbox.git_in(&work, &["log", "--format=%s", &format!("main..{branch}")]),
+        "agent's own commit\n"
+    );
+}
+
+#[test]
 fn a_follow_up_that_changes_nothing_in_a_reused_worktree_reports_no_commit() {
     let sandbox = Sandbox::new();
     sandbox.repo();

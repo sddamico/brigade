@@ -1345,6 +1345,7 @@ pub(crate) mod tests {
             base: "0".repeat(40),
             left_out_uncommitted: false,
             reused: false,
+            off_branch: false,
             checkout: gone,
             checkout_head: "0".repeat(40),
             checkout_branch: Some("main".into()),

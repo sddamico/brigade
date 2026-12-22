@@ -154,8 +154,13 @@ pub fn build(req: Request, run_dir: &Path) -> Invocation {
 /// Briefs often give paths in the user's checkout, and an agent that follows
 /// them changes the checkout instead of its worktree.
 fn worktree_note(worktree: &Worktree) -> String {
+    let on = if worktree.off_branch {
+        "but not checked out on its branch,"
+    } else {
+        "on branch"
+    };
     format!(
-        "You're working in a git worktree made for this task, at {} on branch {}. {} is the user's own \
+        "You're working in a git worktree made for this task, at {} {on} {}. {} is the user's own \
          checkout of the same repo: don't run commands in it or change anything there, even where this task \
          gives paths in it. Every file is at the same place relative to the repo root here, so use this \
          worktree's copy.\n\n",

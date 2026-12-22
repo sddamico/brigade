@@ -25,6 +25,10 @@ pub struct Worktree {
     /// run's to remove.
     #[serde(default)]
     pub reused: bool,
+    /// The run started with the worktree off `branch`, as an earlier run or
+    /// the user left it.
+    #[serde(default)]
+    pub off_branch: bool,
     /// The user's checkout the worktree stands in for, which the agent must
     /// leave alone, and its HEAD and branch when the run started.
     pub checkout: PathBuf,
@@ -199,10 +203,9 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "repo".into());
     let path = settings.worktrees_dir().join(name).join(run_id.as_str());
-    let branch = format!("brigade/{run_id}");
+    let branch = branch_of(run_id);
     let path_arg = path.to_string_lossy();
-    let branch_ref = format!("refs/heads/{branch}");
-    let branch_existed = git(&root, &["rev-parse", "--verify", "--quiet", &branch_ref]).is_ok();
+    let branch_existed = git(&root, &["rev-parse", "--verify", "--quiet", &branch_ref(&branch)]).is_ok();
     if let Err(error) = git(&root, &["worktree", "add", "--quiet", "-b", &branch, &path_arg, "HEAD"]) {
         // `worktree add -b` makes the branch before it makes the directory.
         if !branch_existed {
@@ -225,6 +228,7 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
         base,
         left_out_uncommitted,
         reused: false,
+        off_branch: false,
         checkout: root,
         checkout_head,
         checkout_branch,
@@ -233,24 +237,21 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
 }
 
 /// The brigade worktree `cwd` is in, when a run continues in one an earlier run
-/// made.
+/// made. Its directory is named after that run, which says what its branch is
+/// even when the worktree was left off it.
 pub fn existing(settings: &Settings, cwd: &Path) -> Option<Worktree> {
     if !cwd.starts_with(settings.worktrees_dir()) {
         return None;
     }
     let path = toplevel(cwd)?;
-    let branch = git(&path, &["rev-parse", "--abbrev-ref", "HEAD"])
-        .ok()?
-        .trim()
-        .to_string();
-    if !branch.starts_with("brigade/") {
-        return None;
-    }
+    let made_by = RunId::parse(path.file_name()?.to_str()?).ok()?;
+    let branch = branch_of(&made_by);
     let repo = main_checkout(&path).ok()?;
     let (checkout_head, checkout_branch) = position(&repo).ok()?;
     // This run's own start, not the branch's (`tidy_abandoned` reads that from
-    // git config), so `commit` counts only what this run added.
-    let base = git(&path, &["rev-parse", "HEAD"]).ok()?;
+    // git config), so `commit` counts only what this run added to it.
+    let base = git(&path, &["rev-parse", "--verify", "--quiet", &branch_ref(&branch)]).ok()?;
+    let off_branch = current_branch(&path).ok()?.as_deref() != Some(branch.as_str());
     Some(Worktree {
         base: base.trim().to_string(),
         path,
@@ -259,9 +260,19 @@ pub fn existing(settings: &Settings, cwd: &Path) -> Option<Worktree> {
         repo,
         left_out_uncommitted: false,
         reused: true,
+        off_branch,
         checkout_head,
         checkout_branch,
     })
+}
+
+/// The branch of the worktree made for `run`.
+fn branch_of(run: &RunId) -> String {
+    format!("brigade/{run}")
+}
+
+fn branch_ref(branch: &str) -> String {
+    format!("refs/heads/{branch}")
 }
 
 /// A checkout's HEAD commit, and its branch unless HEAD is detached.
@@ -355,8 +366,10 @@ pub enum Finish {
 
 /// Leaves a write run's worktree as its outcome asks, back on the run's branch
 /// whatever that is, so the reply names the branch the worktree is on and a
-/// follow-up there is known as the run's. A worktree that can't go back is
-/// left as the agent left it, with nothing committed or removed.
+/// follow-up there starts from it. A worktree that can't go back is left where
+/// the agent left it: a finished run's changes are committed there if that's a
+/// detached HEAD, on top of the commits already on it, and otherwise nothing is
+/// committed or removed.
 pub fn finish(worktree: &Worktree, finish: Finish) -> WorktreeReport {
     let (state, agent_branch) = match reclaim_branch(worktree) {
         Ok(agent_branch) => {
@@ -366,7 +379,26 @@ pub fn finish(worktree: &Worktree, finish: Finish) -> WorktreeReport {
             };
             (state, agent_branch)
         }
-        Err(Unreclaimed::OffBranch(off)) => (WorktreeState::OffBranch(off), None),
+        Err(Unreclaimed::OffBranch(off)) => {
+            let state = match (off.reason, finish) {
+                (OffBranchReason::DetachedCommits, Finish::Commit { message }) => {
+                    match commit_changes(worktree, &message) {
+                        Ok(head) => WorktreeState::OffBranch(OffBranch {
+                            commit: short_sha(&head).to_string(),
+                            ..off
+                        }),
+                        Err(error) => WorktreeState::Uncommitted {
+                            error: format!(
+                                "{error}; its HEAD is detached at {}, with commits that aren't on the branch",
+                                off.commit
+                            ),
+                        },
+                    }
+                }
+                _ => WorktreeState::OffBranch(off),
+            };
+            (state, None)
+        }
         Err(Unreclaimed::Git(error)) => match finish {
             Finish::Commit { .. } => (WorktreeState::Uncommitted { error }, None),
             Finish::Tidy => (WorktreeState::Kept, None),
@@ -383,23 +415,22 @@ pub fn finish(worktree: &Worktree, finish: Finish) -> WorktreeReport {
 /// committed its work itself has nothing left to commit, but its commits still
 /// count as the run's changes.
 fn commit(worktree: &Worktree, message: &str) -> WorktreeState {
-    let dirty = match git(&worktree.path, &["status", "--porcelain"]) {
-        Ok(status) => !status.trim().is_empty(),
-        Err(error) => return WorktreeState::Uncommitted { error },
-    };
-    if dirty
-        && let Err(error) = git(&worktree.path, &["add", "--all"])
-            .and_then(|_| git(&worktree.path, &["commit", "--quiet", "-m", message]))
-    {
-        return WorktreeState::Uncommitted { error };
-    }
-    match git(&worktree.path, &["rev-parse", "HEAD"]) {
-        Ok(head) if head.trim() == worktree.base => WorktreeState::Unchanged,
+    match commit_changes(worktree, message) {
+        Ok(head) if head == worktree.base => WorktreeState::Unchanged,
         Ok(head) => WorktreeState::Committed {
-            commit: short_sha(head.trim()).to_string(),
+            commit: short_sha(&head).to_string(),
         },
         Err(error) => WorktreeState::Uncommitted { error },
     }
+}
+
+/// Commits any uncommitted changes at the worktree's HEAD, and returns HEAD.
+fn commit_changes(worktree: &Worktree, message: &str) -> Result<String, String> {
+    if !git(&worktree.path, &["status", "--porcelain"])?.trim().is_empty() {
+        git(&worktree.path, &["add", "--all"])?;
+        git(&worktree.path, &["commit", "--quiet", "-m", message])?;
+    }
+    Ok(git(&worktree.path, &["rev-parse", "HEAD"])?.trim().to_string())
 }
 
 /// An agent may switch to a branch of its own (users' instructions often name
@@ -414,7 +445,7 @@ fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaime
     if current.as_deref() == Some(worktree.branch.as_str()) {
         return Ok(None);
     }
-    let run = format!("refs/heads/{}", worktree.branch);
+    let run = branch_ref(&worktree.branch);
     let diverged = if git(&worktree.path, &["merge-base", "--is-ancestor", &run, "HEAD"]).is_ok() {
         git(&worktree.path, &["branch", "--force", &worktree.branch, "HEAD"])?;
         Vec::new()
@@ -470,11 +501,14 @@ fn tidy(worktree: &Worktree) -> WorktreeState {
     remove_if_clean(worktree, &worktree.base)
 }
 
-/// Removes the worktree and its branch if it has no changes and is still at
-/// `base`, the commit it started from.
+/// Removes the worktree and its branch if it has no changes and both are still
+/// at `base`, the commit it started from. A worktree off its branch can be there
+/// while the branch has a run's commits.
 pub fn remove_if_clean(worktree: &Worktree, base: &str) -> WorktreeState {
     let clean = git(&worktree.path, &["status", "--porcelain"]).is_ok_and(|s| s.trim().is_empty());
-    let moved = git(&worktree.path, &["rev-parse", "HEAD"]).map_or(true, |head| head.trim() != base);
+    let moved = ["HEAD", &branch_ref(&worktree.branch)]
+        .iter()
+        .any(|at| git(&worktree.path, &["rev-parse", at]).map_or(true, |commit| commit.trim() != base));
     if !clean || moved {
         return WorktreeState::Kept;
     }
@@ -586,6 +620,7 @@ mod tests {
             base: base.clone(),
             left_out_uncommitted: false,
             reused: false,
+            off_branch: false,
             checkout: path.clone(),
             checkout_head: base,
             checkout_branch: None,
