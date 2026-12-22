@@ -27,15 +27,35 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/capacity.rs`: what each account and route can take now, for `brigade capacity` and `brigade agents`, with the types `--json` shows a limit and a state through (`LimitView`, `RouteState`, `AccountAvailability`), so the stored limit never reaches stdout. `agents_report`, `capacity_report` and `cleared_report` are what `--json` and the MCP tools print: the agents or accounts, and what a refresh that was asked for couldn't read, worded for the MCP host the report goes to when there is one. Also `refresh` and `clear`
 - `src/events.rs`: the event log (`events.jsonl` in the state directory): runs append `run_finished` as they end; `reconcile` appends `limit_hit` and `limit_lifted` from the accounts' state. `after` is the one rule for reading on from a cursor: a `Page` of events, the cursor to ask again with, and whether any were lost or are left
 - `src/mcp.rs`: `brigade mcp`, the MCP server on stdio. Each tool (`Tool`) reads its arguments into a struct that refuses unknown names and wrong types, and makes the library calls its command makes: `plan::plan`, `plan::task` and `runs::start` for `run`, the reports for `agents` and `capacity`. A tool that can't do what it was asked, or can't take its arguments, says so in its result: an `error` with the `kind()` its `Kinded` error gives and a message worded for the host. Only a call that isn't one (an unknown tool, arguments that aren't an object) is a protocol error. `run` takes its directory from the call's absolute `cwd`, or else asks a host that offers MCP roots (in `initialize`, or in a request's `_meta` clientCapabilities) for them with a plain `roots/list`, afresh each time, and takes the one there is. The server renews the leases of runs it started, and serves the event log as tools and as the MCP Events extension. It speaks 2026-07-28 (`server/discover`) and the `initialize` handshake before it
+- `src/worktree.rs`: the git worktrees `--worktree` runs write in: making one, committing what the agent left, putting it back on the run's branch, and tidying up after a failed or cancelled run
+- `src/report.rs`: the text brigade prints for people and forwarders, including the `[brigade]` footer, and the exit codes. What `--json` prints is in views.rs and capacity.rs
 - `src/words.rs`: English for messages, such as `listing`
 - `src/lock.rs` provides file locks and atomic writes for state files
 - `src/custom.rs`: custom harnesses as the user roster declares them: command-line templates, the output spec (`OutputSpec`, whose JSON formats require a reply pointer) and the checks on both. `src/invocation/custom.rs` runs one: it fills the templates and reads the output by the spec
 - `src/install.rs`: `brigade install-agents`, which writes the forwarders `render::installed_forwarders` gives each host into its user-level agents directory, marked so it only touches its own files
 - `src/render.rs`: renders everything under `plugin/` (and `.claude-plugin/marketplace.json`) from the roster and the skills' templates, with the package's description, license and repository from Cargo.toml. A host only gets forwarders for agents from other harnesses; its own family stays on its ordinary subagents, catalog agents whatever login offers them, unless env or args set apart an agent an account defines. `sync_plan` lists the files to write and the stale ones to remove: the generator applies it, and the drift test fails unless it's empty
 - `skills/<name>/SKILL.template.md`: the plugin's skills as written (`Skill` in render.rs): `brigade`, how to brief, start and follow up each agent, and `orchestrate`, how to share work out across the brigade. render fills the brigade skill's `{{name}}` placeholders with roster facts and constants (the roster table, each host's own and forwarded agents and their models, the wait slice, depth and lease), and a placeholder it doesn't fill or a value the template doesn't use is an error. `plugin/skills/<name>/SKILL.md` is generated from each in full: edit the template, never the generated file
+- `tests/cli.rs`: brigade's commands and MCP server against fake harness CLIs
+- `tests/generated.rs`: the drift test
 - `tests/fixtures/`: harness stdout and stderr cases shared by the fake CLI and parser tests
 - `tests/harnesses/`: brigade against the real Claude Code, Codex and agy, ignored by default. `mock.rs` is the model server they call: it plays a script of steps (a reply, a tool call, a usage limit, a refused request), one per model request. `.github/workflows/harnesses.yml` runs it daily with the newest version of each CLI
 - `tests/dst.rs`: a test binary of its own, so it can set `TZ` before anything reads local time
+
+## Decisions
+
+GLOSSARY.md says how each of these behaves. These are the choices behind them, to keep unless they're reopened on purpose. `docs/scheduling.md` is the original design note for limits and scheduling, kept for its reasoning; it isn't updated.
+
+- **brigade is for agents from other harnesses.** A host's own family stays on its native subagents, so installing the plugin never changes what "an opus subagent" means in Claude Code
+- **brigade does the mechanical part, the orchestrator decides.** brigade tracks limits, holds runs and switches to a fallback chosen ahead of time. Which agent fits a task is the orchestrator's call. brigade has no task queue, only runs waiting for capacity
+- **The two skills split the same way:** `brigade` is how to run an agent, `orchestrate` is which agent gets what. There was a separate scheduler skill, removed until something needs it
+- **Fallback is for usage limits only.** A full route frees up in minutes, so the run waits for it, and any other failure is the caller's to see
+- **Stopping the caller stops the work.** Runs live on a lease that waiters renew, because a host can kill a forwarder without any signal reaching brigade
+- **Forwarders need a model that relays faithfully.** Smaller ones (haiku, gpt-6-luna, agy's flash-lite) reworded replies or made them up without starting a run. Check relays before moving a forwarder to a cheaper model
+- **Reading usage never spends a run,** and happens only on `--refresh` or after a limit with no reset time. When a reset time can't be read, brigade backs off rather than guessing
+- **`--model` is taken literally.** `$VAR` expands in the roster, not in a call's options
+- **The MCP server calls the library, not the CLI,** so a tool and its command can't drift apart
+- **The built-in roster stays small,** and a user turns off what they don't have (`enabled`, `disabled_agents`). A `disabled_agents` name the account doesn't offer only warns, so dropping a built-in agent doesn't break a roster that had turned it off
+- **Tests never spend quota.** They use the fake CLIs or, for the real ones, the mock model server. The `signed_in` tests only read usage and model lists
 
 ## Open source
 
