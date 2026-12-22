@@ -388,7 +388,7 @@ fn claude_reply(stdout: &str, limited: impl Fn(String) -> ParseFailure) -> Read 
             _ if !errors.is_empty() => errors.join("; "),
             _ => format!("Claude Code ended with {subtype}"),
         };
-        let failure = if v["api_error"] == "rate_limit" {
+        let failure = if CLAUDE_LIMIT_ERRORS.iter().any(|kind| v["api_error"] == *kind) {
             limited(error)
         } else {
             ParseFailure::Reported(error)
@@ -413,6 +413,13 @@ fn claude_reply(stdout: &str, limited: impl Fn(String) -> ParseFailure) -> Read 
     (Ok(Reply { message }), session)
 }
 
+/// The `api_error` a Claude Code result gives a usage limit: older versions'
+/// name for it, and the one it has had since 2.1.339 or before.
+const CLAUDE_LIMIT_ERRORS: [&str; 2] = ["rate_limit", "usage_limit_reached"];
+
+/// Codex's JSON events. A run with an active goal goes on for a turn after
+/// each one that leaves the goal unfinished, so the last turn decides how the
+/// run ended and holds its reply.
 fn codex_reply(output: &Output, limited: impl Fn(String) -> ParseFailure) -> Read {
     let mut session = None;
     let mut completed = false;
@@ -421,6 +428,11 @@ fn codex_reply(output: &Output, limited: impl Fn(String) -> ParseFailure) -> Rea
     for v in events(&output.stdout) {
         match v["type"].as_str() {
             Some("thread.started") => session = session_id(&v["thread_id"]),
+            Some("turn.started") => {
+                completed = false;
+                failure = None;
+                last_agent_message = None;
+            }
             Some("turn.completed") => completed = true,
             Some("turn.failed") => {
                 failure = Some(v["error"]["message"].as_str().unwrap_or("the turn failed").to_string())
@@ -908,6 +920,27 @@ mod tests {
             parsed(&CODEX, out).result,
             Err(ParseFailure::Reported("model not found".into()))
         );
+    }
+
+    /// The stream is what codex 0.179.0 printed when a goal's second turn hit
+    /// a usage limit.
+    #[test]
+    fn a_codex_goal_ends_as_its_last_turn_did() {
+        let limited = include_str!("../tests/fixtures/codex/goal-limited.stdout");
+        assert!(limit(&CODEX, limited).message.contains("hit your usage limit"));
+
+        let (first_turn, _) = limited.rsplit_once("{\"type\":\"error\"").unwrap();
+        assert_eq!(
+            parsed(&CODEX, first_turn).result,
+            Err(ParseFailure::NoResult("Codex stopped before finishing the turn".into()))
+        );
+
+        let finished = format!(
+            "{first_turn}{}\n{}\n",
+            r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"finished"}}"#,
+            r#"{"type":"turn.completed","usage":{}}"#
+        );
+        assert_eq!(parsed(&CODEX, &finished).result.unwrap().message, "finished");
     }
 
     #[test]
