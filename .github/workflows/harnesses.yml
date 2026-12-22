@@ -18,9 +18,12 @@ jobs:
       - uses: jdx/mise-action@v3
         with:
           install: false
+          cache: false
       - name: Install the newest harnesses
         env:
           MISE_GITHUB_TOKEN: ${{ github.token }}
+          # mise holds a new release back for a day by default.
+          MISE_MINIMUM_RELEASE_AGE: 0h
         run: |
           mise install claude@latest codex@latest agy@latest
           mise bin-paths claude@latest codex@latest agy@latest >> "$GITHUB_PATH"
