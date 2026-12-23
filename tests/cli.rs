@@ -35,6 +35,12 @@ const SANDBOX_ENV: &[(&str, &str)] = &[
     ("GIT_COMMITTER_EMAIL", "t@example.com"),
 ];
 
+/// The binary these tests drive: the one cargo just built, or the one
+/// `BRIGADE_BINARY` names, as when a release's are checked.
+fn brigade() -> String {
+    std::env::var("BRIGADE_BINARY").unwrap_or_else(|_| env!("CARGO_BIN_EXE_brigade").into())
+}
+
 struct Sandbox {
     _dir: tempfile::TempDir,
     // Canonical, since macOS temp dirs sit behind the /var -> /private/var link.
@@ -100,7 +106,7 @@ impl Sandbox {
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = self.process(env!("CARGO_BIN_EXE_brigade"));
+        let mut command = self.process(&brigade());
         command.args(args);
         command
     }
@@ -1050,7 +1056,7 @@ fn an_mcp_server_given_only_the_passed_variables_still_refuses_a_run_at_the_dept
     worker.env("BRIGADE_DEPTH", "2");
     // Codex starts an MCP server with HOME, PATH and the variables the plugin
     // names, from the environment of the run that started Codex.
-    let mut server = Command::new(env!("CARGO_BIN_EXE_brigade"));
+    let mut server = Command::new(brigade());
     server.current_dir(sandbox.work()).env_clear();
     for (name, value) in worker.get_envs() {
         let name = name.to_str().unwrap();
@@ -1428,7 +1434,7 @@ fn a_waiter_whose_caller_was_killed_stops_holding_the_run() {
         .process("sh")
         .arg("-c")
         .arg(r#""$BRIGADE" wait "$RUN" > /dev/null 2>&1 & echo $! > "$WAITER_PID"; wait"#)
-        .env("BRIGADE", env!("CARGO_BIN_EXE_brigade"))
+        .env("BRIGADE", brigade())
         .env("RUN", &id)
         .env("WAITER_PID", &waiter_pid)
         .spawn()

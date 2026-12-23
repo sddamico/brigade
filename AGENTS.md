@@ -79,4 +79,4 @@ brigade is public and meant for anyone's setup. Nothing in the code, plugin text
 1. Bump `version` in `Cargo.toml`, run `cargo run --example generate`, commit
 2. Tag `vX.Y.Z` and push the tag. The marketplaces read the plugin from `main`
 3. Wait for CI to pass on the tagged commit
-4. Run `scripts/release-binaries` locally. It builds the CLI for Linux and macOS on x86_64 and arm64 with the tools pinned in `rust-toolchain.toml` and `mise.toml` and attaches the archives to the tag's GitHub release, where mise's `github:` backend finds them
+4. Run `scripts/release-binaries` locally. It refuses a commit CI hasn't passed. It builds the CLI for Linux and macOS on x86_64 and arm64 with the tools pinned in `rust-toolchain.toml` and `mise.toml` and attaches the archives to a draft of the tag's GitHub release. `.github/workflows/check-release.yml` then runs `tests/cli.rs` against each binary on its own platform (`BRIGADE_BINARY` names it), and the script publishes the release once they pass, where mise's `github:` backend finds the archives

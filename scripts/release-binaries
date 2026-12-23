@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Builds brigade for every release target on this machine and attaches the
-# archives to the GitHub release of the tag HEAD carries, creating the release
-# if it doesn't exist yet. Run it after pushing the tag and waiting for CI to
+# archives to the GitHub release of the tag HEAD carries. The release is a draft
+# until the check-release workflow has tested each binary on its own platform.
+# If that fails, run this again to rebuild them, or rerun the workflow's failed
+# jobs and publish the draft. Run it after pushing the tag and waiting for CI to
 # pass on the tagged commit. Needs the tools in mise.toml and an authenticated gh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -64,7 +66,19 @@ done
 
 if ! gh release view "$tag" >/dev/null 2>&1; then
   previous=$(git describe --tags --abbrev=0 "$tag^")
-  gh release create "$tag" --verify-tag --title "$tag" \
+  gh release create "$tag" --draft --verify-tag --title "$tag" \
     --notes "$(git log --format='- %s' "$previous..$tag")"
 fi
 gh release upload "$tag" "$out"/*.tar.gz "$out/SHA256SUMS" --clobber
+
+checking=$(gh workflow run check-release.yml --ref "$tag" --raw-field "tag=$tag")
+run=$(grep -oE 'actions/runs/[0-9]+' <<< "$checking" | grep -oE '[0-9]+$') || {
+  echo "can't tell which run is checking $tag, so it wasn't published: $checking" >&2
+  exit 1
+}
+echo "testing the binaries on their own platforms: $(gh run view "$run" --json url --jq .url)"
+if ! gh run watch "$run" --exit-status --interval 15 > /dev/null; then
+  echo "the binaries didn't pass, so $tag wasn't published" >&2
+  exit 1
+fi
+gh release edit "$tag" --draft=false
