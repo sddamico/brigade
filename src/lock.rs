@@ -4,10 +4,11 @@
 use std::fs;
 use std::os::fd::AsRawFd;
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub struct FileLock {
-    _file: fs::File,
+    file: fs::File,
 }
 
 pub fn lock(path: &Path) -> Result<FileLock, String> {
@@ -34,7 +35,25 @@ fn hold(file: fs::File, path: &Path) -> Result<FileLock, String> {
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
         return Err(format!("can't lock {}", path.display()));
     }
-    Ok(FileLock { _file: file })
+    Ok(FileLock { file })
+}
+
+/// Whether a process holds the lock on the file `path`, or None when there's
+/// no file there to hold.
+pub fn is_held(path: &Path) -> Option<bool> {
+    let file = fs::File::open(path).ok()?;
+    // SAFETY: flock on a file descriptor this function owns, which it closes,
+    // and so unlocks, as it returns.
+    let free = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0;
+    Some(!free)
+}
+
+/// Hands the lock to a process as one of its standard streams: it's held
+/// until that process is gone too, however it goes.
+impl From<FileLock> for Stdio {
+    fn from(lock: FileLock) -> Stdio {
+        lock.file.into()
+    }
 }
 
 /// Replaces `path`'s contents in one step. Each write goes through a temporary

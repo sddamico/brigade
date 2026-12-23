@@ -114,6 +114,9 @@ struct Log {
     events: Vec<Event>,
     /// The highest id of any line, read or not, or 0 before the first.
     newest: u64,
+    /// The last line was cut short, as by a disk that filled up, so the next
+    /// event has to start a line of its own.
+    cut_short: bool,
 }
 
 /// What every line of the log has, whatever its event. Read apart from the
@@ -137,7 +140,10 @@ fn read_text(state_dir: &Path) -> String {
 
 fn read(state_dir: &Path) -> Log {
     let text = read_text(state_dir);
-    let mut log = Log::default();
+    let mut log = Log {
+        cut_short: !text.is_empty() && !text.ends_with('\n'),
+        ..Log::default()
+    };
     for (line, stamp) in stamped(&text) {
         log.newest = log.newest.max(stamp.id);
         log.events.extend(serde_json::from_str(line).ok());
@@ -232,6 +238,9 @@ fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(),
     if lines.is_empty() {
         return Ok(());
     }
+    if log.cut_short {
+        lines.insert(0, '\n');
+    }
     let path = log_file(state_dir);
     let mut file = fs::OpenOptions::new()
         .create(true)
@@ -243,22 +252,11 @@ fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(),
         .map_err(|e| format!("can't write {}: {e}", path.display()))
 }
 
-pub fn run_finished(
-    settings: &Settings,
-    run: &RunId,
-    agent: &str,
-    account: &str,
-    state: RunStatus,
-) -> Result<(), String> {
+/// Appends a `run_finished` for each of `runs` that the log doesn't have yet.
+pub fn runs_finished(settings: &Settings, runs: Vec<Kind>) -> Result<(), String> {
     let state_dir = &settings.state_dir;
     let _lock = lock(state_dir)?;
-    let kind = Kind::RunFinished {
-        run: run.clone(),
-        agent: agent.to_string(),
-        account: account.to_string(),
-        state,
-    };
-    append(state_dir, &read(state_dir), vec![kind], settings.now())
+    append(state_dir, &read(state_dir), runs, settings.now())
 }
 
 /// Appends a `limit_hit` for each limit in effect that the log doesn't have
@@ -389,6 +387,22 @@ mod tests {
         RunId::parse(id).unwrap()
     }
 
+    fn run_finished(
+        settings: &Settings,
+        run: &RunId,
+        agent: &str,
+        account: &str,
+        state: RunStatus,
+    ) -> Result<(), String> {
+        let kind = Kind::RunFinished {
+            run: run.clone(),
+            agent: agent.into(),
+            account: account.into(),
+            state,
+        };
+        runs_finished(settings, vec![kind])
+    }
+
     fn all(settings: &Settings) -> Vec<Event> {
         read(&settings.state_dir).events
     }
@@ -396,7 +410,11 @@ mod tests {
     fn logged(events: impl Into<Vec<Event>>) -> Log {
         let events = events.into();
         let newest = events.last().map_or(0, |e| e.id);
-        Log { events, newest }
+        Log {
+            events,
+            newest,
+            cut_short: false,
+        }
     }
 
     /// Appends a `limit_hit` as brigade 0.13.0 logged a backoff limit, with

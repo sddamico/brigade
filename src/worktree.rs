@@ -206,39 +206,41 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
     let branch = branch_of(run_id);
     let path_arg = path.to_string_lossy();
     let branch_existed = git(&root, &["rev-parse", "--verify", "--quiet", &branch_ref(&branch)]).is_ok();
-    if let Err(error) = git(&root, &["worktree", "add", "--quiet", "-b", &branch, &path_arg, "HEAD"]) {
+    // Read before the worktree is there to leave behind if git fails.
+    let (base, checkout_branch) = position(&root)?;
+    // Set before the branch is there, so a prune can tell a worktree whose run
+    // was killed as it started. Deleting the branch deletes this with it.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "without it a reused worktree is kept rather than pruned"
+    )]
+    let _ = git(&root, &["config", &base_key(&branch), &base]);
+    if let Err(error) = git(&root, &["worktree", "add", "--quiet", "-b", &branch, &path_arg, &base]) {
         // `worktree add -b` makes the branch before it makes the directory.
         if !branch_existed {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the failure to report is the worktree's; a branch left behind does no harm"
             )]
-            let _ = git(&root, &["branch", "--quiet", "-D", &branch]);
+            let _ = git(&root, &["branch", "--quiet", "-D", &branch])
+                .or_else(|_| git(&root, &["config", "--remove-section", &format!("branch.{branch}")]));
         }
         return Err(CreateError::Git(error));
     }
-    let base = git(&path, &["rev-parse", "HEAD"])?.trim().to_string();
-    // Deleting the branch deletes this with it.
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "without it a reused worktree is kept rather than pruned"
-    )]
-    let _ = git(&path, &["config", &base_key(&branch), &base]);
     // git's prefix ends in a slash (`sub/`), or is empty at the repo root.
     // Joined as it is, either leaves a trailing slash in the paths brigade
     // prints; collecting the components drops it.
     let run_cwd: PathBuf = path.join(prefix.trim()).components().collect();
-    let (checkout_head, checkout_branch) = position(&root)?;
     let worktree = Worktree {
         path,
         branch,
         repo,
-        base,
+        base: base.clone(),
         left_out_uncommitted,
         reused: false,
         off_branch: false,
         checkout: root,
-        checkout_head,
+        checkout_head: base,
         checkout_branch,
     };
     Ok((worktree, run_cwd))
@@ -272,6 +274,22 @@ pub fn existing(settings: &Settings, cwd: &Path) -> Option<Worktree> {
         checkout_head,
         checkout_branch,
     })
+}
+
+/// Removes the worktree made for `run`, which has no record: whatever started
+/// it was killed first. One that isn't as it was made stays, and so does one
+/// that isn't `unused`.
+pub fn tidy_unrecorded(settings: &Settings, run: &RunId, unused: impl Fn(&Path) -> bool) {
+    let repos = std::fs::read_dir(settings.worktrees_dir()).into_iter().flatten();
+    for path in repos.flatten().map(|repo| repo.path().join(run.as_str())) {
+        if path.is_dir()
+            && let Some(worktree) = existing(settings, &path)
+            && unused(&path)
+            && unused(&worktree.path)
+        {
+            tidy_abandoned(&worktree);
+        }
+    }
 }
 
 /// The branch of the worktree made for `run`.
@@ -409,7 +427,7 @@ pub fn finish(worktree: &Worktree, finish: Finish) -> WorktreeReport {
         }
         Err(Unreclaimed::Git(error)) => match finish {
             Finish::Commit { .. } => (WorktreeState::Uncommitted { error }, None),
-            Finish::Tidy => (WorktreeState::Kept, None),
+            Finish::Tidy => (tidy(worktree), None),
         },
     };
     WorktreeReport {
@@ -520,17 +538,24 @@ fn tidy(worktree: &Worktree) -> WorktreeState {
 /// Removes the worktree and its branch if it has no changes and both are still
 /// at `base`, the commit it started from. A worktree off its branch can be there
 /// while the branch has a run's commits.
+///
+/// Whoever did this before may have been killed once the worktree was gone and
+/// before its branch was, so a worktree that isn't there only has its branch
+/// left to remove.
 pub fn remove_if_clean(worktree: &Worktree, base: &str) -> WorktreeState {
-    let clean = has_changes(&worktree.path).is_ok_and(|changes| !changes);
-    let moved = ["HEAD", &branch_ref(&worktree.branch)]
-        .iter()
-        .any(|at| git(&worktree.path, &["rev-parse", at]).map_or(true, |commit| commit.trim() != base));
+    let there = worktree.path.exists();
+    let clean = !there || has_changes(&worktree.path).is_ok_and(|changes| !changes);
+    let at_base = |dir: &Path, at: &str| git(dir, &["rev-parse", at]).is_ok_and(|commit| commit.trim() == base);
+    let moved = !at_base(&worktree.repo, &branch_ref(&worktree.branch)) || (there && !at_base(&worktree.path, "HEAD"));
     if !clean || moved {
         return WorktreeState::Kept;
     }
     let path = worktree.path.to_string_lossy();
-    let removed = git(&worktree.repo, &["worktree", "remove", &path])
-        .and_then(|_| git(&worktree.repo, &["branch", "--quiet", "-D", &worktree.branch]));
+    let gone = match there {
+        true => git(&worktree.repo, &["worktree", "remove", &path]).map(|_| ()),
+        false => Ok(()),
+    };
+    let removed = gone.and_then(|()| git(&worktree.repo, &["branch", "--quiet", "-D", &worktree.branch]));
     match removed {
         Ok(_) => WorktreeState::Removed,
         Err(_) => WorktreeState::Kept,

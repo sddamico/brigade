@@ -872,7 +872,13 @@ fn renew(settings: &Settings, run: &RunId) -> bool {
         return false;
     };
     match dir.state() {
-        State::Running | State::Waiting => dir.renew_lease().is_ok(),
+        State::Running | State::Waiting => {
+            // The next renewal is due long before the lease lapses.
+            if let Err(error) = dir.renew_lease() {
+                say(format_args!("brigade: couldn't renew run {run}'s lease: {error}\n"));
+            }
+            true
+        }
         State::Lost => {
             let run = run.clone();
             std::thread::spawn(move || {
@@ -884,7 +890,10 @@ fn renew(settings: &Settings, run: &RunId) -> bool {
             });
             false
         }
-        State::Finished(_) => false,
+        State::Finished(outcome) => {
+            dir.log_outcome(&outcome);
+            false
+        }
     }
 }
 

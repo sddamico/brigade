@@ -16,7 +16,7 @@ use crate::harness::Harness;
 use crate::invocation;
 use crate::json;
 use crate::kinded::Kinded;
-use crate::lock::{lock_dir, write_atomic};
+use crate::lock::{FileLock, is_held, lock, lock_dir, write_atomic};
 use crate::process::{Tree, is_alive};
 use crate::roster;
 use crate::run_id::RunId;
@@ -715,13 +715,19 @@ impl RunDir {
         })
     }
 
-    /// Drops a run that never started.
+    /// Drops a run that never started. Why it didn't is the error to report,
+    /// so a directory that can't be removed is left for a prune.
     fn discard(self) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "why the run didn't start is the error to report"
-        )]
-        let _ = fs::remove_dir_all(&self.path);
+        self.delete();
+    }
+
+    /// Deletes the run, and says whether it could. Its record goes first:
+    /// with that and no outcome, what a kill left would read as a lost run.
+    fn delete(&self) -> bool {
+        match fs::remove_file(self.file("run.json")) {
+            Err(error) if error.kind() != ErrorKind::NotFound => false,
+            Ok(()) | Err(_) => fs::remove_dir_all(&self.path).is_ok(),
+        }
     }
 
     pub fn worktree_report(&self) -> Option<WorktreeReport> {
@@ -814,18 +820,19 @@ impl RunDir {
 
     pub(crate) fn write_outcome(&self, outcome: &Outcome) -> Result<(), String> {
         write_atomic(&self.file("result.json"), json::pretty(outcome).as_bytes())?;
+        self.log_outcome(outcome);
+        Ok(())
+    }
+
+    /// Logs the run's `run_finished`, unless it's logged already. Whoever
+    /// recorded the outcome may have been killed before it got to this, so
+    /// anyone who finds the run finished may call it.
+    pub(crate) fn log_outcome(&self, outcome: &Outcome) {
         if let Ok(record) = self.record()
-            && let Err(error) = events::run_finished(
-                &self.settings,
-                &record.id,
-                &record.route().agent,
-                &record.route().account,
-                outcome.status(),
-            )
+            && let Err(error) = events::runs_finished(&self.settings, vec![finished(&record, outcome)])
         {
             note(&format!("couldn't log the run's outcome as an event: {error}"));
         }
-        Ok(())
     }
 
     pub(crate) fn outcome(&self) -> Option<Outcome> {
@@ -885,16 +892,28 @@ impl RunDir {
         if let Some(outcome) = self.outcome() {
             return State::Finished(outcome);
         }
-        match self.pid("pid") {
-            Some(pid) if !is_alive(pid) => match self.outcome() {
+        // With neither a lock nor a pid, the starter hasn't got that far yet.
+        match self.worker_lives().unwrap_or_else(|| !self.never_got_a_worker()) {
+            false => match self.outcome() {
                 Some(outcome) => State::Finished(outcome),
                 None => State::Lost,
             },
-            None if self.never_got_a_worker() => State::Lost,
-            // No pid yet means the starter hasn't recorded its worker yet.
-            _ if self.is_waiting() => State::Waiting,
-            _ => State::Running,
+            true if self.is_waiting() => State::Waiting,
+            true => State::Running,
         }
+    }
+
+    /// Whether the run's worker is there, or None when it never got one. Its
+    /// lock tells: a pid may by now be another process's, as after a reboot,
+    /// and isn't recorded when the starter is killed as it starts the worker.
+    fn worker_lives(&self) -> Option<bool> {
+        // A run an earlier brigade started has only its worker's pid.
+        is_held(&self.file("worker.lock")).or_else(|| self.pid("pid").map(is_alive))
+    }
+
+    /// Takes the lock its worker holds as long as it lives.
+    fn hold_worker_lock(&self) -> Result<FileLock, String> {
+        lock(&self.file("worker.lock"))
     }
 
     /// Whether the run's start window has passed with no worker recorded.
@@ -1087,7 +1106,7 @@ pub fn start(
     settings: &Settings,
     run: NewRun,
     task: &Task,
-    spawn: &dyn Fn(&RunRecord, &RunDir) -> Result<Child, String>,
+    spawn: &dyn Fn(&RunRecord, &RunDir, FileLock) -> Result<Child, String>,
 ) -> Result<(RunRecord, RunDir, Child), StartError> {
     prune(settings, KEEP_RUNS, Some(&run.cwd));
     events::prune_or_warn(settings, KEEP_RUNS);
@@ -1125,9 +1144,13 @@ pub fn start(
         harness_session: None,
         wait: run.wait,
     };
-    let request = dir.write_request(&record, task.as_str()).map_err(StartError::RunDir);
-    let started = request.and_then(|_| {
-        let mut child = spawn(&record, &dir).map_err(StartError::Worker)?;
+    // Held before the request makes this a run, so no one finds it without a worker.
+    let request = dir
+        .hold_worker_lock()
+        .and_then(|held| dir.write_request(&record, task.as_str()).map(|()| held))
+        .map_err(StartError::RunDir);
+    let started = request.and_then(|held| {
+        let mut child = spawn(&record, &dir, held).map_err(StartError::Worker)?;
         match dir.write_pid(child.id()) {
             Ok(()) => Ok(child),
             Err(error) => {
@@ -1152,14 +1175,15 @@ pub fn start(
 }
 
 /// Starts the worker for a run in a session of its own, so it outlives the
-/// shell call that started it. `start` records its pid.
-pub fn spawn_worker(record: &RunRecord, dir: &RunDir) -> Result<Child, String> {
+/// shell call that started it. `held` is its lock, which it keeps as its stdin
+/// for as long as it lives. `start` records its pid.
+pub fn spawn_worker(record: &RunRecord, dir: &RunDir, held: FileLock) -> Result<Child, String> {
     let exe = std::env::current_exe().map_err(|e| format!("can't find the brigade binary: {e}"))?;
     let log = fs::File::create(dir.file("worker.log")).map_err(|e| format!("can't create the worker log: {e}"))?;
     let mut command = Command::new(exe);
     command
         .args(["__exec", record.id.as_str()])
-        .stdin(Stdio::null())
+        .stdin(held)
         .stdout(Stdio::null())
         .stderr(log);
     // SAFETY: setsid is async-signal-safe.
@@ -1170,6 +1194,16 @@ pub fn spawn_worker(record: &RunRecord, dir: &RunDir) -> Result<Child, String> {
         });
     }
     command.spawn().map_err(|e| format!("can't start the worker: {e}"))
+}
+
+/// The event of a run that ended with `outcome`.
+fn finished(record: &RunRecord, outcome: &Outcome) -> events::Kind {
+    events::Kind::RunFinished {
+        run: record.id.clone(),
+        agent: record.route().agent.clone(),
+        account: record.route().account.clone(),
+        state: outcome.status(),
+    }
 }
 
 /// How many runs are running on each account, each on its current route.
@@ -1245,23 +1279,29 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
     let (old, kept): (Vec<Run>, Vec<Run>) = list(settings)
         .into_iter()
         .partition(|run| matches!(run.state, State::Finished(_)) && run.record.started_at <= cutoff);
+    // The same goes for a run whose worker recorded its outcome and died
+    // before logging it.
+    let ended = kept.iter().filter_map(|run| match &run.state {
+        State::Finished(outcome) => Some(finished(&run.record, outcome)),
+        State::Waiting | State::Running | State::Lost => None,
+    });
+    if let Err(error) = events::runs_finished(settings, ended.collect()) {
+        note(&format!("couldn't log the runs that finished: {error}"));
+    }
     let in_use: Vec<&Path> = kept
         .iter()
         .filter_map(|run| run.record.worktree.as_ref())
         .map(|worktree| worktree.path.as_path())
         .collect();
+    let unused =
+        |worktree: &Path| !in_use.contains(&worktree) && starting_in.is_none_or(|cwd| !cwd.starts_with(worktree));
     let pruned = old
         .into_iter()
         .filter(|run| {
-            if let Some(worktree) = run
-                .record
-                .owned_worktree()
-                .filter(|w| !in_use.contains(&w.path.as_path()))
-                .filter(|w| starting_in.is_none_or(|cwd| !cwd.starts_with(&w.path)))
-            {
+            if let Some(worktree) = run.record.owned_worktree().filter(|w| unused(&w.path)) {
                 worktree::tidy_abandoned(worktree);
             }
-            fs::remove_dir_all(run.dir.path()).is_ok()
+            run.dir.delete()
         })
         .count();
     // brigade can't wait on, cancel or count a run another version wrote. A
@@ -1275,8 +1315,14 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
             Err(OpenError::NoSuchRun { .. }) => dir.age() > KEEP_RUNS,
             Ok(_) => false,
         })
-        .filter(|dir| !dir.pid("pid").is_some_and(is_alive))
-        .filter(|dir| fs::remove_dir_all(dir.path()).is_ok())
+        .filter(|dir| dir.worker_lives() != Some(true))
+        .filter(|dir| {
+            let run = dir.path.file_name().and_then(|name| RunId::parse(name.to_str()?).ok());
+            if let (Err(OpenError::NoSuchRun { .. }), Some(run)) = (dir.record(), run) {
+                worktree::tidy_unrecorded(settings, &run, unused);
+            }
+            dir.delete()
+        })
         .count();
     pruned.saturating_add(unreadable)
 }
@@ -1388,7 +1434,8 @@ pub(crate) mod tests {
             resume: None,
             wait: false,
         };
-        let cant_fork = |_: &RunRecord, _: &RunDir| Err("can't start the worker: out of processes".to_string());
+        let cant_fork =
+            |_: &RunRecord, _: &RunDir, _: FileLock| Err("can't start the worker: out of processes".to_string());
 
         let started = start(&settings, run, &Task::new("go").unwrap(), &cant_fork);
         assert_eq!(
@@ -1420,7 +1467,7 @@ pub(crate) mod tests {
             wait: false,
         };
         let worker = std::cell::Cell::new(0);
-        let unrecorded = |_: &RunRecord, dir: &RunDir| {
+        let unrecorded = |_: &RunRecord, dir: &RunDir, _: FileLock| {
             let child = Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())?;
             worker.set(pid(child.id()));
             // Its pid can't be written now.

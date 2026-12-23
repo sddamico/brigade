@@ -4956,6 +4956,20 @@ fn reaping_a_lost_run_stops_its_harnesss_whole_process_group() {
     );
 }
 
+/// As after a reboot, when pids are handed out again from the start.
+#[test]
+fn a_lost_run_whose_workers_pid_went_to_another_process_is_reaped() {
+    let sandbox = Sandbox::new();
+    let (id, _) = lose_worker(&sandbox);
+    fs::write(sandbox.run_dir(&id).join("pid"), std::process::id().to_string()).unwrap();
+    let waited = sandbox.brigade(&["wait", &id, "--timeout", "5"]);
+    assert!(
+        stderr(&waited).contains("brigade's worker process died before the run finished"),
+        "{}",
+        stderr(&waited)
+    );
+}
+
 #[test]
 fn concurrent_reapers_of_a_lost_worktree_run_record_one_outcome() {
     let sandbox = Sandbox::new();
@@ -4967,6 +4981,8 @@ fn concurrent_reapers_of_a_lost_worktree_run_record_one_outcome() {
     );
     let worktree = started.worktree.unwrap().path;
     let harness = sandbox.harness_pid("codex");
+    // The harness itself dies with the worker, so what's left to stop is its child.
+    await_pid(&sandbox.root().join("calls/codex/sleep"));
     kill_worker(&sandbox, &started.id);
 
     let reapers: Vec<Child> = (0..6)
@@ -6230,6 +6246,30 @@ fn an_mcp_server_reaps_a_lost_run_and_logs_its_end_without_a_wait() {
         eventually(Duration::from_secs(5), || group_is_gone(harness)),
         "the harness outlived the server's reaping"
     );
+}
+
+#[test]
+fn an_mcp_server_keeps_a_run_whose_lease_it_couldnt_write_once() {
+    let sandbox = Sandbox::new();
+    let mut server = sandbox.command(&[]);
+    server.env("FAKE_SLEEP", "30").env("BRIGADE_LEASE_SECS", "4");
+    let mut mcp = Mcp::start(server);
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "astra", "cwd": sandbox.work(), "task": "job" }),
+    );
+    assert!(!failed, "{started}");
+    let id = started["run"]["id"].as_str().unwrap();
+    let dir = sandbox.run_dir(id);
+    await_pid(&dir.join("harness.pid"));
+
+    // Longer than the server goes between renewals, shorter than the lease.
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    std::thread::sleep(Duration::from_millis(1_800));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    std::thread::sleep(Duration::from_secs(6));
+    let (view, _) = mcp.call("wait", serde_json::json!({ "run": id, "timeout": 1 }));
+    assert_eq!(view["status"], "running", "{view}");
 }
 
 #[test]
