@@ -861,7 +861,10 @@ impl RunDir {
         // The worker saves the harness's pid before its tree, so with no pid
         // it never started the harness.
         let stopped = match self.pid("harness.pid") {
-            Some(harness) => Tree::kill_left(&saved, harness),
+            Some(harness) => {
+                let recorded = fs::metadata(self.file("harness.pid")).and_then(|file| file.modified());
+                Tree::kill_left(&saved, harness, recorded.ok())
+            }
             None => Ok(0),
         };
         if let Ok(record) = self.record() {

@@ -667,7 +667,7 @@ fn run_harness_once(
     // running. One that exits by itself chose what to leave, such as a server
     // the task asked it to start.
     if status.signal().is_some()
-        && let Err(error) = Tree::kill_left(&saved, child.id() as i32)
+        && let Err(error) = Tree::kill_left(&saved, child.id() as i32, None)
     {
         note(&format!("couldn't stop what it left running: {error}"));
     }

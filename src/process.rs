@@ -11,7 +11,10 @@ use crate::worker_log::note;
 use std::collections::{BTreeSet, HashMap};
 use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
+
+/// `ps` gives a process's age in whole seconds.
+const START_SLACK: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Default)]
 pub struct Tree {
@@ -81,11 +84,22 @@ impl Tree {
     /// session of its own. The group is left alone if its pid now belongs to a
     /// process other than the saved one (a pid isn't reused while its group
     /// has members), and a saved process if its start time no longer matches.
+    /// A worker can die after starting the harness and before saving it in a
+    /// tree. The harness is then known by having started by `recorded`, when
+    /// the worker noted its pid, or None once the harness is known to be gone.
     /// Returns how many processes it stopped.
-    pub fn kill_left(saved: &[(i32, String)], harness: i32) -> Result<usize, String> {
+    pub fn kill_left(saved: &[(i32, String)], harness: i32, recorded: Option<SystemTime>) -> Result<usize, String> {
         let table = process_table()?;
         let is_saved = |row: &Row| saved.iter().any(|(pid, start)| *pid == row.pid && *start == row.start);
-        let reused = table.iter().any(|row| row.pid == harness && !is_saved(row));
+        let in_a_tree = saved.iter().any(|(pid, _)| *pid == harness);
+        let since_recorded = recorded
+            .filter(|_| !in_a_tree)
+            .map(|at| at.elapsed().unwrap_or_default());
+        let started_by_then =
+            |row: &Row| since_recorded.is_some_and(|since| row.age.is_some_and(|age| age + START_SLACK >= since));
+        let reused = table
+            .iter()
+            .any(|row| row.pid == harness && !is_saved(row) && !started_by_then(row));
         let group: Vec<i32> = match reused {
             true => Vec::new(),
             false => table
@@ -250,6 +264,8 @@ struct Row {
     pid: i32,
     ppid: i32,
     pgid: i32,
+    /// How long ago it started. None when `ps` prints something else.
+    age: Option<Duration>,
     start: String,
 }
 
@@ -267,7 +283,7 @@ pub fn in_codex_linux_sandbox() -> bool {
 
 fn process_table() -> Result<Vec<Row>, String> {
     let output = Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,pgid=,lstart="])
+        .args(["-A", "-o", "pid=,ppid=,pgid=,etime=,lstart="])
         .output()
         .map_err(|e| format!("can't run ps: {e}"))?;
     if !output.status.success() {
@@ -279,8 +295,66 @@ fn process_table() -> Result<Vec<Row>, String> {
             let mut fields = line.split_whitespace();
             let mut number = || fields.next()?.parse::<i32>().ok();
             let (pid, ppid, pgid) = (number()?, number()?, number()?);
+            let age = elapsed(fields.next()?);
             let start = fields.collect::<Vec<_>>().join(" ");
-            Some(Row { pid, ppid, pgid, start })
+            Some(Row {
+                pid,
+                ppid,
+                pgid,
+                age,
+                start,
+            })
         })
         .collect())
+}
+
+/// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`.
+fn elapsed(etime: &str) -> Option<Duration> {
+    let (days, clock) = etime.split_once('-').unwrap_or(("0", etime));
+    let mut secs = days.parse::<u64>().ok()? * 24;
+    let clock: Vec<&str> = clock.split(':').collect();
+    let (hours, rest) = match clock.as_slice() {
+        [hours, rest @ ..] if rest.len() == 2 => (hours.parse::<u64>().ok()?, rest),
+        rest if rest.len() == 2 => (0, rest),
+        _ => return None,
+    };
+    secs += hours;
+    for part in rest {
+        secs = secs * 60 + part.parse::<u64>().ok()?;
+    }
+    Some(Duration::from_secs(secs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::CommandExt;
+
+    #[test]
+    fn a_harness_its_worker_never_saved_in_a_tree_is_stopped_unless_its_pid_was_reused() {
+        let mut harness = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let pid = harness.id() as i32;
+        let now = SystemTime::now();
+
+        let long_before_it_started = now - Duration::from_secs(60);
+        assert_eq!(Tree::kill_left(&[], pid, Some(long_before_it_started)), Ok(0));
+        assert_eq!(Tree::kill_left(&[], pid, None), Ok(0));
+        let another_start = (pid, "another start".to_string());
+        assert_eq!(Tree::kill_left(&[another_start], pid, Some(now)), Ok(0));
+        assert!(harness.try_wait().unwrap().is_none());
+
+        let left_by_an_earlier_attempt = (i32::MAX, "gone".to_string());
+        assert_eq!(Tree::kill_left(&[left_by_an_earlier_attempt], pid, Some(now)), Ok(1));
+        harness.wait().unwrap();
+    }
+
+    #[test]
+    fn reads_the_elapsed_time_ps_prints() {
+        let secs = |etime| elapsed(etime).map(|age| age.as_secs());
+        assert_eq!(secs("00:07"), Some(7));
+        assert_eq!(secs("12:34"), Some(12 * 60 + 34));
+        assert_eq!(secs("01:02:03"), Some(3_723));
+        assert_eq!(secs("9-07:42:34"), Some(9 * 86_400 + 7 * 3_600 + 42 * 60 + 34));
+        assert_eq!(secs("-"), None);
+    }
 }

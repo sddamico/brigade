@@ -4844,8 +4844,11 @@ fn group_is_gone(group: i32) -> bool {
     unsafe { libc::killpg(group, 0) == -1 }
 }
 
+/// Kills a run's worker once it has noted its harness's pid, which a reaper
+/// needs to find the harness.
 fn kill_worker(sandbox: &Sandbox, id: &str) {
     let worker = await_pid(&sandbox.run_dir(id).join("pid"));
+    await_pid(&sandbox.run_dir(id).join("harness.pid"));
     assert_eq!(unsafe { libc::kill(worker, libc::SIGKILL) }, 0);
     assert!(
         eventually(Duration::from_secs(5), || !is_alive(worker)),
@@ -6095,6 +6098,7 @@ fn a_worker_the_mcp_server_started_reads_as_gone_once_it_dies() {
     let id = started["run"]["id"].as_str().unwrap();
     let harness = sandbox.harness_pid("codex");
     let worker = await_pid(&sandbox.run_dir(id).join("pid"));
+    await_pid(&sandbox.run_dir(id).join("harness.pid"));
     assert_eq!(unsafe { libc::kill(worker, libc::SIGKILL) }, 0);
 
     // The server is the worker's parent, so it's the one to reap it.
