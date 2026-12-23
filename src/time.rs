@@ -65,9 +65,10 @@ fn broken_down(epoch: u64, utc: bool) -> libc::tm {
     }
 }
 
-/// An RFC 3339 UTC time, "2026-12-03T12:42:51Z", as agy reports resets.
+/// An RFC 3339 UTC time, "2026-12-03T12:42:51Z", as agy reports resets. One
+/// with an offset instead of the `Z` isn't read.
 pub fn utc_epoch(text: &str) -> Option<u64> {
-    let (date, time) = text.trim_end_matches('Z').split_once('T')?;
+    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
     let mut date = date.split('-').map(|p| p.parse::<i32>());
     let mut time = time.split(['.', ':']).map(|p| p.parse::<i32>());
     // SAFETY: an all-zero tm is valid.
@@ -163,5 +164,10 @@ mod tests {
     #[test]
     fn reads_agys_utc_reset_times() {
         assert_eq!(utc_epoch("2026-12-03T12:42:51Z"), Some(1_796_301_771));
+        assert_eq!(
+            utc_epoch("2026-12-03T12:42:51.5-05:00"),
+            None,
+            "that's five hours later"
+        );
     }
 }

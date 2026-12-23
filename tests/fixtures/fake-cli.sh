@@ -22,7 +22,9 @@ case "$name:$1:${2:-}" in
       exit 2
     fi
     if [ "$name" = codex ]; then head -n 3 > /dev/null; fi
-    fixture "$usage.stdout"
+    # Claude names no year, so a recorded date would be past before long. It
+    # leaves the date out of a reset within the day, which is always to come.
+    fixture "$usage.stdout" | sed 's/resets [A-Z][a-z]* [0-9]*, /resets /'
     exit 0 ;;
 esac
 

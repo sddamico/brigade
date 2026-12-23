@@ -650,14 +650,13 @@ pub fn claude_reset(when: &str, now: u64, local_zone: Option<&str>) -> Option<u6
     };
     let (month, day) = date.split_once(' ')?;
     let (month, day) = (month_index(month)?, day.parse().ok()?);
+    // Without a year, it's the one that puts the date closest to now: a reset
+    // that has just passed isn't next year's.
     let (year, ..) = local_date(now);
-    let at = local_epoch(year, month, day, hour, minute)?;
-    if at < now {
-        // A date that's already past is next year's.
-        local_epoch(year.checked_add(1)?, month, day, hour, minute)
-    } else {
-        Some(at)
-    }
+    [year.checked_sub(1)?, year, year.checked_add(1)?]
+        .into_iter()
+        .filter_map(|year| local_epoch(year, month, day, hour, minute))
+        .min_by_key(|at| at.abs_diff(now))
 }
 
 fn month_index(name: &str) -> Option<i32> {
@@ -1243,6 +1242,16 @@ mod tests {
         assert_eq!(
             local_time(claude_reset("Jan 4, 9am", now, None).unwrap()).get(..16),
             Some("2027-01-04 09:00")
+        );
+        assert_eq!(
+            local_time(claude_reset("Nov 27, 9pm", now, None).unwrap()).get(..16),
+            Some("2026-11-27 21:00"),
+            "an hour ago, not next year"
+        );
+        let new_year = local_epoch_for_tests(2027, 0, 1, 0, 5);
+        assert_eq!(
+            local_time(claude_reset("Dec 31, 11pm", new_year, None).unwrap()).get(..16),
+            Some("2026-12-31 23:00")
         );
         assert_eq!(claude_reset("soon…", now, None), None);
     }
