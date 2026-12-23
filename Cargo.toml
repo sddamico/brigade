@@ -21,6 +21,12 @@ toml = "1"
 proptest = { version = "1.12", default-features = false, features = ["std", "bit-set"] }
 tempfile = "3"
 
+# Built with the tests and preloaded into brigade by tests/crash/main.rs.
+[[example]]
+name = "crash_shim"
+path = "tests/crash/shim.rs"
+crate-type = ["cdylib"]
+
 # Lints that catch defects; style is left to rustfmt and clippy's defaults. An
 # exception is an `#[expect(lint, reason = "...")]` on the smallest item it
 # covers, which fails too once nothing under it needs it. clippy.toml has the
