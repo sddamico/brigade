@@ -4865,10 +4865,12 @@ fn kill_worker(sandbox: &Sandbox, id: &str) {
     );
 }
 
-/// A detached run whose worker is killed once its harness is going.
+/// A detached run whose worker is killed once its harness has started the
+/// sleep that outlives it.
 fn lose_worker(sandbox: &Sandbox) -> (String, i32) {
     let id = detach_with(sandbox, &["astra", "job"], &[("FAKE_SLEEP", "30")]).id;
     let harness = sandbox.harness_pid("codex");
+    await_pid(&sandbox.root().join("calls/codex/sleep"));
     kill_worker(sandbox, &id);
     assert!(!group_is_gone(harness), "the harness's sleep should outlive its worker");
     (id, harness)

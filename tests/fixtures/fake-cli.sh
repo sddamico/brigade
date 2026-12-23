@@ -61,7 +61,11 @@ time.sleep(60)
 fi
 # What the harness prints before it gets on with the task, such as its session.
 [ -n "${FAKE_FIRST:-}" ] && fixture "$FAKE_FIRST.stdout"
-[ -n "${FAKE_SLEEP:-}" ] && sleep "$FAKE_SLEEP"
+if [ -n "${FAKE_SLEEP:-}" ]; then
+  sleep "$FAKE_SLEEP" &
+  printf '%s\n' "$!" > "$log/sleep"
+  wait "$!"
+fi
 [ -n "${FAKE_WRITE:-}" ] && printf 'changed\n' > "$FAKE_WRITE"
 [ -n "${FAKE_BRANCH:-}" ] && git checkout -qb "$FAKE_BRANCH"
 [ -n "${FAKE_ESCAPE:-}" ] && git -C "$FAKE_ESCAPE" checkout -qb escaped
