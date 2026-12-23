@@ -196,7 +196,7 @@ fn pieces(value: &str) -> Vec<Piece<'_>> {
                 let end = after
                     .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                     .unwrap_or(after.len());
-                after.split_at(end)
+                after.split_at_checked(end).unwrap_or((after, ""))
             }
         };
         if name.is_empty() {

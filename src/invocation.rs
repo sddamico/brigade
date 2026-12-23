@@ -635,7 +635,7 @@ pub fn claude_reset(when: &str, now: u64, local_zone: Option<&str>) -> Option<u6
         None => (None, when),
     };
     let clock = clock.to_lowercase();
-    let (time, meridiem) = clock.split_at(clock.len().checked_sub(2)?);
+    let (time, meridiem) = clock.split_at_checked(clock.len().checked_sub(2)?)?;
     let (hour, minute) = match time.split_once(':') {
         Some((h, m)) => (h.parse::<i32>().ok()?, m.parse::<i32>().ok()?),
         None => (time.parse::<i32>().ok()?, 0),
@@ -1244,6 +1244,7 @@ mod tests {
             local_time(claude_reset("Jan 4, 9am", now, None).unwrap()).get(..16),
             Some("2027-01-04 09:00")
         );
+        assert_eq!(claude_reset("soon…", now, None), None);
     }
 
     #[test]

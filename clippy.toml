@@ -12,5 +12,6 @@ disallowed-methods = [
     { path = "std::env::vars_os", reason = "read them from the Env snapshot main.rs takes" },
     { path = "std::env::set_var", reason = "the environment is read once, at startup" },
     { path = "std::env::remove_var", reason = "the environment is read once, at startup" },
+    { path = "str::split_at", reason = "it panics inside a character: use split_at_checked" },
     { path = "std::fs::write", reason = "a crash can leave half a file: use lock::write_atomic" },
 ]
