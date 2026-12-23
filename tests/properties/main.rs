@@ -12,4 +12,6 @@
 
 mod accounts;
 mod harness_output;
+mod run_ids;
+mod templates;
 mod worktrees;

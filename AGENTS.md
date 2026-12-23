@@ -39,10 +39,10 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `skills/<name>/SKILL.template.md`: the plugin's skills as written (`Skill` in render.rs): `brigade`, how to brief, start and follow up each agent, and `orchestrate`, how to share work out across the brigade. render fills the brigade skill's `{{name}}` placeholders with roster facts and constants (the roster table, each host's own and forwarded agents and their models, the wait slice, depth and lease), and a placeholder it doesn't fill or a value the template doesn't use is an error. `plugin/skills/<name>/SKILL.md` is generated from each in full: edit the template, never the generated file
 - `tests/cli.rs`: brigade's commands and MCP server against fake harness CLIs
 - `tests/generated.rs`: the drift test
-- `tests/properties/`: rules that hold for any input, checked with proptest: `accounts.rs` takes an account through random histories of runs, limits, quotas and clears, `harness_output.rs` reads whatever a harness might print, and `worktrees.rs` does to a real git worktree what an agent might and checks that none of its work is lost. `src/worker/route_choice.rs` is the one inside the crate: runs looking for a slot take the route the glossary says
+- `tests/properties/`: rules that hold for any input, checked with proptest: `accounts.rs` takes an account through random histories of runs, limits, quotas and clears, `harness_output.rs` reads whatever a harness might print, `templates.rs` fills what a roster might write, `run_ids.rs` takes ids from outside, and `worktrees.rs` does to a real git worktree what an agent might and checks that none of its work is lost. `src/worker/route_choice.rs` is the one inside the crate: runs looking for a slot take the route the glossary says
 - `tests/fixtures/`: harness stdout and stderr cases shared by the fake CLI and parser tests
 - `tests/harnesses/`: brigade against the real Claude Code, Codex and agy, ignored by default. `mock.rs` is the model server they call: it plays a script of steps (a reply, a tool call, a usage limit, a refused request), one per model request. `.github/workflows/harnesses.yml` runs it daily with the newest version of each CLI
-- `tests/dst.rs`: a test binary of its own, so it can set `TZ` before anything reads local time
+- `tests/reset_times.rs`: reset times as each harness words them, read in one time zone after another. A test binary of its own, so nothing else reads local time while it changes `TZ`
 
 ## Decisions
 
