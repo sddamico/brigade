@@ -867,6 +867,9 @@ fn tail_lines(text: &str, n: usize) -> String {
 }
 
 #[cfg(test)]
+mod route_choice;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::accounts::Reset;
