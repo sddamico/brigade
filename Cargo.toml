@@ -18,6 +18,7 @@ serde_path_to_error = "0.1"
 toml = "1"
 
 [dev-dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std", "bit-set"] }
 tempfile = "3"
 
 # Lints that catch defects; style is left to rustfmt and clippy's defaults. An

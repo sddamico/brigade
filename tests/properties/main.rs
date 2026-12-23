@@ -1,0 +1,13 @@
+//! Rules that hold whatever happens, checked against generated input: every
+//! sequence of runs and limits an account can go through, and whatever a
+//! harness prints. A failure is cut down to the smallest input that shows it
+//! and saved in `tests/proptest-regressions/`, to be replayed first from then on.
+
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    reason = "the times and counts a test generates are small"
+)]
+
+mod accounts;
+mod harness_output;
