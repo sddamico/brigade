@@ -618,4 +618,19 @@ mod tests {
             assert_eq!(codex_quotas(&result).unwrap(), []);
         }
     }
+
+    #[test]
+    fn a_usage_read_gives_up_at_its_timeout() {
+        let started = Instant::now();
+        assert!(output(Command::new("sleep").arg("60"), "`sleep`", Duration::from_secs(1)).is_err());
+        assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn an_agy_window_that_resets_at_the_epoch_has_no_reset_time() {
+        let text = include_str!("../tests/fixtures/agy/used-up-usage.stdout");
+        let quotas = agy_quotas(&text.replace("2030-03-17T17:46:40Z", "1970-01-01T00:00:00Z")).unwrap();
+        assert!(!quotas.is_empty());
+        assert!(quotas.iter().all(|quota| quota.resets_at.is_none()), "{quotas:?}");
+    }
 }

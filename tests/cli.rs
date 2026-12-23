@@ -6528,3 +6528,130 @@ fn an_answer_that_cant_be_written_is_a_failure_that_says_so() {
         stderr(&output)
     );
 }
+
+#[test]
+fn a_harness_that_isnt_installed_is_named() {
+    let sandbox = Sandbox::new();
+    fs::remove_file(sandbox.root().join("bin/codex")).unwrap();
+    // Only the sandbox's, or the machine's own codex would run.
+    let output = sandbox
+        .command(&["run", "sol", "job"])
+        .env("PATH", sandbox.root().join("bin"))
+        .output()
+        .unwrap();
+    assert!(stderr(&output).contains("`codex` isn't on PATH"), "{}", stderr(&output));
+}
+
+#[test]
+fn a_follow_up_in_an_off_branch_worktree_is_told_so() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    let (_, StartedWorktree { path, .. }) = left_after_committing(
+        &sandbox,
+        "own",
+        &[("FAKE_OTHER_COMMIT", "other.txt"), ("FAKE_DIRTY", "self.txt")],
+    );
+    sandbox.brigade(&["run", "opus", "--write", "--cwd", path.to_str().unwrap(), "more"]);
+    let prompt = sandbox.call("claude", "stdin");
+    assert!(prompt.contains("but not checked out on its branch"), "{prompt}");
+}
+
+#[test]
+fn starting_a_run_prunes_week_old_events() {
+    let sandbox = Sandbox::new();
+    let log = sandbox.root().join("state/brigade/events.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let line =
+        |id: u32| format!("{{\"id\":{id},\"at\":1000,\"name\":\"limit_lifted\",\"data\":{{\"account\":\"agy\"}}}}\n");
+    fs::write(&log, line(1) + &line(2)).unwrap();
+    sandbox.brigade(&["run", "sol", "job"]);
+    assert!(!fs::read_to_string(&log).unwrap().contains("\"id\":1,"));
+}
+
+#[test]
+fn a_worktree_whose_start_isnt_known_keeps_its_commits() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let started = detach_with(
+        &sandbox,
+        &["sol", "--write", "--worktree", "go"],
+        &[("FAKE_COMMIT", "self.txt")],
+    );
+    let StartedWorktree { branch, path } = started.worktree.unwrap();
+    assert!(sandbox.brigade(&["wait", &started.id]).status.success());
+    sandbox.brigade(&["run", "opus", "--write", "--cwd", path.to_str().unwrap(), "look"]);
+    sandbox.git_in(&work, &["config", "--unset", &format!("branch.{branch}.brigadeBase")]);
+    age_run(&sandbox, &started.id, 8);
+    sandbox.brigade(&["run", "opus", "unrelated"]);
+    sandbox.brigade(&["runs", "--prune"]);
+    assert_eq!(
+        sandbox.git_in(&work, &["log", "--format=%s", &format!("main..{branch}")]),
+        "agent's own commit\n"
+    );
+}
+
+#[test]
+fn a_user_roster_that_cant_be_read_isnt_taken_for_none() {
+    let sandbox = Sandbox::new();
+    fs::create_dir_all(sandbox.user_roster_file()).unwrap();
+    let output = sandbox.brigade(&["run", "sol", "job"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("roster.toml"), "{}", stderr(&output));
+}
+
+#[test]
+fn the_server_speaks_the_version_its_host_asked_for() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let reply = mcp.request("initialize", serde_json::json!({ "protocolVersion": "2025-06-18" }));
+    assert_eq!(reply["result"]["protocolVersion"], "2025-06-18", "{reply}");
+}
+
+#[test]
+fn events_list_names_each_event() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let reply = mcp.request("events/list", serde_json::json!({}));
+    let names: Vec<&str> = reply["result"]["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["run_finished", "limit_hit", "limit_lifted"]);
+}
+
+#[test]
+fn a_poll_leaves_out_old_events_only_when_asked() {
+    let sandbox = Sandbox::new();
+    let log = sandbox.root().join("state/brigade/events.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let at = now() - 60;
+    fs::write(
+        &log,
+        format!("{{\"id\":1,\"at\":{at},\"name\":\"limit_lifted\",\"data\":{{\"account\":\"agy\"}}}}\n"),
+    )
+    .unwrap();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let mut found = |params| {
+        mcp.request("events/poll", params)["result"]["events"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(found(serde_json::json!({ "name": "limit_lifted", "cursor": "0" })), 1);
+    assert_eq!(
+        found(serde_json::json!({ "name": "limit_lifted", "cursor": "0", "maxAgeMs": 1000 })),
+        0
+    );
+}
+
+#[test]
+fn a_request_still_going_when_stdin_closes_is_answered() {
+    let sandbox = Sandbox::new();
+    let wait = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": "next_event", "arguments": { "cursor": "0", "timeout": 50 } } });
+    let ping = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" });
+    let output = sandbox.brigade_with_stdin(&["mcp"], &format!("{wait}\n{ping}\n"));
+    assert_eq!(stdout(&output).lines().count(), 2, "{}", stdout(&output));
+}

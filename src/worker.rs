@@ -1071,4 +1071,19 @@ mod tests {
             "{state:?}"
         );
     }
+
+    #[test]
+    fn a_probe_whose_worker_died_lets_the_next_run_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        let neon = neon();
+        clock.set(backoff(&settings, &neon));
+        let (_, probe) = waiting_run(&settings, &neon);
+        assert_eq!(claim_first_route(&settings, &probe), None);
+        let mut gone = Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        probe.write_pid(gone.id()).unwrap();
+        let (_, next) = waiting_run(&settings, &neon);
+        assert_eq!(claim_first_route(&settings, &next), None);
+    }
 }

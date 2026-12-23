@@ -1263,4 +1263,25 @@ mod tests {
         assert!(claude_reset("1am (America/New_York)", now, zone).is_some());
         assert_eq!(claude_reset("1am (Mars/Olympus_Mons)", now, zone), None);
     }
+
+    #[test]
+    fn a_codex_limit_only_an_error_event_names_is_a_limit() {
+        let stdout = r#"{"type":"turn.started"}
+{"type":"error","message":"You've hit your usage limit."}"#;
+        assert!(matches!(parsed(&CODEX, stdout).result, Err(ParseFailure::Limited(_))));
+    }
+
+    #[test]
+    fn only_a_codex_agents_message_is_its_reply() {
+        let stdout = r#"{"type":"turn.started"}
+{"type":"item.completed","item":{"type":"agent_message","text":"the reply"}}
+{"type":"item.completed","item":{"type":"reasoning","text":"a thought"}}
+{"type":"turn.completed"}"#;
+        assert_eq!(
+            parsed(&CODEX, stdout).result,
+            Ok(Reply {
+                message: "the reply".into()
+            })
+        );
+    }
 }

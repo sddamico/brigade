@@ -1876,4 +1876,27 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn a_state_file_that_cant_be_read_is_unreadable_not_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        fs::create_dir_all(state_file(&settings, "agy")).unwrap();
+        assert!(load(&settings, "agy").is_err(), "a limit in it would be missed");
+    }
+
+    #[test]
+    fn the_backoff_doubles_and_never_passes_eight_hours() {
+        let mut state = AccountState::default();
+        let mut at = 1_000;
+        let mut waits = Vec::new();
+        for _ in 0..6 {
+            let Lifts::RetryAt(retry_at) = state.record_limit(&model("helium"), "no", None, at).lifts else {
+                panic!("a limit with no reset time is tried again after a backoff")
+            };
+            waits.push((retry_at - at) / 60);
+            at = retry_at;
+        }
+        assert_eq!(waits, [30, 60, 120, 240, 480, 480]);
+    }
 }

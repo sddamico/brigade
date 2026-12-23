@@ -810,7 +810,7 @@ impl RunDir {
         write_atomic(&self.file("tree.json"), json::compact(saved).as_bytes())
     }
 
-    fn write_pid(&self, pid: u32) -> Result<(), String> {
+    pub(crate) fn write_pid(&self, pid: u32) -> Result<(), String> {
         write_atomic(&self.file("pid"), pid.to_string().as_bytes())
     }
 
@@ -1911,5 +1911,25 @@ pub(crate) mod tests {
         assert!(!finished.path().exists());
         assert!(going.path().exists(), "its worker is still running");
         assert!(starting.path().exists(), "a run being started has no record yet");
+    }
+
+    #[test]
+    fn a_run_directory_that_cant_be_made_is_an_error_not_an_id_to_try_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        assert!(RunDir::allocate(&settings, "no/such").is_err());
+    }
+
+    #[test]
+    fn a_record_that_cant_be_read_is_unreadable_not_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (id, run_dir) = waiting_run(&settings, &neon());
+        fs::remove_file(run_dir.file("run.json")).unwrap();
+        fs::create_dir_all(run_dir.file("run.json")).unwrap();
+        assert!(matches!(
+            RunDir::open(&settings, &id).err(),
+            Some(OpenError::Unreadable { .. })
+        ));
     }
 }

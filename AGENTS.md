@@ -71,6 +71,7 @@ brigade is public and meant for anyone's setup. Nothing in the code, plugin text
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass; CI runs them on Linux and macOS
 - The lints in `Cargo.toml` and `clippy.toml` are there to catch defects, not style: no panics, unchecked arithmetic, `as`, dropped errors or `_` arms on enums, and the clock, the environment and file writes each go through their one place. Fix what they find. Where one is wrong, put `#[expect(lint, reason = "...")]` on the smallest item that needs it, saying why it can't go wrong there
 - When a property fails, proptest saves the case under a `proptest-regressions/` directory: commit it with the fix, and add a plain test for the bug, since a saved case stops meaning the same once its generator changes. After changing a rule a property covers, run it at length with `PROPTEST_CASES=50000 cargo test --release --test properties` (or `--lib route_choice`, where 20000 takes a minute)
+- To find rules no test holds, run `cargo mutants` in a container or a pid namespace of its own: a mutation of `Tree::kill_left` kills every process it can see
 - The CLI tests in `tests/cli.rs` run the binary against `tests/fixtures/fake-cli.sh`. When a harness's flags or output change, update `src/invocation.rs` and the relevant fixture or fake CLI together, and confirm against the real CLI with `cargo test --test harnesses -- --ignored --skip signed_in` before trusting either. A harness behavior brigade relies on belongs in that suite too
 
 ## Releasing

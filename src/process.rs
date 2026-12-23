@@ -291,10 +291,13 @@ struct Row {
 /// user approved to run unsandboxed isn't in one, though Codex still sets its
 /// sandbox variables for it.
 pub fn in_codex_linux_sandbox() -> bool {
-    std::fs::read("/proc/1/cmdline").is_ok_and(|cmdline| {
-        let program = cmdline.split(|&b| b == 0).next().unwrap_or_default();
-        program.rsplit(|&b| b == b'/').next() == Some(b"codex-linux-sandbox".as_slice())
-    })
+    std::fs::read("/proc/1/cmdline").is_ok_and(|cmdline| is_codex_sandbox(&cmdline))
+}
+
+/// Whether a process's command line, as `/proc` gives it, is the sandbox's.
+fn is_codex_sandbox(cmdline: &[u8]) -> bool {
+    let program = cmdline.split(|&b| b == 0).next().unwrap_or_default();
+    program.rsplit(|&b| b == b'/').next() == Some(b"codex-linux-sandbox".as_slice())
 }
 
 fn process_table() -> Result<Vec<Row>, String> {
@@ -376,5 +379,64 @@ mod tests {
         assert_eq!(secs("01:02:03"), Some(3_723));
         assert_eq!(secs("9-07:42:34"), Some(9 * 86_400 + 7 * 3_600 + 42 * 60 + 34));
         assert_eq!(secs("-"), None);
+    }
+
+    /// A harness that does `on_term` when it's told to stop, once it's ready to.
+    fn harness(dir: &std::path::Path, on_term: &str) -> Child {
+        let harness = Command::new("sh")
+            .args([
+                "-c",
+                &format!("trap '{on_term}' TERM; touch up; while :; do sleep 0.05; done"),
+            ])
+            .current_dir(dir)
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        while !dir.join("up").exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        harness
+    }
+
+    #[test]
+    fn a_harness_told_to_stop_gets_time_to_tidy_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut harness = harness(dir.path(), "sleep 0.5; touch tidied; exit");
+        stop(&mut harness, Duration::from_secs(30));
+        assert!(dir.path().join("tidied").exists());
+    }
+
+    #[test]
+    fn what_a_harness_starts_while_it_stops_is_stopped_too() {
+        let dir = tempfile::tempdir().unwrap();
+        // In a session of its own, out of reach of a signal to the harness's group.
+        let on_term =
+            r#"python3 -c "import os, time; os.setsid(); open(\"away\", \"w\"); time.sleep(60)" & echo $! > late"#;
+        let mut harness = harness(dir.path(), on_term);
+        stop(&mut harness, Duration::from_secs(3));
+        assert!(dir.path().join("away").exists(), "it didn't start in time to tell");
+        let late: i32 = std::fs::read_to_string(dir.path().join("late"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let stopped = Instant::now();
+        while is_alive(late) {
+            assert!(stopped.elapsed() < Duration::from_secs(10), "it outlived the harness");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn codexs_sandbox_is_known_by_its_first_process() {
+        for sandbox in [
+            &b"codex-linux-sandbox\0--sandbox-policy\0{}\0"[..],
+            b"/opt/codex/codex-linux-sandbox\0",
+        ] {
+            assert!(is_codex_sandbox(sandbox));
+        }
+        for other in [&b"/sbin/init\0splash\0"[..], b"sh\0codex-linux-sandbox\0", b""] {
+            assert!(!is_codex_sandbox(other));
+        }
     }
 }

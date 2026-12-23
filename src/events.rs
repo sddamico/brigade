@@ -893,4 +893,25 @@ mod tests {
         run_finished(&settings, &run("sol-00000a"), "sol", "codex", RunStatus::Failed).unwrap();
         assert_eq!(all(&settings).len(), 1);
     }
+
+    #[test]
+    fn pruning_drops_only_events_older_than_keep() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        for (at, id) in [(1_000, "sol-00000a"), (5_000, "sol-00000b"), (6_000, "sol-00000c")] {
+            clock.set(at);
+            run_finished(&settings, &run(id), "sol", "codex", RunStatus::Done).unwrap();
+        }
+        clock.set(7_000);
+        prune(&settings, Duration::from_secs(3_000)).unwrap();
+        let kept: Vec<u64> = all(&settings).iter().map(|e| e.id).collect();
+        assert_eq!(kept, [2, 3]);
+    }
+
+    #[test]
+    fn a_full_page_with_nothing_after_it_has_no_more() {
+        let log = logged([finish(1, 0), finish(2, 0), lift(3, 0)]);
+        let all_of_them = page(&log, 0, Some(EventName::RunFinished), 2, None, 0);
+        assert_eq!((all_of_them.has_more, all_of_them.next), (false, 3));
+    }
 }
