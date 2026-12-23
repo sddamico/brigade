@@ -6,8 +6,10 @@
 #![expect(
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
-    reason = "the times and counts a test generates are small"
+    clippy::disallowed_methods,
+    reason = "the times and counts a test generates are small, and the files it writes are its own"
 )]
 
 mod accounts;
 mod harness_output;
+mod worktrees;

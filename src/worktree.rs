@@ -434,11 +434,18 @@ fn commit(worktree: &Worktree, message: &str) -> WorktreeState {
 
 /// Commits any uncommitted changes at the worktree's HEAD, and returns HEAD.
 fn commit_changes(worktree: &Worktree, message: &str) -> Result<String, String> {
-    if !git(&worktree.path, &["status", "--porcelain"])?.trim().is_empty() {
+    if has_changes(&worktree.path)? {
         git(&worktree.path, &["add", "--all"])?;
         git(&worktree.path, &["commit", "--quiet", "-m", message])?;
     }
     Ok(git(&worktree.path, &["rev-parse", "HEAD"])?.trim().to_string())
+}
+
+/// Whether a worktree has changes its HEAD doesn't, new files among them even
+/// where the user's git config keeps those out of `git status`.
+fn has_changes(worktree: &Path) -> Result<bool, String> {
+    let status = git(worktree, &["status", "--porcelain", "--untracked-files=normal"])?;
+    Ok(!status.trim().is_empty())
 }
 
 /// An agent may switch to a branch of its own (users' instructions often name
@@ -447,14 +454,16 @@ fn commit_changes(worktree: &Worktree, message: &str) -> Result<String, String> 
 /// changes, so the branch the reply names has the work. Moving it anywhere else
 /// would drop the run's own commits, so when the agent's branch went another
 /// way, the run's branch is checked out as it is and the agent's commits stay
-/// on its branch. Returns the agent's branch, if it made one.
+/// on its branch. An agent that renamed the run's branch, or deleted it, gets
+/// it made again where HEAD is. Returns the agent's branch, if it made one.
 fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaimed> {
     let current = current_branch(&worktree.path)?;
     if current.as_deref() == Some(worktree.branch.as_str()) {
         return Ok(None);
     }
     let run = branch_ref(&worktree.branch);
-    let diverged = if git(&worktree.path, &["merge-base", "--is-ancestor", &run, "HEAD"]).is_ok() {
+    let gone = git(&worktree.path, &["rev-parse", "--verify", "--quiet", &run]).is_err();
+    let diverged = if gone || git(&worktree.path, &["merge-base", "--is-ancestor", &run, "HEAD"]).is_ok() {
         git(&worktree.path, &["branch", "--force", &worktree.branch, "HEAD"])?;
         Vec::new()
     } else {
@@ -476,8 +485,7 @@ fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaime
     }
     if let Err(error) = git(&worktree.path, &["checkout", "--quiet", &worktree.branch]) {
         // git refuses to check a branch out over changes it would overwrite.
-        let dirty = git(&worktree.path, &["status", "--porcelain"]).is_ok_and(|s| !s.trim().is_empty());
-        return Err(if dirty {
+        return Err(if has_changes(&worktree.path).unwrap_or(false) {
             off_branch(OffBranchReason::UncommittedInTheWay)?
         } else {
             Unreclaimed::Git(error)
@@ -513,7 +521,7 @@ fn tidy(worktree: &Worktree) -> WorktreeState {
 /// at `base`, the commit it started from. A worktree off its branch can be there
 /// while the branch has a run's commits.
 pub fn remove_if_clean(worktree: &Worktree, base: &str) -> WorktreeState {
-    let clean = git(&worktree.path, &["status", "--porcelain"]).is_ok_and(|s| s.trim().is_empty());
+    let clean = has_changes(&worktree.path).is_ok_and(|changes| !changes);
     let moved = ["HEAD", &branch_ref(&worktree.branch)]
         .iter()
         .any(|at| git(&worktree.path, &["rev-parse", at]).map_or(true, |commit| commit.trim() != base));

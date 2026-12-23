@@ -68,6 +68,7 @@ if [ -n "${FAKE_SLEEP:-}" ]; then
 fi
 [ -n "${FAKE_WRITE:-}" ] && printf 'changed\n' > "$FAKE_WRITE"
 [ -n "${FAKE_BRANCH:-}" ] && git checkout -qb "$FAKE_BRANCH"
+[ -n "${FAKE_RENAME_BRANCH:-}" ] && git branch -m "$FAKE_RENAME_BRANCH"
 [ -n "${FAKE_ESCAPE:-}" ] && git -C "$FAKE_ESCAPE" checkout -qb escaped
 if [ -n "${FAKE_COMMIT:-}" ]; then
   printf 'mine\n' > "$FAKE_COMMIT"

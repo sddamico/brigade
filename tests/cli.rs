@@ -962,6 +962,29 @@ fn a_failed_worktree_run_cleans_up_only_when_it_changed_nothing() {
 }
 
 #[test]
+fn new_files_are_kept_and_committed_where_git_is_set_to_hide_them() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    sandbox.git_in(&work, &["config", "status.showUntrackedFiles", "no"]);
+    let run = |fails: bool| {
+        let mut command = sandbox.command(&["run", "sol", "--write", "--worktree", "go"]);
+        command.env("FAKE_WRITE", "made.txt");
+        if fails {
+            command.env("FAKE_FAIL", "boom");
+        }
+        command.output().unwrap()
+    };
+    let failed = run(true);
+    assert!(stderr(&failed).contains("is still there"), "{}", stderr(&failed));
+    let done = run(false);
+    assert!(
+        stdout(&done).contains("[brigade] its changes are committed as "),
+        "{}",
+        stdout(&done)
+    );
+}
+
+#[test]
 fn a_worktree_run_notes_uncommitted_changes_it_left_out() {
     let sandbox = Sandbox::new();
     let work = sandbox.repo();
@@ -1529,6 +1552,27 @@ fn work_committed_on_the_agents_own_branch_lands_on_the_runs_branch() {
         "{out}"
     );
     assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), branch);
+}
+
+#[test]
+fn an_agent_that_renames_its_branch_still_leaves_its_work_on_the_runs_branch() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let started = detach_with(
+        &sandbox,
+        &["neon", "--write", "--worktree", "go"],
+        &[("FAKE_RENAME_BRANCH", "own"), ("FAKE_WRITE", "made.txt")],
+    );
+    let StartedWorktree { branch, path } = started.worktree.unwrap();
+    let output = sandbox.brigade(&["wait", &started.id]);
+    let out = stdout(&output);
+    assert!(out.contains("[brigade] its changes are committed as "), "{out}");
+    assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), branch);
+    assert!(
+        sandbox
+            .git_in(&work, &["show", "--name-only", "--format=", &branch])
+            .contains("made.txt")
+    );
 }
 
 /// A worktree run whose agent switched to branch `own` and committed nothing,
