@@ -33,7 +33,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install --no-self-update
-      - run: cargo test --locked --example crash_shim --test crash -- --ignored
+      - run: cargo build --locked --example crash_shim
+      - run: cargo test --locked --test crash -- --ignored
   repeats:
     strategy:
       fail-fast: false

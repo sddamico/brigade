@@ -440,7 +440,7 @@ fn shim() -> PathBuf {
     let shim = Path::new(env!("CARGO_BIN_EXE_brigade")).with_file_name("examples/libcrash_shim.so");
     assert!(
         shim.exists(),
-        "add `--example crash_shim`, which `--test crash` alone doesn't build"
+        "run `cargo build --example crash_shim`: `--test crash` alone doesn't build it"
     );
     shim
 }
