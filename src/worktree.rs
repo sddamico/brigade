@@ -482,7 +482,11 @@ fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaime
     let run = branch_ref(&worktree.branch);
     let gone = git(&worktree.path, &["rev-parse", "--verify", "--quiet", &run]).is_err();
     let diverged = if gone || git(&worktree.path, &["merge-base", "--is-ancestor", &run, "HEAD"]).is_ok() {
-        git(&worktree.path, &["branch", "--force", &worktree.branch, "HEAD"])?;
+        // git won't force a branch an unfinished rebase in this worktree is
+        // moving, but checks it out here at HEAD all the same.
+        if git(&worktree.path, &["branch", "--force", &worktree.branch, "HEAD"]).is_err() {
+            git(&worktree.path, &["checkout", "--quiet", "-B", &worktree.branch])?;
+        }
         Vec::new()
     } else {
         git(&worktree.path, &["rev-list", "--reverse", "HEAD", &format!("^{run}")])?
@@ -625,47 +629,81 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_detached_head_with_commits_off_the_runs_branch_is_left_where_it_is() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().to_path_buf();
-        let git = |args: &[&str]| {
-            let done = Command::new("git")
-                .arg("-C")
-                .arg(&path)
-                .args([
-                    "-c",
-                    "user.name=t",
-                    "-c",
-                    "user.email=t@example.com",
-                    "-c",
-                    "commit.gpgsign=false",
-                ])
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
-            String::from_utf8_lossy(&done.stdout).trim().to_string()
-        };
-        git(&["init", "-q", "-b", "brigade/sol-0a1b2c"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "start"]);
-        let base = git(&["rev-parse", "HEAD"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "the run's own"]);
-        git(&["checkout", "-q", "--detach", "HEAD~1"]);
-        git(&["commit", "-q", "--allow-empty", "-m", "detached"]);
-        let detached = git(&["rev-parse", "HEAD"]);
-        let worktree = Worktree {
-            path: path.clone(),
-            branch: "brigade/sol-0a1b2c".into(),
-            repo: path.clone(),
+    const BRANCH: &str = "brigade/sol-0a1b2c";
+
+    fn run_git(dir: &Path, args: &[&str]) -> String {
+        let done = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+        String::from_utf8_lossy(&done.stdout).trim().to_string()
+    }
+
+    /// A repo on a run's branch with one commit, standing in for its worktree.
+    fn on_a_runs_branch(path: &Path) -> Worktree {
+        run_git(path, &["init", "-q", "-b", BRANCH]);
+        run_git(path, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        let base = run_git(path, &["rev-parse", "HEAD"]);
+        Worktree {
+            path: path.to_path_buf(),
+            branch: BRANCH.into(),
+            repo: path.to_path_buf(),
             base: base.clone(),
             left_out_uncommitted: false,
             reused: false,
             off_branch: false,
-            checkout: path.clone(),
+            checkout: path.to_path_buf(),
             checkout_head: base,
             checkout_branch: None,
-        };
+        }
+    }
+
+    #[test]
+    fn work_left_in_an_unfinished_rebase_is_committed_on_the_runs_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = on_a_runs_branch(dir.path());
+        let git = |args: &[&str]| run_git(dir.path(), args);
+        git(&["config", "user.name", "t"]);
+        git(&["config", "user.email", "t@example.com"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        git(&["-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "HEAD"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "the agent's"]);
+        let agents = git(&["rev-parse", "HEAD"]);
+        crate::lock::write_atomic(&dir.path().join("left"), b"uncommitted").unwrap();
+
+        let message = "the run's".into();
+        let report = finish(&worktree, Finish::Commit { message });
+
+        assert!(
+            matches!(report.worktree, WorktreeState::Committed { .. }),
+            "{:?}",
+            report.worktree
+        );
+        assert_eq!(git(&["branch", "--show-current"]), BRANCH);
+        assert_eq!(git(&["rev-parse", "HEAD~1"]), agents);
+        assert_eq!(git(&["show", "HEAD:left"]), "uncommitted");
+    }
+
+    #[test]
+    fn a_detached_head_with_commits_off_the_runs_branch_is_left_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = on_a_runs_branch(dir.path());
+        let git = |args: &[&str]| run_git(dir.path(), args);
+        git(&["commit", "-q", "--allow-empty", "-m", "the run's own"]);
+        git(&["checkout", "-q", "--detach", "HEAD~1"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "detached"]);
+        let detached = git(&["rev-parse", "HEAD"]);
         let short = short_sha(&detached).to_string();
         assert!(matches!(
             reclaim_branch(&worktree),
