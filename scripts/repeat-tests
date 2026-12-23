@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Runs the tests that start processes and race them, over and over, to find the
+# ones that only fail now and then: tests/cli.rs and the library's own. Two of
+# each go at once, since a busy machine is where such a test fails. Every round
+# runs whatever fails, and the tests that did are listed at the end.
+# Usage: scripts/repeat-tests <rounds>
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+rounds=${1:?usage: scripts/repeat-tests <rounds>}
+logs=$(mktemp -d)
+trap 'rm -rf "$logs"' EXIT
+
+cargo test --locked --no-run --lib --test cli
+for round in $(seq "$rounds"); do
+  for copy in 1 2; do
+    log="$logs/$round-$copy"
+    # Cargo's own failure is the tests', which the log tells.
+    (cargo test --locked --no-fail-fast --lib --test cli > "$log" 2>&1 || touch "$log.failed") &
+  done
+  wait
+  for log in "$logs/$round"-?.failed; do
+    [ -e "$log" ] || continue
+    echo "::group::round $round failed"
+    # From the first failure's output on, or all of it when there is none.
+    sed -n '/^failures:$/,$p' "${log%.failed}" | grep . || cat "${log%.failed}"
+    echo "::endgroup::"
+  done
+done
+
+failed=$(find "$logs" -name '*.failed' | wc -l)
+echo "$((failed)) of $((rounds * 2)) runs failed"
+if [ "$failed" -gt 0 ]; then
+  cat "$logs"/*-? | grep -E '^test .* FAILED$' | sort | uniq -c | sort -rn || true
+  exit 1
+fi

@@ -1,0 +1,48 @@
+# What takes too long for every push: rules checked on far more input, a crash at
+# every step, and the tests that race real processes, over and over. The input
+# differs each night, so a failure can be an old bug: the log has the smallest
+# input that shows it and, for a property, the seed to save.
+name: Nightly
+on:
+  schedule:
+    - cron: "43 8 * * *"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  properties:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rules: everything quick, cases: 100000, tests: --test properties --test reset_times -- --skip worktrees }
+          - { rules: worktrees, cases: 4000, tests: --test properties worktrees }
+          - { rules: route choice, cases: 20000, tests: --lib route_choice }
+    name: properties (${{ matrix.rules }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PROPTEST_CASES: ${{ matrix.cases }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install --no-self-update
+      - run: cargo test --locked --release ${{ matrix.tests }}
+  crashes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install --no-self-update
+      - run: cargo test --locked --example crash_shim --test crash -- --ignored
+  repeats:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    name: repeats (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install --no-self-update
+      - run: scripts/repeat-tests 10
