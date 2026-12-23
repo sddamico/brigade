@@ -331,7 +331,7 @@ fn limits(
         .collect();
     let mut limits = BTreeMap::new();
     for (account, routes) in models {
-        let state = accounts::load(settings, &account)?;
+        let state = accounts::load(settings, &account).map_err(|unreadable| unreadable.to_string())?;
         for limit in state.in_effect(routes.iter().map(String::as_str), now, alive) {
             limits.insert((account.clone(), limit.scope.clone()), limit);
         }

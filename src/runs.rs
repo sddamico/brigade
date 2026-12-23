@@ -9,7 +9,7 @@
 //! subagent, or the session it belongs to, stops the waiting and so the work.
 
 use crate::access::Access;
-use crate::accounts::{Cause, Lifts, LimitInEffect, Scope};
+use crate::accounts::{Cause, ChangeError, Lifts, LimitInEffect, Scope, Unreadable};
 use crate::effort::{Effort, Efforts};
 use crate::events;
 use crate::harness::Harness;
@@ -55,8 +55,8 @@ const START_WINDOW: Duration = Duration::from_secs(30);
 
 /// The format of run.json, and of the outcome in result.json, which only a
 /// run of this version is read for. A run another version wrote is dropped,
-/// not read, so this goes up whenever either changes: an older brigade would
-/// otherwise list a run whose outcome it can't parse as lost.
+/// not read, so this goes up whenever either changes in a way the other can't
+/// parse: an older brigade would otherwise list such a run as lost.
 pub const RUN_RECORD_VERSION: u32 = 2;
 
 /// A run as run.json keeps it. It's brigade's own: what a run prints is a
@@ -366,13 +366,94 @@ pub enum Outcome {
         message: String,
     },
     Failed {
-        error: String,
+        #[serde(flatten)]
+        error: RunError,
     },
     /// The harness's account ran out of usage, so retrying now would fail too.
     Limited(Limited),
     Cancelled {
         reason: CancelReason,
     },
+}
+
+/// Why a run failed.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "StoredError", into = "StoredError")]
+pub enum RunError {
+    /// What the harness or the system said, which reads the same everywhere.
+    Said(String),
+    /// The state of an account it could run on, whose way out is worded for
+    /// whoever reads it.
+    State(Unreadable),
+}
+
+impl RunError {
+    /// The error as a session in `mcp_host` reads it, or as the command line
+    /// says it when there is none.
+    pub fn message_for(&self, mcp_host: Option<&str>) -> String {
+        match self {
+            RunError::Said(error) => error.clone(),
+            RunError::State(unreadable) => unreadable.message_for(mcp_host),
+        }
+    }
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message_for(None))
+    }
+}
+
+impl From<String> for RunError {
+    fn from(error: String) -> RunError {
+        RunError::Said(error)
+    }
+}
+
+impl From<ChangeError> for RunError {
+    fn from(error: ChangeError) -> RunError {
+        match error {
+            ChangeError::Unreadable(unreadable) => RunError::State(unreadable),
+            ChangeError::File(error) => RunError::Said(error),
+        }
+    }
+}
+
+/// A run's error in result.json. `error` is always the whole message, which
+/// is all that a brigade from before `unreadable` reads.
+#[derive(Serialize, Deserialize)]
+struct StoredError {
+    error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    unreadable: Option<StoredUnreadable>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StoredUnreadable {
+    account: String,
+    file: PathBuf,
+    error: String,
+}
+
+impl From<RunError> for StoredError {
+    fn from(error: RunError) -> StoredError {
+        StoredError {
+            error: error.to_string(),
+            unreadable: match error {
+                RunError::Said(_) => None,
+                RunError::State(Unreadable { account, file, error }) => Some(StoredUnreadable { account, file, error }),
+            },
+        }
+    }
+}
+
+impl From<StoredError> for RunError {
+    fn from(stored: StoredError) -> RunError {
+        match stored.unreadable {
+            None => RunError::Said(stored.error),
+            Some(StoredUnreadable { account, file, error }) => RunError::State(Unreadable { account, file, error }),
+        }
+    }
 }
 
 /// How a run that a usage limit ended is told about it.
@@ -900,7 +981,7 @@ impl RunDir {
             self.finish_worktree(&record, Finish::Tidy);
         }
         let outcome = Outcome::Failed {
-            error: match stopped {
+            error: RunError::Said(match stopped {
                 _ if self.pid("pid").is_none() => {
                     "brigade never started the run's worker: whatever started the run stopped first".to_string()
                 }
@@ -916,7 +997,7 @@ impl RunDir {
                     "brigade's worker process died before the run finished, and brigade couldn't stop what the \
                      harness left running: {error}"
                 ),
-            },
+            }),
         };
         self.write_outcome(&outcome)?;
         Ok(outcome)
@@ -1371,7 +1452,7 @@ pub(crate) mod tests {
         assert_eq!(run.state(), State::Lost);
         match run.cancel(CancelReason::User, Duration::from_millis(100)) {
             Ok(CancelOutcome::Stopped(Outcome::Failed { error })) => {
-                assert!(error.contains("never started the run's worker"), "{error}")
+                assert!(error.to_string().contains("never started the run's worker"), "{error}")
             }
             other => panic!("cancel should reap it: {other:?}"),
         }
@@ -1412,7 +1493,7 @@ pub(crate) mod tests {
         };
         write_atomic(&run.file("worktree.json"), &serde_json::to_vec(&removed).unwrap()).unwrap();
         let failed = Outcome::Failed {
-            error: "brigade's worker process died before the run finished".into(),
+            error: RunError::Said("brigade's worker process died before the run finished".into()),
         };
         run.write_outcome(&failed).unwrap();
 
@@ -1589,13 +1670,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_failure_is_stored_with_its_message_for_a_brigade_that_reads_only_that() {
+        let unreadable = Outcome::Failed {
+            error: RunError::State(Unreadable {
+                account: "agy".into(),
+                file: "/state/agy.json".into(),
+                error: "expected value".into(),
+            }),
+        };
+        let mut written = json::value(&unreadable);
+        let message = "can't read the agy account's state in /state/agy.json: expected value. `brigade capacity \
+                       --clear agy` replaces it, forgetting the account's limits";
+        assert_eq!(written["error"], message);
+        assert_eq!(serde_json::from_value::<Outcome>(written.clone()).unwrap(), unreadable);
+
+        // As a brigade from before the cause was kept wrote it.
+        written.as_object_mut().unwrap().remove("unreadable");
+        assert_eq!(
+            serde_json::from_value::<Outcome>(written).unwrap(),
+            Outcome::Failed {
+                error: RunError::Said(message.into())
+            }
+        );
+    }
+
+    #[test]
     fn every_outcome_is_tagged_with_its_run_status() {
         let outcomes = [
             Outcome::Done {
                 session: None,
                 message: "done".into(),
             },
-            Outcome::Failed { error: "no".into() },
+            Outcome::Failed {
+                error: RunError::Said("no".into()),
+            },
             Outcome::Limited(Limited {
                 ran: true,
                 cause: Cause::Message("credits too low".into()),
@@ -1679,7 +1787,9 @@ pub(crate) mod tests {
     fn finished_runs_older_than_a_week_are_pruned_and_younger_ones_kept() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, clock) = settings(dir.path());
-        let done = Outcome::Failed { error: "no".into() };
+        let done = Outcome::Failed {
+            error: RunError::Said("no".into()),
+        };
         clock.set(1_000_000);
         let (_, old) = waiting_run(&settings, &neon());
         old.write_outcome(&done).unwrap();

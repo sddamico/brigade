@@ -591,7 +591,7 @@ pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFai
     let record = |account: &str, change: &dyn Fn(&mut AccountState)| {
         accounts::update(settings, account, change)
             .saved()
-            .map_err(RefreshError::Unrecorded)
+            .map_err(|error| RefreshError::Unrecorded(error.to_string()))
     };
     let mut failures = Vec::new();
     for (account, result) in served {

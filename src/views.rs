@@ -37,8 +37,10 @@ pub struct Standing<'a> {
 }
 
 impl<'a> Standing<'a> {
-    pub fn view(&self) -> RunView<'a> {
-        RunView::new(self.record, self.state, self.logs, self.worktree, self.hold)
+    /// The run as a session in `mcp_host` reads it, or as `--json` prints it
+    /// when there is none.
+    pub fn view(&self, mcp_host: Option<&str>) -> RunView<'a> {
+        RunView::new(self.record, self.state, self.logs, self.worktree, self.hold, mcp_host)
     }
 }
 
@@ -212,12 +214,16 @@ pub struct HopView<'a> {
     pub why: &'a Why,
 }
 
-/// A finished run's outcome, as result.json has it, or the status of one that
-/// hasn't finished.
+/// A finished run's outcome, or the status of one that hasn't finished.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
 pub enum StateView<'a> {
+    /// Any outcome but a failure, as result.json has it.
     Finished(&'a Outcome),
+    Failed {
+        status: RunStatus,
+        error: String,
+    },
     Unfinished {
         status: RunStatus,
         /// For a waiting run, the route it waits on and what holds it there.
@@ -317,10 +323,15 @@ impl<'a> RunView<'a> {
         logs: &'a Path,
         worktree: Option<&'a WorktreeReport>,
         waiting_for: Option<&'a Hold<'a>>,
+        mcp_host: Option<&str>,
     ) -> RunView<'a> {
         RunView {
             run: RunSummary::new(record),
             state: match state {
+                State::Finished(Outcome::Failed { error }) => StateView::Failed {
+                    status: state.status(),
+                    error: error.message_for(mcp_host),
+                },
                 State::Finished(outcome) => StateView::Finished(outcome),
                 unfinished @ (State::Running | State::Waiting | State::Lost) => StateView::Unfinished {
                     status: unfinished.status(),

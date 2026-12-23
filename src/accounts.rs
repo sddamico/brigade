@@ -367,7 +367,7 @@ pub enum Cleared {
 }
 
 /// An account's state file that can't be used as it is.
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Unreadable {
     /// A clear's report names the account whatever the outcome.
     #[serde(skip)]
@@ -400,12 +400,6 @@ impl Kinded for Unreadable {
 impl fmt::Display for Unreadable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.message_for(None))
-    }
-}
-
-impl From<Unreadable> for String {
-    fn from(unreadable: Unreadable) -> String {
-        unreadable.to_string()
     }
 }
 
@@ -865,11 +859,28 @@ fn save(settings: &Settings, account: &str, state: &AccountState) -> Result<(), 
     write_atomic(&state_file(settings, account), json::pretty(state).as_bytes())
 }
 
+/// Why an account's state couldn't be changed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ChangeError {
+    Unreadable(Unreadable),
+    /// Its file couldn't be locked or written.
+    File(String),
+}
+
+impl fmt::Display for ChangeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ChangeError::Unreadable(unreadable) => unreadable.fmt(f),
+            ChangeError::File(error) => f.write_str(error),
+        }
+    }
+}
+
 /// What an `update` came to.
 #[derive(Debug, PartialEq)]
 pub enum Update<T> {
     /// The state couldn't be locked or read, so the change never ran.
-    NotRun(String),
+    NotRun(ChangeError),
     /// The change ran and what it changed, if anything, is in the file. With
     /// what the change returned.
     Saved(T),
@@ -880,10 +891,11 @@ pub enum Update<T> {
 impl<T> Update<T> {
     /// What the change returned, for a caller that can only go on once the
     /// file has it.
-    pub fn saved(self) -> Result<T, String> {
+    pub fn saved(self) -> Result<T, ChangeError> {
         match self {
             Update::Saved(value) => Ok(value),
-            Update::NotRun(error) | Update::Unsaved { error, .. } => Err(error),
+            Update::NotRun(error) => Err(error),
+            Update::Unsaved { error, .. } => Err(ChangeError::File(error)),
         }
     }
 }
@@ -893,7 +905,9 @@ impl<T> Update<T> {
 /// not interleave with another process's change to the account, such as
 /// taking one of its slots, goes in `f`.
 pub fn update<T>(settings: &Settings, account: &str, f: impl FnOnce(&mut AccountState) -> T) -> Update<T> {
-    let locked = lock(settings, account).and_then(|lock| Ok((lock, load(settings, account)?)));
+    let locked = lock(settings, account)
+        .map_err(ChangeError::File)
+        .and_then(|lock| Ok((lock, load(settings, account).map_err(ChangeError::Unreadable)?)));
     match locked {
         Ok((_lock, state)) => change(settings, account, state, f),
         Err(error) => Update::NotRun(error),
@@ -927,7 +941,8 @@ pub fn clear(settings: &Settings, account: &str, now: u64, alive: &dyn Fn(&RunId
     match load(settings, account) {
         Ok(state) => change(settings, account, state, |state| state.clear(now, alive))
             .saved()
-            .map(Cleared::Forgot),
+            .map(Cleared::Forgot)
+            .map_err(|error| error.to_string()),
         Err(unreadable) => save(settings, account, &AccountState::default()).map(|()| Cleared::Replaced(unreadable)),
     }
 }

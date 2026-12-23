@@ -616,7 +616,8 @@ impl Server {
         )]
         let _ = dir.renew_lease();
         lock(&self.held).insert(record.id.clone());
-        let mut started = views::started(&self.settings, &record, &dir, |run| json::value(&run.view()));
+        let host = self.host();
+        let mut started = views::started(&self.settings, &record, &dir, |run| json::value(&run.view(Some(&host))));
         json::set(&mut started, "cursor", cursor.to_string());
         Ok(started)
     }
@@ -692,12 +693,13 @@ impl Server {
     }
 
     fn run_view(&self, dir: &RunDir, state: &State, cancel: Option<CancelStatus>) -> Result<Value, ToolError> {
+        let host = self.host();
         let view = views::standing(&self.settings, dir, state, |run| match cancel {
             Some(cancel) => json::value(&CancelView {
-                run: run.view(),
+                run: run.view(Some(&host)),
                 cancel,
             }),
-            None => json::value(&run.view()),
+            None => json::value(&run.view(Some(&host))),
         });
         Ok(view?)
     }

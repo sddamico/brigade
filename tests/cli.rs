@@ -3801,6 +3801,31 @@ fn the_mcp_clear_limits_tool_is_the_way_out_of_a_state_file_brigade_cant_read() 
         ),
         "the error names the way out a tool call can take: {message}"
     );
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "neon", "task": "go", "cwd": sandbox.work() }),
+    );
+    assert!(!failed, "{started}");
+    let run = started["run"]["id"].as_str().unwrap();
+    let (ended, failed) = mcp.call("wait", serde_json::json!({ "run": run }));
+    assert!(!failed, "{ended}");
+    assert_eq!(ended["status"], "failed");
+    assert_eq!(ended["error"], message, "so does the error of a run it stopped");
+    let by_command = sandbox.brigade(&["wait", run, "--json"]);
+    let by_command: serde_json::Value = serde_json::from_slice(&by_command.stdout).unwrap();
+    assert_eq!(
+        by_command["error"],
+        message.replace(
+            "The `clear_limits` tool with `\"account\": \"agy\"`",
+            "`brigade capacity --clear agy`"
+        ),
+        "the same run read on the command line names the command"
+    );
+    assert_eq!(
+        by_command["unreadable"],
+        serde_json::Value::Null,
+        "how the run's directory keeps the cause isn't part of the reply"
+    );
 
     let (unknown, failed) = mcp.call("clear_limits", serde_json::json!({ "account": "nope" }));
     assert!(failed, "{unknown}");

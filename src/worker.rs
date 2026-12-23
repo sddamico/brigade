@@ -10,8 +10,8 @@ use crate::process::{SignalTrap, Tree, pid, signal_name, stop};
 use crate::roster::{Roster, TurnOff};
 use crate::run_id::RunId;
 use crate::runs::{
-    CancelReason, HarnessSession, LeftBehind, Limited, Outcome, POLL, Run, RunDir, RunRecord, State, StoredRoute,
-    TERM_GRACE, TurnedOffRoute, Waited, WaitedOn, Why, is_going, running,
+    CancelReason, HarnessSession, LeftBehind, Limited, Outcome, POLL, Run, RunDir, RunError, RunRecord, State,
+    StoredRoute, TERM_GRACE, TurnedOffRoute, Waited, WaitedOn, Why, is_going, running,
 };
 use crate::settings::{DEPTH_VAR, Settings};
 use crate::usage;
@@ -44,7 +44,9 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
     let task = dir.task();
     let mut hit: Option<Hit> = None;
     let outcome = match &task {
-        Err(error) => Outcome::Failed { error: error.clone() },
+        Err(error) => Outcome::Failed {
+            error: error.clone().into(),
+        },
         Ok(task) => loop {
             let outcome = match (take_slot(settings, &mut record, dir, lease, &signals), hit.take()) {
                 (Slot::Taken, _) => {
@@ -87,7 +89,7 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                     let listed = record.leave(LeftBehind::new(record.route(), why));
                     // The run gives up its slot and looks at every route again.
                     if let Err(error) = dir.give_up_slot(&record) {
-                        break Outcome::Failed { error };
+                        break Outcome::Failed { error: error.into() };
                     }
                     hit = Some(Hit {
                         cause: cause.clone(),
@@ -113,7 +115,7 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
     };
     dir.finish_worktree(&record, finish);
     if let Err(error) = dir.write_outcome(&outcome) {
-        return Outcome::Failed { error };
+        return Outcome::Failed { error: error.into() };
     }
     outcome
 }
@@ -441,7 +443,7 @@ fn look(
     record: &mut RunRecord,
     dir: &RunDir,
     waited: Option<(&[Held], u64)>,
-) -> Result<Look<Held>, String> {
+) -> Result<Look<Held>, RunError> {
     let turned_off = turned_off(settings, &record.routes);
     look_over(record.own_routes(), record.routes.len(), |route, looked| {
         if let Some(Some(turn_off)) = turned_off.get(route) {
@@ -500,7 +502,7 @@ fn claim(
     record: &mut RunRecord,
     route: usize,
     taking: impl FnOnce(&mut RunRecord) -> Result<(), String>,
-) -> Result<Option<Held>, String> {
+) -> Result<Option<Held>, RunError> {
     let now = settings.now();
     let account = record.route_at(route).account.clone();
     let claimed = accounts::update(settings, &account, |state| {
@@ -516,7 +518,7 @@ fn claim(
     });
     // A probe nobody can see would let every waiting run try the limit too,
     // so the claim only counts once it's in the file.
-    claimed.saved()?
+    claimed.saved()?.map_err(RunError::Said)
 }
 
 fn stop_reason(dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Option<CancelReason> {
@@ -563,7 +565,7 @@ fn run_harness_once(
     lease: Duration,
     signals: &SignalTrap,
 ) -> (Outcome, Option<String>) {
-    let failed = |error: String| (Outcome::Failed { error }, None);
+    let failed = |error: String| (Outcome::Failed { error: error.into() }, None);
     let logs = dir.fresh_harness_logs();
     let route = record.route();
     let resolved = match record.resolve(&settings.env) {
@@ -696,7 +698,8 @@ fn run_harness_once(
                     "{} didn't continue session {asked}; it started session {got} instead, so the earlier \
                      conversation isn't in it",
                     route.harness.product()
-                ),
+                )
+                .into(),
             },
             _ => Outcome::Done {
                 session: parsed.session.clone(),
@@ -705,8 +708,10 @@ fn run_harness_once(
         }),
         // The harness's own error already says it all; its stderr would repeat it.
         Err(ParseFailure::Limited(limit)) => Attempt::HitLimit(limit),
-        Err(ParseFailure::Reported(error)) => Attempt::Ended(Outcome::Failed { error }),
-        Err(ParseFailure::NoResult(error)) if status.success() => Attempt::Ended(Outcome::Failed { error }),
+        Err(ParseFailure::Reported(error)) => Attempt::Ended(Outcome::Failed { error: error.into() }),
+        Err(ParseFailure::NoResult(error)) if status.success() => {
+            Attempt::Ended(Outcome::Failed { error: error.into() })
+        }
         Err(ParseFailure::NoResult(error)) => {
             let tail = tail_lines(&output.stderr, 20);
             let detail = if tail.is_empty() {
@@ -715,7 +720,7 @@ fn run_harness_once(
                 format!("\n{tail}")
             };
             Attempt::Ended(Outcome::Failed {
-                error: format!("`{}` {}: {error}{detail}", invocation.program, ending(status)),
+                error: format!("`{}` {}: {error}{detail}", invocation.program, ending(status)).into(),
             })
         }
     };
