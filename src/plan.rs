@@ -392,21 +392,25 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
     let unset = |role: RouteRole| move |var: UnsetVar| PlanError::UnsetVar(Box::new(Unset { var, role }));
 
     let own = own_routes(roster, agent, &request)?;
-    let first_account = own[0].account.clone();
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "an agent of the roster has a route, and own_routes refuses a run left with none"
+    )]
+    let first = own[0];
     let mut routes = Vec::new();
     for (i, route) in own.into_iter().enumerate() {
         let role = match i {
             0 => RouteRole::First,
             _ => RouteRole::Later {
-                first_account: first_account.clone(),
+                first_account: first.account.clone(),
             },
         };
         routes.push(stored(roster, route, &settings.env).map_err(unset(role))?);
     }
-    if request.resume.is_some() && !routes[0].harness.can_resume() {
+    if request.resume.is_some() && !first.harness.can_resume() {
         return Err(PlanError::CantResume {
             agent: agent.name.clone(),
-            harness: routes[0].harness.clone(),
+            harness: first.harness.clone(),
         });
     }
 
@@ -531,6 +535,10 @@ fn stored(roster: &Roster, route: &Route, env: &Env) -> Result<StoredRoute, Unse
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test writes its fixtures straight to its own directory"
+)]
 mod tests {
     use super::*;
     use crate::harness::BuiltIn;
@@ -1297,7 +1305,7 @@ mod tests {
         let (settings, _) = test_settings(dir.path());
         let roster = Roster::from_test_toml(ROSTER);
         let repo = dir.path().join("repo");
-        std::fs::create_dir(&repo).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
         let repo = repo.canonicalize().unwrap();
         let in_a_worktree_from = |cwd: &Path| {
             let request = RunRequest {

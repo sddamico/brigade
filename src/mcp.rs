@@ -10,7 +10,9 @@ use crate::access::Access;
 use crate::capacity;
 use crate::effort::Effort;
 use crate::events::{self, Event, EventName};
+use crate::json;
 use crate::kinded::Kinded;
+use crate::output::say;
 use crate::plan::{self, FallbackChoice, RunRequest};
 use crate::roster::{Roster, RosterError};
 use crate::run_id::RunId;
@@ -31,7 +33,7 @@ use std::io::{self, BufRead, Write};
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -376,18 +378,30 @@ pub fn serve(settings: Settings) -> Result<(), String> {
     // A client may send its requests and close stdin at once. Each request
     // read is answered, and the ones that wait stop waiting.
     server.closed.store(true, Ordering::SeqCst);
-    server.asked.lock().expect("asked lock").clear();
+    lock(&server.asked).clear();
     for request in requests {
-        let _ = request.join();
+        if request.join().is_err() {
+            say("brigade: a request ended without an answer\n");
+        }
     }
     Ok(())
 }
 
+/// What `mutex` guards, even after a thread panicked holding it: one request
+/// that fails mustn't stop the leases being renewed, which would cancel every
+/// run this server started.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Server {
     fn send(&self, message: Value) {
-        let mut out = self.out.lock().expect("stdout lock");
-        let _ = writeln!(out, "{message}");
-        let _ = out.flush();
+        let mut out = lock(&self.out);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a client that has gone closes stdin too, which ends the server"
+        )]
+        let _ = writeln!(out, "{message}").and_then(|()| out.flush());
     }
 
     fn notify(&self, method: &str, params: Value) {
@@ -396,13 +410,13 @@ impl Server {
 
     /// Handles a request in a thread of its own, which it returns.
     fn receive(self: Arc<Self>, message: Value) -> Option<JoinHandle<()>> {
-        let Some(method) = message["method"].as_str().map(String::from) else {
-            let asked = self
-                .asked
-                .lock()
-                .expect("asked lock")
-                .remove(&message["id"].to_string());
+        let Some(method) = json::at(&message, &["method"]).as_str().map(String::from) else {
+            let asked = lock(&self.asked).remove(&json::at(&message, &["id"]).to_string());
             if let Some(asker) = asked {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the asker may have stopped waiting for the answer"
+                )]
                 let _ = asker.send(message);
             }
             return None;
@@ -410,8 +424,8 @@ impl Server {
         let params = message.get("params").cloned().unwrap_or(json!({}));
         let Some(id) = message.get("id").cloned() else {
             if method == "notifications/cancelled" {
-                let request = params["requestId"].to_string();
-                self.cancelled.lock().expect("cancelled lock").insert(request);
+                let request = json::at(&params, &["requestId"]).to_string();
+                lock(&self.cancelled).insert(request);
             }
             return None;
         };
@@ -423,13 +437,13 @@ impl Server {
             let message = match reply {
                 Ok(None) => return,
                 Ok(Some(mut result)) => {
-                    result["resultType"] = json!("complete");
+                    json::set(&mut result, "resultType", "complete");
                     json!({ "jsonrpc": "2.0", "id": id, "result": result })
                 }
                 Err(failure) => {
                     let mut error = json!({ "code": failure.code, "message": failure.message });
                     if let Some(data) = failure.data {
-                        error["data"] = data;
+                        json::set(&mut error, "data", data);
                     }
                     json!({ "jsonrpc": "2.0", "id": id, "error": error })
                 }
@@ -440,7 +454,7 @@ impl Server {
 
     /// Whether the client cancelled request `id`, which then gets no reply.
     fn is_cancelled(&self, id: &Value) -> bool {
-        self.cancelled.lock().expect("cancelled lock").contains(&id.to_string())
+        lock(&self.cancelled).contains(&id.to_string())
     }
 
     /// Whether request `id` should stop waiting: it was cancelled, or the
@@ -453,20 +467,20 @@ impl Server {
     fn handle(&self, method: &str, params: &Value, id: &Value) -> Result<Option<Value>, Failure> {
         let info = match method {
             "initialize" => &params["clientInfo"],
-            _ => &params["_meta"]["io.modelcontextprotocol/clientInfo"],
+            _ => json::at(params, &["_meta", "io.modelcontextprotocol/clientInfo"]),
         };
         if let Some(name) = info["title"].as_str().or(info["name"].as_str()) {
-            *self.client.lock().expect("client lock") = Some(name.to_string());
+            *lock(&self.client) = Some(name.to_string());
         }
         let capabilities = match method {
             "initialize" => &params["capabilities"],
-            _ => &params["_meta"][CLIENT_CAPABILITIES],
+            _ => json::at(params, &["_meta", CLIENT_CAPABILITIES]),
         };
         if capabilities.is_object() {
             let offers_roots = capabilities["roots"].is_object();
             self.offers_roots.store(offers_roots, Ordering::SeqCst);
         }
-        if let Some(version) = params["_meta"][PROTOCOL_VERSION].as_str()
+        if let Some(version) = json::at(params, &["_meta", PROTOCOL_VERSION]).as_str()
             && version != MODERN
         {
             return Err(Failure {
@@ -519,7 +533,9 @@ impl Server {
         let given = match &params["arguments"] {
             Value::Null => json!({}),
             given @ Value::Object(_) => given.clone(),
-            _ => return Err(Failure::invalid(format!("`{name}` takes its arguments as an object"))),
+            Value::Bool(_) | Value::Number(_) | Value::String(_) | Value::Array(_) => {
+                return Err(Failure::invalid(format!("`{name}` takes its arguments as an object")));
+            }
         };
         let done = match tool {
             Tool::Agents => arguments(&given).and_then(|args| self.agents(args)),
@@ -543,7 +559,7 @@ impl Server {
     /// The host, as it named itself. A host that didn't still gets messages
     /// worded for a tool call rather than for the command line.
     fn host(&self) -> String {
-        let named = self.client.lock().expect("client lock").clone();
+        let named = lock(&self.client).clone();
         named.unwrap_or_else(|| "the MCP host".into())
     }
 
@@ -554,20 +570,20 @@ impl Server {
     fn agents(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host();
         let report = capacity::agents_report(&self.settings, &self.roster()?, args.refresh, Some(&host))?;
-        Ok(to_json(&report))
+        Ok(json::value(&report))
     }
 
     fn capacity(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host();
         let report = capacity::capacity_report(&self.settings, &self.roster()?, args.refresh, Some(&host))?;
-        Ok(to_json(&report))
+        Ok(json::value(&report))
     }
 
     fn clear_limits(&self, args: ClearLimitsToolArgs) -> Result<Value, ToolError> {
         let roster = self.roster()?;
         let cleared = capacity::clear(&self.settings, &roster, &args.account)?;
         let report = capacity::cleared_report(&self.settings, &roster, args.account, cleared, Some(&self.host()))?;
-        Ok(to_json(&report))
+        Ok(json::value(&report))
     }
 
     fn run(&self, args: RunToolArgs) -> Result<Value, ToolError> {
@@ -594,10 +610,14 @@ impl Server {
         let (record, dir, mut worker) = runs::start(&self.settings, new_run, &task, &runs::spawn_worker)?;
         // Reaped here so a worker that dies shows up as gone rather than as a zombie.
         std::thread::spawn(move || worker.wait());
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the run starts with a lease, and hold_leases renews it from here"
+        )]
         let _ = dir.renew_lease();
-        self.held.lock().expect("held lock").insert(record.id.clone());
-        let mut started = views::started(&self.settings, &record, &dir, |run| to_json(&run.view()));
-        started["cursor"] = json!(cursor.to_string());
+        lock(&self.held).insert(record.id.clone());
+        let mut started = views::started(&self.settings, &record, &dir, |run| json::value(&run.view()));
+        json::set(&mut started, "cursor", cursor.to_string());
         Ok(started)
     }
 
@@ -611,20 +631,26 @@ impl Server {
         if !self.offers_roots.load(Ordering::SeqCst) {
             return Roots::NotOffered;
         }
-        let id = json!(self.last_asked.fetch_add(1, Ordering::SeqCst) + 1);
+        let id = json!(self.last_asked.fetch_add(1, Ordering::SeqCst).saturating_add(1));
         let (asker, answer) = mpsc::channel();
-        self.asked.lock().expect("asked lock").insert(id.to_string(), asker);
+        lock(&self.asked).insert(id.to_string(), asker);
         self.send(json!({ "jsonrpc": "2.0", "id": id, "method": "roots/list" }));
         let answer = answer.recv_timeout(ROOTS_ANSWER);
-        self.asked.lock().expect("asked lock").remove(&id.to_string());
+        lock(&self.asked).remove(&id.to_string());
         let roots = match answer {
-            Ok(answer) if answer["result"]["roots"].is_array() => answer["result"]["roots"].clone(),
+            Ok(answer) if json::at(&answer, &["result", "roots"]).is_array() => {
+                json::at(&answer, &["result", "roots"]).clone()
+            }
             Ok(answer) => {
-                eprintln!("brigade: {} didn't list its roots: {}", self.host(), answer["error"]);
+                say(format_args!(
+                    "brigade: {} didn't list its roots: {}\n",
+                    self.host(),
+                    json::at(&answer, &["error"])
+                ));
                 return Roots::Unlisted;
             }
             Err(_) => {
-                eprintln!("brigade: {} didn't list its roots in time", self.host());
+                say(format_args!("brigade: {} didn't list its roots in time\n", self.host()));
                 return Roots::Unlisted;
             }
         };
@@ -652,7 +678,7 @@ impl Server {
 
     fn cancel(&self, args: CancelToolArgs) -> Result<Value, ToolError> {
         let run = self.run_id(&args.run)?;
-        self.held.lock().expect("held lock").remove(&run);
+        lock(&self.held).remove(&run);
         let (_, dir) = RunDir::open(&self.settings, &run)?;
         let cancelled = dir.cancel(CancelReason::User, runs::CANCEL_GRACE).map_err(StateError)?;
         let status = CancelStatus::of(&cancelled);
@@ -662,29 +688,34 @@ impl Server {
     fn runs(&self, args: RunsToolArgs) -> Result<Value, ToolError> {
         let runs = runs::list_in(&self.settings, args.state);
         let rows = views::rows(&self.settings, &runs)?;
-        Ok(to_json(&rows))
+        Ok(json::value(&rows))
     }
 
     fn run_view(&self, dir: &RunDir, state: &State, cancel: Option<CancelStatus>) -> Result<Value, ToolError> {
         let view = views::standing(&self.settings, dir, state, |run| match cancel {
-            Some(cancel) => to_json(&CancelView {
+            Some(cancel) => json::value(&CancelView {
                 run: run.view(),
                 cancel,
             }),
-            None => to_json(&run.view()),
+            None => json::value(&run.view()),
         });
         Ok(view?)
     }
 
     fn hold_leases(&self) {
         while !self.closed.load(Ordering::SeqCst) {
-            let held: Vec<RunId> = self.held.lock().expect("held lock").iter().cloned().collect();
+            let held: Vec<RunId> = lock(&self.held).iter().cloned().collect();
             for run in held {
                 if !renew(&self.settings, &run) {
-                    self.held.lock().expect("held lock").remove(&run);
+                    lock(&self.held).remove(&run);
                 }
             }
-            std::thread::sleep(LEASE_RENEWAL.min(self.settings.lease / 3));
+            std::thread::sleep(
+                self.settings
+                    .lease
+                    .checked_div(3)
+                    .map_or(LEASE_RENEWAL, |third| LEASE_RENEWAL.min(third)),
+            );
         }
     }
 
@@ -692,13 +723,13 @@ impl Server {
     /// the log only after this, so what it gets is never behind the limits
     /// `capacity` would show it.
     fn reconcile(&self) {
-        self.reconcile_with(&mut self.reconciled.lock().expect("reconciled lock"));
+        self.reconcile_with(&mut lock(&self.reconciled));
     }
 
     /// The same for a request that is waiting and looks again: at most once a
     /// second however many of them wait.
     fn reconcile_if_due(&self) {
-        let mut reconciliation = self.reconciled.lock().expect("reconciled lock");
+        let mut reconciliation = lock(&self.reconciled);
         if reconciliation.last.is_none_or(|at| at.elapsed() >= EVENT_POLL) {
             self.reconcile_with(&mut reconciliation);
         }
@@ -714,7 +745,7 @@ impl Server {
         if let Err(error) = result
             && reconciliation.reported.insert(error.clone())
         {
-            eprintln!("brigade: couldn't reconcile limit events: {error}");
+            say(format_args!("brigade: couldn't reconcile limit events: {error}\n"));
         }
     }
 
@@ -728,10 +759,10 @@ impl Server {
             return Ok(page(&[], events::latest(&self.settings), false));
         };
         let cursor = parse_cursor(&cursor).map_err(|problem| InvalidArguments::of("cursor", problem))?;
-        let deadline = Instant::now() + Duration::from_secs(wait_secs(args.timeout));
+        let (started, timeout) = (Instant::now(), Duration::from_secs(wait_secs(args.timeout)));
         loop {
             let found = events::after(&self.settings, cursor, None, MAX_EVENTS, None, self.settings.now());
-            if !found.events.is_empty() || Instant::now() >= deadline || self.closed.load(Ordering::SeqCst) {
+            if !found.events.is_empty() || started.elapsed() >= timeout || self.closed.load(Ordering::SeqCst) {
                 return Ok(page(&found.events, found.next, found.truncated));
             }
             std::thread::sleep(EVENT_POLL);
@@ -751,7 +782,10 @@ impl Server {
             }));
         };
         let cursor = parse_cursor(cursor).map_err(Failure::invalid)?;
-        let max_events = params["maxEvents"].as_u64().map_or(MAX_EVENTS, |n| n as usize).max(1);
+        let max_events = params["maxEvents"]
+            .as_u64()
+            .map_or(MAX_EVENTS, |n| usize::try_from(n).unwrap_or(usize::MAX))
+            .max(1);
         self.reconcile();
         let now = self.settings.now();
         let page = events::after(&self.settings, cursor, Some(name), max_events, max_age(params), now);
@@ -806,8 +840,8 @@ impl Server {
             }
             for event in &page.events {
                 let mut params = occurrence(event);
-                params["cursor"] = json!(event.id.to_string());
-                params["_meta"] = meta.clone();
+                json::set(&mut params, "cursor", event.id.to_string());
+                json::set(&mut params, "_meta", meta.clone());
                 self.notify("notifications/events/event", params);
                 quiet_since = Instant::now();
             }
@@ -841,7 +875,9 @@ fn renew(settings: &Settings, run: &RunId) -> bool {
             let run = run.clone();
             std::thread::spawn(move || {
                 if let Err(error) = dir.reap_lost() {
-                    eprintln!("brigade: couldn't reap run {run}, whose worker died: {error}");
+                    say(format_args!(
+                        "brigade: couldn't reap run {run}, whose worker died: {error}\n"
+                    ));
                 }
             });
             false
@@ -929,12 +965,8 @@ fn server_info() -> Value {
     json!({ "name": "brigade", "version": env!("CARGO_PKG_VERSION") })
 }
 
-fn to_json(view: &impl Serialize) -> Value {
-    serde_json::to_value(view).expect("views serialize")
-}
-
 fn tool_result(value: Value, is_error: bool) -> Value {
-    let text = serde_json::to_string_pretty(&value).expect("json values serialize");
+    let text = json::pretty(&value);
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 
@@ -1177,7 +1209,9 @@ impl Tool {
             }),
         };
         // Every tool's arguments struct refuses names it doesn't have.
-        schema["inputSchema"]["additionalProperties"] = json!(false);
+        if let Some(input) = schema.get_mut("inputSchema") {
+            json::set(input, "additionalProperties", false);
+        }
         schema
     }
 }
@@ -1293,6 +1327,19 @@ mod tests {
     }
 
     #[test]
+    fn a_request_that_panics_leaves_its_locks_to_the_others() {
+        let held = Mutex::new(1);
+        std::thread::scope(|scope| {
+            let panicked = scope.spawn(|| {
+                let _held = lock(&held);
+                panic!("a request failed");
+            });
+            assert!(panicked.join().is_err());
+        });
+        assert_eq!(*lock(&held), 1);
+    }
+
+    #[test]
     fn a_root_is_the_local_path_its_file_uri_names() {
         let path = |uri: &str| file_path(uri).map(|path| path.display().to_string());
         assert_eq!(path("file:///home/me/my%20repo").as_deref(), Some("/home/me/my repo"));
@@ -1306,11 +1353,11 @@ mod tests {
     fn every_argument(tool: Tool) -> Value {
         let run = || "sol-000001".to_string();
         match tool {
-            Tool::Agents | Tool::Capacity => to_json(&RefreshToolArgs { refresh: true }),
-            Tool::ClearLimits => to_json(&ClearLimitsToolArgs {
+            Tool::Agents | Tool::Capacity => json::value(&RefreshToolArgs { refresh: true }),
+            Tool::ClearLimits => json::value(&ClearLimitsToolArgs {
                 account: "codex".into(),
             }),
-            Tool::Run => to_json(&RunToolArgs {
+            Tool::Run => json::value(&RunToolArgs {
                 agent: "sol".into(),
                 task: "go".into(),
                 cwd: Some("/work".into()),
@@ -1324,15 +1371,15 @@ mod tests {
                 no_fallback: true,
                 wait: true,
             }),
-            Tool::Wait => to_json(&WaitToolArgs {
+            Tool::Wait => json::value(&WaitToolArgs {
                 run: run(),
                 timeout: Some(5),
             }),
-            Tool::Cancel => to_json(&CancelToolArgs { run: run() }),
-            Tool::Runs => to_json(&RunsToolArgs {
+            Tool::Cancel => json::value(&CancelToolArgs { run: run() }),
+            Tool::Runs => json::value(&RunsToolArgs {
                 state: Some(RunStatus::Running),
             }),
-            Tool::NextEvent => to_json(&NextEventToolArgs {
+            Tool::NextEvent => json::value(&NextEventToolArgs {
                 cursor: Some("7".into()),
                 timeout: Some(5),
             }),

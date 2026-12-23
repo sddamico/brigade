@@ -1,6 +1,14 @@
 //! Brings the plugin's generated files in line with roster.toml and the
 //! skills' templates.
 
+#![expect(
+    clippy::disallowed_methods,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stdout,
+    reason = "a development tool: it stops at the first thing that goes wrong"
+)]
+
 use brigade::render::sync_plan;
 use brigade::roster::Roster;
 use std::fs;

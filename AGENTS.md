@@ -20,6 +20,8 @@ A Rust CLI (`src/`) plus a plugin for Claude Code, Codex and agy (`plugin/`). Th
 - `src/run_status.rs`: `RunStatus`, the states a run can be in, as `runs --state`, the views and the event log name them
 - `src/kinded.rs`: `Kinded`, an error with a `kind()` a caller can branch on and a message for an MCP host's session. The error types the MCP tools return implement it. `RunOption` names an option of `brigade run` in a message as its reader passes it: `--no-fallback` on the command line, `no_fallback` to the `run` tool
 - `src/views.rs`: what `--json` and the MCP tools print about runs (`RunView`, `CancelView`, `RunRow`). `standing` gathers a run as it stands for both to show, and `rows` the runs of a listing. Output goes through these, never through run.json's record, so a route's env and args never reach stdout
+- `src/output.rs`: `print` for stdout and `say` for stderr, which don't panic when they can't write, as `println!` and `eprintln!` do. Everything brigade prints goes through them
+- `src/json.rs`: reading JSON by path (`at`), and writing it, with the one `expect` that needs
 - `src/worker_log.rs`: `note`, a timestamped line in worker.log, the worker's stderr
 - `src/process.rs` traps signals, stops harness process trees and tracks waiter lineage so orphaned waiters stop renewing leases
 - `src/accounts.rs` stores limits, reset times and usage in a versioned state file per account. `update` is how it changes: it locks, loads, runs the change and saves. `clear` alone also replaces a file that can't be read. `AccountState::availability` is the shared rule for whether an account can take a run, held by whichever limit lifts last, and `LimitInEffect` is what a limit or used-up quota holding runs back looks like to everything else. Brigade drops state files from other versions
@@ -65,6 +67,7 @@ brigade is public and meant for anyone's setup. Nothing in the code, plugin text
 
 - After changing `roster.toml`, `src/render.rs`, a skill's template or the version, run `cargo run --example generate` and commit the result. `cargo test` fails while `plugin/` is stale
 - `cargo fmt`, `cargo clippy --all-targets -- -D warnings` and `cargo test` must pass; CI runs them on Linux and macOS
+- The lints in `Cargo.toml` and `clippy.toml` are there to catch defects, not style: no panics, unchecked arithmetic, `as`, dropped errors or `_` arms on enums, and the clock, the environment and file writes each go through their one place. Fix what they find. Where one is wrong, put `#[expect(lint, reason = "...")]` on the smallest item that needs it, saying why it can't go wrong there
 - The CLI tests in `tests/cli.rs` run the binary against `tests/fixtures/fake-cli.sh`. When a harness's flags or output change, update `src/invocation.rs` and the relevant fixture or fake CLI together, and confirm against the real CLI with `cargo test --test harnesses -- --ignored --skip signed_in` before trusting either. A harness behavior brigade relies on belongs in that suite too
 
 ## Releasing

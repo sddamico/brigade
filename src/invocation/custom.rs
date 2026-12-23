@@ -96,7 +96,7 @@ fn text(value: &Value) -> Option<String> {
         Value::String(s) => Some(s.clone()),
         Value::Number(n) => Some(n.to_string()),
         Value::Object(_) | Value::Array(_) => Some(value.to_string()),
-        _ => None,
+        Value::Null | Value::Bool(_) => None,
     }
 }
 

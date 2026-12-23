@@ -358,9 +358,10 @@ pub struct RouteView {
 fn waiting(settings: &Settings) -> Result<BTreeMap<String, usize>, Unreadable> {
     let mut waiting: BTreeMap<String, usize> = BTreeMap::new();
     for run in runs::list(settings).iter().filter(|run| run.state == State::Waiting) {
-        *waiting
+        let on_account = waiting
             .entry(worker::listed_on(settings, run)?.account.clone())
-            .or_default() += 1;
+            .or_default();
+        *on_account = on_account.saturating_add(1);
     }
     Ok(waiting)
 }
@@ -387,14 +388,14 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Agen
     // its fallback's, by the rule its worker looks by.
     let mut starts_now: BTreeSet<&str> = BTreeSet::new();
     for agent in roster.agents() {
-        let own = &by_agent[agent.name.as_str()];
-        let fallback = agent
-            .fallback
-            .as_deref()
-            .map_or(&[][..], |name| by_agent[name].as_slice());
+        let routes_of = |name: &str| by_agent.get(name).map_or(&[][..], Vec::as_slice);
+        let own = routes_of(&agent.name);
+        let fallback = agent.fallback.as_deref().map_or(&[][..], routes_of);
         let planned: Vec<&RouteState> = own.iter().chain(fallback).map(|route| &route.state).collect();
         let Ok(look) = worker::look_over::<_, Infallible>(own.len(), planned.len(), |route, _| {
-            Ok(Some(planned[route])
+            Ok(planned
+                .get(route)
+                .copied()
                 .filter(|state| **state != RouteState::Free)
                 .cloned())
         });
@@ -406,13 +407,13 @@ pub fn agents(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Agen
         .agents()
         .iter()
         .map(|agent| {
-            let routes = by_agent.remove(agent.name.as_str()).expect("each agent has a route");
+            let routes = by_agent.remove(agent.name.as_str()).unwrap_or_default();
             // The agent is described by the account of its first route, so
             // only what that account serves can describe it instead. A server
             // listing several models may list every one it can load, so the
             // list doesn't say which one runs.
-            let served = match routes[0].serving.as_slice() {
-                [id] => roster.served_model(id),
+            let served = match routes.first().map(|route| route.serving.as_slice()) {
+                Some([id]) => roster.served_model(id),
                 _ => None,
             };
             // The roster's best-for and benchmark are of the model it names,

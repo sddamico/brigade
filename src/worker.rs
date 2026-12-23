@@ -5,7 +5,8 @@ use crate::accounts::{
     UsageStatus, WEEK_MINS, Window,
 };
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
-use crate::process::{SignalTrap, Tree, signal_name, stop};
+use crate::json;
+use crate::process::{SignalTrap, Tree, pid, signal_name, stop};
 use crate::roster::{Roster, TurnOff};
 use crate::run_id::RunId;
 use crate::runs::{
@@ -53,7 +54,7 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                             route: record.current,
                             id,
                         });
-                        let _ = dir.write_record(&record);
+                        save(dir, &record);
                     }
                     outcome
                 }
@@ -68,7 +69,7 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                             record.leave(passed);
                         }
                     }
-                    let _ = dir.write_record(&record);
+                    save(dir, &record);
                     break Outcome::Limited(match hit {
                         Some(hit) => Limited {
                             cause: hit.cause,
@@ -93,7 +94,9 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                         listed,
                     });
                 }
-                _ => break outcome,
+                Outcome::Limited(_) | Outcome::Done { .. } | Outcome::Failed { .. } | Outcome::Cancelled { .. } => {
+                    break outcome;
+                }
             }
         },
     };
@@ -113,6 +116,15 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
         return Outcome::Failed { error };
     }
     outcome
+}
+
+/// Saves what a run that's ending came to know: the session to resume, or the
+/// route it ends on. The outcome is still to be written, so a failure is only
+/// the log's to tell.
+fn save(dir: &RunDir, record: &RunRecord) {
+    if let Err(error) = dir.write_record(record) {
+        note(&format!("couldn't save the run's record: {error}"));
+    }
 }
 
 /// The limit a run hit on its route, which it ends with if it looks again
@@ -318,12 +330,12 @@ pub fn will_wait_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<O
 fn holding_now(settings: &Settings, record: &RunRecord) -> Result<Option<Holding>, Unreadable> {
     let turned_off = turned_off(settings, &record.routes);
     let looked = look_over(record.own_routes(), record.routes.len(), |route, _| {
-        if let Some(turn_off) = &turned_off[route] {
+        if let Some(Some(turn_off)) = turned_off.get(route) {
             return Ok(Some(Held::TurnedOff(turn_off.clone())));
         }
-        let state = accounts::load(settings, &record.routes[route].account)?;
+        let state = accounts::load(settings, &record.route_at(route).account)?;
         let availability = availability(settings, record, route, &state, settings.now());
-        Ok(Held::of(availability, record.routes[route].max_runs))
+        Ok(Held::of(availability, record.route_at(route).max_runs))
     })?;
     Ok(match looked {
         Look::Free => None,
@@ -346,7 +358,7 @@ fn hold_on(record: &RunRecord, holding: Holding) -> Hold<'_> {
         }
     };
     Hold {
-        route: &record.routes[route],
+        route: record.route_at(route),
         model: record.model_on(route),
         held,
     }
@@ -356,7 +368,7 @@ fn hold_on(record: &RunRecord, holding: Holding) -> Hold<'_> {
 pub fn hold<'a>(settings: &Settings, record: &'a RunRecord, state: &State) -> Result<Option<Hold<'a>>, Unreadable> {
     match state {
         State::Waiting => waiting_for(settings, record),
-        _ => Ok(None),
+        State::Running | State::Finished(_) | State::Lost => Ok(None),
     }
 }
 
@@ -372,14 +384,14 @@ pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> Result<&'a StoredRout
 /// to wait out its limits.
 fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Slot {
     let started = Instant::now();
-    let mut next_look = started;
+    let mut last_look: Option<Instant> = None;
     // What held each route at the last look, once the run has waited.
     let mut last: Option<Vec<Held>> = None;
     loop {
         if let Some(reason) = stop_reason(dir, lease, signals) {
             return Slot::Ended(Outcome::Cancelled { reason });
         }
-        if Instant::now() >= next_look {
+        if last_look.is_none_or(|at| at.elapsed() >= SLOT_POLL) {
             let waited = last.as_deref().map(|last| (last, started.elapsed().as_secs()));
             let looked = match look(settings, record, dir, waited) {
                 Ok(Look::Free) => return Slot::Taken,
@@ -403,7 +415,7 @@ fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: D
                         let routes = turned_off
                             .into_iter()
                             .map(|(route, by)| TurnedOffRoute {
-                                agent: record.routes[route].agent.clone(),
+                                agent: record.route_at(route).agent.clone(),
                                 by,
                             })
                             .collect();
@@ -415,7 +427,7 @@ fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: D
                 }
             }
             last = Some(looked);
-            next_look = Instant::now() + SLOT_POLL;
+            last_look = Some(Instant::now());
         }
         std::thread::sleep(POLL);
     }
@@ -432,7 +444,7 @@ fn look(
 ) -> Result<Look<Held>, String> {
     let turned_off = turned_off(settings, &record.routes);
     look_over(record.own_routes(), record.routes.len(), |route, looked| {
-        if let Some(turn_off) = &turned_off[route] {
+        if let Some(Some(turn_off)) = turned_off.get(route) {
             return Ok(Some(Held::TurnedOff(turn_off.clone())));
         }
         let left = left_behind(record, looked);
@@ -471,7 +483,7 @@ fn left_behind(record: &RunRecord, looked: &[Held]) -> Vec<LeftBehind> {
 
 /// `routes[route]`'s availability to the run, given its account's state.
 fn availability(settings: &Settings, record: &RunRecord, route: usize, state: &AccountState, now: u64) -> Availability {
-    let (model, route) = (record.model_meant_on(route), &record.routes[route]);
+    let (model, route) = (record.model_meant_on(route), record.route_at(route));
     let running = || running(settings).get(&route.account).copied().unwrap_or(0);
     state.availability(model, Some(&record.id), &running, route.max_runs, now, &|id| {
         is_going(settings, id)
@@ -490,11 +502,11 @@ fn claim(
     taking: impl FnOnce(&mut RunRecord) -> Result<(), String>,
 ) -> Result<Option<Held>, String> {
     let now = settings.now();
-    let account = record.routes[route].account.clone();
+    let account = record.route_at(route).account.clone();
     let claimed = accounts::update(settings, &account, |state| {
         let held = Held::of(
             availability(settings, record, route, state, now),
-            record.routes[route].max_runs,
+            record.route_at(route).max_runs,
         );
         if held.is_none() {
             state.claim_probe(record.model_meant_on(route), &record.id, now);
@@ -620,22 +632,31 @@ fn run_harness_once(
         }
         Err(e) => return failed(format!("can't start `{}`: {e}", invocation.program)),
     };
-    let _ = dir.save_harness(child.id());
+    // Without its pid or its tree, nobody could stop the harness if this
+    // worker died.
+    if let Err(error) = dir.save_harness(child.id()) {
+        note(&format!("couldn't save the harness's pid: {error}"));
+    }
     note(&format!("started `{}` as pid {}", invocation.program, child.id()));
     if let (Some(mut pipe), Some(prompt)) = (child.stdin.take(), invocation.stdin.clone()) {
-        // A harness that exits early closes the pipe; its exit status tells the story.
         std::thread::spawn(move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a harness that exits early closes the pipe, and its exit status tells the story"
+            )]
             let _ = pipe.write_all(prompt.as_bytes());
         });
     }
 
     let mut saved = Vec::new();
-    let mut next_save = Instant::now();
+    let mut last_save: Option<Instant> = None;
     let exit = loop {
-        if Instant::now() >= next_save {
-            saved = Tree::of(child.id() as i32).saved();
-            let _ = dir.save_tree(&saved);
-            next_save = Instant::now() + TREE_SAVE;
+        if last_save.is_none_or(|at| at.elapsed() >= TREE_SAVE) {
+            saved = Tree::of(pid(child.id())).saved();
+            if let Err(error) = dir.save_tree(&saved) {
+                note(&format!("couldn't save the harness's process tree: {error}"));
+            }
+            last_save = Some(Instant::now());
         }
         match child.try_wait() {
             Ok(Some(status)) => break HarnessExit::Exited(status),
@@ -643,10 +664,7 @@ fn run_harness_once(
             Err(e) => return failed(format!("lost track of `{}`: {e}", invocation.program)),
         }
         if let Some(reason) = stop_reason(dir, lease, signals) {
-            note(&format!(
-                "stopping it: {}",
-                serde_json::to_string(&reason).expect("cancel reasons serialize")
-            ));
+            note(&format!("stopping it: {}", json::compact(&reason)));
             stop(&mut child, TERM_GRACE);
             break HarnessExit::Stopped(reason);
         }
@@ -667,7 +685,7 @@ fn run_harness_once(
     // running. One that exits by itself chose what to leave, such as a server
     // the task asked it to start.
     if status.signal().is_some()
-        && let Err(error) = Tree::kill_left(&saved, child.id() as i32, None)
+        && let Err(error) = Tree::kill_left(&saved, pid(child.id()), None)
     {
         note(&format!("couldn't stop what it left running: {error}"));
     }
@@ -839,7 +857,8 @@ fn record_on_account<T>(settings: &Settings, account: &str, f: impl Fn(&mut Acco
 
 fn tail_lines(text: &str, n: usize) -> String {
     let lines: Vec<&str> = text.trim_end().lines().collect();
-    lines[lines.len().saturating_sub(n)..].join("\n")
+    let skipped = lines.len().saturating_sub(n);
+    lines.get(skipped..).unwrap_or_default().join("\n")
 }
 
 #[cfg(test)]
@@ -867,7 +886,7 @@ mod tests {
         });
         match limit.lifts {
             Lifts::RetryAt(at) => at,
-            lifts => panic!("a limit with no reset time backs off: {lifts:?}"),
+            lifts @ (Lifts::Until(_) | Lifts::Probe(_)) => panic!("a limit with no reset time backs off: {lifts:?}"),
         }
     }
 

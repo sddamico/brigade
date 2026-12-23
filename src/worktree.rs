@@ -209,12 +209,20 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
     if let Err(error) = git(&root, &["worktree", "add", "--quiet", "-b", &branch, &path_arg, "HEAD"]) {
         // `worktree add -b` makes the branch before it makes the directory.
         if !branch_existed {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the failure to report is the worktree's; a branch left behind does no harm"
+            )]
             let _ = git(&root, &["branch", "--quiet", "-D", &branch]);
         }
         return Err(CreateError::Git(error));
     }
     let base = git(&path, &["rev-parse", "HEAD"])?.trim().to_string();
     // Deleting the branch deletes this with it.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "without it a reused worktree is kept rather than pruned"
+    )]
     let _ = git(&path, &["config", &base_key(&branch), &base]);
     // git's prefix ends in a slash (`sub/`), or is empty at the repo root.
     // Joined as it is, either leaves a trailing slash in the paths brigade
@@ -291,7 +299,7 @@ fn current_branch(checkout: &Path) -> Result<Option<String>, String> {
 
 /// A commit as git abbreviates it for people.
 pub fn short_sha(sha: &str) -> &str {
-    &sha[..sha.len().min(7)]
+    sha.get(..7).unwrap_or(sha)
 }
 
 pub fn checkout_change(worktree: &Worktree) -> Option<CheckoutChange> {

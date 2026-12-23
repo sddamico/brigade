@@ -2,6 +2,7 @@
 //! limited and until when, and how close the harness last said it was to a
 //! limit. Runs on a limited account end or wait without spending a call.
 
+use crate::json;
 use crate::kinded::Kinded;
 use crate::lock::{FileLock, write_atomic};
 use crate::run_id::RunId;
@@ -205,7 +206,7 @@ impl Quota {
         let (lifts, at) = match self.resets_at {
             Some(at) => (Lifts::Until(at), at),
             None => {
-                let at = read_at + FIRST_BACKOFF_SECS;
+                let at = read_at.saturating_add(FIRST_BACKOFF_SECS);
                 (Lifts::RetryAt(at), at)
             }
         };
@@ -443,7 +444,7 @@ impl AccountState {
     ) -> Availability {
         self.holding(model, asking, now, alive).map_or_else(
             || match max_runs {
-                Some(max) if running() >= max as usize => Availability::Full,
+                Some(max) if usize::try_from(max).is_ok_and(|max| running() >= max) => Availability::Full,
                 _ => Availability::Free,
             },
             Availability::Limited,
@@ -598,7 +599,7 @@ impl AccountState {
             Scope::Model(model) => self.models.get(model),
         };
         let first = Reset::Backoff {
-            retry_at: now + FIRST_BACKOFF_SECS,
+            retry_at: now.saturating_add(FIRST_BACKOFF_SECS),
             secs: FIRST_BACKOFF_SECS,
             probe: None,
         };
@@ -606,9 +607,9 @@ impl AccountState {
             (Some(until), _) => Reset::At(until),
             // The one run let through after the backoff was limited too.
             (None, Some(Reset::Backoff { retry_at, secs, .. })) if now >= *retry_at => {
-                let secs = (secs * 2).min(MAX_BACKOFF_SECS);
+                let secs = secs.saturating_mul(2).min(MAX_BACKOFF_SECS);
                 Reset::Backoff {
-                    retry_at: now + secs,
+                    retry_at: now.saturating_add(secs),
                     secs,
                     probe: None,
                 }
@@ -713,7 +714,7 @@ impl AccountState {
             let read = reading.quotas.len();
             let read_at = reading.read_at;
             reading.quotas.retain(|q| q.lifts(read_at, now).is_none());
-            read - reading.quotas.len()
+            read.saturating_sub(reading.quotas.len())
         });
         Forgot {
             limits,
@@ -778,7 +779,7 @@ impl Limit {
             Reset::Backoff { probe: Some(probe), .. } if Some(probe) != asking && alive(probe) => {
                 Some(Lifts::Probe(probe.clone()))
             }
-            _ => None,
+            Reset::At(_) | Reset::Backoff { .. } => None,
         }
     }
 
@@ -861,10 +862,7 @@ pub fn load(settings: &Settings, account: &str) -> Result<AccountState, Unreadab
 }
 
 fn save(settings: &Settings, account: &str, state: &AccountState) -> Result<(), String> {
-    write_atomic(
-        &state_file(settings, account),
-        &serde_json::to_vec_pretty(state).expect("states serialize"),
-    )
+    write_atomic(&state_file(settings, account), json::pretty(state).as_bytes())
 }
 
 /// What an `update` came to.
@@ -943,6 +941,10 @@ fn state_file(settings: &Settings, account: &str) -> PathBuf {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test writes its fixtures straight to its own directory"
+)]
 mod tests {
     use super::*;
     use crate::settings::test_settings as settings;

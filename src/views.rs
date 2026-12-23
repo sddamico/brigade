@@ -322,7 +322,7 @@ impl<'a> RunView<'a> {
             run: RunSummary::new(record),
             state: match state {
                 State::Finished(outcome) => StateView::Finished(outcome),
-                unfinished => StateView::Unfinished {
+                unfinished @ (State::Running | State::Waiting | State::Lost) => StateView::Unfinished {
                     status: unfinished.status(),
                     waiting_for: waiting_for.map(|hold| WaitingView {
                         agent: &hold.route.agent,
@@ -362,7 +362,7 @@ impl<'a> RunSummary<'a> {
             fell_back_from: record.fell_back_from.iter().map(HopView::new).collect(),
             waited: record.waited.as_ref(),
             harness_session: record.harness_session.as_ref().map(|session| {
-                let route = &record.routes[session.route];
+                let route = record.route_at(session.route);
                 SessionView {
                     id: &session.id,
                     agent: &route.agent,

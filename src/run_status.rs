@@ -2,6 +2,7 @@
 //! name it. Every status, in order, is `RunStatus::value_variants()`.
 
 use clap::ValueEnum;
+use clap::builder::PossibleValue;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -31,12 +32,22 @@ impl RunStatus {
         let described: Vec<String> = RunStatus::value_variants()
             .iter()
             .map(|status| {
-                let value = status.to_possible_value().expect("no status is skipped");
+                let value = status.value();
+                #[expect(clippy::expect_used, reason = "a test lists every status with its help")]
                 let help = value.get_help().expect("every status has a doc comment");
                 format!("`{}`: {help}.", value.get_name())
             })
             .collect();
         described.join(" ")
+    }
+
+    /// The status as clap names it.
+    #[expect(
+        clippy::expect_used,
+        reason = "clap gives every variant a value unless it's marked skipped"
+    )]
+    fn value(&self) -> PossibleValue {
+        self.to_possible_value().expect("no status is skipped")
     }
 
     /// The statuses a run's recorded outcome gives it.
@@ -50,8 +61,7 @@ impl RunStatus {
 
 impl fmt::Display for RunStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let value = self.to_possible_value().expect("no status is skipped");
-        f.write_str(value.get_name())
+        f.write_str(self.value().get_name())
     }
 }
 

@@ -5,6 +5,8 @@
 use crate::accounts::{Covers, Quota, Window};
 use crate::harness::{BuiltIn, Harness};
 use crate::invocation::claude_reset;
+use crate::json;
+use crate::process::pid;
 use crate::roster::{Account, Roster};
 use crate::settings::Settings;
 use crate::time::utc_epoch;
@@ -130,7 +132,7 @@ fn listed_models(url: &str) -> Result<Vec<String>, String> {
         READ_TIMEOUT,
     )?;
     let v: Value = serde_json::from_str(out.trim()).map_err(|_| format!("{url} didn't list models as JSON"))?;
-    let ids: Vec<String> = v["data"]
+    let ids: Vec<String> = json::at(&v, &["data"])
         .as_array()
         .into_iter()
         .flatten()
@@ -146,7 +148,7 @@ fn listed_models(url: &str) -> Result<Vec<String>, String> {
 /// The read is over when the program exits or `timeout` runs out, and either
 /// way everything it started is stopped then: a read leaves nothing running.
 fn output(command: &mut Command, ran: &str, timeout: Duration) -> Result<String, Failure> {
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -154,13 +156,15 @@ fn output(command: &mut Command, ran: &str, timeout: Duration) -> Result<String,
         .process_group(0)
         .spawn()
         .map_err(|e| Failure::Other(format!("can't run {ran}: {e}")))?;
+    #[expect(clippy::expect_used, reason = "it was just spawned with this piped")]
     let stdout = read_to_end(child.stdout.take().expect("stdout is piped"));
+    #[expect(clippy::expect_used, reason = "it was just spawned with this piped")]
     let stderr = read_to_end(child.stderr.take().expect("stderr is piped"));
     let exited = loop {
         if has_exited(&child) {
             break true;
         }
-        if Instant::now() >= deadline {
+        if started.elapsed() >= timeout {
             break false;
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -170,7 +174,7 @@ fn output(command: &mut Command, ran: &str, timeout: Duration) -> Result<String,
     if !exited {
         return Err(timed_out());
     }
-    let left = || deadline.saturating_duration_since(Instant::now());
+    let left = || timeout.saturating_sub(started.elapsed());
     let (Ok(stdout), Ok(stderr)) = (stdout.recv_timeout(left()), stderr.recv_timeout(left())) else {
         return Err(timed_out());
     };
@@ -214,7 +218,15 @@ fn read_to_end(mut pipe: impl Read + Send + 'static) -> Receiver<String> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "what was read before the pipe broke is still what the program said"
+        )]
         let _ = pipe.read_to_end(&mut bytes);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a reader past its deadline has stopped listening"
+        )]
         let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
     });
     rx
@@ -229,7 +241,7 @@ fn has_exited(child: &Child) -> bool {
         let mut info: libc::siginfo_t = std::mem::zeroed();
         let read = libc::waitid(
             libc::P_PID,
-            child.id() as libc::id_t,
+            child.id(),
             &mut info,
             libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
         );
@@ -245,7 +257,7 @@ fn stop_group(child: &mut Child) -> Option<ExitStatus> {
     // SAFETY: killpg only sends a signal. The group is the child's own, and
     // its id can't be reused while the child is unreaped.
     unsafe {
-        libc::killpg(child.id() as i32, libc::SIGKILL);
+        libc::killpg(pid(child.id()), libc::SIGKILL);
     }
     child.wait().ok()
 }
@@ -286,7 +298,7 @@ fn claude_quotas(text: &str, local_zone: Option<&str>, now: u64) -> Vec<Quota> {
 /// agy's `/usage` JSON: model groups, each with weekly and five-hour buckets.
 fn agy_quotas(text: &str) -> Result<Vec<Quota>, String> {
     let v: Value = serde_json::from_str(text.trim()).map_err(|_| "agy didn't print its usage as JSON".to_string())?;
-    let groups = v["command"]["data"]["groups"]
+    let groups = json::at(&v, &["command", "data", "groups"])
         .as_array()
         .ok_or("agy's usage has no model groups")?;
     let mut quotas = Vec::new();
@@ -338,6 +350,7 @@ fn codex_rate_limits(server: &mut Command) -> Result<Value, String> {
         .process_group(0)
         .spawn()
         .map_err(|e| format!("can't run `{program}`: {e}"))?;
+    #[expect(clippy::expect_used, reason = "it was just spawned with this piped")]
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let requests = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
@@ -346,15 +359,24 @@ fn codex_rate_limits(server: &mut Command) -> Result<Value, String> {
         json!({"jsonrpc": "2.0", "id": 2, "method": "account/rateLimits/read"}),
     ];
     for request in requests {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a server that has exited doesn't reply, which is what gets reported"
+        )]
         let _ = writeln!(stdin, "{request}");
     }
+    #[expect(clippy::expect_used, reason = "it was just spawned with this piped")]
     let stdout = child.stdout.take().expect("stdout is piped");
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Ok(v) = serde_json::from_str::<Value>(&line)
-                && v["id"] == 2
+                && json::at(&v, &["id"]) == 2
             {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a reader past its deadline has stopped listening"
+                )]
                 let _ = tx.send(v);
                 return;
             }
@@ -366,7 +388,7 @@ fn codex_rate_limits(server: &mut Command) -> Result<Value, String> {
     let reply = reply.map_err(|_| "the Codex app server didn't report rate limits".to_string())?;
     match reply.get("result") {
         Some(result) => Ok(result.clone()),
-        None => Err(format!("the Codex app server said: {}", reply["error"])),
+        None => Err(format!("the Codex app server said: {}", json::at(&reply, &["error"]))),
     }
 }
 
@@ -433,9 +455,9 @@ mod tests {
     /// for its new parent to reap it.
     fn gone(file: &std::path::Path) -> bool {
         let pid: i32 = fs::read_to_string(file).unwrap().trim().parse().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let started = Instant::now();
         while is_alive(pid) {
-            if Instant::now() > deadline {
+            if started.elapsed() > Duration::from_secs(5) {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -455,7 +477,10 @@ mod tests {
         );
         assert_eq!(quotas[0].covers, Covers::All);
         assert!((quotas[0].used - 0.37).abs() < 1e-9);
-        assert_eq!(local_time(quotas[0].resets_at.unwrap())[..16], *"2026-12-02 02:00");
+        assert_eq!(
+            local_time(quotas[0].resets_at.unwrap()).get(..16),
+            Some("2026-12-02 02:00")
+        );
         assert_eq!(quotas[1].covers, models(&["fable"]));
     }
 
@@ -546,9 +571,10 @@ mod tests {
         let url = format!("http://{}/v1/models", listener.local_addr().unwrap());
         std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let _ = stream.read(&mut [0; 4096]);
-            let _ =
-                stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found");
+            assert_ne!(stream.read(&mut [0; 4096]).unwrap(), 0);
+            stream
+                .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found")
+                .unwrap();
         });
         let read = listed_models(&url).unwrap_err();
         assert!(

@@ -8,6 +8,7 @@ mod custom;
 use crate::access::Access;
 use crate::effort::Effort;
 use crate::harness::{BuiltIn, Harness};
+use crate::json;
 use crate::time::{local_date, local_epoch, next_local};
 use crate::vars::Resolved;
 use crate::worktree::Worktree;
@@ -377,8 +378,8 @@ fn claude_reply(stdout: &str, limited: impl Fn(String) -> ParseFailure) -> Read 
             session,
         );
     };
-    let reply = v["result"].as_str();
-    let subtype = v["subtype"].as_str().unwrap_or("no result");
+    let reply = json::at(v, &["result"]).as_str();
+    let subtype = json::at(v, &["subtype"]).as_str().unwrap_or("no result");
     if v["is_error"].as_bool() == Some(true) || subtype != "success" {
         // A run that fails before the model answers, such as one resuming a
         // session that doesn't exist, says why only in `errors`.
@@ -411,7 +412,7 @@ fn claude_reply(stdout: &str, limited: impl Fn(String) -> ParseFailure) -> Read 
     let answers: Vec<&str> = events
         .iter()
         .filter(|v| v["type"] == "result" && v["subtype"] == "success" && v["is_error"] != true)
-        .filter_map(|v| v["result"].as_str())
+        .filter_map(|v| json::at(v, &["result"]).as_str())
         .filter(|answer| !answer.is_empty())
         .collect();
     let message = answers.join("\n\n");
@@ -431,8 +432,8 @@ fn codex_reply(output: &Output, limited: impl Fn(String) -> ParseFailure) -> Rea
     let mut failure = None;
     let mut last_agent_message = None;
     for v in events(&output.stdout) {
-        match v["type"].as_str() {
-            Some("thread.started") => session = session_id(&v["thread_id"]),
+        match json::at(&v, &["type"]).as_str() {
+            Some("thread.started") => session = session_id(json::at(&v, &["thread_id"])),
             Some("turn.started") => {
                 completed = false;
                 failure = None;
@@ -440,13 +441,18 @@ fn codex_reply(output: &Output, limited: impl Fn(String) -> ParseFailure) -> Rea
             }
             Some("turn.completed") => completed = true,
             Some("turn.failed") => {
-                failure = Some(v["error"]["message"].as_str().unwrap_or("the turn failed").to_string())
+                failure = Some(
+                    json::at(&v, &["error", "message"])
+                        .as_str()
+                        .unwrap_or("the turn failed")
+                        .to_string(),
+                )
             }
-            Some("error") => failure = v["message"].as_str().map(String::from),
+            Some("error") => failure = json::at(&v, &["message"]).as_str().map(String::from),
             // Item-level errors (a plugin's hook config failing to parse, say)
             // are warnings; the turn carries on.
-            Some("item.completed") if v["item"]["type"] == "agent_message" => {
-                last_agent_message = v["item"]["text"].as_str().map(String::from)
+            Some("item.completed") if json::at(&v, &["item", "type"]) == "agent_message" => {
+                last_agent_message = json::at(&v, &["item", "text"]).as_str().map(String::from)
             }
             _ => {}
         }
@@ -489,23 +495,23 @@ fn agy_reply(output: &Output, limited: impl Fn(String) -> ParseFailure) -> Read 
             None,
         );
     };
-    let session = session_id(&v["conversation_id"]);
-    let status = v["status"].as_str().unwrap_or("no status");
+    let session = session_id(json::at(&v, &["conversation_id"]));
+    let status = json::at(&v, &["status"]).as_str().unwrap_or("no status");
     if status != "SUCCESS" {
         // agy's error JSON is only a message ("Your AI credits balance is too
         // low to continue."), so the AGY_ERROR line on stderr carries the
         // status; a transport error names it in the message instead.
-        let error_text = v["error"].as_str().unwrap_or_default();
-        let is_limit = agy_error(&output.stderr).is_some_and(|e| e["status"] == "RESOURCE_EXHAUSTED")
+        let error_text = json::at(&v, &["error"]).as_str().unwrap_or_default();
+        let is_limit = agy_error(&output.stderr).is_some_and(|e| json::at(&e, &["status"]) == "RESOURCE_EXHAUSTED")
             || AGY_LIMIT_SIGNS.iter().any(|sign| error_text.contains(sign));
-        let failure = match v["error"].as_str() {
+        let failure = match json::at(&v, &["error"]).as_str() {
             Some(error) if is_limit => limited(error.to_string()),
             Some(error) => ParseFailure::Reported(error.to_string()),
             None => ParseFailure::NoResult(format!("Antigravity ended with {status}")),
         };
         return (Err(failure), session);
     }
-    let result = match v["response"].as_str() {
+    let result = match json::at(&v, &["response"]).as_str() {
         Some(response) => Ok(Reply {
             message: response.trim_end().to_string(),
         }),
@@ -530,9 +536,9 @@ fn claude_usage(stdout: &str) -> Option<RunUsage> {
         .last()?
         .get("rate_limit_info")?
         .clone();
-    let window = info["rateLimitType"].as_str();
-    let utilization = window.and_then(|w| info["unifiedWindows"][w]["utilization"].as_f64());
-    let status = match info["status"].as_str()? {
+    let window = json::at(&info, &["rateLimitType"]).as_str();
+    let utilization = window.and_then(|w| json::at(&info, &["unifiedWindows", w, "utilization"]).as_f64());
+    let status = match json::at(&info, &["status"]).as_str()? {
         "allowed" => UsageStatus::Allowed,
         "allowed_warning" => UsageStatus::AllowedWarning,
         "rejected" => UsageStatus::Rejected,
@@ -547,7 +553,7 @@ fn claude_usage(stdout: &str) -> Option<RunUsage> {
         status,
         window,
         utilization,
-        resets_at: info["resetsAt"].as_u64(),
+        resets_at: json::at(&info, &["resetsAt"]).as_u64(),
     })
 }
 
@@ -603,7 +609,7 @@ fn clock_time(clock: &str, meridiem: &str) -> Option<(i32, i32)> {
     let (hour, minute): (i32, i32) = (hour.parse().ok()?, minute.parse().ok()?);
     match meridiem.trim_end_matches('.') {
         "AM" => Some((hour % 12, minute)),
-        "PM" => Some((hour % 12 + 12, minute)),
+        "PM" => Some(((hour % 12).saturating_add(12), minute)),
         _ => None,
     }
 }
@@ -636,7 +642,7 @@ pub fn claude_reset(when: &str, now: u64, local_zone: Option<&str>) -> Option<u6
     };
     let hour = match meridiem {
         "am" => hour % 12,
-        "pm" => hour % 12 + 12,
+        "pm" => (hour % 12).saturating_add(12),
         _ => return None,
     };
     let Some(date) = date else {
@@ -648,7 +654,7 @@ pub fn claude_reset(when: &str, now: u64, local_zone: Option<&str>) -> Option<u6
     let at = local_epoch(year, month, day, hour, minute)?;
     if at < now {
         // A date that's already past is next year's.
-        local_epoch(year + 1, month, day, hour, minute)
+        local_epoch(year.checked_add(1)?, month, day, hour, minute)
     } else {
         Some(at)
     }
@@ -658,7 +664,10 @@ fn month_index(name: &str) -> Option<i32> {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    MONTHS.iter().position(|m| name.starts_with(m)).map(|i| i as i32)
+    MONTHS
+        .iter()
+        .position(|m| name.starts_with(m))
+        .and_then(|i| i32::try_from(i).ok())
 }
 
 fn strings(items: &[&str]) -> Vec<String> {
@@ -1209,31 +1218,31 @@ mod tests {
         let message = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 27th, 2026 12:09 AM.";
         let now = local_epoch_for_tests(2026, 10, 26, 23, 0);
         let at = codex_reset(message, now).unwrap();
-        assert_eq!(local_time(at)[..16], *"2026-11-27 00:09");
+        assert_eq!(local_time(at).get(..16), Some("2026-11-27 00:09"));
         let pm = codex_reset("try again at Mar 3rd, 2027 1:05 PM.", now).unwrap();
-        assert_eq!(local_time(pm)[..16], *"2027-03-03 13:05");
+        assert_eq!(local_time(pm).get(..16), Some("2027-03-03 13:05"));
         assert_eq!(codex_reset("You've hit your session limit · resets 1am", now), None);
         // Later the same day, Codex leaves the date out.
         let later = codex_reset("purchase more credits or try again at 11:40 PM.", now).unwrap();
-        assert_eq!(local_time(later)[..16], *"2026-11-26 23:40");
+        assert_eq!(local_time(later).get(..16), Some("2026-11-26 23:40"));
         let tomorrow = codex_reset("or try again at 1:26 AM.", now).unwrap();
-        assert_eq!(local_time(tomorrow)[..16], *"2026-11-27 01:26");
+        assert_eq!(local_time(tomorrow).get(..16), Some("2026-11-27 01:26"));
     }
 
     #[test]
     fn reads_claudes_reset_times() {
         let now = local_epoch_for_tests(2026, 10, 27, 22, 0);
         assert_eq!(
-            local_time(claude_reset("Dec 2, 2am", now, None).unwrap())[..16],
-            *"2026-12-02 02:00"
+            local_time(claude_reset("Dec 2, 2am", now, None).unwrap()).get(..16),
+            Some("2026-12-02 02:00")
         );
         assert_eq!(
-            local_time(claude_reset("3:30pm", now, None).unwrap())[..16],
-            *"2026-11-28 15:30"
+            local_time(claude_reset("3:30pm", now, None).unwrap()).get(..16),
+            Some("2026-11-28 15:30")
         );
         assert_eq!(
-            local_time(claude_reset("Jan 4, 9am", now, None).unwrap())[..16],
-            *"2027-01-04 09:00"
+            local_time(claude_reset("Jan 4, 9am", now, None).unwrap()).get(..16),
+            Some("2027-01-04 09:00")
         );
     }
 

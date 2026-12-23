@@ -84,7 +84,7 @@ fn harness_session(record: &RunRecord) -> String {
     let Some(session) = &record.harness_session else {
         return String::new();
     };
-    let route = &record.routes[session.route];
+    let route = record.route_at(session.route);
     let product = route.harness.product();
     let on = if session.route == record.current {
         String::new()
@@ -530,7 +530,7 @@ fn refused(agent: &AgentView, agents: &[AgentView]) -> String {
     let lacking = |routes: &[RouteView]| {
         routes.iter().enumerate().find_map(|(i, route)| match &route.state {
             RouteState::UnsetVar { var, gap } => Some((i, route.account.clone(), needs(var, *gap))),
-            _ => None,
+            RouteState::Free | RouteState::Full | RouteState::Held(_) => None,
         })
     };
     let fallback = agent
@@ -542,7 +542,8 @@ fn refused(agent: &AgentView, agents: &[AgentView]) -> String {
         return String::new();
     }
     let (whose, account, needs, without) = if let Some((i, account, needs)) = own {
-        let pinned = (i > 0).then(|| format!("--account {}", shell_quote(&agent.routes[0].account)));
+        let first = agent.routes.first().filter(|_| i > 0);
+        let pinned = first.map(|route| format!("--account {}", shell_quote(&route.account)));
         ("its route".to_string(), account, needs, pinned)
     } else if let Some(fallback) = fallback
         && let Some((_, account, needs)) = lacking(&fallback.routes)
@@ -652,7 +653,7 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
                 RouteState::UnsetVar { var, gap } => needs(var, *gap),
                 // A limit on the whole account is the account's to show.
                 RouteState::Held(held) if !held.limit().model.is_account() => held_by(held.limit()),
-                _ => continue,
+                RouteState::Free | RouteState::Full | RouteState::Held(_) => continue,
             };
             out.push_str(&format!("  {} ({}): {held}\n", agent.name, agent.model));
         }
@@ -721,7 +722,7 @@ fn window_label(window: &Window) -> Option<String> {
     let minutes = match window {
         Window::Minutes(minutes) => *minutes,
         Window::Named(word) => match hours(word) {
-            Some(hours) => hours * 60,
+            Some(hours) => hours.saturating_mul(60),
             None => return Some(word.clone()),
         },
         Window::Unnamed => return None,
@@ -837,7 +838,14 @@ pub fn runs(rows: &[RunRow], state: Option<RunStatus>, now: u64) -> String {
         }))
         .collect();
     let widths: Vec<usize> = (0..5)
-        .map(|column| table.iter().map(|line| line[column].chars().count()).max().unwrap_or(0))
+        .map(|column| {
+            table
+                .iter()
+                .filter_map(|line| line.get(column))
+                .map(|cell| cell.chars().count())
+                .max()
+                .unwrap_or(0)
+        })
         .collect();
     let mut out = String::new();
     for line in &table {

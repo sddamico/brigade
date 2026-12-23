@@ -7,6 +7,7 @@
 use crate::custom;
 use crate::effort::Effort;
 use crate::harness::{BuiltIn, Format, Frontmatter, Host, HostFacts, Native, ToolList};
+use crate::json;
 use crate::report::{EXIT_LIMITED, WAIT_SLICE_SECS};
 use crate::roster::{Agent, DefinedBy, FORWARD, Roster, Route};
 use crate::runs::KEEP_RUNS;
@@ -94,7 +95,9 @@ impl<'a> Listed<'a> {
     /// The first route, the one a run tries first, whose harness says which
     /// family the agent is of.
     fn family_route(&self) -> &'a Route {
-        self.routes.first().expect("each agent has a route")
+        #[expect(clippy::expect_used, reason = "the roster builds an agent from its routes")]
+        let first = self.routes.first().expect("each agent has a route");
+        first
     }
 
     /// The products a run may land in, in route order.
@@ -328,7 +331,7 @@ fn plugin_file(host: BuiltIn, name: &str) -> PathBuf {
 }
 
 fn pretty(value: serde_json::Value) -> String {
-    serde_json::to_string_pretty(&value).expect("json values serialize") + "\n"
+    json::pretty(&value) + "\n"
 }
 
 fn author() -> serde_json::Value {
@@ -635,7 +638,7 @@ remember.
 /// JSON strings are valid YAML double-quoted scalars, which keeps colons and
 /// quotes in descriptions from breaking the frontmatter.
 fn yaml_str(value: &str) -> String {
-    serde_json::to_string(value).expect("strings serialize")
+    json::compact(value)
 }
 
 fn agent_forwarder(host: BuiltIn, agent: &Listed, agents: &[Listed], marker: Option<&str>) -> String {
@@ -692,7 +695,12 @@ fn forwarder_file(host: BuiltIn, name: &str, description: &str, body: &str, mark
                 model_reasoning_effort: effort,
                 developer_instructions: body,
             };
-            format!("{marker}{}", toml::to_string(&role).expect("roles serialize"))
+            #[expect(
+                clippy::expect_used,
+                reason = "a role is a flat struct of strings, which TOML always holds"
+            )]
+            let role = toml::to_string(&role).expect("roles serialize");
+            format!("{marker}{role}")
         }
     }
 }
@@ -790,20 +798,18 @@ fn fill(at: &Path, template: &str, values: &[(String, String)]) -> Result<String
     let mut out = String::new();
     let mut used = HashSet::new();
     let mut rest = template;
-    while let Some(start) = rest.find("{{") {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 2..];
-        let end = after
-            .find("}}")
+    while let Some((before, after)) = rest.split_once("{{") {
+        out.push_str(before);
+        let (name, tail) = after
+            .split_once("}}")
             .ok_or_else(|| format!("{at} has a `{{{{` with no `}}}}` after it"))?;
-        let name = &after[..end];
         let (_, value) = values
             .iter()
             .find(|(n, _)| n == name)
             .ok_or_else(|| format!("{at} has {}, which render doesn't fill", placeholder(name)))?;
         out.push_str(value);
         used.insert(name);
-        rest = &after[end + 2..];
+        rest = tail;
     }
     out.push_str(rest);
     match values.iter().find(|(name, _)| !used.contains(name.as_str())) {
@@ -813,6 +819,10 @@ fn fill(at: &Path, template: &str, values: &[(String, String)]) -> Result<String
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test writes its fixtures straight to its own directory"
+)]
 mod tests {
     use super::*;
 

@@ -1,6 +1,15 @@
 //! Drives the brigade binary against fake claude, codex and agy CLIs that
 //! record how they were called and print canned output.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::disallowed_methods,
+    clippy::let_underscore_must_use,
+    clippy::undocumented_unsafe_blocks,
+    reason = "a test's fixtures and the processes it starts are its own, and it fails where brigade would have to cope"
+)]
+
 use brigade::accounts::{AccountState, Covers, Limit, Quota, Reset, Window};
 use brigade::roster::Roster;
 use brigade::run_id::RunId;
@@ -6381,4 +6390,30 @@ fn a_tool_error_names_its_kind() {
     let (broken, failed) = mcp.call("agents", serde_json::json!({}));
     assert!(failed, "{broken}");
     assert_eq!(broken["error"]["kind"], "roster_not_toml");
+}
+
+#[test]
+fn a_reader_that_stops_early_is_no_failure() {
+    let sandbox = Sandbox::new();
+    for args in [&["agents"][..], &["agents", "--json"], &["runs"], &["capacity"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = sandbox.command(args).stdout(writer).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {}", stderr(&output));
+        assert_eq!(stderr(&output), "", "{args:?}");
+    }
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn an_answer_that_cant_be_written_is_a_failure_that_says_so() {
+    let sandbox = Sandbox::new();
+    let full = fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let output = sandbox.command(&["agents"]).stdout(full).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).starts_with("brigade: can't write to stdout: "),
+        "{}",
+        stderr(&output)
+    );
 }

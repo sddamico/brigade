@@ -3,6 +3,8 @@ use brigade::capacity::{self, RefreshFailureView};
 use brigade::effort::Effort;
 use brigade::events;
 use brigade::install::{self, Change, Failed, Installed};
+use brigade::json;
+use brigade::output::{print, say};
 use brigade::plan::{self, FallbackChoice, RunRequest, plan};
 use brigade::process::{self, Lineage, SignalTrap};
 use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
@@ -175,7 +177,7 @@ fn main() -> ExitCode {
     match dispatch(cli.command) {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("brigade: {error}");
+            say(format_args!("brigade: {error}\n"));
             ExitCode::FAILURE
         }
     }
@@ -193,11 +195,11 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             let roster = load_roster(&settings)?;
             let report = capacity::agents_report(&settings, &roster, refresh, None)?;
             if json {
-                print_json(&report);
+                print_json(&report)?;
             } else {
                 warn_of(&report.refresh_failures);
                 let agents = report::agents(&report.agents, settings.now());
-                print!("{agents}");
+                print(agents)?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -231,12 +233,12 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 }),
                 CancelStatus::Stopped => print_text(run, 0),
                 CancelStatus::AlreadyFinished => {
-                    eprintln!("{}", report::already_finished(run.record));
-                    print_text(run, 0);
+                    say(format_args!("{}\n", report::already_finished(run.record)));
+                    print_text(run, 0)
                 }
-                CancelStatus::StillStopping => print!("{}", report::still_stopping(run.record)),
+                CancelStatus::StillStopping => print(report::still_stopping(run.record)),
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.to_string())??;
             Ok(code)
         }
         Command::Capacity { clear, refresh, json } => {
@@ -244,18 +246,18 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             if let Some(account) = clear {
                 let cleared = capacity::clear(&settings, &roster, &account).map_err(|e| e.to_string())?;
                 if json {
-                    print_json(&capacity::cleared_report(&settings, &roster, account, cleared, None)?);
+                    print_json(&capacity::cleared_report(&settings, &roster, account, cleared, None)?)?;
                 } else {
-                    println!("{}", report::cleared(&account, &cleared));
+                    print(format_args!("{}\n", report::cleared(&account, &cleared)))?;
                 }
                 return Ok(ExitCode::SUCCESS);
             }
             let report = capacity::capacity_report(&settings, &roster, refresh, None)?;
             if json {
-                print_json(&report);
+                print_json(&report)?;
             } else {
                 warn_of(&report.refresh_failures);
-                print!("{}", report::capacity(&report.accounts, settings.now()));
+                print(report::capacity(&report.accounts, settings.now()))?;
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -263,43 +265,44 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             let pruned = runs::prune(&settings, Duration::ZERO, None);
             events::prune_or_warn(&settings, runs::KEEP_RUNS);
             let runs = if pruned == 1 { "run" } else { "runs" };
-            println!("deleted {pruned} finished {runs}");
+            print(format_args!("deleted {pruned} finished {runs}\n"))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Runs { state, json, .. } => {
             let runs = runs::list_in(&settings, state);
             let rows = views::rows(&settings, &runs)?;
             if json {
-                print_json(&rows);
+                print_json(&rows)?;
             } else {
-                print!("{}", report::runs(&rows, state, settings.now()));
+                print(report::runs(&rows, state, settings.now()))?;
             }
             Ok(ExitCode::SUCCESS)
         }
         Command::InstallAgents => {
             let roster = load_roster(&settings)?;
-            let print = |changes: Vec<Change>| {
+            let print_changes = |changes: Vec<Change>| -> Result<(), String> {
                 for change in changes {
                     match change {
-                        Change::Wrote(path) => println!("wrote {}", path.display()),
-                        Change::Removed(path) => println!("removed {}", path.display()),
+                        Change::Wrote(path) => print(format_args!("wrote {}\n", path.display()))?,
+                        Change::Removed(path) => print(format_args!("removed {}\n", path.display()))?,
                         Change::NotOurs(path) => {
-                            eprintln!("left {} alone: brigade didn't write it", path.display())
+                            say(format_args!("left {} alone: brigade didn't write it\n", path.display()));
                         }
                     }
                 }
+                Ok(())
             };
             match install::install(&roster, &settings) {
-                Ok(Installed::Changed(changes)) => print(changes),
-                Ok(Installed::UpToDate) => println!("the subagents for your roster's agents are up to date"),
+                Ok(Installed::Changed(changes)) => print_changes(changes)?,
+                Ok(Installed::UpToDate) => print("the subagents for your roster's agents are up to date\n")?,
                 Ok(Installed::NoneToInstall) => {
-                    println!("your roster has no agents of its own, so there are no subagents to install")
+                    print("your roster has no agents of its own, so there are no subagents to install\n")?
                 }
                 Ok(Installed::AllTurnedOff) => {
-                    println!("your roster's own agents are all turned off, so there are no subagents to install")
+                    print("your roster's own agents are all turned off, so there are no subagents to install\n")?
                 }
                 Err(Failed { done, error }) => {
-                    print(done);
+                    print_changes(done)?;
                     return Err(error);
                 }
             }
@@ -341,11 +344,11 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         let (record, dir, _) = runs::start(settings, new_run, &task, &runs::spawn_worker).map_err(|e| e.to_string())?;
         views::started(settings, &record, &dir, |run| {
             if args.json {
-                print_json(&run.view());
+                print_json(&run.view())
             } else {
-                print!("{}", report::started(run.record, run.hold));
+                print(report::started(run.record, run.hold))
             }
-        });
+        })?;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -385,7 +388,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
             // own run would then fill the account.
             && dir.state() == State::Waiting
         {
-            eprint!("{line}");
+            say(&line);
             said = Some(line);
         }
     };
@@ -394,7 +397,10 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // A shell's own convention: 128 plus the signal's number.
     Ok(match signals.signal() {
         None => code,
-        Some(signal) => ExitCode::from(128 + signal as u8),
+        Some(signal) => u8::try_from(signal)
+            .ok()
+            .and_then(|signal| signal.checked_add(128))
+            .map_or(ExitCode::FAILURE, ExitCode::from),
     })
 }
 
@@ -404,14 +410,14 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
 fn load_roster(settings: &Settings) -> Result<Roster, String> {
     let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
     for warning in roster.warnings() {
-        eprintln!("brigade: warning: {warning}");
+        say(format_args!("brigade: warning: {warning}\n"));
     }
     Ok(roster)
 }
 
 fn warn_of(failures: &[RefreshFailureView]) {
     for failure in failures {
-        eprintln!("brigade: {}", failure.message);
+        say(format_args!("brigade: {}\n", failure.message));
     }
 }
 
@@ -423,9 +429,9 @@ fn warn_of(failures: &[RefreshFailureView]) {
 /// lease, and says so once.
 fn orphan_check() -> impl Fn() -> bool {
     let cant_tell = |error: String| {
-        eprintln!(
-            "brigade: can't tell when whoever started this wait is gone, so it holds the run until it ends: {error}"
-        );
+        say(format_args!(
+            "brigade: can't tell when whoever started this wait is gone, so it holds the run until it ends: {error}\n"
+        ));
     };
     let lineage = RefCell::new(Lineage::of_self().map_err(cant_tell).ok());
     let checked = Cell::new(Instant::now());
@@ -452,43 +458,38 @@ fn orphan_check() -> impl Fn() -> bool {
 fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, waited: u64) -> Result<(), String> {
     views::standing(settings, dir, state, |run| {
         if json {
-            print_json(&run.view());
+            print_json(&run.view())
         } else {
-            print_text(run, waited);
+            print_text(run, waited)
         }
     })
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?
 }
 
 /// `waited` is how long the caller has waited on the run, in seconds.
-fn print_text(run: &Standing, waited: u64) {
+fn print_text(run: &Standing, waited: u64) -> Result<(), String> {
     let Standing {
         record, logs, worktree, ..
     } = *run;
-    match run.state {
+    let ended = match run.state {
         State::Finished(Outcome::Done { session, message }) => {
-            print!("{}", report::done(record, session.as_deref(), message, worktree));
+            return print(report::done(record, session.as_deref(), message, worktree));
         }
-        State::Finished(Outcome::Failed { error }) => {
-            eprint!("{}", report::failed(record, error, logs, worktree));
-        }
+        State::Finished(Outcome::Failed { error }) => report::failed(record, error, logs, worktree),
         State::Finished(Outcome::Limited(limited)) => {
-            eprint!(
-                "{}",
-                report::limited(record, limited, run.account_limited, logs, worktree)
-            );
+            report::limited(record, limited, run.account_limited, logs, worktree)
         }
-        State::Finished(Outcome::Cancelled { reason }) => {
-            eprint!("{}", report::cancelled(record, reason, logs, worktree));
-        }
-        State::Running => print!("{}", report::still_running(record, waited)),
-        State::Waiting => print!("{}", report::still_waiting(record, run.hold, waited)),
-        State::Lost => eprint!("{}", report::lost(record, logs)),
-    }
+        State::Finished(Outcome::Cancelled { reason }) => report::cancelled(record, reason, logs, worktree),
+        State::Running => return print(report::still_running(record, waited)),
+        State::Waiting => return print(report::still_waiting(record, run.hold, waited)),
+        State::Lost => report::lost(record, logs),
+    };
+    say(ended);
+    Ok(())
 }
 
-fn print_json(value: &impl Serialize) {
-    println!("{}", serde_json::to_string_pretty(value).expect("views serialize"));
+fn print_json(value: &impl Serialize) -> Result<(), String> {
+    print(format_args!("{}\n", json::pretty(value)))
 }
 
 fn exit_code(state: &State) -> ExitCode {

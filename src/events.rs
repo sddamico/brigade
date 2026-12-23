@@ -7,7 +7,9 @@
 
 use crate::accounts::{self, Cause, Lifts, LimitInEffect, Scope};
 use crate::invocation;
+use crate::json;
 use crate::lock::write_atomic;
+use crate::output::say;
 use crate::roster::Roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
@@ -90,7 +92,7 @@ impl Kind {
 
     /// The event's own fields, without its name.
     pub fn data(&self) -> serde_json::Value {
-        serde_json::to_value(self).expect("events serialize")["data"].take()
+        json::at(&json::value(self), &["data"]).clone()
     }
 }
 
@@ -175,7 +177,10 @@ pub fn after(
 }
 
 fn page(log: &Log, cursor: u64, filter: Option<EventName>, max: usize, max_age: Option<Duration>, now: u64) -> Page {
-    let pruned = log.events.first().is_some_and(|first| first.id > cursor + 1);
+    let pruned = log
+        .events
+        .first()
+        .is_some_and(|first| first.id > cursor.saturating_add(1));
     let oldest = max_age.map(|age| now.saturating_sub(age.as_secs()));
     let wanted = |event: &&Event| event.id > cursor && filter.is_none_or(|name| event.kind.name() == name);
     let (fresh, too_old): (Vec<&Event>, Vec<&Event>) = log
@@ -204,10 +209,10 @@ fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(),
         .iter()
         .filter_map(|e| match &e.kind {
             Kind::RunFinished { run, .. } => Some(run),
-            _ => None,
+            Kind::LimitHit { .. } | Kind::LimitLifted { .. } => None,
         })
         .collect();
-    let mut next = log.newest + 1;
+    let mut next = log.newest.saturating_add(1);
     let mut lines = String::new();
     for kind in kinds {
         if let Kind::RunFinished { run, .. } = &kind
@@ -220,9 +225,9 @@ fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(),
             at: now,
             kind,
         };
-        lines.push_str(&serde_json::to_string(&event).expect("events serialize"));
+        lines.push_str(&json::compact(&event));
         lines.push('\n');
-        next += 1;
+        next = next.saturating_add(1);
     }
     if lines.is_empty() {
         return Ok(());
@@ -338,7 +343,7 @@ fn limits(
 /// if it couldn't.
 pub fn prune_or_warn(settings: &Settings, keep: Duration) {
     if let Err(error) = prune(settings, keep) {
-        eprintln!("brigade: couldn't prune the event log: {error}");
+        say(format_args!("brigade: couldn't prune the event log: {error}\n"));
     }
 }
 
@@ -504,7 +509,9 @@ mod tests {
             let limit = state.record_limit(&Scope::Model(NEON.into()), "credits too low", None, 1_000);
             ran_out = match limit.lifts {
                 Lifts::RetryAt(at) => at,
-                lifts => panic!("a limit with no reset time backs off: {lifts:?}"),
+                lifts @ (Lifts::Until(_) | Lifts::Probe(_)) => {
+                    panic!("a limit with no reset time backs off: {lifts:?}")
+                }
             };
         });
         ran_out

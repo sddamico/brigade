@@ -8,9 +8,9 @@ pub struct Env(BTreeMap<String, String>);
 
 impl Env {
     pub fn from_process() -> Self {
-        Self::from_pairs(
-            std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))),
-        )
+        #[expect(clippy::disallowed_methods, reason = "this is the one place that reads them")]
+        let vars = std::env::vars_os();
+        Self::from_pairs(vars.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))))
     }
 
     pub fn from_pairs(pairs: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>) -> Self {
@@ -66,6 +66,10 @@ impl NeededBy {
         if !is_blank(&model) {
             return Ok(model);
         }
+        #[expect(
+            clippy::expect_used,
+            reason = "check_model refuses a template that's blank by itself"
+        )]
         let name = pieces(template)
             .into_iter()
             .find_map(|piece| match piece {
@@ -179,24 +183,20 @@ enum Piece<'a> {
 fn pieces(value: &str) -> Vec<Piece<'_>> {
     let mut pieces = Vec::new();
     let mut rest = value;
-    while let Some(i) = rest.find('$') {
-        pieces.push(Piece::Text(&rest[..i]));
-        let after = &rest[i + 1..];
+    while let Some((before, after)) = rest.split_once('$') {
+        pieces.push(Piece::Text(before));
         if let Some(escaped) = after.strip_prefix('$') {
             pieces.push(Piece::Text("$"));
             rest = escaped;
             continue;
         }
         let (name, tail) = match after.strip_prefix('{') {
-            Some(braced) => match braced.find('}') {
-                Some(end) => (&braced[..end], &braced[end + 1..]),
-                None => ("", after),
-            },
+            Some(braced) => braced.split_once('}').unwrap_or(("", after)),
             None => {
                 let end = after
                     .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
                     .unwrap_or(after.len());
-                (&after[..end], &after[end..])
+                after.split_at(end)
             }
         };
         if name.is_empty() {

@@ -95,8 +95,9 @@ impl Tree {
         let since_recorded = recorded
             .filter(|_| !in_a_tree)
             .map(|at| at.elapsed().unwrap_or_default());
-        let started_by_then =
-            |row: &Row| since_recorded.is_some_and(|since| row.age.is_some_and(|age| age + START_SLACK >= since));
+        let started_by_then = |row: &Row| {
+            since_recorded.is_some_and(|since| row.age.is_some_and(|age| age.saturating_add(START_SLACK) >= since))
+        };
         let reused = table
             .iter()
             .any(|row| row.pid == harness && !is_saved(row) && !started_by_then(row));
@@ -125,7 +126,7 @@ impl Tree {
                 libc::kill(pid, libc::SIGKILL);
             }
         }
-        Ok(group.len() + outside.len())
+        Ok(group.len().saturating_add(outside.len()))
     }
 
     pub fn signal(&self, signal: libc::c_int) {
@@ -142,14 +143,23 @@ impl Tree {
     }
 }
 
+/// A process id as libc and `ps` have it.
+#[expect(
+    clippy::expect_used,
+    reason = "std makes it from the kernel's own pid_t, which is an i32"
+)]
+pub fn pid(id: u32) -> i32 {
+    i32::try_from(id).expect("a pid fits in pid_t")
+}
+
 /// SIGTERM to everything the harness started, then SIGKILL to whatever is left.
 pub fn stop(child: &mut Child, grace: Duration) {
-    let pid = child.id() as i32;
+    let pid = pid(child.id());
     let mut tree = Tree::of(pid);
     tree.signal(libc::SIGTERM);
-    let deadline = Instant::now() + grace;
+    let started = Instant::now();
     let mut exited = false;
-    while Instant::now() < deadline {
+    while started.elapsed() < grace {
         if let Ok(Some(_)) = child.try_wait() {
             exited = true;
             break;
@@ -165,6 +175,10 @@ pub fn stop(child: &mut Child, grace: Duration) {
     // Whatever the harness started while it was shutting down.
     tree.merge(Tree::of(pid));
     tree.signal(libc::SIGKILL);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "it was just killed, and its exit status says nothing more"
+    )]
     let _ = child.wait();
 }
 
@@ -206,10 +220,12 @@ pub struct SignalTrap;
 impl SignalTrap {
     pub fn install(signals: &[i32]) -> Self {
         let handler: extern "C" fn(libc::c_int) = on_signal;
+        #[expect(clippy::as_conversions, reason = "libc takes the handler's address as an integer")]
+        let handler = handler as libc::sighandler_t;
         // SAFETY: the handler only stores to an atomic.
         unsafe {
             for &signal in signals {
-                libc::signal(signal, handler as libc::sighandler_t);
+                libc::signal(signal, handler);
             }
         }
         Self
@@ -237,7 +253,7 @@ impl Lineage {
     pub fn of_self() -> Result<Lineage, String> {
         let parents = parents()?;
         let mut links = Vec::new();
-        let mut pid = std::process::id() as i32;
+        let mut pid = pid(std::process::id());
         while links.len() < LINEAGE_DEPTH {
             match parents.get(&pid) {
                 Some(&ppid) if ppid > 1 => {
@@ -311,16 +327,16 @@ fn process_table() -> Result<Vec<Row>, String> {
 /// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`.
 fn elapsed(etime: &str) -> Option<Duration> {
     let (days, clock) = etime.split_once('-').unwrap_or(("0", etime));
-    let mut secs = days.parse::<u64>().ok()? * 24;
+    let days = days.parse::<u64>().ok()?;
     let clock: Vec<&str> = clock.split(':').collect();
     let (hours, rest) = match clock.as_slice() {
         [hours, rest @ ..] if rest.len() == 2 => (hours.parse::<u64>().ok()?, rest),
         rest if rest.len() == 2 => (0, rest),
         _ => return None,
     };
-    secs += hours;
+    let mut secs = days.checked_mul(24)?.checked_add(hours)?;
     for part in rest {
-        secs = secs * 60 + part.parse::<u64>().ok()?;
+        secs = secs.checked_mul(60)?.checked_add(part.parse::<u64>().ok()?)?;
     }
     Some(Duration::from_secs(secs))
 }
@@ -333,7 +349,11 @@ mod tests {
     #[test]
     fn a_harness_its_worker_never_saved_in_a_tree_is_stopped_unless_its_pid_was_reused() {
         let mut harness = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
-        let pid = harness.id() as i32;
+        let pid = pid(harness.id());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it's compared with the start of a real process"
+        )]
         let now = SystemTime::now();
 
         let long_before_it_started = now - Duration::from_secs(60);

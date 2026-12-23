@@ -164,13 +164,13 @@ impl CustomHarness {
 pub fn placeholders(template: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut rest = template;
-    while let Some(start) = rest.find('{') {
-        rest = &rest[start + 1..];
-        if let Some(end) = rest.find('}') {
-            let name = &rest[..end];
-            if !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
-                found.push(name);
-            }
+    while let Some((_, after)) = rest.split_once('{') {
+        rest = after;
+        if let Some((name, _)) = after.split_once('}')
+            && !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+        {
+            found.push(name);
         }
     }
     found
@@ -181,19 +181,16 @@ pub fn placeholders(template: &str) -> Vec<&str> {
 pub fn fill(template: &str, values: &[(&str, &str)]) -> String {
     let mut out = String::new();
     let mut rest = template;
-    while let Some(start) = rest.find('{') {
-        out.push_str(&rest[..start]);
-        let after = &rest[start + 1..];
-        let value = after.find('}').and_then(|end| {
-            values
-                .iter()
-                .find(|(name, _)| *name == &after[..end])
-                .map(|v| (end, v.1))
+    while let Some((before, after)) = rest.split_once('{') {
+        out.push_str(before);
+        let filled = after.split_once('}').and_then(|(name, tail)| {
+            let (_, value) = values.iter().find(|(known, _)| *known == name)?;
+            Some((value, tail))
         });
-        match value {
-            Some((end, value)) => {
+        match filled {
+            Some((value, tail)) => {
                 out.push_str(value);
-                rest = &after[end + 1..];
+                rest = tail;
             }
             None => {
                 out.push('{');

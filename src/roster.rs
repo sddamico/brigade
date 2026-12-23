@@ -805,9 +805,15 @@ impl Catalog<'_> {
 
 impl Roster {
     pub fn built_in() -> Roster {
-        let built_in =
-            parse(BUILT_IN, Origin::BuiltIn).unwrap_or_else(|e| panic!("the built-in roster doesn't parse: {e}"));
-        Roster::build(&built_in, None).unwrap_or_else(|e| panic!("the built-in roster is invalid: {e}"))
+        #[expect(
+            clippy::panic,
+            reason = "it's embedded in the binary, and every test that loads a roster loads it"
+        )]
+        let roster = parse(BUILT_IN, Origin::BuiltIn)
+            .map_err(|e| e.to_string())
+            .and_then(|built_in| Roster::build(&built_in, None).map_err(|e| e.to_string()))
+            .unwrap_or_else(|e| panic!("the built-in roster is invalid: {e}"));
+        roster
     }
 
     /// `text` alone, standing in for the built-in roster.
@@ -849,15 +855,14 @@ impl Roster {
             let invalid = problem_with(origin, Subject::Agent(name.to_string()));
             self.check_fallback(name, fallback)
                 .map_err(|error| invalid(error.reason(Some(origin))))?;
-            match self.agents.iter_mut().find(|agent| agent.name == name) {
-                Some(agent) => agent.fallback = Some(fallback.clone()),
-                None => {
-                    let no_agent = self.find_agent(name).expect_err("not among the agents");
-                    return Err(invalid(format!(
-                        "has a fallback, but {}",
-                        no_agent.reason(Some(origin))
-                    )));
-                }
+            if let Err(no_agent) = self.find_agent(name) {
+                return Err(invalid(format!(
+                    "has a fallback, but {}",
+                    no_agent.reason(Some(origin))
+                )));
+            }
+            for agent in self.agents.iter_mut().filter(|agent| agent.name == name) {
+                agent.fallback = Some(fallback.clone());
             }
         }
         Ok(())
@@ -990,8 +995,14 @@ impl Roster {
 
     /// The account a route of this roster runs on.
     pub fn account_of(&self, route: &Route) -> &Account {
-        self.account(&route.account)
-            .expect("a route is built from an account of its roster")
+        #[expect(
+            clippy::expect_used,
+            reason = "build_routes makes each route from an account it adds"
+        )]
+        let account = self
+            .account(&route.account)
+            .expect("a route is built from an account of its roster");
+        account
     }
 
     /// The agent's routes, in account order: at least one for an agent of the
@@ -1415,7 +1426,9 @@ fn is_date(text: &str) -> bool {
     if !digits || y.len() != 4 || m.len() != 2 || d.len() != 2 {
         return false;
     }
-    let (year, month, day): (u32, u32, u32) = (y.parse().unwrap(), m.parse().unwrap(), d.parse().unwrap());
+    let (Ok(year), Ok(month), Ok(day)) = (y.parse::<u32>(), m.parse::<u32>(), d.parse::<u32>()) else {
+        return false;
+    };
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,

@@ -14,6 +14,7 @@ use crate::effort::{Effort, Efforts};
 use crate::events;
 use crate::harness::Harness;
 use crate::invocation;
+use crate::json;
 use crate::kinded::Kinded;
 use crate::lock::{lock_dir, write_atomic};
 use crate::process::{Tree, is_alive};
@@ -267,7 +268,23 @@ impl RunRecord {
 
     /// The route the run is on.
     pub fn route(&self) -> &StoredRoute {
-        &self.routes[self.current]
+        self.route_at(self.current)
+    }
+
+    /// `routes[route]`, for a route the record names or one of its routes'
+    /// positions.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`names_its_routes` checks a stored record's as it's read"
+    )]
+    pub fn route_at(&self, route: usize) -> &StoredRoute {
+        &self.routes[route]
+    }
+
+    /// Whether every route the record points at is one it has.
+    fn names_its_routes(&self) -> bool {
+        let has = |route: usize| route < self.routes.len();
+        has(self.current) && self.harness_session.as_ref().is_none_or(|session| has(session.route))
     }
 
     /// The model the run uses on its route.
@@ -280,20 +297,20 @@ impl RunRecord {
     pub fn model_on(&self, route: usize) -> &str {
         match (route, &self.asked_model) {
             (0, Some(model)) => model,
-            _ => &self.routes[route].model,
+            _ => &self.route_at(route).model,
         }
     }
 
     /// The model `model_on(route)` names, which its account keeps the
     /// model's limits and usage by.
     pub fn model_meant_on(&self, route: usize) -> &str {
-        invocation::model_id(&self.routes[route].harness, self.model_on(route)).model
+        invocation::model_id(&self.route_at(route).harness, self.model_on(route)).model
     }
 
     /// How many of the run's routes, from the first, are its own agent's. The
     /// ones after them are its fallback's.
     pub(crate) fn own_routes(&self) -> usize {
-        let agent = &self.routes[0].agent;
+        let agent = &self.route_at(0).agent;
         self.routes.iter().take_while(|route| route.agent == *agent).count()
     }
 
@@ -332,7 +349,7 @@ impl RunRecord {
     pub(crate) fn add_wait(&mut self, waited: Waited) {
         let before = self.waited.as_ref().map_or(0, |w| w.secs);
         self.waited = Some(Waited {
-            secs: before + waited.secs,
+            secs: before.saturating_add(waited.secs),
             on: waited.on,
         });
     }
@@ -550,6 +567,10 @@ impl RunDir {
     pub fn allocate(settings: &Settings, agent: &str) -> Result<(RunId, RunDir), String> {
         let runs = settings.runs_dir();
         fs::create_dir_all(&runs).map_err(|e| format!("can't create {}: {e}", runs.display()))?;
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "each run's own directory is made private too"
+        )]
         let _ = fs::set_permissions(&runs, fs::Permissions::from_mode(0o700));
         loop {
             let id = RunId::new(agent, short_token());
@@ -588,7 +609,12 @@ impl RunDir {
             .map_err(|e| unreadable(&e))?
             .version
         {
-            Some(RUN_RECORD_VERSION) => serde_json::from_str(&text).map_err(|e| unreadable(&e)),
+            Some(RUN_RECORD_VERSION) => serde_json::from_str::<RunRecord>(&text)
+                .map_err(|e| unreadable(&e))
+                .and_then(|record| match record.names_its_routes() {
+                    true => Ok(record),
+                    false => Err(unreadable(&"it names a route it doesn't have")),
+                }),
             _ => Err(OpenError::OtherVersion { run: run() }),
         }
     }
@@ -610,6 +636,10 @@ impl RunDir {
 
     /// Drops a run that never started.
     fn discard(self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "why the run didn't start is the error to report"
+        )]
         let _ = fs::remove_dir_all(&self.path);
     }
 
@@ -650,10 +680,7 @@ impl RunDir {
     }
 
     pub(crate) fn write_record(&self, record: &RunRecord) -> Result<(), String> {
-        write_atomic(
-            &self.file("run.json"),
-            &serde_json::to_vec_pretty(record).expect("records serialize"),
-        )
+        write_atomic(&self.file("run.json"), json::pretty(record).as_bytes())
     }
 
     pub(crate) fn task(&self) -> Result<String, String> {
@@ -673,11 +700,15 @@ impl RunDir {
     pub(crate) fn fresh_harness_logs(&self) -> HarnessLogs {
         let logs = self.harness_logs();
         if logs.stdout.exists() {
-            let attempt = (1..)
-                .find(|n| !self.file(&format!("stdout.{n}.log")).exists())
-                .expect("a free name");
-            let _ = fs::rename(&logs.stdout, self.file(&format!("stdout.{attempt}.log")));
-            let _ = fs::rename(&logs.stderr, self.file(&format!("stderr.{attempt}.log")));
+            let mut attempt = 1_u32;
+            while self.file(&format!("stdout.{attempt}.log")).exists() {
+                attempt = attempt.saturating_add(1);
+            }
+            for (log, stream) in [(&logs.stdout, "stdout"), (&logs.stderr, "stderr")] {
+                if let Err(error) = fs::rename(log, self.file(&format!("{stream}.{attempt}.log"))) {
+                    note(&format!("couldn't keep an earlier attempt's {stream}: {error}"));
+                }
+            }
         }
         logs
     }
@@ -689,10 +720,7 @@ impl RunDir {
 
     /// The harness's process tree, for a reaper to stop if the worker dies.
     pub(crate) fn save_tree(&self, saved: &[(i32, String)]) -> Result<(), String> {
-        write_atomic(
-            &self.file("tree.json"),
-            &serde_json::to_vec(saved).expect("trees serialize"),
-        )
+        write_atomic(&self.file("tree.json"), json::compact(saved).as_bytes())
     }
 
     fn write_pid(&self, pid: u32) -> Result<(), String> {
@@ -704,10 +732,7 @@ impl RunDir {
     }
 
     pub(crate) fn write_outcome(&self, outcome: &Outcome) -> Result<(), String> {
-        write_atomic(
-            &self.file("result.json"),
-            &serde_json::to_vec_pretty(outcome).expect("outcomes serialize"),
-        )?;
+        write_atomic(&self.file("result.json"), json::pretty(outcome).as_bytes())?;
         if let Ok(record) = self.record()
             && let Err(error) = events::run_finished(
                 &self.settings,
@@ -734,10 +759,9 @@ impl RunDir {
             return;
         };
         let report = worktree::finish(worktree, finish);
-        let _ = write_atomic(
-            &self.file("worktree.json"),
-            &serde_json::to_vec_pretty(&report).expect("reports serialize"),
-        );
+        if let Err(error) = write_atomic(&self.file("worktree.json"), json::pretty(&report).as_bytes()) {
+            note(&format!("couldn't record what became of the run's worktree: {error}"));
+        }
     }
 
     pub fn renew_lease(&self) -> Result<(), String> {
@@ -757,6 +781,10 @@ impl RunDir {
         if renewed > now {
             // Set back to now, so an abandoned run doesn't also live out the
             // clock's step.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the lease is then judged as it stood, and set back on the next look"
+            )]
             let _ = self.renew_lease();
         }
         Duration::from_secs(now.saturating_sub(renewed)) > lease
@@ -764,10 +792,7 @@ impl RunDir {
 
     /// Asks the worker to stop the run, for `reason`.
     fn request_cancel(&self, reason: &CancelReason) -> Result<(), String> {
-        write_atomic(
-            &self.file("cancel"),
-            &serde_json::to_vec(reason).expect("cancel reasons serialize"),
-        )
+        write_atomic(&self.file("cancel"), json::compact(reason).as_bytes())
     }
 
     pub(crate) fn cancel_reason(&self) -> Option<CancelReason> {
@@ -804,10 +829,14 @@ impl RunDir {
         // A timeout too long to add is no timeout.
         let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
         loop {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the next poll renews it, long before it lapses"
+            )]
             let _ = self.renew_lease();
             let state = match self.state() {
                 State::Lost => self.reap_lost().map_or(State::Lost, State::Finished),
-                state => state,
+                state @ (State::Finished(_) | State::Waiting | State::Running) => state,
             };
             let going = matches!(state, State::Running | State::Waiting);
             if !going || interrupted() || deadline.is_some_and(|d| Instant::now() >= d) {
@@ -825,12 +854,12 @@ impl RunDir {
             return Ok(CancelOutcome::AlreadyFinished(outcome));
         }
         self.request_cancel(&reason)?;
-        let deadline = Instant::now() + grace;
+        let started = Instant::now();
         loop {
             match self.state() {
                 State::Finished(outcome) => return Ok(CancelOutcome::Stopped(outcome)),
                 State::Lost => return self.reap_lost().map(CancelOutcome::Stopped),
-                State::Running | State::Waiting if Instant::now() >= deadline => {
+                State::Running | State::Waiting if started.elapsed() >= grace => {
                     return Ok(CancelOutcome::StillStopping);
                 }
                 State::Running | State::Waiting => std::thread::sleep(POLL),
@@ -955,7 +984,7 @@ impl Kinded for StartError {
     fn message_for(&self, mcp_host: Option<&str>) -> String {
         match self {
             StartError::CantBranch(cant) => cant.message_for(mcp_host),
-            other => other.to_string(),
+            other @ (StartError::RunDir(_) | StartError::Worktree(_) | StartError::Worker(_)) => other.to_string(),
         }
     }
 }
@@ -1008,7 +1037,7 @@ pub fn start(
         cwd,
         worktree,
         resume: run.resume,
-        depth: settings.depth + 1,
+        depth: settings.depth.saturating_add(1),
         started_at: settings.now(),
         fell_back_from: Vec::new(),
         waited: None,
@@ -1022,8 +1051,9 @@ pub fn start(
             Ok(()) => Ok(child),
             Err(error) => {
                 // A worker nobody can find would run unwatched until its lease lapses.
-                let _ = child.kill();
-                let _ = child.wait();
+                if let Err(error) = child.kill().and_then(|()| child.wait()) {
+                    note(&format!("couldn't stop the worker: {error}"));
+                }
                 Err(StartError::Worker(error))
             }
         }
@@ -1065,7 +1095,8 @@ pub fn spawn_worker(record: &RunRecord, dir: &RunDir) -> Result<Child, String> {
 pub fn running(settings: &Settings) -> BTreeMap<String, usize> {
     let mut running: BTreeMap<String, usize> = BTreeMap::new();
     for run in list(settings).iter().filter(|run| run.state == State::Running) {
-        *running.entry(run.record.route().account.clone()).or_default() += 1;
+        let on_account = running.entry(run.record.route().account.clone()).or_default();
+        *on_account = on_account.saturating_add(1);
     }
     running
 }
@@ -1123,6 +1154,10 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
     // A run whose worker and waiter both died has nobody left to stop what it
     // started, so its first chance is here.
     for run in list(settings).iter().filter(|run| matches!(run.state, State::Lost)) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the run stays lost, and the next start tries again"
+        )]
         let _ = run.dir.reap_lost();
     }
     let cutoff = settings.now().saturating_sub(keep.as_secs());
@@ -1162,11 +1197,13 @@ pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) ->
         .filter(|dir| !dir.pid("pid").is_some_and(is_alive))
         .filter(|dir| fs::remove_dir_all(dir.path()).is_ok())
         .count();
-    pruned + unreadable
+    pruned.saturating_add(unreadable)
 }
 
 fn short_token() -> u32 {
-    let nanos = SystemTime::now()
+    #[expect(clippy::disallowed_methods, reason = "it only has to differ from the last run's")]
+    let now = SystemTime::now();
+    let nanos = now
         .duration_since(UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or_default();
@@ -1174,9 +1211,14 @@ fn short_token() -> u32 {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test writes its fixtures straight to its own directory"
+)]
 pub(crate) mod tests {
     use super::*;
     use crate::accounts::{UsedUp, Window};
+    use crate::process::pid;
     use crate::roster::Roster;
 
     pub(crate) use crate::settings::test_settings as settings;
@@ -1299,7 +1341,7 @@ pub(crate) mod tests {
         let worker = std::cell::Cell::new(0);
         let unrecorded = |_: &RunRecord, dir: &RunDir| {
             let child = Command::new("sleep").arg("30").spawn().map_err(|e| e.to_string())?;
-            worker.set(child.id() as i32);
+            worker.set(pid(child.id()));
             // Its pid can't be written now.
             fs::remove_dir_all(dir.path()).unwrap();
             Ok(child)
@@ -1675,6 +1717,21 @@ pub(crate) mod tests {
         clock.set(made + KEEP_RUNS.as_secs() + 1);
         assert_eq!(prune(&settings, KEEP_RUNS, None), 1);
         assert!(!starting.path().exists(), "whoever started it is gone");
+    }
+
+    #[test]
+    fn a_record_that_names_a_route_it_doesnt_have_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (id, run_dir) = waiting_run(&settings, &neon());
+        let mut record = run_dir.record().unwrap();
+        record.current = 1;
+        run_dir.write_record(&record).unwrap();
+        assert!(matches!(
+            RunDir::open(&settings, &id).err(),
+            Some(OpenError::Unreadable { .. })
+        ));
+        assert!(list(&settings).is_empty());
     }
 
     #[test]

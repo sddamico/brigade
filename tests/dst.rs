@@ -9,6 +9,7 @@ unsafe extern "C" {
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "it changes the zone, before anything reads it")]
 fn a_clock_time_already_past_is_the_same_clock_time_on_the_next_day_across_a_dst_change() {
     // SAFETY: the only test in this binary, so no other thread reads the
     // environment or the C library's zone meanwhile.

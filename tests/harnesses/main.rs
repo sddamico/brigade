@@ -8,6 +8,14 @@
 //! tests read the accounts the CLIs are logged in to, still without spending
 //! a run.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::as_conversions,
+    clippy::disallowed_methods,
+    clippy::let_underscore_must_use,
+    reason = "a test's fixtures and the processes it starts are its own, and it fails where brigade would have to cope"
+)]
+
 mod mock;
 
 use brigade::harness::BuiltIn;

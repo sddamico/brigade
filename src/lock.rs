@@ -45,12 +45,16 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
     let mut tmp = path.as_os_str().to_os_string();
     let write = WRITES.fetch_add(1, Ordering::Relaxed);
     tmp.push(format!(".{}-{write}.tmp", std::process::id()));
-    fs::write(&tmp, contents)
-        .and_then(|()| fs::rename(&tmp, path))
-        .map_err(|e| {
-            let _ = fs::remove_file(&tmp);
-            format!("can't write {}: {e}", path.display())
-        })
+    #[expect(clippy::disallowed_methods, reason = "this is the write the atomic one is made of")]
+    let written = fs::write(&tmp, contents);
+    written.and_then(|()| fs::rename(&tmp, path)).map_err(|e| {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the write's own error is the one to report"
+        )]
+        let _ = fs::remove_file(&tmp);
+        format!("can't write {}: {e}", path.display())
+    })
 }
 
 #[cfg(test)]

@@ -90,6 +90,10 @@ fn sync(dir: &Path, forwarders: &[InstalledFile], changes: &mut Vec<Change>) -> 
             Ok(existing) if !existing.contains(INSTALLED_MARK) => changes.push(Change::NotOurs(path)),
             _ => {
                 fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a rename would replace a symlink the user keeps the file behind"
+                )]
                 fs::write(&path, contents).map_err(|e| format!("can't write {}: {e}", path.display()))?;
                 changes.push(Change::Wrote(path));
             }
