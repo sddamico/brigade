@@ -7,6 +7,7 @@
 //! `initialize` handshake of the revisions before it.
 
 use crate::access::Access;
+use crate::accounts::{At, Unreadable};
 use crate::capacity;
 use crate::effort::Effort;
 use crate::events::{self, Event, EventName, LogError};
@@ -327,6 +328,7 @@ fn wait_secs(timeout: Option<u64>) -> u64 {
 struct Reconciliation {
     last: Option<Instant>,
     reported: HashSet<String>,
+    unreadable: Vec<Unreadable>,
 }
 
 struct Server {
@@ -734,53 +736,76 @@ impl Server {
 
     /// Brings the log's limit events up to date. A request for events reads
     /// the log only after this, so what it gets is never behind the limits
-    /// `capacity` would show it.
-    fn reconcile(&self) {
-        self.reconcile_with(&mut lock(&self.reconciled));
+    /// `capacity` would show it. Returns the accounts whose state can't be
+    /// read, which it can't say that of.
+    fn reconcile(&self) -> Vec<Unreadable> {
+        let mut reconciliation = lock(&self.reconciled);
+        self.reconcile_with(&mut reconciliation);
+        reconciliation.unreadable.clone()
     }
 
     /// The same for a request that is waiting and looks again: at most once a
     /// second however many of them wait.
-    fn reconcile_if_due(&self) {
+    fn reconcile_if_due(&self) -> Vec<Unreadable> {
         let mut reconciliation = lock(&self.reconciled);
         if reconciliation.last.is_none_or(|at| at.elapsed() >= EVENT_POLL) {
             self.reconcile_with(&mut reconciliation);
         }
+        reconciliation.unreadable.clone()
     }
 
     fn reconcile_with(&self, reconciliation: &mut Reconciliation) {
         reconciliation.last = Some(Instant::now());
         let result = self.roster().map_err(|e| e.to_string()).and_then(|roster| {
-            events::reconcile(&self.settings, &roster, self.settings.now(), &|id| {
-                runs::is_going(&self.settings, id)
-            })
-            .map_err(|e| e.to_string())
+            let alive = |id: &RunId| runs::is_going(&self.settings, id);
+            events::reconcile(&self.settings, &roster, At::new(self.settings.now(), &alive)).map_err(|e| e.to_string())
         });
-        if let Err(error) = result
-            && reconciliation.reported.insert(error.clone())
-        {
-            say(format_args!("brigade: couldn't reconcile limit events: {error}\n"));
+        let (unreadable, errors) = match result {
+            Ok(unreadable) => {
+                let errors = unreadable.iter().map(Unreadable::to_string).collect();
+                (unreadable, errors)
+            }
+            Err(error) => (Vec::new(), vec![error]),
+        };
+        reconciliation.unreadable = unreadable;
+        for error in errors {
+            if reconciliation.reported.insert(error.clone()) {
+                say(format_args!("brigade: couldn't reconcile limit events: {error}\n"));
+            }
         }
     }
 
     fn next_event(&self, args: NextEventToolArgs, id: &Value) -> Result<Value, ToolError> {
-        self.reconcile();
-        let page = |events: &[Event], cursor: u64, truncated: bool| {
+        let mut unreadable = self.reconcile();
+        let host = self.host();
+        let page = |events: &[Event], cursor: u64, truncated: bool, unreadable: &[Unreadable]| {
             let occurrences: Vec<Value> = events.iter().map(occurrence).collect();
-            json!({ "events": occurrences, "cursor": cursor.to_string(), "truncated": truncated })
+            let mut reply = json!({
+                "events": occurrences,
+                "cursor": cursor.to_string(),
+                "truncated": truncated,
+            });
+            if !unreadable.is_empty() {
+                let accounts: Vec<Value> = unreadable
+                    .iter()
+                    .map(|u| json!({ "account": u.account, "message": u.message_for(Some(&host)) }))
+                    .collect();
+                json::set(&mut reply, "unreadable_accounts", json!(accounts));
+            }
+            reply
         };
         let Some(cursor) = args.cursor else {
-            return Ok(page(&[], events::latest(&self.settings)?, false));
+            return Ok(page(&[], events::latest(&self.settings)?, false, &unreadable));
         };
         let cursor = parse_cursor(&cursor).map_err(|problem| InvalidArguments::of("cursor", problem))?;
         let (started, timeout) = (Instant::now(), Duration::from_secs(wait_secs(args.timeout)));
         loop {
             let found = events::after(&self.settings, cursor, None, MAX_EVENTS, None, self.settings.now())?;
             if !found.events.is_empty() || started.elapsed() >= timeout || self.should_stop(id) {
-                return Ok(page(&found.events, found.next, found.truncated));
+                return Ok(page(&found.events, found.next, found.truncated, &unreadable));
             }
             std::thread::sleep(EVENT_POLL);
-            self.reconcile_if_due();
+            unreadable = self.reconcile_if_due();
         }
     }
 

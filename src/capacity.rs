@@ -2,7 +2,7 @@
 //! `brigade agents` and the orchestrators that read them.
 
 use crate::accounts::{
-    self, AccountState, Availability, Cause, Cleared, Lifts, LimitInEffect, Quota, Scope, Unreadable, Usage,
+    self, AccountState, At, Availability, Cause, Cleared, Lifts, LimitInEffect, Quota, Scope, Unreadable, Usage,
 };
 use crate::effort::Effort;
 use crate::kinded::Kinded;
@@ -153,7 +153,7 @@ fn listed(
         },
         Ok(meant) => {
             let alive = |id: &RunId| runs::is_going(settings, id);
-            RouteState::of(state.availability(&meant, None, &|| running, max_runs, now, &alive))
+            RouteState::of(state.availability(&meant, None, &|| running, max_runs, At::new(now, &alive)))
         }
     };
     (model, route_state)
@@ -269,15 +269,17 @@ pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Ac
             .filter_map(|route| route.limit_model(&settings.env).ok())
             .collect();
         let routed: Vec<&str> = routed.iter().map(String::as_str).collect();
+        let at = At::new(now, &alive);
         let other_limits = state
-            .in_effect_off_routes(&routed, now, &alive)
+            .in_effect(&routed, at)
             .into_iter()
+            .filter(|limit| matches!(&limit.scope, Scope::Model(model) if !routed.contains(&model.as_str())))
             .map(LimitHold::of)
             .collect();
         Ok(AccountCapacity {
             state: match turned_off {
                 Some(origin) => AccountAvailability::TurnedOff { origin: origin.clone() },
-                None => AccountAvailability::of(state.account_limit(now, &alive), &agents),
+                None => AccountAvailability::of(state.account_limit(at), &agents),
             },
             other_limits,
             account: name.to_string(),
@@ -761,7 +763,7 @@ pub fn clear(settings: &Settings, roster: &Roster, account: &str) -> Result<Clea
     // The name becomes a file name, so it has to be an account's.
     roster.find_account(account).map_err(ClearError::NoAccount)?;
     let alive = |id: &RunId| runs::is_going(settings, id);
-    accounts::clear(settings, account, settings.now(), &alive).map_err(ClearError::State)
+    accounts::clear(settings, account, At::new(settings.now(), &alive)).map_err(ClearError::State)
 }
 
 #[cfg(test)]

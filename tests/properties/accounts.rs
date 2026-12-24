@@ -3,7 +3,7 @@
 //! limits cleared between them. What brigade lets start is checked against
 //! what the harness said, by the rules in GLOSSARY.md.
 
-use brigade::accounts::{AccountState, Availability, Covers, Lifts, LimitInEffect, Quota, Scope, Window};
+use brigade::accounts::{AccountState, At, Availability, Covers, Lifts, LimitInEffect, Quota, Scope, Window};
 use brigade::run_id::RunId;
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -166,10 +166,9 @@ impl Account {
 
     fn availability(&self, model: &str, asking: Option<&RunId>) -> Availability {
         let running = || self.going.len();
+        let alive = |run: &RunId| self.is_going(run);
         self.state
-            .availability(model, asking, &running, self.max_runs, self.now, &|run| {
-                self.is_going(run)
-            })
+            .availability(model, asking, &running, self.max_runs, At::new(self.now, &alive))
     }
 
     fn take(&mut self, step: Step) -> Result<(), TestCaseError> {
@@ -200,8 +199,8 @@ impl Account {
             }
             Step::ReadQuotas(read) => self.read_quotas(&read),
             Step::Clear => {
-                self.state
-                    .clear(self.now, &|run| self.going.keys().any(|who| id(*who) == *run));
+                let alive = |run: &RunId| self.going.keys().any(|who| id(*who) == *run);
+                self.state.clear(At::new(self.now, &alive));
                 self.said.clear();
                 // One with room holds nothing back, so it's kept.
                 let (now, read_at) = (self.now, self.quotas_read_at);
@@ -352,6 +351,8 @@ impl Account {
     /// its file as it was written.
     fn holds_as_it_should(&self) -> Result<(), TestCaseError> {
         let alive = |run: &RunId| self.is_going(run);
+        let at = At::new(self.now, &alive);
+        let off_routes = self.state.in_effect(&[], at);
         for model in MODELS {
             if self.availability(model, None) == Availability::Free {
                 self.may_start(model)?;
@@ -363,20 +364,24 @@ impl Account {
                 };
                 prop_assert_eq!(remembered, self.said.contains_key(&scope), "the limit on {:?}", scope);
             }
-            let held = self.state.holding(model, None, self.now, &alive);
-            let listed = self.state.in_effect([model], self.now, &alive);
-            let on_it: Vec<&LimitInEffect> = listed
-                .iter()
-                .filter(|limit| scopes(model).contains(&limit.scope))
-                .collect();
-            let Some(held) = held else {
-                prop_assert!(on_it.is_empty(), "listed, but holds nothing back: {on_it:?}");
-                continue;
-            };
-            prop_assert!(on_it.contains(&&held), "{held:?} isn't in {on_it:?}");
-            let last = on_it.iter().map(|limit| lifts_at(limit)).max().flatten();
-            prop_assert_eq!(lifts_at(&held), last, "another limit lifts later");
-            if let Lifts::Probe(probe) = &held.lifts {
+            let held = self.state.holding(model, None, at);
+            let listed = self.state.in_effect(&[model], at);
+            for listing in [&listed, &off_routes] {
+                let on_it: Vec<&LimitInEffect> = listing
+                    .iter()
+                    .filter(|limit| scopes(model).contains(&limit.scope))
+                    .collect();
+                let Some(held) = held.as_ref() else {
+                    prop_assert!(on_it.is_empty(), "listed, but holds nothing back: {on_it:?}");
+                    continue;
+                };
+                prop_assert!(on_it.contains(&held), "{held:?} isn't in {on_it:?}");
+                let last = on_it.iter().map(|limit| lifts_at(limit)).max().flatten();
+                prop_assert_eq!(lifts_at(held), last, "another limit lifts later");
+            }
+            if let Some(held) = held
+                && let Lifts::Probe(probe) = &held.lifts
+            {
                 prop_assert!(
                     self.is_trying(&held.scope, |who| id(who) == *probe),
                     "{probe:?} isn't trying it"

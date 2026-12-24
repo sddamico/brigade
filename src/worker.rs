@@ -1,8 +1,8 @@
 //! Takes a slot on the run's account and supervises the harness.
 
 use crate::accounts::{
-    self, AccountState, Availability, Cause, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Unreadable, Update, Usage,
-    UsageStatus, WEEK_MINS, Window,
+    self, AccountState, At, Availability, Cause, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Unreadable, Update,
+    Usage, UsageStatus, WEEK_MINS, Window,
 };
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::json;
@@ -495,9 +495,8 @@ fn left_behind(record: &RunRecord, looked: &[Held]) -> Vec<LeftBehind> {
 fn availability(settings: &Settings, record: &RunRecord, route: usize, state: &AccountState, now: u64) -> Availability {
     let (model, route) = (record.model_meant_on(route), record.route_at(route));
     let running = || running(settings).get(&route.account).copied().unwrap_or(0);
-    state.availability(model, Some(&record.id), &running, route.max_runs, now, &|id| {
-        is_going(settings, id)
-    })
+    let alive = |id: &RunId| is_going(settings, id);
+    state.availability(model, Some(&record.id), &running, route.max_runs, At::new(now, &alive))
 }
 
 /// What keeps `routes[route]` from taking the run, read in one update of
@@ -824,7 +823,7 @@ fn holding_after_quotas(settings: &Settings, record: &RunRecord, model: &str, no
     let alive = |id: &RunId| is_going(settings, id);
     record_on_account(settings, &account.name, |state| {
         state.record_quotas(quotas.clone(), now);
-        state.holding(model, Some(&record.id), now, &alive)
+        state.holding(model, Some(&record.id), At::new(now, &alive))
     })
 }
 

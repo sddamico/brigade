@@ -5,7 +5,7 @@
 //! when their reset time passes, so `reconcile` appends `limit_hit` and
 //! `limit_lifted` by comparing the accounts' state with what the log last said.
 
-use crate::accounts::{self, Cause, Lifts, LimitInEffect, Scope, Unreadable};
+use crate::accounts::{self, At, Cause, Lifts, LimitInEffect, Scope, Unreadable};
 use crate::json;
 use crate::kinded::Kinded;
 use crate::lock::write_atomic;
@@ -112,8 +112,6 @@ pub enum LogError {
     Unreadable { file: PathBuf, error: io::Error },
     /// The log couldn't be locked or written.
     Unwritten(String),
-    /// The limits to compare the log with couldn't be read.
-    Account(Unreadable),
 }
 
 impl fmt::Display for LogError {
@@ -121,7 +119,6 @@ impl fmt::Display for LogError {
         match self {
             LogError::Unreadable { file, error } => write!(f, "can't read the event log {}: {error}", file.display()),
             LogError::Unwritten(error) => f.write_str(error),
-            LogError::Account(unreadable) => unreadable.fmt(f),
         }
     }
 }
@@ -298,13 +295,9 @@ pub fn runs_finished(settings: &Settings, runs: Vec<Kind>) -> Result<(), LogErro
 /// Appends a `limit_hit` for each limit in effect that the log doesn't have
 /// as it is now, and a `limit_lifted` for each the log has that's no longer
 /// in effect, on the roster's accounts. A limit a run is probing is in
-/// effect: `alive` says whether a probe run is still going.
-pub fn reconcile(
-    settings: &Settings,
-    roster: &Roster,
-    now: u64,
-    alive: &dyn Fn(&RunId) -> bool,
-) -> Result<(), LogError> {
+/// effect. Returns the accounts whose state it can't read, which get no
+/// events.
+pub fn reconcile(settings: &Settings, roster: &Roster, at: At<'_>) -> Result<Vec<Unreadable>, LogError> {
     let _lock = lock(&settings.state_dir)?;
     let log = read(&settings.state_dir)?;
     let mut latest: BTreeMap<LimitKey, &Kind> = BTreeMap::new();
@@ -313,7 +306,7 @@ pub fn reconcile(
             latest.insert((account.clone(), scope.clone()), &event.kind);
         }
     }
-    let current = limits(settings, roster, now, alive).map_err(LogError::Account)?;
+    let (current, unreadable) = limits(settings, roster, at);
     let mut kinds = Vec::new();
     for (key, limit) in &current {
         let hit = Kind::LimitHit {
@@ -330,48 +323,43 @@ pub fn reconcile(
         }
     }
     for (key, kind) in latest {
-        // brigade no longer reads an account that left the roster, so it
-        // can't tell whether its limit lifted, and says nothing.
-        let watched = roster.account(&key.0).is_some();
+        // brigade no longer reads an account that left the roster, or one
+        // whose state it couldn't read, so it can't tell whether its limit
+        // lifted, and says nothing.
+        let watched = roster.account(&key.0).is_some() && !unreadable.iter().any(|u| u.account == key.0);
         if watched && matches!(kind, Kind::LimitHit { .. }) && !current.contains_key(&key) {
             let (account, scope) = key;
             kinds.push(Kind::LimitLifted { account, scope });
         }
     }
-    append(&settings.state_dir, &log, kinds, now)
+    append(&settings.state_dir, &log, kinds, at.now)?;
+    Ok(unreadable)
 }
 
-/// What holds runs back now on each scope of the roster's accounts: a whole
-/// account, and each model runs have used or its routes use. One scope has
-/// one limit in effect, the one `in_effect` gives it.
-fn limits(
-    settings: &Settings,
-    roster: &Roster,
-    now: u64,
-    alive: &dyn Fn(&RunId) -> bool,
-) -> Result<BTreeMap<LimitKey, LimitInEffect>, Unreadable> {
-    let models: BTreeMap<String, Vec<String>> = roster
-        .accounts()
-        .iter()
-        .map(|account| {
-            let routes = roster.routes_on(&account.name);
-            (
-                account.name.clone(),
-                routes
-                    .iter()
-                    .filter_map(|route| route.limit_model(&settings.env).ok())
-                    .collect(),
-            )
-        })
-        .collect();
+/// What holds runs back now on each scope of the roster's accounts, one limit
+/// a scope, and the accounts whose state can't be read.
+fn limits(settings: &Settings, roster: &Roster, at: At<'_>) -> (BTreeMap<LimitKey, LimitInEffect>, Vec<Unreadable>) {
     let mut limits = BTreeMap::new();
-    for (account, routes) in models {
-        let state = accounts::load(settings, &account)?;
-        for limit in state.in_effect(routes.iter().map(String::as_str), now, alive) {
-            limits.insert((account.clone(), limit.scope.clone()), limit);
+    let mut unreadable = Vec::new();
+    for account in roster.accounts() {
+        let state = match accounts::load(settings, &account.name) {
+            Ok(state) => state,
+            Err(error) => {
+                unreadable.push(error);
+                continue;
+            }
+        };
+        let routes: Vec<String> = roster
+            .routes_on(&account.name)
+            .into_iter()
+            .filter_map(|route| route.limit_model(&settings.env).ok())
+            .collect();
+        let routed: Vec<&str> = routes.iter().map(String::as_str).collect();
+        for limit in state.in_effect(&routed, at) {
+            limits.insert((account.name.clone(), limit.scope.clone()), limit);
         }
     }
-    Ok(limits)
+    (limits, unreadable)
 }
 
 /// Prunes the log as a run starts or `runs --prune` asks, and says on stderr
@@ -419,6 +407,14 @@ mod tests {
 
     fn ended(_: &RunId) -> bool {
         false
+    }
+
+    fn at_going(now: u64) -> At<'static> {
+        At::new(now, &going)
+    }
+
+    fn at_ended(now: u64) -> At<'static> {
+        At::new(now, &ended)
     }
 
     fn run(id: &str) -> RunId {
@@ -586,14 +582,14 @@ mod tests {
         let (settings, _) = settings(dir.path());
         let roster = Roster::built_in();
         let ran_out = backoff(&settings);
-        reconcile(&settings, &roster, 1_000, &going).unwrap();
+        reconcile(&settings, &roster, at_going(1_000)).unwrap();
         // Once the backoff runs out, one run may try the limit.
-        reconcile(&settings, &roster, ran_out, &going).unwrap();
+        reconcile(&settings, &roster, at_going(ran_out)).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitLifted]);
 
         change(&settings, |state| state.claim_probe(NEON, &run("neon-000001"), ran_out));
-        reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
-        reconcile(&settings, &roster, ran_out + 600, &going).unwrap();
+        reconcile(&settings, &roster, at_going(ran_out + 60)).unwrap();
+        reconcile(&settings, &roster, at_going(ran_out + 600)).unwrap();
         assert_eq!(
             limit_events(&settings),
             [EventName::LimitHit, EventName::LimitLifted, EventName::LimitHit],
@@ -618,14 +614,14 @@ mod tests {
         change(&settings, |state| {
             state.record_limit(&Scope::Account, "session limit", Some(5_000), 1_000);
         });
-        reconcile(&settings, &roster, 1_000, &going).unwrap();
-        reconcile(&settings, &roster, 1_100, &going).unwrap();
+        reconcile(&settings, &roster, at_going(1_000)).unwrap();
+        reconcile(&settings, &roster, at_going(1_100)).unwrap();
         // A run that started before the session limit hits the weekly one.
         change(&settings, |state| {
             state.record_limit(&Scope::Account, "weekly limit", Some(90_000), 1_200);
         });
-        reconcile(&settings, &roster, 1_300, &going).unwrap();
-        reconcile(&settings, &roster, 1_400, &going).unwrap();
+        reconcile(&settings, &roster, at_going(1_300)).unwrap();
+        reconcile(&settings, &roster, at_going(1_400)).unwrap();
         assert_eq!(
             hits(&settings),
             [
@@ -654,10 +650,10 @@ mod tests {
             });
         };
         read(90_000, 1_000);
-        reconcile(&settings, &roster, 1_000, &going).unwrap();
+        reconcile(&settings, &roster, at_going(1_000)).unwrap();
         // A later read finds the weekly quota's reset has moved.
         read(95_000, 1_100);
-        reconcile(&settings, &roster, 1_100, &going).unwrap();
+        reconcile(&settings, &roster, at_going(1_100)).unwrap();
         assert_eq!(
             hits(&settings),
             [
@@ -684,10 +680,10 @@ mod tests {
         })
         .saved()
         .unwrap();
-        reconcile(&settings, &with_it, 1_000, &going).unwrap();
+        reconcile(&settings, &with_it, at_going(1_000)).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit]);
 
-        reconcile(&settings, &Roster::built_in(), 1_100, &going).unwrap();
+        reconcile(&settings, &Roster::built_in(), at_going(1_100)).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit], "its limit never lifted");
     }
 
@@ -696,7 +692,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         let ran_out = backoff(&settings);
-        reconcile(&settings, &Roster::built_in(), 1_000, &going).unwrap();
+        reconcile(&settings, &Roster::built_in(), at_going(1_000)).unwrap();
         assert_eq!(
             hits(&settings),
             [serde_json::json!({"account": "agy", "model": NEON, "retry_at": ran_out, "message": "credits too low"})]
@@ -709,10 +705,10 @@ mod tests {
         let (settings, _) = settings(dir.path());
         let roster = Roster::built_in();
         let ran_out = backoff(&settings);
-        reconcile(&settings, &roster, 1_000, &going).unwrap();
+        reconcile(&settings, &roster, at_going(1_000)).unwrap();
         change(&settings, |state| state.claim_probe(NEON, &run("neon-000001"), ran_out));
-        reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
-        reconcile(&settings, &roster, ran_out + 600, &going).unwrap();
+        reconcile(&settings, &roster, at_going(ran_out + 60)).unwrap();
+        reconcile(&settings, &roster, at_going(ran_out + 600)).unwrap();
         let hits = hits(&settings);
         assert_eq!(hits.len(), 2, "one probe is one event: {hits:?}");
         assert_eq!(hits[1]["probe"], "neon-000001");
@@ -725,7 +721,7 @@ mod tests {
         let (settings, _) = settings(dir.path());
         let roster = Roster::built_in();
         let ran_out = probed_limit(&settings);
-        reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
+        reconcile(&settings, &roster, at_going(ran_out + 60)).unwrap();
         let doubled = accounts::update(&settings, "agy", |state| {
             state
                 .record_limit(&Scope::Model(NEON.into()), "credits too low", None, ran_out + 120)
@@ -733,7 +729,7 @@ mod tests {
         })
         .saved()
         .unwrap();
-        reconcile(&settings, &roster, ran_out + 180, &ended).unwrap();
+        reconcile(&settings, &roster, at_ended(ran_out + 180)).unwrap();
         let Lifts::RetryAt(retry_at) = doubled else {
             panic!("the probe's limit backs off again: {doubled:?}");
         };
@@ -749,11 +745,11 @@ mod tests {
         let (settings, _) = settings(dir.path());
         let roster = Roster::built_in();
         let ran_out = probed_limit(&settings);
-        reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
+        reconcile(&settings, &roster, at_going(ran_out + 60)).unwrap();
         change(&settings, |state| {
             state.record_limit(&Scope::Account, "try again later", Some(ran_out + 5_000), ran_out + 100);
         });
-        reconcile(&settings, &roster, ran_out + 120, &going).unwrap();
+        reconcile(&settings, &roster, at_going(ran_out + 120)).unwrap();
         let limits: Vec<(EventName, Scope)> = all(&settings)
             .into_iter()
             .filter_map(|e| match e.kind {
@@ -831,9 +827,9 @@ mod tests {
         let (settings, _) = settings(dir.path());
         let roster = Roster::built_in();
         let ran_out = probed_limit(&settings);
-        reconcile(&settings, &roster, ran_out + 60, &going).unwrap();
+        reconcile(&settings, &roster, at_going(ran_out + 60)).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit]);
-        reconcile(&settings, &roster, ran_out + 120, &ended).unwrap();
+        reconcile(&settings, &roster, at_ended(ran_out + 120)).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitLifted]);
     }
 
@@ -953,7 +949,7 @@ mod tests {
 
         fs::set_permissions(&log, fs::Permissions::from_mode(0o200)).unwrap();
         let finished = run_finished(&settings, &run("sol-00000b"), "sol", "codex", RunStatus::Done);
-        let reconciled = reconcile(&settings, &Roster::built_in(), 1_000, &going);
+        let reconciled = reconcile(&settings, &Roster::built_in(), at_going(1_000));
         let cursor = latest(&settings);
         fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
 
@@ -1005,5 +1001,81 @@ mod tests {
         let log = logged([finish(1, 0), finish(2, 0), lift(3, 0)]);
         let all_of_them = page(&log, 0, Some(EventName::RunFinished), 2, None, 0);
         assert_eq!((all_of_them.has_more, all_of_them.next), (false, 3));
+    }
+
+    #[test]
+    fn a_used_up_quota_on_a_model_no_route_uses_is_reconciled() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let roster = Roster::built_in();
+        change(&settings, |state| {
+            state.record_quotas(
+                vec![accounts::Quota {
+                    name: "Claude and GPT models".into(),
+                    window: Window::Named("5h".into()),
+                    used: 1.0,
+                    resets_at: Some(5_000),
+                    covers: accounts::Covers::Models(vec!["claude-opus-5-5".into()]),
+                }],
+                1_000,
+            );
+        });
+        assert!(reconcile(&settings, &roster, at_going(1_000)).unwrap().is_empty());
+        assert_eq!(
+            hits(&settings),
+            [serde_json::json!({
+                "account": "agy",
+                "model": "claude-opus-5-5",
+                "until": 5_000,
+                "quota": {"name": "Claude and GPT models", "window": {"named": "5h"}},
+            })]
+        );
+        assert!(reconcile(&settings, &roster, at_going(5_000)).unwrap().is_empty());
+        assert_eq!(limit_events(&settings), [EventName::LimitHit, EventName::LimitLifted]);
+    }
+
+    #[test]
+    fn an_unreadable_account_is_returned_without_stopping_others_or_lifting_its_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let roster = Roster::built_in();
+        accounts::update(&settings, "claude", |state| {
+            state.record_limit(&Scope::Account, "weekly limit", Some(9_000), 1_000);
+        })
+        .saved()
+        .unwrap();
+        assert!(reconcile(&settings, &roster, at_going(1_000)).unwrap().is_empty());
+        assert_eq!(limit_events(&settings), [EventName::LimitHit]);
+
+        write_atomic(&settings.state_dir.join("accounts/claude.json"), b"{broken").unwrap();
+        accounts::update(&settings, "codex", |state| {
+            state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_100);
+        })
+        .saved()
+        .unwrap();
+
+        let logged = || -> Vec<(String, EventName)> {
+            all(&settings)
+                .into_iter()
+                .filter_map(|event| match event.kind {
+                    Kind::LimitHit { account, .. } => Some((account, EventName::LimitHit)),
+                    Kind::LimitLifted { account, .. } => Some((account, EventName::LimitLifted)),
+                    Kind::RunFinished { .. } => None,
+                })
+                .collect()
+        };
+        let mut expected = vec![
+            ("claude".to_string(), EventName::LimitHit),
+            ("codex".to_string(), EventName::LimitHit),
+        ];
+        let unreadable = reconcile(&settings, &roster, at_going(1_100)).unwrap();
+        let accounts: Vec<&str> = unreadable.iter().map(|error| error.account.as_str()).collect();
+        assert_eq!(accounts, ["claude"]);
+        assert_eq!(logged(), expected, "whether claude's limit lifted isn't known");
+
+        accounts::clear(&settings, "claude", at_going(1_200)).unwrap();
+        assert!(reconcile(&settings, &roster, at_going(1_200)).unwrap().is_empty());
+        expected.push(("claude".to_string(), EventName::LimitLifted));
+        assert_eq!(logged(), expected);
     }
 }

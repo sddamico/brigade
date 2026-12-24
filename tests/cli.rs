@@ -6109,6 +6109,84 @@ fn limits_come_as_events_when_they_hit_and_when_they_lift() {
 }
 
 #[test]
+fn a_used_up_quota_on_a_model_no_route_uses_comes_as_a_limit_event() {
+    let sandbox = Sandbox::new();
+    let refreshed = sandbox
+        .command(&["capacity", "--refresh"])
+        .env("FAKE_USED_UP", "agy")
+        .output()
+        .unwrap();
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let (next, failed) = mcp.call("next_event", serde_json::json!({ "cursor": "0", "timeout": 1 }));
+    assert!(!failed, "{next}");
+    let events = next["events"].as_array().unwrap();
+    let opus_hit = events
+        .iter()
+        .find(|e| e["name"] == "limit_hit" && e["data"]["account"] == "agy" && e["data"]["model"] == "claude-opus-5-5");
+    let opus_hit = opus_hit.unwrap_or_else(|| panic!("no limit_hit for claude-opus-5-5 in {next}"));
+    assert_eq!(opus_hit["data"]["quota"]["name"], "Claude and GPT models");
+    assert_eq!(opus_hit["data"]["until"], 1_900_000_000);
+
+    let cursor = next["cursor"].as_str().unwrap().to_string();
+    assert!(sandbox.brigade(&["capacity", "--clear", "agy"]).status.success());
+    let (lifted, failed) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 5 }));
+    assert!(!failed, "{lifted}");
+    assert!(
+        lifted["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "limit_lifted"
+                && e["data"]["account"] == "agy"
+                && e["data"]["model"] == "claude-opus-5-5"),
+        "{lifted}"
+    );
+}
+
+#[test]
+fn an_unreadable_account_doesnt_stop_other_accounts_limit_events_and_is_reported() {
+    let sandbox = Sandbox::new();
+    let claude_state = sandbox.root().join("state/brigade/accounts/claude.json");
+    fs::create_dir_all(claude_state.parent().unwrap()).unwrap();
+    fs::write(&claude_state, "{broken").unwrap();
+
+    let limited = sandbox
+        .command(&["run", "sol", "--no-fallback", "go"])
+        .env("FAKE_LIMIT", "codex")
+        .output()
+        .unwrap();
+    assert_eq!(limited.status.code(), Some(4));
+
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let (next, failed) = mcp.call("next_event", serde_json::json!({ "cursor": "0", "timeout": 1 }));
+    assert!(!failed, "{next}");
+    let events = next["events"].as_array().unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| e["name"] == "limit_hit" && e["data"]["account"] == "codex"),
+        "codex limit_hit was blocked by unreadable claude state: {next}"
+    );
+    let unreadable = next["unreadable_accounts"]
+        .as_array()
+        .unwrap_or_else(|| panic!("expected unreadable_accounts in {next}"));
+    assert_eq!(unreadable.len(), 1, "{next}");
+    assert_eq!(unreadable[0]["account"], "claude");
+    assert!(
+        unreadable[0]["message"].as_str().unwrap().contains("clear_limits"),
+        "{next}"
+    );
+
+    let (cleared, failed) = mcp.call("clear_limits", serde_json::json!({ "account": "claude" }));
+    assert!(!failed, "{cleared}");
+    let (after, failed) = mcp.call("next_event", serde_json::json!({}));
+    assert!(!failed, "{after}");
+    assert!(after.get("unreadable_accounts").is_none(), "{after}");
+}
+
+#[test]
 fn a_request_for_events_sees_a_limit_that_changed_since_the_servers_last_look() {
     let sandbox = Sandbox::new();
     let used_up = |minutes: u64, resets_at: u64| Quota {

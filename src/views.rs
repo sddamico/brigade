@@ -3,7 +3,7 @@
 //! (which may hold credentials) and the worker's bookkeeping stay out of them.
 
 use crate::access::Access;
-use crate::accounts::{self, Scope, Unreadable};
+use crate::accounts::{self, At, Scope, Unreadable};
 use crate::capacity::LimitHold;
 use crate::effort::Effort;
 use crate::kinded::Kinded;
@@ -106,7 +106,7 @@ fn account_limited_too(settings: &Settings, record: &RunRecord, state: &State) -
     // without it, rather than keeping the reply from printing.
     accounts::load(settings, &record.route().account).is_ok_and(|account| {
         account
-            .account_limit(settings.now(), &|id| runs::is_going(settings, id))
+            .account_limit(At::new(settings.now(), &|id| runs::is_going(settings, id)))
             .is_some()
     })
 }

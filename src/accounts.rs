@@ -137,6 +137,24 @@ impl Covers {
         }
     }
 
+    /// The scopes a quota covering these models limits: the whole account, or
+    /// each of `routed` it covers and each model it names that none of
+    /// `routed` is.
+    fn scopes(&self, routed: &[&str]) -> Vec<Scope> {
+        let Covers::Models(models) = self else {
+            return vec![Scope::Account];
+        };
+        let on_routes = routed.iter().copied().filter(|model| self.includes(model));
+        let off_routes = models
+            .iter()
+            .map(String::as_str)
+            .filter(|named| !routed.iter().any(|model| names(named, model)));
+        on_routes
+            .chain(off_routes)
+            .map(|model| Scope::Model(model.into()))
+            .collect()
+    }
+
     /// What a quota covering these models limits, for a run on `model`.
     fn scope(&self, model: &str) -> Scope {
         match self {
@@ -287,6 +305,24 @@ pub enum Availability {
     /// Its account is running as many runs as it takes.
     Full,
     Limited(LimitInEffect),
+}
+
+/// When an account's limits are checked: the time, and whether a run probing
+/// a backoff is still going.
+#[derive(Clone, Copy)]
+pub struct At<'a> {
+    pub now: u64,
+    alive: &'a dyn Fn(&RunId) -> bool,
+}
+
+impl<'a> At<'a> {
+    pub fn new(now: u64, alive: &'a dyn Fn(&RunId) -> bool) -> At<'a> {
+        At { now, alive }
+    }
+
+    fn is_alive(self, run: &RunId) -> bool {
+        (self.alive)(run)
+    }
 }
 
 /// A limit or used-up quota holding runs back now.
@@ -448,10 +484,9 @@ impl AccountState {
         asking: Option<&RunId>,
         running: &dyn Fn() -> usize,
         max_runs: Option<u32>,
-        now: u64,
-        alive: &dyn Fn(&RunId) -> bool,
+        at: At<'_>,
     ) -> Availability {
-        self.holding(model, asking, now, alive).map_or_else(
+        self.holding(model, asking, at).map_or_else(
             || match max_runs {
                 Some(max) if usize::try_from(max).is_ok_and(|max| running() >= max) => Availability::Full,
                 _ => Availability::Free,
@@ -464,13 +499,7 @@ impl AccountState {
     /// model, or a used-up quota covering it. Of several at once, the one that
     /// lifts last. `asking` is the run that asks, which a probe it is itself
     /// doesn't hold back; readers that aren't a run pass None.
-    pub fn holding(
-        &self,
-        model: &str,
-        asking: Option<&RunId>,
-        now: u64,
-        alive: &dyn Fn(&RunId) -> bool,
-    ) -> Option<LimitInEffect> {
+    pub fn holding(&self, model: &str, asking: Option<&RunId>, at: At<'_>) -> Option<LimitInEffect> {
         let on_account = self.limit.as_ref().map(|limit| (limit, Scope::Account));
         let on_model = self
             .models
@@ -479,8 +508,8 @@ impl AccountState {
         let limits = on_account
             .into_iter()
             .chain(on_model)
-            .filter_map(|(limit, scope)| limit.hold(scope, asking, now, alive));
-        let quotas = self.used_up(now, |quota| {
+            .filter_map(|(limit, scope)| limit.hold(scope, asking, at));
+        let quotas = self.used_up(at.now, |quota| {
             quota.covers.includes(model).then(|| quota.covers.scope(model))
         });
         lifting_last(limits.chain(quotas))
@@ -488,12 +517,12 @@ impl AccountState {
 
     /// The limit holding the whole account back now, if one does: its own, or
     /// a used-up quota on every model, whichever lifts last.
-    pub fn account_limit(&self, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Option<LimitInEffect> {
+    pub fn account_limit(&self, at: At<'_>) -> Option<LimitInEffect> {
         let limit = self
             .limit
             .as_ref()
-            .and_then(|limit| limit.hold(Scope::Account, None, now, alive));
-        let quotas = self.used_up(now, |quota| quota.covers.is_all().then_some(Scope::Account));
+            .and_then(|limit| limit.hold(Scope::Account, None, at));
+        let quotas = self.used_up(at.now, |quota| quota.covers.is_all().then_some(Scope::Account));
         lifting_last(limit.into_iter().chain(quotas))
     }
 
@@ -537,66 +566,32 @@ impl AccountState {
 
     /// What holds runs back now on each scope, judged apart from the others,
     /// so a limit on the account doesn't hide one on a model: the account's
-    /// limit, each model's limit, and each used-up quota, on the whole account
-    /// or on each of `models` it covers. Of several on one scope, such as two
-    /// used-up quotas on the account, the one that lifts last.
-    pub fn in_effect<'a>(
-        &self,
-        models: impl IntoIterator<Item = &'a str>,
-        now: u64,
-        alive: &dyn Fn(&RunId) -> bool,
-    ) -> Vec<LimitInEffect> {
+    /// limit, each model's limit, and each used-up quota. `routed` is the
+    /// models the account's routes use. A quota's hold on one of them goes by
+    /// that model id, and on any other model, which a run reaches by choosing
+    /// it, by the quota's name for it. Of several on one scope, the one that
+    /// lifts last.
+    pub fn in_effect(&self, routed: &[&str], at: At<'_>) -> Vec<LimitInEffect> {
         let on_account = self.limit.as_ref().map(|limit| (limit, Scope::Account));
         let on_models = self
             .models
             .iter()
             .map(|(model, limit)| (limit, Scope::Model(model.clone())));
-        let mut held: Vec<LimitInEffect> = on_account
+        let limits = on_account
             .into_iter()
             .chain(on_models)
-            .filter_map(|(limit, scope)| limit.hold(scope, None, now, alive))
-            .collect();
-        held.extend(self.used_up(now, |quota| quota.covers.is_all().then_some(Scope::Account)));
-        for model in models {
-            held.extend(self.used_up(now, |quota| match &quota.covers {
-                Covers::All => None,
-                covers => covers.includes(model).then(|| covers.scope(model)),
-            }));
-        }
-        lifting_last_on_each_scope(held)
-    }
-
-    /// What holds back a model none of `routed` is: the limit a run that
-    /// chose the model hit, or a used-up quota that names it, under the
-    /// quota's name for it. Of several on one model, the one that lifts
-    /// last. A run reaches these by choosing its own model, so no route shows
-    /// them.
-    pub fn in_effect_off_routes(
-        &self,
-        routed: &[&str],
-        now: u64,
-        alive: &dyn Fn(&RunId) -> bool,
-    ) -> Vec<LimitInEffect> {
-        let hit = self
-            .models
-            .iter()
-            .filter(|(model, _)| !routed.contains(&model.as_str()))
-            .filter_map(|(model, limit)| limit.hold(Scope::Model(model.clone()), None, now, alive));
-        let named = self
+            .filter_map(|(limit, scope)| limit.hold(scope, None, at));
+        let quotas = self
             .quotas
             .iter()
             .flat_map(|reading| reading.quotas.iter().map(|quota| (quota, reading.read_at)))
             .flat_map(|(quota, read_at)| {
-                let named: &[String] = match &quota.covers {
-                    Covers::All => &[],
-                    Covers::Models(named) => named,
-                };
-                named
-                    .iter()
-                    .filter(|named| !routed.iter().any(|model| names(named, model)))
-                    .filter_map(move |named| quota.hold(Scope::Model(named.clone()), read_at, now))
+                let scopes = quota.covers.scopes(routed);
+                scopes
+                    .into_iter()
+                    .filter_map(move |scope| quota.hold(scope, read_at, at.now))
             });
-        lifting_last_on_each_scope(hit.chain(named).collect())
+        lifting_last_on_each_scope(limits.chain(quotas).collect())
     }
 
     /// Records that a run hit a usage limit on `scope`, and returns it as it
@@ -720,25 +715,25 @@ impl AccountState {
     /// for a user who knows they're over, such as agy credits topped up. A
     /// limit that had lapsed goes too, but only what held runs back is
     /// counted: the rest was over already.
-    pub fn clear(&mut self, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Forgot {
+    pub fn clear(&mut self, at: At<'_>) -> Forgot {
         let limits = self
             .limit
             .iter()
             .chain(self.models.values())
-            .filter(|limit| limit.lifts(None, now, alive).is_some())
+            .filter(|limit| limit.lifts(None, at).is_some())
             .count();
         self.limit = None;
         self.models.clear();
         // A report that the window is used up is the limit the user says is over.
         let used_up = |usage: &Usage| usage.status == UsageStatus::Rejected;
-        let used_up_window = self.current_usage(now).as_ref().is_some_and(used_up);
+        let used_up_window = self.current_usage(at.now).as_ref().is_some_and(used_up);
         if self.usage.as_ref().is_some_and(used_up) {
             self.usage = None;
         }
         let quotas = self.quotas.as_mut().map_or(0, |reading| {
             let read = reading.quotas.len();
             let read_at = reading.read_at;
-            reading.quotas.retain(|q| q.lifts(read_at, now).is_none());
+            reading.quotas.retain(|q| q.lifts(read_at, at.now).is_none());
             read.saturating_sub(reading.quotas.len())
         });
         Forgot {
@@ -798,10 +793,10 @@ impl Limit {
     /// When the limit stops holding the run `asking` back, if it holds it:
     /// until it frees up, and after a backoff runs out, while another run
     /// that's still going tries it.
-    fn lifts(&self, asking: Option<&RunId>, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Option<Lifts> {
+    fn lifts(&self, asking: Option<&RunId>, at: At<'_>) -> Option<Lifts> {
         match &self.reset {
-            reset if now < reset.at() => Some(reset.lifts()),
-            Reset::Backoff { probe: Some(probe), .. } if Some(probe) != asking && alive(probe) => {
+            reset if at.now < reset.at() => Some(reset.lifts()),
+            Reset::Backoff { probe: Some(probe), .. } if Some(probe) != asking && at.is_alive(probe) => {
                 Some(Lifts::Probe(probe.clone()))
             }
             Reset::At(_) | Reset::Backoff { .. } => None,
@@ -809,18 +804,12 @@ impl Limit {
     }
 
     /// The limit as it holds a run on `scope` back, if it does.
-    fn hold(
-        &self,
-        scope: Scope,
-        asking: Option<&RunId>,
-        now: u64,
-        alive: &dyn Fn(&RunId) -> bool,
-    ) -> Option<LimitInEffect> {
+    fn hold(&self, scope: Scope, asking: Option<&RunId>, at: At<'_>) -> Option<LimitInEffect> {
         Some(LimitInEffect {
             scope,
             since: self.since,
             cause: Cause::Message(self.message.clone()),
-            lifts: self.lifts(asking, now, alive)?,
+            lifts: self.lifts(asking, at)?,
         })
     }
 }
@@ -967,10 +956,10 @@ fn change<T>(
 /// `AccountState::clear` on the account's stored state. It's also the way
 /// out for a user whose state file can't be read, so that file is replaced
 /// with a fresh state rather than reported as an error.
-pub fn clear(settings: &Settings, account: &str, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Result<Cleared, String> {
+pub fn clear(settings: &Settings, account: &str, at: At<'_>) -> Result<Cleared, String> {
     let _lock = lock(settings, account)?;
     match load(settings, account) {
-        Ok(state) => change(settings, account, state, |state| state.clear(now, alive))
+        Ok(state) => change(settings, account, state, |state| state.clear(at))
             .saved()
             .map(Cleared::Forgot)
             .map_err(|error| error.to_string()),
@@ -1065,10 +1054,18 @@ mod tests {
         Covers::Models(models.iter().map(|m| m.to_string()).collect())
     }
 
+    fn at_going(now: u64) -> At<'static> {
+        At::new(now, &going)
+    }
+
+    fn at_ended(now: u64) -> At<'static> {
+        At::new(now, &ended)
+    }
+
     /// A run on `model` with no `max_runs` to count against, as a reader
     /// that isn't a run sees it.
     fn available(state: &AccountState, model: &str, now: u64) -> Availability {
-        state.availability(model, None, &|| 0, None, now, &going)
+        state.availability(model, None, &|| 0, None, at_going(now))
     }
 
     fn held(scope: Scope, limit: &Limit, lifts: Lifts) -> Availability {
@@ -1141,7 +1138,7 @@ mod tests {
         state.claim_probe("any-model", &run("opus-1"), 9_000);
         assert!(
             matches!(
-                state.availability("any-model", Some(&run("opus-2")), &|| 0, None, 9_000, &going),
+                state.availability("any-model", Some(&run("opus-2")), &|| 0, None, at_going(9_000)),
                 Availability::Limited(LimitInEffect {
                     lifts: Lifts::Probe(_),
                     ..
@@ -1163,11 +1160,11 @@ mod tests {
         let limited = held(Scope::Account, &reset_at(9_000), Lifts::Until(9_000));
         assert_eq!(available(&state, "any-model", 8_999), limited);
         assert_eq!(
-            state.account_limit(8_999, &going).map(Availability::Limited),
+            state.account_limit(at_going(8_999)).map(Availability::Limited),
             Some(limited)
         );
         assert_eq!(available(&state, "any-model", 9_000), Availability::Free);
-        assert_eq!(state.account_limit(9_000, &going), None);
+        assert_eq!(state.account_limit(at_going(9_000)), None);
     }
 
     #[test]
@@ -1218,7 +1215,7 @@ mod tests {
             "a used-up quota that resets after both limits holds it longest"
         );
         assert_eq!(
-            weekly.account_limit(2_000, &going),
+            weekly.account_limit(at_going(2_000)),
             Some(used_up),
             "and the account as a whole"
         );
@@ -1309,7 +1306,7 @@ mod tests {
             ..AccountState::default()
         };
         let held: Vec<(Scope, Cause, Lifts)> = state
-            .in_effect(["neon"], 2_000, &going)
+            .in_effect(&["neon"], at_going(2_000))
             .into_iter()
             .map(|limit| (limit.scope, limit.cause, limit.lifts))
             .collect();
@@ -1321,7 +1318,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            state.account_limit(2_000, &going).map(|limit| limit.lifts),
+            state.account_limit(at_going(2_000)).map(|limit| limit.lifts),
             Some(Lifts::Until(9_000)),
             "the same one the account shows"
         );
@@ -1392,7 +1389,7 @@ mod tests {
         };
         let probing = held(model("neon"), &limit, Lifts::Probe(run("neon-1")));
         let asked_by = |asking: Option<&str>, alive: &dyn Fn(&RunId) -> bool| {
-            state.availability("neon", asking.map(run).as_ref(), &|| 0, None, 2_000, alive)
+            state.availability("neon", asking.map(run).as_ref(), &|| 0, None, At::new(2_000, alive))
         };
         assert_eq!(asked_by(Some("neon-2"), &going), probing);
         assert_eq!(
@@ -1410,7 +1407,7 @@ mod tests {
             Availability::Free,
             "a probe that ended without saying how it went holds nothing"
         );
-        assert_eq!(state.account_limit(2_000, &going), None);
+        assert_eq!(state.account_limit(at_going(2_000)), None);
     }
 
     #[test]
@@ -1420,15 +1417,15 @@ mod tests {
             ..AccountState::default()
         };
         assert!(matches!(
-            state.availability("any-model", None, &|| 2, Some(2), 1_000, &going),
+            state.availability("any-model", None, &|| 2, Some(2), at_going(1_000)),
             Availability::Limited(_)
         ));
         assert_eq!(
-            state.availability("any-model", None, &|| 2, Some(2), 5_000, &going),
+            state.availability("any-model", None, &|| 2, Some(2), at_going(5_000)),
             Availability::Full
         );
         assert_eq!(
-            state.availability("any-model", None, &|| 1, Some(2), 5_000, &going),
+            state.availability("any-model", None, &|| 1, Some(2), at_going(5_000)),
             Availability::Free
         );
     }
@@ -1456,7 +1453,7 @@ mod tests {
     fn an_account_without_max_runs_doesnt_count_its_runs() {
         let uncounted = || -> usize { panic!("counted the runs of an account with no max_runs") };
         assert_eq!(
-            AccountState::default().availability("any-model", None, &uncounted, None, 1_000, &going),
+            AccountState::default().availability("any-model", None, &uncounted, None, at_going(1_000)),
             Availability::Free
         );
     }
@@ -1480,7 +1477,7 @@ mod tests {
             "another run's probe stays"
         );
         assert_eq!(
-            state.availability("gpt-6.2-sol", Some(&run("astra-2")), &|| 0, None, 2_000, &going),
+            state.availability("gpt-6.2-sol", Some(&run("astra-2")), &|| 0, None, at_going(2_000)),
             Availability::Free,
             "the next run may try the limits"
         );
@@ -1494,7 +1491,7 @@ mod tests {
             quotas: read_at_1000(vec![quota("Gemini Models", 1.0, Some(9_000), covering(&["helium"]))]),
             ..AccountState::default()
         };
-        let in_effect = state.in_effect(["neon", "helium"], 2_000, &going);
+        let in_effect = state.in_effect(&["neon", "helium"], at_going(2_000));
         let held: Vec<(&Scope, &Cause)> = in_effect.iter().map(|limit| (&limit.scope, &limit.cause)).collect();
         assert_eq!(
             held,
@@ -1504,15 +1501,20 @@ mod tests {
                 (&model("helium"), &used_up("Gemini Models")),
             ]
         );
+        let ended_scopes: Vec<Scope> = state
+            .in_effect(&["neon"], at_ended(2_000))
+            .into_iter()
+            .map(|limit| limit.scope)
+            .collect();
         assert_eq!(
-            state.in_effect(["neon"], 2_000, &ended).len(),
-            1,
-            "only the account's limit holds once neon's probe has ended"
+            ended_scopes,
+            [Scope::Account, model("helium")],
+            "neon's probe ended, while the account limit and helium's used-up quota still hold"
         );
     }
 
     #[test]
-    fn a_model_no_route_is_on_is_held_by_its_own_limit_or_a_used_up_quota_naming_it() {
+    fn every_model_a_limit_or_a_used_up_quota_holds_is_listed_once_whether_or_not_a_route_uses_it() {
         let state = AccountState {
             models: BTreeMap::from([
                 ("gemini-4-neon".to_string(), backoff(5_000, None)),
@@ -1534,7 +1536,7 @@ mod tests {
         };
         let routed = ["gemini-4-neon", "claude-opus-5-5"];
         let held: Vec<(Scope, Cause)> = state
-            .in_effect_off_routes(&routed, 2_000, &going)
+            .in_effect(&routed, at_going(2_000))
             .into_iter()
             .map(|limit| (limit.scope, limit.cause))
             .collect();
@@ -1542,12 +1544,14 @@ mod tests {
             held,
             [
                 (model("example-model"), Cause::Message("credits too low".into())),
+                (model("gemini-4-neon"), Cause::Message("credits too low".into())),
                 (model("gemini-4-carbon"), used_up("Gemini weekly")),
+                (model("claude-opus-5-5"), used_up("Claude models")),
+                (Scope::Account, used_up("Everything")),
             ],
-            "one hold a model, the one that lifts last; a routed model, however its quota spells it, is its \
-             route's to show"
+            "one hold a scope, the one that lifts last, and a route's model by its id however the quota spells it"
         );
-        assert!(state.in_effect_off_routes(&routed, 8_000, &going).is_empty());
+        assert!(state.in_effect(&routed, at_going(8_000)).is_empty());
     }
 
     /// Neon on a limit it hit at 2,000 with no reset time, with `before` the
@@ -1637,7 +1641,7 @@ mod tests {
             quotas,
             used_up_window: false,
         };
-        assert_eq!(state.clear(2_000, &going), forgot(1, 1));
+        assert_eq!(state.clear(at_going(2_000)), forgot(1, 1));
         assert_eq!(available(&state, "gemini-4-neon", 2_000), Availability::Free);
         assert_eq!(available(&state, "gemini-helium", 2_000), Availability::Free);
         let kept: Vec<&str> = quotas(&state).iter().map(|q| q.name.as_str()).collect();
@@ -1646,7 +1650,7 @@ mod tests {
             ["Gemini five-hour", "Gemini daily"],
             "quotas with room, or that reset already, hold nothing"
         );
-        assert_eq!(state.clear(2_000, &going), forgot(0, 0));
+        assert_eq!(state.clear(at_going(2_000)), forgot(0, 0));
     }
 
     fn usage(status: UsageStatus, resets_at: Option<u64>) -> Option<Usage> {
@@ -1685,7 +1689,7 @@ mod tests {
             usage: usage(UsageStatus::Rejected, Some(5_000)),
             ..AccountState::default()
         };
-        assert!(state.clear(2_000, &going).used_up_window);
+        assert!(state.clear(at_going(2_000)).used_up_window);
         assert_eq!(state.usage, None);
 
         let close = usage(UsageStatus::AllowedWarning, Some(5_000));
@@ -1693,7 +1697,7 @@ mod tests {
             usage: close.clone(),
             ..AccountState::default()
         };
-        assert_eq!(state.clear(2_000, &going), Forgot::default());
+        assert_eq!(state.clear(at_going(2_000)), Forgot::default());
         assert_eq!(state.usage, close, "a reading with room left holds nothing to forget");
     }
 
@@ -1713,7 +1717,7 @@ mod tests {
 
         let mut state = lapsed();
         assert_eq!(
-            state.clear(4_999, &ended),
+            state.clear(at_ended(4_999)),
             Forgot {
                 limits: 2,
                 quotas: 0,
@@ -1723,7 +1727,7 @@ mod tests {
 
         let mut state = lapsed();
         assert_eq!(
-            state.clear(5_000, &ended),
+            state.clear(at_ended(5_000)),
             Forgot::default(),
             "each reset has passed, so the account was free already"
         );
@@ -1731,7 +1735,7 @@ mod tests {
 
         let mut state = lapsed();
         assert_eq!(
-            state.clear(5_000, &going).limits,
+            state.clear(at_going(5_000)).limits,
             1,
             "a run still probing neon's limit holds the others back"
         );
@@ -1820,11 +1824,11 @@ mod tests {
             )]),
             ..AccountState::default()
         };
-        assert_eq!(on_models.account_limit(2_000, &going), None);
+        assert_eq!(on_models.account_limit(at_going(2_000)), None);
         assert_eq!(available(&on_models, "gpt-6.2-sol", 2_000), Availability::Free);
         let scopes = |state: &AccountState| -> Vec<Scope> {
             state
-                .in_effect(["gemini-4-neon", "gpt-6.2-sol"], 2_000, &going)
+                .in_effect(&["gemini-4-neon", "gpt-6.2-sol"], at_going(2_000))
                 .into_iter()
                 .map(|limit| limit.scope)
                 .collect()
@@ -1836,7 +1840,7 @@ mod tests {
             ..on_models
         };
         let limit = on_account
-            .account_limit(2_000, &going)
+            .account_limit(at_going(2_000))
             .expect("a quota on every model holds the account");
         assert_eq!(limit.scope, Scope::Account);
         assert_eq!(
@@ -1908,13 +1912,13 @@ mod tests {
         let (settings, _) = settings(dir.path());
         let (file, _) = unparseable_state(&settings);
 
-        let Ok(Cleared::Replaced(unreadable)) = clear(&settings, "agy", 2_000, &going) else {
+        let Ok(Cleared::Replaced(unreadable)) = clear(&settings, "agy", at_going(2_000)) else {
             panic!("clear is the way out of a state file brigade can't read")
         };
         assert_eq!(unreadable.file, file);
         assert_eq!(load(&settings, "agy"), Ok(AccountState::default()));
         assert_eq!(
-            clear(&settings, "agy", 2_000, &going),
+            clear(&settings, "agy", at_going(2_000)),
             Ok(Cleared::Forgot(Forgot::default()))
         );
     }
@@ -1941,7 +1945,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         assert_eq!(
-            update(&settings, "agy", |state| state.clear(1_000, &going)),
+            update(&settings, "agy", |state| state.clear(at_going(1_000))),
             Update::Saved(Forgot::default())
         );
         assert!(
