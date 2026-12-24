@@ -427,6 +427,9 @@ fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: D
                     Holding::Slot { .. } => {}
                 }
             }
+            if last.is_none() {
+                note("waiting: none of the run's routes has capacity");
+            }
             last = Some(looked);
             last_look = Some(Instant::now());
         }

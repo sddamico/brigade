@@ -4423,7 +4423,14 @@ fn a_route_passed_over_while_limited_is_taken_once_its_limit_resets() {
         "{view}"
     );
 
-    // Its reset time comes.
+    // Its reset time comes, once its worker has looked and found it limited.
+    let log = sandbox.run_dir(&run).join("worker.log");
+    assert!(
+        eventually(Duration::from_secs(15), || fs::read_to_string(&log)
+            .unwrap()
+            .contains("waiting: none of the run's routes has capacity")),
+        "its worker never looked"
+    );
     pass_reset(&sandbox, "claude");
     let output = sandbox.brigade(&["wait", &run, "--timeout", "30"]);
     assert!(output.status.success(), "{}", stderr(&output));
