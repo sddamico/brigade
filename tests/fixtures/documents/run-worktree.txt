@@ -28,6 +28,13 @@ exit 0
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000001",
+    "write": true
+  },
   "logs": "<root>/state/brigade/runs/builder-000001",
   "worktree": {
     "state": "unchanged"
@@ -64,6 +71,13 @@ exit 0
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000002",
+    "write": true
+  },
   "logs": "<root>/state/brigade/runs/builder-000002",
   "worktree": {
     "state": "committed",
@@ -170,6 +184,13 @@ exit 0
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000005",
+    "write": true
+  },
   "logs": "<root>/state/brigade/runs/builder-000005",
   "worktree": {
     "state": "committed",
@@ -211,6 +232,13 @@ exit 0
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000006",
+    "write": true
+  },
   "logs": "<root>/state/brigade/runs/builder-000006",
   "worktree": {
     "state": "unchanged",
@@ -251,6 +279,13 @@ exit 0
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000007",
+    "write": true
+  },
   "logs": "<root>/state/brigade/runs/builder-000007",
   "worktree": {
     "state": "committed",
@@ -294,6 +329,13 @@ exit 0
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000008",
+    "write": true
+  },
   "logs": "<root>/state/brigade/runs/builder-000008",
   "worktree": {
     "state": "off_branch",
@@ -333,6 +375,13 @@ exit 0
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000009",
+    "write": true
+  },
   "logs": "<root>/state/brigade/runs/builder-000009",
   "worktree": {
     "state": "off_branch",
@@ -366,13 +415,21 @@ exit 0
     "cwd": "<root>/state/brigade/worktrees/work/builder-000010",
     "worktree": {
       "path": "<root>/state/brigade/worktrees/work/builder-000010",
-      "branch": "brigade/builder-000010"
+      "branch": "brigade/builder-000010",
+      "left_out_uncommitted": true
     },
     "started_at": <now>
   },
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000010",
+    "write": true
+  },
   "logs": "<root>/state/brigade/runs/builder-000010",
   "worktree": {
     "state": "committed",
@@ -399,7 +456,8 @@ exit 0
     "cwd": "<root>/state/brigade/worktrees/work/builder-000011",
     "worktree": {
       "path": "<root>/state/brigade/worktrees/work/builder-000011",
-      "branch": "brigade/builder-000011"
+      "branch": "brigade/builder-000011",
+      "left_out_uncommitted": true
     },
     "started_at": <now>
   },

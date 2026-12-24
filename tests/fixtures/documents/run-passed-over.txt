@@ -50,6 +50,12 @@ exit 0
   "status": "done",
   "session": "agy-conversation",
   "message": "agy reply",
+  "follow_up": {
+    "agent": "planner",
+    "account": "agy",
+    "resume": "agy-conversation",
+    "cwd": "<root>/work"
+  },
   "logs": "<root>/state/brigade/runs/planner-000002"
 }
 
@@ -142,6 +148,12 @@ exit 0
   "status": "done",
   "session": "agy-conversation",
   "message": "agy reply",
+  "follow_up": {
+    "agent": "planner",
+    "account": "agy",
+    "resume": "agy-conversation",
+    "cwd": "<root>/work"
+  },
   "logs": "<root>/state/brigade/runs/planner-000004"
 }
 

@@ -1117,8 +1117,9 @@ impl Tool {
                     agent knows only what the task says, so write it for a colleague new to the work. Runs are \
                     read-only unless `write` is set. A run that hits a usage limit moves to another account \
                     offering the agent if there is one; once every one is limited, it hands the task to the agent's \
-                    fallback, and without one it ends as limited and says when the limit resets. A run that can't \
-                    start comes back as an `error` with a `kind` and a `message`.",
+                    fallback, and without one it ends as limited and says when the limit resets. To continue a \
+                    run's session, pass everything in its result's `follow_up` with the new `task`. A run that \
+                    can't start comes back as an `error` with a `kind` and a `message`.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["agent", "task"],
@@ -1152,7 +1153,8 @@ impl Tool {
                         },
                         "resume": {
                             "type": "string",
-                            "description": "A session a previous run gave, to continue it; pass the same `cwd`",
+                            "description": "A session a previous run gave, to continue it; pass the rest of that run's \
+                                `follow_up` too",
                         },
                         "account": {
                             "type": "string",
@@ -1178,9 +1180,10 @@ impl Tool {
             Tool::Wait => json!({
                 "name": self,
                 "title": "Wait for a run",
-                "description": "Waits for a run to finish and returns its reply (`status` done, with `message` and \
-                    `session`), or how it failed, was limited or cancelled. A run still going comes back with \
-                    status running or waiting; call again.",
+                "description": "Waits for a run to finish and returns its reply (`status` done, with `message`, \
+                    `session` and `follow_up`, the `run` arguments that continue the session), or how it failed, \
+                    was limited or cancelled. A run still going comes back with status running or waiting; call \
+                    again.",
                 "inputSchema": {
                     "type": "object",
                     "required": ["run"],
@@ -1340,6 +1343,8 @@ mod tests {
     use super::*;
     use crate::accounts::{Cause, Lifts, Scope, UsedUp, Window};
     use crate::events::Kind;
+    use crate::views::run::FollowUpView;
+    use std::path::Path;
 
     fn keys(object: &Value) -> BTreeSet<&str> {
         object
@@ -1463,6 +1468,32 @@ mod tests {
                     "{tool:?} doesn't need `{name}`, which its schema requires"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_follow_up_and_a_task_are_a_call_the_run_tool_takes() {
+        let follow_up = json::value(&FollowUpView {
+            agent: "sol",
+            account: "codex",
+            resume: "session-1",
+            cwd: Path::new("/work"),
+            model: Some("example-model-30b"),
+            effort: Some(Effort::High),
+            write: true,
+        });
+        let schema = Tool::Run.schema();
+        let listed = keys(&schema["inputSchema"]["properties"]);
+        assert!(keys(&follow_up).is_subset(&listed), "{follow_up}");
+
+        let mut call = follow_up.clone();
+        json::set(&mut call, "task", "go on");
+        let Ok(args) = arguments::<RunToolArgs>(&call) else {
+            panic!("refused {call}");
+        };
+        let read = json::value(&args);
+        for name in keys(&call) {
+            assert_eq!(read[name], call[name], "`{name}`");
         }
     }
 

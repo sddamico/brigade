@@ -85,7 +85,7 @@ The user can choose a fallback ahead of time: for every run of an agent in the `
 
 ## Following up
 
-A reply that came through brigade ends with `[brigade]` lines: the run, and for a session the `brigade run ... --resume <session> --cwd <dir>` command that continues it. Send the follow-up to the same forwarder (`SendMessage` in Claude Code, `followup_task` in Codex, `send_message` to the forwarder's conversation in agy); it continues the session itself. A new forwarder needs the session and directory in its prompt ("continue session `<id>` in `<dir>`"), or you can run that command yourself. Follow up with your own native subagents the same way.
+A reply that came through brigade ends with `[brigade]` lines: the run, and for a session the `brigade run ... --resume <session> --cwd <dir>` command that continues it. Send the follow-up to the same forwarder (`SendMessage` in Claude Code, `followup_task` in Codex, `send_message` to the forwarder's conversation in agy); it continues the session itself. A new forwarder needs the session and directory in its prompt ("continue session `<id>` in `<dir>`"), or you can run that command yourself. For a run you started with brigade's MCP tool `run`, call it again with everything in the `follow_up` that `wait` returned and the new `task`. Follow up with your own native subagents the same way.
 
 ## Reporting back
 

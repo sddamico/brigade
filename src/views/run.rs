@@ -10,8 +10,8 @@ use crate::roster::{Origin, Switch};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::runs::{
-    self, CancelOutcome, LeftBehind, Limited, OpenError, Outcome, Run, RunDir, RunRecord, State, StoredRoute, Waited,
-    Warning, Why,
+    self, CancelOutcome, FollowUp, LeftBehind, Limited, OpenError, Outcome, Run, RunDir, RunRecord, State, StoredRoute,
+    Waited, Warning, Why,
 };
 use crate::settings::Settings;
 use crate::views::capacity::LimitHold;
@@ -19,6 +19,7 @@ use crate::worker::{self, Held, Hold};
 use crate::worktree::{AgentBranch, CheckoutChange, WorktreeReport, WorktreeState};
 use serde::Serialize;
 use std::fmt;
+use std::ops::Not;
 use std::path::Path;
 
 /// A run where it stands, with everything there is to say about it.
@@ -42,7 +43,7 @@ impl<'a> Standing<'a> {
     /// The run as a session in `mcp_host` reads it, or as `--json` prints it
     /// when there is none.
     pub fn view(&self, mcp_host: Option<&str>) -> RunView<'a> {
-        RunView::new(self.record, self.state, self.logs, self.worktree, self.hold, mcp_host)
+        RunView::new(self, mcp_host)
     }
 }
 
@@ -156,6 +157,13 @@ pub struct RunView<'a> {
     pub run: RunSummary<'a>,
     #[serde(flatten)]
     pub state: StateView<'a>,
+    /// For a run a limit on its model ended: its whole account is limited now
+    /// too.
+    #[serde(skip_serializing_if = "Not::not")]
+    pub account_limited: bool,
+    /// How to continue its session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_up: Option<FollowUpView<'a>>,
     /// The run's directory, with the harness's logs.
     pub logs: &'a Path,
     /// What became of the run's worktree, once it ended.
@@ -163,6 +171,21 @@ pub struct RunView<'a> {
     pub worktree: Option<WorktreeView<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub checkout_changed: Option<&'a CheckoutChange>,
+}
+
+/// A follow-up as the MCP `run` tool's arguments, to pass back with a `task`.
+#[derive(Debug, Serialize)]
+pub struct FollowUpView<'a> {
+    pub agent: &'a str,
+    pub account: &'a str,
+    pub resume: &'a str,
+    pub cwd: &'a Path,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Effort>,
+    #[serde(skip_serializing_if = "Not::not")]
+    pub write: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -209,6 +232,10 @@ pub struct SessionView<'a> {
 pub struct WorktreeSummary<'a> {
     pub path: &'a Path,
     pub branch: &'a str,
+    /// The checkout had uncommitted changes, which the worktree started
+    /// without.
+    #[serde(skip_serializing_if = "Not::not")]
+    pub left_out_uncommitted: bool,
 }
 
 /// A route the run left behind, and why.
@@ -323,15 +350,16 @@ pub struct RunRow<'a> {
 }
 
 impl<'a> RunView<'a> {
-    /// `waiting_for` is what holds a waiting run back, as of now.
-    pub fn new(
-        record: &'a RunRecord,
-        state: &'a State,
-        logs: &'a Path,
-        worktree: Option<&'a WorktreeReport>,
-        waiting_for: Option<&'a Hold<'a>>,
-        mcp_host: Option<&str>,
-    ) -> RunView<'a> {
+    fn new(standing: &Standing<'a>, mcp_host: Option<&str>) -> RunView<'a> {
+        let Standing {
+            record,
+            state,
+            logs,
+            worktree,
+            warning: _,
+            hold,
+            account_limited,
+        } = *standing;
         RunView {
             run: RunSummary::new(record),
             state: match state {
@@ -342,7 +370,7 @@ impl<'a> RunView<'a> {
                 State::Finished(outcome) => StateView::Finished(outcome),
                 unfinished @ (State::Running | State::Waiting | State::Lost) => StateView::Unfinished {
                     status: unfinished.status(),
-                    waiting_for: waiting_for.map(|hold| WaitingView {
+                    waiting_for: hold.map(|hold| WaitingView {
                         agent: &hold.route.agent,
                         account: &hold.route.account,
                         model: hold.model,
@@ -350,12 +378,37 @@ impl<'a> RunView<'a> {
                     }),
                 },
             },
+            account_limited,
+            follow_up: record.follow_up(state).map(FollowUpView::from),
             logs,
             worktree: worktree.map(|report| WorktreeView {
                 state: &report.worktree,
                 agent_branch: report.agent_branch.as_ref(),
             }),
             checkout_changed: worktree.and_then(|report| report.checkout_changed.as_ref()),
+        }
+    }
+}
+
+impl<'a> From<FollowUp<'a>> for FollowUpView<'a> {
+    fn from(follow_up: FollowUp<'a>) -> FollowUpView<'a> {
+        let FollowUp {
+            agent,
+            account,
+            session,
+            cwd,
+            model,
+            effort,
+            access,
+        } = follow_up;
+        FollowUpView {
+            agent,
+            account,
+            resume: session,
+            cwd,
+            model,
+            effort,
+            write: access == Access::Write,
         }
     }
 }
@@ -375,6 +428,7 @@ impl<'a> RunSummary<'a> {
             worktree: record.worktree.as_ref().map(|worktree| WorktreeSummary {
                 path: &worktree.path,
                 branch: &worktree.branch,
+                left_out_uncommitted: worktree.left_out_uncommitted,
             }),
             started_at: record.started_at,
             fell_back_from: record.fell_back_from.iter().map(HopView::new).collect(),

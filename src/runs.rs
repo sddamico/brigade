@@ -256,7 +256,43 @@ pub struct TurnedOffRoute {
     pub by: roster::TurnOff,
 }
 
+/// What a run has to ask for to continue an earlier run's session as that run
+/// left it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FollowUp<'a> {
+    /// The route that has the session.
+    pub agent: &'a str,
+    pub account: &'a str,
+    pub session: &'a str,
+    pub cwd: &'a Path,
+    /// The model and effort, where the run's weren't its route's own.
+    pub model: Option<&'a str>,
+    pub effort: Option<Effort>,
+    pub access: Access,
+}
+
 impl RunRecord {
+    /// How to continue the run's session, once it's done and if its harness
+    /// reported one.
+    pub fn follow_up<'a>(&'a self, state: &'a State) -> Option<FollowUp<'a>> {
+        let State::Finished(Outcome::Done {
+            session: Some(session), ..
+        }) = state
+        else {
+            return None;
+        };
+        let route = self.route();
+        Some(FollowUp {
+            agent: &route.agent,
+            account: &route.account,
+            session,
+            cwd: &self.cwd,
+            model: Some(self.model()).filter(|model| *model != route.model),
+            effort: self.effort().filter(|_| self.effort() != route.effort),
+            access: self.access,
+        })
+    }
+
     /// The run's model on its route, expanded when the run started, with
     /// the route's env and args expanded now.
     pub fn resolve(&self, env: &Env) -> Result<Resolved, UnsetVar> {

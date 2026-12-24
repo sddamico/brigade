@@ -27,6 +27,8 @@ use support::*;
 
 #[path = "cli/documents.rs"]
 mod documents;
+#[path = "cli/results.rs"]
+mod results;
 mod support;
 #[path = "cli/warnings.rs"]
 mod warnings;
@@ -5366,7 +5368,7 @@ fn a_run_view_has_exactly_its_documented_fields() {
     assert_eq!(moved["run"]["fell_back_from"][0]["harness"], "claude");
     assert_eq!(
         keys(&moved),
-        BTreeSet::from(["run", "status", "session", "message", "logs", "worktree"])
+        BTreeSet::from(["run", "status", "session", "message", "follow_up", "logs", "worktree"])
     );
 }
 

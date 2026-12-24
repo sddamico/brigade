@@ -40,6 +40,8 @@
 
 **Session**: the harness's own conversation id (Claude Code session, Codex thread, agy conversation). Resuming a session continues that conversation.
 
+**Follow-up**: a run that continues an earlier run's session. The session keeps the conversation and nothing else, so a follow-up asks again for the agent and account that have it (the fallback's, once a run fell back), the directory (inside the worktree, for a worktree run), write access, and the model and effort where the run chose them over the roster's. A run that is done and has a session says how: its reply has a `continue it with` command, and `--json` and the MCP tools give the same as `follow_up`, named as the `run` tool's arguments. A failed, limited or cancelled run only names its session.
+
 **Detached run**: a run started with `--detach`, which returns its id at once; `brigade wait` collects the reply. Forwarders use these so a run can outlast the host's limit on one shell call.
 
 **Worker**: the process that runs a run's harness CLI, in a session of its own, with the harness in a process group so cancelling reaches everything the harness started. When a signal kills the harness, the worker stops what it left running; what a harness that exits by itself left running stays.

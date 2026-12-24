@@ -8,7 +8,7 @@ use crate::install::Change;
 use crate::process::signal_name;
 use crate::roster::{Benchmark, BenchmarkSource, Source, TurnOff, turned_off_by};
 use crate::run_status::RunStatus;
-use crate::runs::{CancelReason, Limited, RunRecord, WaitedOn, Why};
+use crate::runs::{CancelReason, FollowUp, Limited, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
 use crate::vars::needs;
 use crate::views::capacity::{
@@ -32,7 +32,12 @@ pub const EXIT_STILL_RUNNING: u8 = 3;
 /// failures, because retrying it before the limit resets fails the same way.
 pub const EXIT_LIMITED: u8 = 4;
 
-pub fn done(record: &RunRecord, session: Option<&str>, message: &str, worktree: Option<&WorktreeReport>) -> String {
+pub fn done(
+    record: &RunRecord,
+    follow_up: Option<&FollowUp>,
+    message: &str,
+    worktree: Option<&WorktreeReport>,
+) -> String {
     let route = record.route();
     let mut out = format!(
         "{message}\n\n{}[brigade] {} ran in {} on the {} account ({}, {}, {}) as run {}\n",
@@ -45,28 +50,40 @@ pub fn done(record: &RunRecord, session: Option<&str>, message: &str, worktree: 
         record.access.as_str(),
         record.id,
     );
-    if let Some(session) = session {
-        // A resumed session keeps whatever this run chose over the roster.
-        let mut choices = String::new();
-        if record.model() != route.model {
-            choices.push_str(&format!(" --model {}", shell_quote(record.model())));
-        }
-        if let Some(effort) = record.effort().filter(|_| record.effort() != route.effort) {
-            choices.push_str(&format!(" --effort {effort}"));
-        }
-        if record.access == Access::Write {
-            choices.push_str(" --write");
-        }
-        out.push_str(&format!(
-            "[brigade] continue it with: brigade run {} --account {} --resume {} --cwd {}{choices}\n",
-            shell_quote(&route.agent),
-            shell_quote(&route.account),
-            shell_quote(session),
-            shell_quote(&record.cwd.to_string_lossy()),
-        ));
+    if let Some(follow_up) = follow_up {
+        out.push_str(&continue_with(follow_up));
     }
     out.push_str(&worktree_lines(record, worktree));
     out
+}
+
+fn continue_with(follow_up: &FollowUp) -> String {
+    let FollowUp {
+        agent,
+        account,
+        session,
+        cwd,
+        model,
+        effort,
+        access,
+    } = follow_up;
+    let mut choices = String::new();
+    if let Some(model) = model {
+        choices.push_str(&format!(" --model {}", shell_quote(model)));
+    }
+    if let Some(effort) = effort {
+        choices.push_str(&format!(" --effort {effort}"));
+    }
+    if *access == Access::Write {
+        choices.push_str(" --write");
+    }
+    format!(
+        "[brigade] continue it with: brigade run {} --account {} --resume {} --cwd {}{choices}\n",
+        shell_quote(agent),
+        shell_quote(account),
+        shell_quote(session),
+        shell_quote(&cwd.to_string_lossy()),
+    )
 }
 
 pub fn failed(record: &RunRecord, error: &str, logs: &Path, worktree: Option<&WorktreeReport>) -> String {
@@ -1337,7 +1354,7 @@ mod tests {
         use crate::accounts::{Cause, Lifts, LimitInEffect, Scope};
         use crate::report::{cancelled, done, failed, limited, started, still_running, still_waiting, waiting};
         use crate::run_id::RunId;
-        use crate::runs::{CancelReason, Limited, RunRecord};
+        use crate::runs::{CancelReason, Limited, Outcome, RunRecord, State};
         use crate::testing;
         use crate::worker::{Held, Hold};
         use serde_json::json;
@@ -1380,8 +1397,12 @@ mod tests {
                 "harness_session": { "route": 0, "id": "s-1" },
             }));
             let logs = Path::new("/runs/poet-00000a");
+            let ended = State::Finished(Outcome::Done {
+                session: Some("s-1".into()),
+                message: "hi".into(),
+            });
             let replies = [
-                done(&run, Some("s-1"), "hi", None),
+                done(&run, run.follow_up(&ended).as_ref(), "hi", None),
                 started(&run, None),
                 failed(&run, "it broke", logs, None),
                 cancelled(&run, &CancelReason::User, logs, None),

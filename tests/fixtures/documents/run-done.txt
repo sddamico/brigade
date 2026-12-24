@@ -23,6 +23,12 @@ exit 0
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/work"
+  },
   "logs": "<root>/state/brigade/runs/builder-000001"
 }
 
@@ -53,6 +59,12 @@ exit 0
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/work"
+  },
   "logs": "<root>/state/brigade/runs/builder-000001",
   "cancel": "already_finished"
 }
@@ -82,6 +94,12 @@ exit 0
   "status": "done",
   "session": "agy-conversation",
   "message": "agy reply",
+  "follow_up": {
+    "agent": "planner",
+    "account": "agy",
+    "resume": "agy-conversation",
+    "cwd": "<root>/work"
+  },
   "logs": "<root>/state/brigade/runs/planner-000003"
 }
 

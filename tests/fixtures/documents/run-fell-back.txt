@@ -46,6 +46,12 @@ exit 0
   "status": "done",
   "session": "codex-thread",
   "message": "codex reply",
+  "follow_up": {
+    "agent": "builder",
+    "account": "codex",
+    "resume": "codex-thread",
+    "cwd": "<root>/work"
+  },
   "logs": "<root>/state/brigade/runs/planner-000001"
 }
 

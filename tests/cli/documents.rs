@@ -844,6 +844,7 @@ fn a_run_that_hit_a_limit() {
         state.limit = Some(limit_until_years_ahead("You're out of credits"));
     });
     document.brigade(&["wait", &run]);
+    document.brigade(&["wait", &run, "--json"]);
     edit_account(&sandbox, "agy", |state| state.limit = None);
 
     // One whose backoff ran out, while another run tries it.

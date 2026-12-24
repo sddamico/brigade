@@ -66,7 +66,7 @@
         "title": "Clear an account's limits"
       },
       {
-        "description": "Hands a task to an agent and returns at once with the run's id and a `cursor`. Collect the reply with `wait`, or pass the cursor to `next_event` to hear when it finishes. The agent knows only what the task says, so write it for a colleague new to the work. Runs are read-only unless `write` is set. A run that hits a usage limit moves to another account offering the agent if there is one; once every one is limited, it hands the task to the agent's fallback, and without one it ends as limited and says when the limit resets. A run that can't start comes back as an `error` with a `kind` and a `message`.",
+        "description": "Hands a task to an agent and returns at once with the run's id and a `cursor`. Collect the reply with `wait`, or pass the cursor to `next_event` to hear when it finishes. The agent knows only what the task says, so write it for a colleague new to the work. Runs are read-only unless `write` is set. A run that hits a usage limit moves to another account offering the agent if there is one; once every one is limited, it hands the task to the agent's fallback, and without one it ends as limited and says when the limit resets. To continue a run's session, pass everything in its result's `follow_up` with the new `task`. A run that can't start comes back as an `error` with a `kind` and a `message`.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -107,7 +107,7 @@
               "type": "boolean"
             },
             "resume": {
-              "description": "A session a previous run gave, to continue it; pass the same `cwd`",
+              "description": "A session a previous run gave, to continue it; pass the rest of that run's `follow_up` too",
               "type": "string"
             },
             "task": {
@@ -140,7 +140,7 @@
         "annotations": {
           "readOnlyHint": true
         },
-        "description": "Waits for a run to finish and returns its reply (`status` done, with `message` and `session`), or how it failed, was limited or cancelled. A run still going comes back with status running or waiting; call again.",
+        "description": "Waits for a run to finish and returns its reply (`status` done, with `message`, `session` and `follow_up`, the `run` arguments that continue the session), or how it failed, was limited or cancelled. A run still going comes back with status running or waiting; call again.",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {

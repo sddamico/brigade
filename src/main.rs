@@ -492,8 +492,9 @@ fn print_text(run: &Standing, waited: u64) -> Result<(), String> {
         record, logs, worktree, ..
     } = *run;
     let ended = match run.state {
-        State::Finished(Outcome::Done { session, message }) => {
-            return print(report::done(record, session.as_deref(), message, worktree));
+        State::Finished(Outcome::Done { message, .. }) => {
+            let follow_up = record.follow_up(run.state);
+            return print(report::done(record, follow_up.as_ref(), message, worktree));
         }
         State::Finished(Outcome::Failed { error }) => report::failed(record, &error.to_string(), logs, worktree),
         State::Finished(Outcome::Limited(limited)) => {

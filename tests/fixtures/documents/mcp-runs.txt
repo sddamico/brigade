@@ -239,6 +239,12 @@
       {
         "text": |||
           {
+            "follow_up": {
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "resume": "codex-thread"
+            },
             "logs": "<root>/state/brigade/runs/builder-000001",
             "message": "codex reply",
             "run": {

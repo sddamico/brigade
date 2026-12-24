@@ -135,6 +135,34 @@ exit 4
 [brigade] its Antigravity session is agy-conversation
 [brigade] logs: <root>/state/brigade/runs/scout-000003
 
+$ brigade wait scout-000003 --json
+exit 4
+--- stdout
+{
+  "run": {
+    "id": "scout-000003",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "harness_session": {
+      "id": "agy-conversation",
+      "agent": "scout",
+      "account": "agy"
+    }
+  },
+  "status": "limited",
+  "ran": true,
+  "error": "Your AI credits balance is too low to continue.",
+  "model": "gemini-helium",
+  "retry_at": <now+30m>,
+  "account_limited": true,
+  "logs": "<root>/state/brigade/runs/scout-000003"
+}
+
 $ FAKE_HOLD=1 brigade run --detach --json scout go
 exit 0
 --- stdout
@@ -297,6 +325,12 @@ exit 0
   "status": "done",
   "session": "agy-conversation",
   "message": "agy reply",
+  "follow_up": {
+    "agent": "scout",
+    "account": "agy",
+    "resume": "agy-conversation",
+    "cwd": "<root>/work"
+  },
   "logs": "<root>/state/brigade/runs/scout-000006"
 }
 
