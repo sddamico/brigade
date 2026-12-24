@@ -206,7 +206,7 @@ proptest! {
             // What brigade tells the caller holds the run, before its worker looks.
             let waits_on = waiting_for(&settings, &record).unwrap().map(|hold| hold.route.clone());
             let will_wait = will_wait_for(&settings, &record).unwrap().is_some();
-            let looked = look(&settings, &mut record, &dir, None).unwrap();
+            let looked = look(&settings, &mut record, None, &dir, None).unwrap();
 
             match (should_take(&own, &fallback), looked) {
                 (Some(route), Look::Free) => {

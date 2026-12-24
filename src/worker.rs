@@ -43,13 +43,18 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
     let signals = SignalTrap::install(&[libc::SIGTERM, libc::SIGHUP]);
     let mut record = record;
     let task = dir.task();
-    let mut hit: Option<Hit> = None;
+    // The limit the run hit on its route, which it ends with if it looks
+    // again and no route can take it.
+    let mut hit: Option<Cause> = None;
     let outcome = match &task {
         Err(error) => Outcome::Failed {
             error: error.clone().into(),
         },
         Ok(task) => loop {
-            let outcome = match (take_slot(settings, &mut record, dir, lease, &signals), hit.take()) {
+            let outcome = match (
+                take_slot(settings, &mut record, hit.as_ref(), dir, lease, &signals),
+                hit.take(),
+            ) {
                 (Slot::Taken, _) => {
                     let (outcome, session) = run_harness(settings, &record, dir, task, lease, &signals);
                     if let Some(id) = session.filter(|_| !matches!(outcome, Outcome::Done { .. })) {
@@ -62,20 +67,11 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                     outcome
                 }
                 (Slot::Limited { left, route, limit }, hit) => {
-                    // The run ends on the route it's on, so it didn't leave that one behind.
-                    if route == record.current && hit.as_ref().is_some_and(|hit| hit.listed) {
-                        record.fell_back_from.pop();
-                    }
-                    record.current = route;
-                    for (route, passed) in left.into_iter().enumerate() {
-                        if route != record.current {
-                            record.leave(passed);
-                        }
-                    }
+                    record.end_on(route, left);
                     save(dir, &record);
                     break Outcome::Limited(match hit {
-                        Some(hit) => Limited {
-                            cause: hit.cause,
+                        Some(cause) => Limited {
+                            cause,
                             ..Limited::new(true, limit)
                         },
                         None => Limited::new(false, limit),
@@ -86,16 +82,11 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
             match &outcome {
                 // A run with other routes, or asked to wait, outlasts a limit it hits.
                 Outcome::Limited(Limited { cause, ran: true, .. }) if record.routes.len() > 1 || record.wait => {
-                    let why = Why::Limited { cause: cause.clone() };
-                    let listed = record.leave(LeftBehind::new(record.route(), why));
                     // The run gives up its slot and looks at every route again.
-                    if let Err(error) = dir.give_up_slot(&record) {
+                    if let Err(error) = dir.give_up_slot(&record, left_on_hitting(&record, cause)) {
                         break Outcome::Failed { error: error.into() };
                     }
-                    hit = Some(Hit {
-                        cause: cause.clone(),
-                        listed,
-                    });
+                    hit = Some(cause.clone());
                 }
                 Outcome::Limited(_) | Outcome::Done { .. } | Outcome::Failed { .. } | Outcome::Cancelled { .. } => {
                     break outcome;
@@ -129,20 +120,12 @@ fn save(dir: &RunDir, record: &RunRecord) {
     }
 }
 
-/// The limit a run hit on its route, which it ends with if it looks again
-/// and no route can take it, and whether noting the route as left behind
-/// added it to the record.
-struct Hit {
-    cause: Cause,
-    listed: bool,
-}
-
 enum Slot {
     /// The run took a slot; its record names the route it's on.
     Taken,
-    /// Every route is limited or turned off and the run won't wait: why each
-    /// route couldn't take it, and the limited route the run ends on, with
-    /// its limit.
+    /// Every route is limited or turned off and the run won't wait: the
+    /// limited route the run ends on, with its limit, and why each route
+    /// couldn't take it.
     Limited {
         left: Vec<LeftBehind>,
         route: usize,
@@ -167,10 +150,10 @@ pub enum Held {
 impl Held {
     /// What keeps a route with this availability from taking a run; None
     /// when nothing does.
-    fn of(availability: Availability, max_runs: Option<u32>) -> Option<Held> {
+    fn of(availability: Availability) -> Option<Held> {
         match availability {
             Availability::Free => None,
-            Availability::Full => max_runs.map(|max_runs| Held::Full { max_runs }),
+            Availability::Full { max_runs } => Some(Held::Full { max_runs }),
             Availability::Limited(limit) => Some(Held::Limited(limit)),
         }
     }
@@ -343,7 +326,7 @@ fn holding_now(settings: &Settings, record: &RunRecord) -> Result<Option<Holding
         }
         let state = accounts::load(settings, &record.route_at(route).account)?;
         let availability = availability(settings, record, route, &state, settings.now());
-        Ok(Held::of(availability, record.route_at(route).max_runs))
+        Ok(Held::of(availability))
     })?;
     Ok(match looked {
         Look::Free => None,
@@ -389,8 +372,16 @@ pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> Result<&'a StoredRout
 
 /// Takes a slot on the first route that has capacity, looking at the run's
 /// routes afresh each time. Waits while a route is full, or when the run asked
-/// to wait out its limits.
-fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: Duration, signals: &SignalTrap) -> Slot {
+/// to wait out its limits. `hit` is the limit it hit on its route, if it's
+/// looking again.
+fn take_slot(
+    settings: &Settings,
+    record: &mut RunRecord,
+    hit: Option<&Cause>,
+    dir: &RunDir,
+    lease: Duration,
+    signals: &SignalTrap,
+) -> Slot {
     let started = Instant::now();
     let mut last_look: Option<Instant> = None;
     // What held each route at the last look, once the run has waited.
@@ -401,7 +392,7 @@ fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: D
         }
         if last_look.is_none_or(|at| at.elapsed() >= SLOT_POLL) {
             let waited = last.as_deref().map(|last| (last, started.elapsed().as_secs()));
-            let looked = match look(settings, record, dir, waited) {
+            let looked = match look(settings, record, hit, dir, waited) {
                 Ok(Look::Free) => return Slot::Taken,
                 Ok(Look::Held(looked)) => looked,
                 Err(error) => return Slot::Ended(Outcome::Failed { error }),
@@ -414,7 +405,7 @@ fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: D
                         let on = limits.iter().position(|(route, _)| *route == record.current);
                         let (route, limit) = limits.swap_remove(on.unwrap_or(0));
                         return Slot::Limited {
-                            left: left_behind(record, &looked),
+                            left: left_behind(record, hit, &looked),
                             route,
                             limit,
                         };
@@ -445,11 +436,13 @@ fn take_slot(settings: &Settings, record: &mut RunRecord, dir: &RunDir, lease: D
 }
 
 /// One look at the run's routes, taking a slot on the first that has
-/// capacity. `waited` is what held each route at the run's last look and how
+/// capacity. `hit` is the limit the run hit on the route it's on, if it's
+/// looking again, and `waited` what held each route at its last look and how
 /// long it has waited since it started looking.
 fn look(
     settings: &Settings,
     record: &mut RunRecord,
+    hit: Option<&Cause>,
     dir: &RunDir,
     waited: Option<(&[Held], u64)>,
 ) -> Result<Look<Held>, RunError> {
@@ -458,7 +451,7 @@ fn look(
         if let Some(Some(turn_off)) = turned_off.get(route) {
             return Ok(Some(Held::TurnedOff(turn_off.clone())));
         }
-        let left = left_behind(record, looked);
+        let left = left_behind(record, hit, looked);
         let waited = waited.map(|(last, secs)| Waited {
             secs,
             on: waited_on(last, route),
@@ -482,14 +475,19 @@ fn waited_on(last: &[Held], route: usize) -> WaitedOn {
     last.get(route).map_or(WaitedOn::Slot, Held::waited_on)
 }
 
-/// Why each of the first routes, in order, couldn't take the run.
-fn left_behind(record: &RunRecord, looked: &[Held]) -> Vec<LeftBehind> {
-    record
-        .routes
-        .iter()
-        .zip(looked)
-        .map(|(route, held)| LeftBehind::new(route, held.why()))
+/// What the run leaves behind if it moves on: the route it's on, if it hit a
+/// limit there, and then each route it looked at, in order.
+fn left_behind(record: &RunRecord, hit: Option<&Cause>, looked: &[Held]) -> Vec<LeftBehind> {
+    let looked = record.routes.iter().zip(looked);
+    hit.map(|cause| left_on_hitting(record, cause))
+        .into_iter()
+        .chain(looked.map(|(route, held)| LeftBehind::new(route, held.why())))
         .collect()
+}
+
+/// The route the run is on, left over the limit it hit there.
+fn left_on_hitting(record: &RunRecord, cause: &Cause) -> LeftBehind {
+    LeftBehind::new(record.route(), Why::Limited { cause: cause.clone() })
 }
 
 /// `routes[route]`'s availability to the run, given its account's state.
@@ -514,10 +512,7 @@ fn claim(
     let now = settings.now();
     let account = record.route_at(route).account.clone();
     let claimed = accounts::update(settings, &account, |state| {
-        let held = Held::of(
-            availability(settings, record, route, state, now),
-            record.route_at(route).max_runs,
-        );
+        let held = Held::of(availability(settings, record, route, state, now));
         if held.is_none() {
             state.claim_probe(record.model_meant_on(route), &record.id, now);
             taking(record)?;
@@ -952,7 +947,8 @@ mod tests {
                         current: 1,
                         ..run.record().unwrap()
                     };
-                    run.give_up_slot(&record).unwrap();
+                    run.give_up_slot(&record, LeftBehind::new(record.route(), Why::Full))
+                        .unwrap();
                     run
                 })
                 .collect();
@@ -962,7 +958,7 @@ mod tests {
                     .map(|run| {
                         scope.spawn(|| {
                             let mut record = run.record().unwrap();
-                            matches!(look(&settings, &mut record, run, None), Ok(Look::Free))
+                            matches!(look(&settings, &mut record, None, run, None), Ok(Look::Free))
                         })
                     })
                     .collect();

@@ -36,7 +36,7 @@ impl RouteState {
     fn of(availability: Availability) -> RouteState {
         match availability {
             Availability::Free => RouteState::Free,
-            Availability::Full => RouteState::Full,
+            Availability::Full { .. } => RouteState::Full,
             Availability::Limited(limit) => RouteState::Limited(limit),
         }
     }
@@ -914,7 +914,7 @@ mod tests {
             "a run on helium would start"
         );
         assert_eq!(
-            state(&[limited("neon"), agent("helium", Availability::Full)]),
+            state(&[limited("neon"), agent("helium", Availability::Full { max_runs: 1 })]),
             AccountAvailability::Full,
             "helium waits for a slot, not a limit"
         );

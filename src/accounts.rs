@@ -303,7 +303,9 @@ fn words(name: &str) -> impl Iterator<Item = String> + '_ {
 pub enum Availability {
     Free,
     /// Its account is running as many runs as it takes.
-    Full,
+    Full {
+        max_runs: u32,
+    },
     Limited(LimitInEffect),
 }
 
@@ -488,7 +490,9 @@ impl AccountState {
     ) -> Availability {
         self.holding(model, asking, at).map_or_else(
             || match max_runs {
-                Some(max) if usize::try_from(max).is_ok_and(|max| running() >= max) => Availability::Full,
+                Some(max_runs) if usize::try_from(max_runs).is_ok_and(|max| running() >= max) => {
+                    Availability::Full { max_runs }
+                }
                 _ => Availability::Free,
             },
             Availability::Limited,
@@ -1422,7 +1426,7 @@ mod tests {
         ));
         assert_eq!(
             state.availability("any-model", None, &|| 2, Some(2), at_going(5_000)),
-            Availability::Full
+            Availability::Full { max_runs: 2 }
         );
         assert_eq!(
             state.availability("any-model", None, &|| 1, Some(2), at_going(5_000)),

@@ -200,8 +200,8 @@ impl LeftBehind {
         }
     }
 
-    fn is_on(&self, route: &LeftBehind) -> bool {
-        self.agent == route.agent && self.account == route.account
+    fn is_on(&self, agent: &str, account: &str) -> bool {
+        self.agent == agent && self.account == account
     }
 }
 
@@ -332,23 +332,29 @@ impl RunRecord {
             .or(harness::model_id(&self.route().harness, self.model()).effort)
     }
 
-    /// Notes a route the run left behind, unless it has already. Says
-    /// whether it did.
-    pub(crate) fn leave(&mut self, left: LeftBehind) -> bool {
-        let new = !self.fell_back_from.iter().any(|earlier| earlier.is_on(&left));
-        if new {
+    /// Notes a route the run left behind, unless it has already.
+    fn leave(&mut self, left: LeftBehind) {
+        let listed = |earlier: &LeftBehind| earlier.is_on(&left.agent, &left.account);
+        if !self.fell_back_from.iter().any(listed) {
             self.fell_back_from.push(left);
         }
-        new
     }
 
-    /// Moves the run to `routes[route]`, noting the routes it passed over on
+    /// Moves the run to `routes[route]`, noting the routes it left behind on
     /// the way.
     pub(crate) fn switch(&mut self, route: usize, left: Vec<LeftBehind>) {
-        for passed in left {
-            self.leave(passed);
+        for left in left {
+            self.leave(left);
         }
         self.current = route;
+    }
+
+    /// Ends the run on `routes[route]`, noting the routes in `left` but that
+    /// one, which it didn't leave behind.
+    pub(crate) fn end_on(&mut self, route: usize, mut left: Vec<LeftBehind>) {
+        let on = self.route_at(route);
+        left.retain(|left| !left.is_on(&on.agent, &on.account));
+        self.switch(route, left);
     }
 
     /// Adds a wait to the time the run has waited so far.
@@ -829,9 +835,13 @@ impl RunDir {
         fs::remove_file(self.file("waiting")).map_err(|e| format!("can't take a slot: {e}"))
     }
 
-    /// Gives up the run's slot to wait for one again, as `record` stands.
-    pub(crate) fn give_up_slot(&self, record: &RunRecord) -> Result<(), String> {
-        self.write_record(record)?;
+    /// Gives up the run's slot to wait for one again. Until it takes a route
+    /// or ends on one, run.json has it leaving the one it's on, as `left`
+    /// says.
+    pub(crate) fn give_up_slot(&self, record: &RunRecord, left: LeftBehind) -> Result<(), String> {
+        let mut leaving = record.clone();
+        leaving.leave(left);
+        self.write_record(&leaving)?;
         write_atomic(&self.file("waiting"), b"")
     }
 
@@ -1825,16 +1835,45 @@ mod tests {
         };
         let mut run = record("opus-000001", routes.clone());
         run.switch(2, vec![left(0, limited()), left(1, Why::Full)]);
-        assert!(run.leave(left(2, limited())));
-        run.switch(1, vec![left(0, limited())]);
-        assert!(
-            !run.leave(left(2, limited())),
+        run.switch(1, vec![left(2, limited()), left(0, limited())]);
+        assert_eq!(run.route().account, "agy");
+        let once_each = [left(0, limited()), left(1, Why::Full), left(2, limited())];
+        assert_eq!(run.fell_back_from, once_each);
+        run.switch(2, vec![left(1, limited()), left(0, limited())]);
+        run.switch(1, vec![left(2, limited()), left(0, limited())]);
+        assert_eq!(
+            run.fell_back_from, once_each,
             "hitting a limit there again adds nothing"
         );
+    }
+
+    #[test]
+    fn a_run_doesnt_leave_behind_the_route_it_ends_on() {
+        let routes = vec![
+            route("sol", "codex", &[], None),
+            route("opus", "claude", &[], None),
+            route("opus", "agy", &[], None),
+        ];
+        let left = |route: usize| {
+            let cause = Cause::Message("out of usage".into());
+            LeftBehind::new(&routes[route], Why::Limited { cause })
+        };
+        // It hit a limit on claude, and then found every route limited.
+        let every_route = || vec![left(1), left(0), left(1), left(2)];
+        let mut run = record("sol-000001", routes.clone());
+        run.switch(1, vec![left(0)]);
+
+        let mut stayed = run.clone();
+        stayed.end_on(1, every_route());
+        assert_eq!(stayed.route().account, "claude");
+        assert_eq!(stayed.fell_back_from, [left(0), left(2)]);
+
+        run.end_on(2, every_route());
         assert_eq!(run.route().account, "agy");
         assert_eq!(
             run.fell_back_from,
-            [left(0, limited()), left(1, Why::Full), left(2, limited())]
+            [left(0), left(1)],
+            "it did leave the one it last ran on"
         );
     }
 
