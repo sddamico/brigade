@@ -13,10 +13,9 @@ use brigade::roster::Roster;
 use brigade::run_id::RunId;
 use brigade::run_status::RunStatus;
 use brigade::runs::{self, CancelReason, Outcome, RunDir, State};
-use brigade::settings::{DEFAULT_LEASE_SECS, LEASE_VAR, Probes, Settings};
+use brigade::settings::{DEFAULT_LEASE_SECS, LEASE_VAR, Probes, Settings, environment};
 use brigade::standing::{self, Standing, standing};
 use brigade::time::{DAY_SECS, SystemClock, system_zone};
-use brigade::vars::Env;
 use brigade::views;
 use brigade::views::capacity::RefreshFailureView;
 use brigade::views::run::{CancelStatus, CancelView, RunView};
@@ -215,7 +214,7 @@ fn main() -> ExitCode {
 }
 
 fn dispatch(command: Command) -> Result<ExitCode, String> {
-    let env = Env::from_process();
+    let env = environment();
     let probes = Probes {
         in_codex_linux_sandbox: process::in_codex_linux_sandbox(),
         local_zone: system_zone(&env),

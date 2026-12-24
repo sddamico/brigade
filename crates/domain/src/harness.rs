@@ -1,11 +1,10 @@
 use crate::custom::{CustomHarness, HostSpec};
 use crate::effort::Effort;
-use serde::{Deserialize, Serialize};
-use std::fmt;
+use crate::prelude::*;
+use core::fmt;
 
 /// A harness brigade handles in code, quirks and all.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BuiltIn {
     Claude,
     Codex,
@@ -50,10 +49,8 @@ impl BuiltIn {
 }
 
 /// The CLI an agent runs in: a built-in one, or a custom one declared in the
-/// user's roster. run.json stores a built-in one by its name and a custom one
-/// in full, since the worker runs it from the record.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+/// user's roster.
+#[derive(Clone, Debug, PartialEq)]
 pub enum Harness {
     BuiltIn(BuiltIn),
     Custom(Box<CustomHarness>),

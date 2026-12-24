@@ -30,6 +30,13 @@ pub const PASSED_VARS: [&str; 6] = [
 /// within seconds of a wait slice ending, so only a stopped waiter lets it lapse.
 pub const DEFAULT_LEASE_SECS: u64 = 90;
 
+/// The process's environment variables, for `main` to read once, at startup.
+pub fn environment() -> Env {
+    #[expect(clippy::disallowed_methods, reason = "this is the one place that reads them")]
+    let vars = std::env::vars_os();
+    Env::from_pairs(vars.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))))
+}
+
 /// What `main` works out about the machine brigade runs on.
 #[derive(Default)]
 pub struct Probes {

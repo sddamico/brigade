@@ -1,5 +1,6 @@
-use std::collections::BTreeMap;
-use std::fmt;
+use crate::prelude::*;
+use alloc::collections::BTreeMap;
+use core::fmt;
 
 /// The environment's variables as `main` read them at startup. Everything else
 /// reads this snapshot, never the process's own environment.
@@ -7,12 +8,6 @@ use std::fmt;
 pub struct Env(BTreeMap<String, String>);
 
 impl Env {
-    pub fn from_process() -> Self {
-        #[expect(clippy::disallowed_methods, reason = "this is the one place that reads them")]
-        let vars = std::env::vars_os();
-        Self::from_pairs(vars.filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?))))
-    }
-
     pub fn from_pairs(pairs: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>) -> Self {
         Self(
             pairs
@@ -84,7 +79,7 @@ impl NeededBy {
         })
     }
 
-    pub(crate) fn resolve<M>(
+    pub fn resolve<M>(
         &self,
         model: M,
         env: &BTreeMap<String, String>,

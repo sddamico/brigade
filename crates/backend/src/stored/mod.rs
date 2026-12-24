@@ -1,4 +1,5 @@
 //! How the domain's values are written in brigade's files. The domain knows
 //! no format, so a file's is all here.
 
+pub mod harness;
 pub mod text;

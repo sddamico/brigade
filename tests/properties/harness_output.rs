@@ -1,7 +1,7 @@
 //! What brigade makes of a harness's output. A wrong reading loses a finished
 //! run's reply, or takes a failure for a reply.
 
-use brigade::custom::CustomHarness;
+use brigade::custom::{CustomHarness, OutputSpec, Pointers};
 use brigade::harness::{BuiltIn, Harness};
 use brigade::invocation::{HarnessLimit, LimitScope, Output, ParseFailure, Parsed, Reply, parse};
 use proptest::prelude::*;
@@ -10,35 +10,46 @@ use serde_json::{Value, json};
 /// Before every reset time the generated limits give.
 const NOW: u64 = 1_800_000_000;
 
-fn custom(output: &str) -> Harness {
-    let harness: CustomHarness = toml::from_str(&format!(
-        r#"
-        name = "example"
-        program = "example"
-        args = ["{{model}}", "{{prompt}}"]
-        [output]
-        {output}
-        limit_signs = ["usage limit"]
-        "#
-    ))
-    .unwrap();
+fn custom(output: OutputSpec) -> Harness {
+    let harness = CustomHarness {
+        name: "example".into(),
+        product: None,
+        program: "example".into(),
+        args: vec!["{model}".into(), "{prompt}".into()],
+        efforts: Vec::new(),
+        effort_args: Vec::new(),
+        read_only_args: Vec::new(),
+        write_args: Vec::new(),
+        resume_args: Vec::new(),
+        output,
+        host: None,
+    };
     harness.check().unwrap();
     Harness::Custom(Box::new(harness))
 }
 
 fn custom_text() -> Harness {
-    custom(r#"format = "text""#)
+    custom(OutputSpec::Text {
+        limit_signs: vec!["usage limit".into()],
+    })
 }
 
-fn custom_json(format: &str) -> Harness {
-    custom(&format!(
-        "format = \"{format}\"\nreply = \"/result\"\nsession = \"/session_id\"\nerror = \"/error\""
-    ))
+fn custom_json(format: fn(Pointers) -> OutputSpec) -> Harness {
+    custom(format(Pointers {
+        reply: "/result".into(),
+        session: Some("/session_id".into()),
+        error: Some("/error".into()),
+        limit_signs: vec!["usage limit".into()],
+    }))
 }
 
 fn harnesses() -> Vec<Harness> {
     let mut all: Vec<Harness> = BuiltIn::ALL.into_iter().map(Harness::BuiltIn).collect();
-    all.extend([custom_text(), custom_json("json"), custom_json("jsonl")]);
+    all.extend([
+        custom_text(),
+        custom_json(OutputSpec::Json),
+        custom_json(OutputSpec::Jsonl),
+    ]);
     all
 }
 
@@ -289,10 +300,10 @@ proptest! {
             prop_assert_eq!(parsed.result, Ok(Reply { message: expected.into() }), "{:?}", harness);
             prop_assert_eq!(parsed.session.as_deref(), Some("s-1"), "{:?}", harness);
         }
-        for format in ["json", "jsonl"] {
-            let parsed = read(&custom_json(format), json!({"result": reply, "session_id": "s-1"}).to_string());
-            prop_assert_eq!(parsed.result, Ok(Reply { message: reply.trim_end().into() }), "{}", format);
-            prop_assert_eq!(parsed.session.as_deref(), Some("s-1"), "{}", format);
+        for harness in [custom_json(OutputSpec::Json), custom_json(OutputSpec::Jsonl)] {
+            let parsed = read(&harness, json!({"result": reply, "session_id": "s-1"}).to_string());
+            prop_assert_eq!(parsed.result, Ok(Reply { message: reply.trim_end().into() }), "{:?}", harness);
+            prop_assert_eq!(parsed.session.as_deref(), Some("s-1"), "{:?}", harness);
         }
         let text = read(&custom_text(), reply.clone());
         prop_assert_eq!(text.result, Ok(Reply { message: reply.trim_end().into() }));

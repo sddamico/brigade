@@ -10,9 +10,12 @@
 extern crate alloc;
 
 pub mod access;
+pub mod custom;
 pub mod effort;
+pub mod harness;
 pub mod names;
 mod prelude;
 pub mod run_id;
 pub mod run_status;
+pub mod vars;
 pub mod words;

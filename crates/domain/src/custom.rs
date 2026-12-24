@@ -4,48 +4,35 @@
 //! one is `invocation::custom`'s job.
 
 use crate::effort::Effort;
-use crate::stored::text;
-use serde::{Deserialize, Serialize};
+use crate::prelude::*;
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CustomHarness {
     pub name: String,
     /// The name replies use for it ("hit a usage limit in Muse Code"); the
     /// harness's name when unset.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<String>,
     pub program: String,
     /// Passed on every run. `{model}` is required. `{prompt}` puts the task in an
     /// argument; without it the task goes on stdin.
     pub args: Vec<String>,
     /// The levels of brigade's scale the CLI takes; none means no `--effort`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "text")]
     pub efforts: Vec<Effort>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effort_args: Vec<String>,
     /// Without these, a read-only run is read-only only because its task says so.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_only_args: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub write_args: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub resume_args: Vec<String>,
     pub output: OutputSpec,
     /// How the harness hosts brigade agents, if it can.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<HostSpec>,
 }
 
 /// Where the harness's output keeps the reply, by its format.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "format", rename_all = "lowercase", deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum OutputSpec {
     /// Plain text: stdout is the reply, and a failing exit status is a failure.
-    Text {
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        limit_signs: Vec<String>,
-    },
+    Text { limit_signs: Vec<String> },
     /// One JSON object on stdout.
     Json(Pointers),
     /// A JSON event per line: the session from the first event that has one, the
@@ -54,15 +41,11 @@ pub enum OutputSpec {
 }
 
 /// JSON pointers (`/result`) into a JSON harness's output.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Pointers {
     pub reply: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limit_signs: Vec<String>,
 }
 
@@ -76,8 +59,7 @@ impl OutputSpec {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HostSpec {
     /// Where the harness finds the user's own subagents. `~/` and `$VAR` expand.
     pub agents_dir: String,
@@ -88,12 +70,7 @@ pub struct HostSpec {
     /// files by; put it in a comment).
     pub template: String,
     /// The harness's shell tool, which the forwarder's instructions name.
-    #[serde(default = "default_shell_tool")]
     pub shell_tool: String,
-}
-
-fn default_shell_tool() -> String {
-    "shell".to_string()
 }
 
 impl CustomHarness {
@@ -256,7 +233,7 @@ mod tests {
                 agents_dir: "~/.muse/agents".into(),
                 file: file.into(),
                 template: template.into(),
-                shell_tool: default_shell_tool(),
+                shell_tool: "shell".into(),
             }),
             ..muse(OutputSpec::Json(pointers()))
         };

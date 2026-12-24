@@ -3,7 +3,7 @@
 //! credential, model or task than the roster and the caller gave.
 
 use brigade::access::Access;
-use brigade::custom::{CustomHarness, fill, placeholders};
+use brigade::custom::{CustomHarness, OutputSpec, fill, placeholders};
 use brigade::harness::Harness;
 use brigade::invocation::{Request, build};
 use brigade::vars::{Env, NeededBy, Resolved, UnsetVar, VarGap, is_blank};
@@ -126,18 +126,21 @@ fn filled(stretches: &[Stretch], value: impl Fn(&'static str) -> String) -> Stri
 }
 
 fn harness(args: Vec<String>) -> CustomHarness {
-    let mut harness: CustomHarness = toml::from_str(
-        r#"
-        name = "example"
-        program = "example"
-        args = []
-        resume_args = ["--resume={session}"]
-        output = { format = "text" }
-        "#,
-    )
-    .unwrap();
-    harness.args = args;
-    harness
+    CustomHarness {
+        name: "example".into(),
+        product: None,
+        program: "example".into(),
+        args,
+        efforts: Vec::new(),
+        effort_args: Vec::new(),
+        read_only_args: Vec::new(),
+        write_args: Vec::new(),
+        resume_args: vec!["--resume={session}".into()],
+        output: OutputSpec::Text {
+            limit_signs: Vec::new(),
+        },
+        host: None,
+    }
 }
 
 proptest! {

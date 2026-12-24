@@ -441,6 +441,7 @@ fn fill(at: &Path, template: &str, values: &[(String, String)]) -> Result<String
 )]
 mod tests {
     use super::*;
+    use crate::settings::environment;
     use crate::vars::Env;
 
     /// Set to 1 by `scripts/generate`, so a run of every ignored test leaves
@@ -472,7 +473,7 @@ mod tests {
     #[test]
     #[ignore = "writes to the source tree: run scripts/generate"]
     fn generate() {
-        if Env::from_process().var(WRITE_VAR) != Some("1") {
+        if environment().var(WRITE_VAR) != Some("1") {
             println!("wrote nothing: run scripts/generate, which sets {WRITE_VAR}=1");
             return;
         }

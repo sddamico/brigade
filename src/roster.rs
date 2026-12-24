@@ -7,6 +7,7 @@ use crate::custom::CustomHarness;
 use crate::effort::{self, Effort};
 use crate::harness::{self, BuiltIn, Harness, Host};
 use crate::names::{NAME_RULE, is_valid_name};
+use crate::stored::harness::customs;
 use crate::stored::text;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, is_blank};
 use crate::words::listing;
@@ -597,7 +598,7 @@ struct RosterFile {
     served_model: Vec<ServedModelEntry>,
     #[serde(default)]
     account: Vec<AccountEntry>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "customs")]
     harness: Vec<CustomHarness>,
     /// Agent name to the agent its runs switch to on a usage limit.
     #[serde(default)]
@@ -2010,21 +2011,134 @@ mod tests {
             ),
             (harness, "efforts = [\"none\"]", "\"none\"", unknown("none")),
         ] {
-            let number = before.lines().count() + 1;
-            let column = line.find(at).unwrap();
-            let marks = format!("{}{}", " ".repeat(column), "^".repeat(at.len()));
-            let error = Roster::from_toml(&format!("{before}{line}\n"), None)
-                .unwrap_err()
-                .to_string();
-            assert_eq!(
-                error,
-                format!(
-                    "built-in roster: TOML parse error at line {number}, column {}\n  |\n{number} | {line}\n  | \
-                     {marks}\n{problem}\n",
-                    column + 1
-                )
-            );
+            assert_unreadable(before, line, at, &problem);
         }
+    }
+
+    #[test]
+    fn a_harness_that_isnt_written_as_one_is_refused_by_its_place_in_the_file() {
+        let name = "[[harness]]\nname = \"h\"\n";
+        let output = format!("{name}program = \"h\"\nargs = []\n");
+        let whole = format!("{output}output = {{ format = \"text\" }}\n");
+        let host = format!("{whole}[harness.host]\nagents_dir = \"~/a\"\nfile = \"{{name}}.md\"\n");
+        let whole_host = format!("{host}template = \"{{marker}}\"\n");
+        for (before, line, at, problem) in [
+            (
+                "",
+                "harness = \"h\"",
+                "\"h\"",
+                "invalid type: string \"h\", expected a sequence",
+            ),
+            (
+                "",
+                "harness = [\"h\"]",
+                "\"h\"",
+                "invalid type: string \"h\", expected struct CustomHarness",
+            ),
+            ("", "[harness]", "[harness]", "invalid type: map, expected a sequence"),
+            ("", "[[harness]]", "[[harness]]", "missing field `name`"),
+            (name, "program = 7", "7", "invalid type: integer `7`, expected a string"),
+            (
+                &whole,
+                "sandbox = \"none\"",
+                "sandbox",
+                "unknown field `sandbox`, expected one of `name`, `product`, `program`, `args`, `efforts`, \
+                 `effort_args`, `read_only_args`, `write_args`, `resume_args`, `output`, `host`",
+            ),
+            (
+                &whole,
+                "product = 7",
+                "7",
+                "invalid type: integer `7`, expected a string",
+            ),
+            (
+                &whole,
+                "write_args = \"--yolo\"",
+                "\"--yolo\"",
+                "invalid type: string \"--yolo\", expected a sequence",
+            ),
+            (
+                &output,
+                "output = \"text\"",
+                "\"text\"",
+                "invalid type: string \"text\", expected internally tagged enum OutputSpec",
+            ),
+            (
+                &output,
+                "output = { reply = \"/r\" }",
+                "{ reply = \"/r\" }",
+                "missing field `format`",
+            ),
+            (
+                &output,
+                "output = { format = \"xml\" }",
+                "\"xml\"",
+                "unknown variant `xml`, expected one of `text`, `json`, `jsonl`",
+            ),
+            (
+                &output,
+                "output = { format = \"text\", reply = \"/r\" }",
+                "{ format = \"text\", reply = \"/r\" }",
+                "unknown field `reply`, expected `limit_signs`",
+            ),
+            (
+                &output,
+                "output = { format = \"json\" }",
+                "{ format = \"json\" }",
+                "missing field `reply`",
+            ),
+            (
+                &output,
+                "output = { format = \"json\", reply = \"/r\", sesion = \"/s\" }",
+                "{ format = \"json\", reply = \"/r\", sesion = \"/s\" }",
+                "unknown field `sesion`, expected one of `reply`, `session`, `error`, `limit_signs`",
+            ),
+            (
+                &output,
+                "output = { format = \"jsonl\", reply = \"/r\", session = 1 }",
+                "{ format = \"jsonl\", reply = \"/r\", session = 1 }",
+                "invalid type: integer `1`, expected a string",
+            ),
+            (
+                &whole,
+                "host = \"~/a\"",
+                "\"~/a\"",
+                "invalid type: string \"~/a\", expected struct HostSpec",
+            ),
+            (&whole, "[harness.host]", "[harness.host]", "missing field `agents_dir`"),
+            (
+                &whole_host,
+                "shell = \"bash\"",
+                "shell",
+                "unknown field `shell`, expected one of `agents_dir`, `file`, `template`, `shell_tool`",
+            ),
+            (
+                &whole_host,
+                "shell_tool = 3",
+                "3",
+                "invalid type: integer `3`, expected a string",
+            ),
+        ] {
+            assert_unreadable(before, line, at, problem);
+        }
+    }
+
+    /// Checks that a roster of `before` and then `line` is refused with
+    /// `problem`, at `at` in the line.
+    fn assert_unreadable(before: &str, line: &str, at: &str, problem: &str) {
+        let text = format!("{before}{line}\n");
+        let number = text.lines().count().to_string();
+        let gutter = " ".repeat(number.len());
+        let marked = line.find(at).unwrap();
+        let marks = format!("{}{}", " ".repeat(marked), "^".repeat(at.len()));
+        let column = marked.saturating_add(1);
+        assert_eq!(
+            Roster::from_toml(&text, None).unwrap_err().to_string(),
+            format!(
+                "built-in roster: TOML parse error at line {number}, column {column}\n{gutter} |\n{number} | {line}\n\
+                 {gutter} | {marks}\n{problem}\n"
+            )
+        );
     }
 
     /// The subject and problem of the error a user roster doesn't load with,

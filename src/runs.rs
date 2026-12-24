@@ -111,6 +111,7 @@ pub struct StoredRoute {
     /// How many runs the account serves at once; no cap when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<u32>,
+    #[serde(with = "crate::stored::harness")]
     pub harness: Harness,
     /// With its variables expanded when the run started.
     pub model: String,
@@ -166,6 +167,7 @@ impl From<(&roster::Route, &roster::Account)> for StoredRoute {
 pub struct LeftBehind {
     pub agent: String,
     pub account: String,
+    #[serde(with = "crate::stored::harness")]
     pub harness: Harness,
     #[serde(flatten)]
     pub why: Why,
@@ -2506,6 +2508,16 @@ mod tests {
             ),
             ("/access", json!(null), "expected value".into()),
             (
+                "/routes/0/harness",
+                json!("nope"),
+                "data did not match any variant of untagged enum Harness".into(),
+            ),
+            (
+                "/routes/0/harness",
+                json!({ "name": "h", "program": "h", "args": [], "output": { "format": "xml" } }),
+                "data did not match any variant of untagged enum Harness".into(),
+            ),
+            (
                 "/waited/run",
                 json!("neon"),
                 "`neon` isn't a run id: one is an agent's name, a hyphen and 6 hex digits".into(),
@@ -2513,7 +2525,13 @@ mod tests {
         ] {
             assert_eq!(read_with(field, Some(value)).err(), Some(refused), "{field}");
         }
-        for field in ["/id", "/access", "/routes/0/efforts", "/waited/run"] {
+        for field in [
+            "/id",
+            "/access",
+            "/routes/0/harness",
+            "/routes/0/efforts",
+            "/waited/run",
+        ] {
             let name = field.rsplit('/').next().unwrap();
             assert_eq!(read_with(field, None).err(), Some(format!("missing field `{name}`")));
         }
