@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Rewrites plugin/ and .claude-plugin/marketplace.json from roster.toml, the
+# forwarders and the skills' templates, then checks nothing is left to change.
+# The generator is an ignored test in src/plugin.rs, so none of it is in the
+# binary, and it writes only when BRIGADE_WRITE_PLUGIN is 1.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+
+# Cargo succeeds when no test has the name it's given.
+run_test() {
+  cargo test -p brigade --lib -- --exact --include-ignored --nocapture "$1" | tee "$log"
+  if ! grep -qF ' 1 passed;' "$log"; then
+    echo "there is no test named $1, so scripts/generate has to change with it" >&2
+    exit 1
+  fi
+}
+
+BRIGADE_WRITE_PLUGIN=1 run_test plugin::tests::generate
+run_test plugin::tests::plugin_is_current

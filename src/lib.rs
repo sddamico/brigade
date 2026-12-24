@@ -9,6 +9,7 @@ pub mod effort;
 pub mod events;
 #[cfg(test)]
 mod fixtures;
+pub mod forwarders;
 pub mod harness;
 pub mod install;
 pub mod invocation;
@@ -16,8 +17,9 @@ pub mod kinded;
 pub mod mcp;
 pub mod output;
 pub mod plan;
+#[cfg(test)]
+mod plugin;
 pub mod process;
-pub mod render;
 pub mod report;
 pub mod roster;
 pub mod run_id;

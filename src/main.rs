@@ -1,12 +1,12 @@
 use brigade::access::Access;
 use brigade::capacity;
 use brigade::effort::Effort;
+use brigade::forwarders;
 use brigade::install::{self, Change, Failed, Installed};
 use brigade::json;
 use brigade::output::{heed, print, say, warn};
 use brigade::plan::{self, FallbackChoice, RunRequest, plan};
 use brigade::process::{self, Lineage, SignalTrap};
-use brigade::render;
 use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
 use brigade::roster::Roster;
 use brigade::run_id::RunId;
@@ -315,7 +315,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 Ok(())
             };
             let built_in = Roster::built_in();
-            let forwarders = render::installed_forwarders(&roster, &built_in);
+            let forwarders = forwarders::installed_forwarders(&roster, &built_in);
             match install::install(&settings, forwarders) {
                 Ok(Installed::Changed(changes)) => print_changes(changes)?,
                 Ok(Installed::UpToDate) => print(report::installs_up_to_date())?,
