@@ -18,7 +18,6 @@ use crate::wording::{self, Kinded, Reader};
 use crate::worker::{self, Held, Hold};
 use crate::worktree::{AgentBranch, CheckoutChange, WorktreeReport, WorktreeState};
 use serde::Serialize;
-use std::fmt;
 use std::ops::Not;
 use std::path::Path;
 
@@ -66,12 +65,6 @@ impl Kinded for StandingError {
             StandingError::Record(error) => error.message(reader),
             StandingError::Account(error) => error.message(reader),
         }
-    }
-}
-
-impl fmt::Display for StandingError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message(Reader::CommandLine))
     }
 }
 

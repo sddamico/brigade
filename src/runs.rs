@@ -21,7 +21,6 @@ use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
 use crate::time::DAY_SECS;
-use crate::wording::{Kinded, Reader};
 
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 #[cfg(test)]
@@ -611,41 +610,6 @@ pub enum OpenError {
     },
 }
 
-impl Kinded for OpenError {
-    fn kind(&self) -> &'static str {
-        match self {
-            OpenError::NoSuchRun { .. } => "no_such_run",
-            OpenError::OtherVersion { .. } => "run_from_another_version",
-            OpenError::Unreadable { .. } => "run_unreadable",
-        }
-    }
-
-    fn message(&self, reader: Reader<'_>) -> String {
-        match (self, reader) {
-            (OpenError::NoSuchRun { run }, Reader::Session { .. }) => no_such_run(run, "the `runs` tool"),
-            _ => self.to_string(),
-        }
-    }
-}
-
-impl fmt::Display for OpenError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            OpenError::NoSuchRun { run } => f.write_str(&no_such_run(run, "`brigade runs`")),
-            OpenError::OtherVersion { run } => write!(f, "run {run} was written by another brigade version"),
-            OpenError::Unreadable { run, error } => write!(f, "can't read run {run}: {error}"),
-        }
-    }
-}
-
-/// An id that names no run is usually one that finished and was pruned.
-fn no_such_run(run: &str, lister: &str) -> String {
-    format!(
-        "there's no run `{run}`; {lister} lists them, and finished runs are deleted after {} days",
-        KEEP_RUNS.as_secs() / DAY_SECS
-    )
-}
-
 pub struct RunDir {
     path: PathBuf,
     /// The settings it was opened with, for the state dir its events go to
@@ -683,26 +647,6 @@ pub enum CancelError {
     Request(String),
     /// Its worker is gone, and the run couldn't be reaped.
     Reap(String),
-}
-
-impl Kinded for CancelError {
-    fn kind(&self) -> &'static str {
-        match self {
-            CancelError::Request(_) | CancelError::Reap(_) => "state",
-        }
-    }
-
-    fn message(&self, _: Reader<'_>) -> String {
-        self.to_string()
-    }
-}
-
-impl fmt::Display for CancelError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CancelError::Request(error) | CancelError::Reap(error) => f.write_str(error),
-        }
-    }
 }
 
 /// What `RunDir::keep_alive` couldn't do for a run.
@@ -1301,33 +1245,6 @@ pub enum StartError {
     Worktree(String),
     /// Its worker couldn't be started, or couldn't be recorded once it was.
     Worker(String),
-}
-
-impl Kinded for StartError {
-    fn kind(&self) -> &'static str {
-        match self {
-            StartError::RunDir(_) => "run_dir",
-            StartError::CantBranch(cant) => cant.kind(),
-            StartError::Worktree(_) => "worktree",
-            StartError::Worker(_) => "worker",
-        }
-    }
-
-    fn message(&self, reader: Reader<'_>) -> String {
-        match self {
-            StartError::CantBranch(cant) => cant.message(reader),
-            other @ (StartError::RunDir(_) | StartError::Worktree(_) | StartError::Worker(_)) => other.to_string(),
-        }
-    }
-}
-
-impl fmt::Display for StartError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            StartError::CantBranch(cant) => write!(f, "{cant}"),
-            StartError::RunDir(error) | StartError::Worktree(error) | StartError::Worker(error) => f.write_str(error),
-        }
-    }
 }
 
 /// Starts a run: prunes old runs, allocates its directory, makes its worktree
