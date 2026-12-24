@@ -2,15 +2,15 @@
 //! Claude Code's `/usage`, `agy usage` and the Codex app server's rate
 //! limits. They count every session on the account, not just brigade's.
 
-use crate::harness::{BuiltIn, Harness};
 use crate::invocation::claude_reset;
 use crate::json;
-use crate::limits::{Covers, Quota, Window};
 use crate::process::{Ended, run_until};
-use crate::roster::{Account, Roster};
 use crate::settings::Settings;
 use crate::time::utc_epoch;
-use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
+use brigade_domain::harness::{BuiltIn, Harness};
+use brigade_domain::limits::{Covers, Quota, Window};
+use brigade_domain::roster::{Account, Roster};
+use brigade_domain::vars::{Env, NeededBy, Resolved, UnsetVar};
 use serde_json::{Value, json};
 use std::convert::Infallible;
 use std::process::Command;
@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn reads_claudes_usage_text() {
-        let text = include_str!("../tests/fixtures/claude/usage.stdout");
+        let text = include_str!("../../../tests/fixtures/claude/usage.stdout");
         let now = local_epoch(2026, 10, 27, 22, 0).unwrap();
         let quotas = claude_quotas(text, None, now);
         assert_eq!(quotas.len(), 2);
@@ -441,7 +441,7 @@ mod tests {
 
     #[test]
     fn reads_agys_usage_groups() {
-        let text = include_str!("../tests/fixtures/agy/usage.stdout");
+        let text = include_str!("../../../tests/fixtures/agy/usage.stdout");
         let quotas = agy_quotas(text).unwrap();
         assert_eq!(quotas.len(), 2, "the disabled bucket is left out");
         assert_eq!(
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn a_sliver_of_agy_quota_left_isnt_read_as_used_up() {
-        let text = include_str!("../tests/fixtures/agy/usage.stdout").replacen(
+        let text = include_str!("../../../tests/fixtures/agy/usage.stdout").replacen(
             r#""remaining_fraction":0.58,"#,
             r#""remaining_fraction":0.00004,"#,
             1,
@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn an_agy_group_with_no_models_to_read_is_an_error() {
-        let text = include_str!("../tests/fixtures/agy/usage.stdout");
+        let text = include_str!("../../../tests/fixtures/agy/usage.stdout");
         let listed = "Models within this group: Claude Opus 5.5";
         for unreadable in [
             "",
@@ -580,7 +580,7 @@ mod tests {
 
     #[test]
     fn codex_windows_are_stored_in_minutes() {
-        let text = include_str!("../tests/fixtures/codex/usage.stdout");
+        let text = include_str!("../../../tests/fixtures/codex/usage.stdout");
         let reply: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
         let quotas = codex_quotas(&reply["result"]).unwrap();
         let windows: Vec<(&str, &Window)> = quotas.iter().map(|q| (q.name.as_str(), &q.window)).collect();
@@ -594,7 +594,7 @@ mod tests {
 
     #[test]
     fn codex_refusing_ordinary_usage_uses_up_the_account_whatever_its_windows_say() {
-        let text = include_str!("../tests/fixtures/codex/blocked-usage.stdout");
+        let text = include_str!("../../../tests/fixtures/codex/blocked-usage.stdout");
         let reply: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
         let quotas = codex_quotas(&reply["result"]).unwrap();
         let blocked = &quotas[0];
@@ -630,7 +630,7 @@ mod tests {
 
     #[test]
     fn an_agy_window_that_resets_at_the_epoch_has_no_reset_time() {
-        let text = include_str!("../tests/fixtures/agy/used-up-usage.stdout");
+        let text = include_str!("../../../tests/fixtures/agy/used-up-usage.stdout");
         let quotas = agy_quotas(&text.replace("2030-03-17T17:46:40Z", "1970-01-01T00:00:00Z")).unwrap();
         assert!(!quotas.is_empty());
         assert!(quotas.iter().all(|quota| quota.resets_at.is_none()), "{quotas:?}");

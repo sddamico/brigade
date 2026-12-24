@@ -6,6 +6,10 @@
 #![deny(unreachable_pub)]
 
 pub mod accounts;
+#[cfg(test)]
+mod git_fixture;
+pub mod install;
+pub mod invocation;
 pub mod json;
 pub mod lock;
 pub mod process;
@@ -15,3 +19,5 @@ pub mod stored;
 #[cfg(test)]
 mod stored_fixtures;
 pub mod time;
+pub mod usage;
+pub mod worktree;

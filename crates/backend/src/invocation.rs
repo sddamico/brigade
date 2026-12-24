@@ -5,13 +5,13 @@
 
 mod custom;
 
-use crate::access::Access;
-use crate::effort::Effort;
-use crate::harness::{BuiltIn, Harness};
 use crate::json;
 use crate::time::{local_date, local_epoch, next_local};
-use crate::vars::Resolved;
 use crate::worktree::Worktree;
+use brigade_domain::access::Access;
+use brigade_domain::effort::Effort;
+use brigade_domain::harness::{BuiltIn, Harness};
+use brigade_domain::vars::Resolved;
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -651,9 +651,34 @@ fn strings(items: &[&str]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::custom::OutputSpec;
-    use crate::fixtures::{muse, pointers};
     use crate::time::{local_epoch, local_time};
+    use brigade_domain::custom::{CustomHarness, OutputSpec, Pointers};
+
+    pub(super) fn pointers() -> Pointers {
+        Pointers {
+            reply: "/result".into(),
+            session: Some("/session_id".into()),
+            error: Some("/error".into()),
+            limit_signs: vec!["usage limit".into()],
+        }
+    }
+
+    /// A custom harness that prints its reply as `output` says.
+    pub(super) fn muse(output: OutputSpec) -> CustomHarness {
+        CustomHarness {
+            name: "muse".into(),
+            product: Some("Muse Code".into()),
+            program: "muse-code".into(),
+            args: vec!["exec".into(), "--model".into(), "{model}".into()],
+            efforts: vec![Effort::Low, Effort::High],
+            effort_args: vec!["--effort={effort}".into()],
+            read_only_args: vec!["--read-only".into()],
+            write_args: vec!["--yolo".into()],
+            resume_args: vec!["--resume".into(), "{session}".into()],
+            output,
+            host: None,
+        }
+    }
 
     /// Before every reset time the fixtures give.
     const NOW: u64 = 1_800_000_000;
@@ -803,7 +828,10 @@ mod tests {
 
     #[test]
     fn a_claude_reply_keeps_the_answer_of_each_turn_background_work_started() {
-        let both = parsed(&CLAUDE, include_str!("../tests/fixtures/claude/background-turn.stdout"));
+        let both = parsed(
+            &CLAUDE,
+            include_str!("../../../tests/fixtures/claude/background-turn.stdout"),
+        );
         assert_eq!(
             both.result,
             Ok(Reply {
@@ -814,7 +842,7 @@ mod tests {
 
     #[test]
     fn parses_claude_success_and_error() {
-        let ok = parsed(&CLAUDE, include_str!("../tests/fixtures/claude/reply.stdout"));
+        let ok = parsed(&CLAUDE, include_str!("../../../tests/fixtures/claude/reply.stdout"));
         assert_eq!(
             (ok.result, ok.session.as_deref()),
             (
@@ -824,7 +852,7 @@ mod tests {
                 Some("claude-session")
             )
         );
-        let err = include_str!("../tests/fixtures/claude/error.stdout");
+        let err = include_str!("../../../tests/fixtures/claude/error.stdout");
         assert_eq!(
             parsed(&CLAUDE, err).result,
             Err(ParseFailure::Reported("Claude Code ended with error_max_turns".into()))
@@ -835,7 +863,7 @@ mod tests {
     fn a_claude_failure_with_no_result_text_reports_its_errors() {
         let failed = parsed(
             &CLAUDE,
-            include_str!("../tests/fixtures/claude/error-during-execution.stdout"),
+            include_str!("../../../tests/fixtures/claude/error-during-execution.stdout"),
         );
         assert_eq!(
             failed.result,
@@ -847,7 +875,7 @@ mod tests {
 
     #[test]
     fn claude_reports_its_usage_window_by_name() {
-        let ok = parsed(&CLAUDE, include_str!("../tests/fixtures/claude/reply.stdout"));
+        let ok = parsed(&CLAUDE, include_str!("../../../tests/fixtures/claude/reply.stdout"));
         assert_eq!(
             ok.usage,
             Some(RunUsage {
@@ -861,7 +889,7 @@ mod tests {
 
     #[test]
     fn parses_codex_and_ignores_item_errors() {
-        let stdout = include_str!("../tests/fixtures/codex/reply.stdout");
+        let stdout = include_str!("../../../tests/fixtures/codex/reply.stdout");
         let from_file = Output {
             last_message: Some("from file\n".into()),
             ..output(stdout)
@@ -881,7 +909,7 @@ mod tests {
 
     #[test]
     fn codex_without_a_completed_turn_is_a_failure() {
-        let out = include_str!("../tests/fixtures/codex/error.stdout");
+        let out = include_str!("../../../tests/fixtures/codex/error.stdout");
         assert_eq!(
             parsed(&CODEX, out).result,
             Err(ParseFailure::Reported("model not found".into()))
@@ -892,7 +920,7 @@ mod tests {
     /// a usage limit.
     #[test]
     fn a_codex_goal_ends_as_its_last_turn_did() {
-        let limited = include_str!("../tests/fixtures/codex/goal-limited.stdout");
+        let limited = include_str!("../../../tests/fixtures/codex/goal-limited.stdout");
         assert!(limit(&CODEX, limited).message.contains("hit your usage limit"));
 
         let (first_turn, _) = limited.rsplit_once("{\"type\":\"error\"").unwrap();
@@ -911,7 +939,7 @@ mod tests {
 
     #[test]
     fn parses_agy_success_and_error() {
-        let ok = parsed(&AGY, include_str!("../tests/fixtures/agy/reply.stdout"));
+        let ok = parsed(&AGY, include_str!("../../../tests/fixtures/agy/reply.stdout"));
         assert_eq!(
             (ok.result, ok.session.as_deref()),
             (
@@ -921,7 +949,7 @@ mod tests {
                 Some("agy-conversation")
             )
         );
-        let err = include_str!("../tests/fixtures/agy/error.stdout");
+        let err = include_str!("../../../tests/fixtures/agy/error.stdout");
         assert_eq!(
             parsed(&AGY, err).result,
             Err(ParseFailure::Reported("model not available".into()))
@@ -953,18 +981,18 @@ mod tests {
     /// The messages are the ones each CLI printed when it hit a real limit.
     #[test]
     fn usage_limits_are_told_apart_from_other_failures() {
-        let claude = include_str!("../tests/fixtures/claude/limited.stdout");
+        let claude = include_str!("../../../tests/fixtures/claude/limited.stdout");
         assert_eq!(
             limit(&CLAUDE, claude).message,
             "You've hit your session limit · resets 1am (America/New_York)"
         );
 
-        let codex = include_str!("../tests/fixtures/codex/limited.stdout");
+        let codex = include_str!("../../../tests/fixtures/codex/limited.stdout");
         let codex_limit = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.";
         assert_eq!(limit(&CODEX, codex).message, codex_limit);
 
-        let agy = include_str!("../tests/fixtures/agy/limited.stdout");
-        let agy_stderr = include_str!("../tests/fixtures/agy/limited.stderr");
+        let agy = include_str!("../../../tests/fixtures/agy/limited.stdout");
+        let agy_stderr = include_str!("../../../tests/fixtures/agy/limited.stderr");
         let with_status = Output {
             stderr: agy_stderr.into(),
             ..output(agy)
@@ -991,9 +1019,9 @@ mod tests {
 
     #[test]
     fn a_codex_plan_limit_spans_the_account_and_a_per_model_limit_doesnt() {
-        let plan = include_str!("../tests/fixtures/codex/limited.stdout");
+        let plan = include_str!("../../../tests/fixtures/codex/limited.stdout");
         assert_eq!(limit(&CODEX, plan).scope, LimitScope::Account);
-        let one_model = include_str!("../tests/fixtures/codex/model-limited.stdout");
+        let one_model = include_str!("../../../tests/fixtures/codex/model-limited.stdout");
         assert_eq!(limit(&CODEX, one_model).scope, LimitScope::Model);
     }
 
@@ -1002,22 +1030,22 @@ mod tests {
         for (case, stdout, scope) in [
             (
                 "five_hour",
-                include_str!("../tests/fixtures/claude/limited.stdout"),
+                include_str!("../../../tests/fixtures/claude/limited.stdout"),
                 LimitScope::Account,
             ),
             (
                 "seven_day",
-                include_str!("../tests/fixtures/claude/weekly-limited.stdout"),
+                include_str!("../../../tests/fixtures/claude/weekly-limited.stdout"),
                 LimitScope::Account,
             ),
             (
                 "a model's own window",
-                include_str!("../tests/fixtures/claude/model-limited.stdout"),
+                include_str!("../../../tests/fixtures/claude/model-limited.stdout"),
                 LimitScope::Model,
             ),
             (
                 "no window named",
-                include_str!("../tests/fixtures/claude/message-limited.stdout"),
+                include_str!("../../../tests/fixtures/claude/message-limited.stdout"),
                 LimitScope::Model,
             ),
         ] {
@@ -1027,20 +1055,20 @@ mod tests {
 
     #[test]
     fn a_reset_named_only_in_the_message_is_used_when_no_event_carries_one() {
-        let codex = include_str!("../tests/fixtures/codex/limited.stdout");
+        let codex = include_str!("../../../tests/fixtures/codex/limited.stdout");
         assert_eq!(
             limit(&CODEX, codex).resets_at,
             Some(local_epoch(2030, 10, 14, 7, 50).unwrap())
         );
 
         let zone = Some("America/New_York");
-        let event = include_str!("../tests/fixtures/claude/limited.stdout");
+        let event = include_str!("../../../tests/fixtures/claude/limited.stdout");
         assert_eq!(
             limit_at(&CLAUDE, event, NOW, zone).resets_at,
             Some(1_900_000_000),
             "the rejected window's time comes first"
         );
-        let message_only = include_str!("../tests/fixtures/claude/message-limited.stdout");
+        let message_only = include_str!("../../../tests/fixtures/claude/message-limited.stdout");
         assert_eq!(
             limit_at(&CLAUDE, message_only, NOW, zone).resets_at,
             next_local(1, 0, NOW)
@@ -1049,13 +1077,13 @@ mod tests {
 
     #[test]
     fn a_reset_time_already_past_is_no_reset_time() {
-        let claude = include_str!("../tests/fixtures/claude/limited.stdout");
+        let claude = include_str!("../../../tests/fixtures/claude/limited.stdout");
         assert_eq!(
             limit_at(&CLAUDE, claude, 1_900_000_000, Some("America/New_York")).resets_at,
             None,
             "the window's own time is past, so its message's is no better"
         );
-        let codex = include_str!("../tests/fixtures/codex/limited.stdout");
+        let codex = include_str!("../../../tests/fixtures/codex/limited.stdout");
         let after = local_epoch(2030, 10, 14, 7, 51).unwrap();
         assert_eq!(limit_at(&CODEX, codex, after, None).resets_at, None);
     }
@@ -1066,27 +1094,27 @@ mod tests {
         for (harness, stdout, session) in [
             (
                 &CLAUDE,
-                include_str!("../tests/fixtures/claude/error.stdout"),
+                include_str!("../../../tests/fixtures/claude/error.stdout"),
                 "claude-session",
             ),
             (
                 &CLAUDE,
-                include_str!("../tests/fixtures/claude/cut-short.stdout"),
+                include_str!("../../../tests/fixtures/claude/cut-short.stdout"),
                 "claude-session",
             ),
             (
                 &CODEX,
-                include_str!("../tests/fixtures/codex/limited.stdout"),
+                include_str!("../../../tests/fixtures/codex/limited.stdout"),
                 "codex-thread",
             ),
             (
                 &AGY,
-                include_str!("../tests/fixtures/agy/error.stdout"),
+                include_str!("../../../tests/fixtures/agy/error.stdout"),
                 "agy-conversation",
             ),
             (
                 &muse,
-                include_str!("../tests/fixtures/muse-code/error.stdout"),
+                include_str!("../../../tests/fixtures/muse-code/error.stdout"),
                 "muse-session",
             ),
         ] {
@@ -1106,7 +1134,7 @@ mod tests {
 
     #[test]
     fn an_empty_session_id_is_no_session() {
-        let agy = include_str!("../tests/fixtures/agy/unknown-model.stdout");
+        let agy = include_str!("../../../tests/fixtures/agy/unknown-model.stdout");
         let claude = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":""}"#;
         let codex = r#"{"type":"thread.started","thread_id":""}"#;
         for (harness, stdout) in [(&AGY, agy), (&CLAUDE, claude), (&CODEX, codex)] {
@@ -1135,13 +1163,19 @@ mod tests {
         for (harness, output) in [
             (
                 &CLAUDE,
-                output(include_str!("../tests/fixtures/claude/no-reply.stdout")),
+                output(include_str!("../../../tests/fixtures/claude/no-reply.stdout")),
             ),
-            (&CODEX, codex(include_str!("../tests/fixtures/codex/no-reply.stdout"))),
-            (&AGY, output(include_str!("../tests/fixtures/agy/no-reply.stdout"))),
+            (
+                &CODEX,
+                codex(include_str!("../../../tests/fixtures/codex/no-reply.stdout")),
+            ),
+            (
+                &AGY,
+                output(include_str!("../../../tests/fixtures/agy/no-reply.stdout")),
+            ),
             (
                 &muse,
-                output(include_str!("../tests/fixtures/muse-code/no-reply.stdout")),
+                output(include_str!("../../../tests/fixtures/muse-code/no-reply.stdout")),
             ),
         ] {
             assert!(
@@ -1155,13 +1189,13 @@ mod tests {
 
         // An empty reply is still a reply.
         let empty = || Ok(Reply { message: String::new() });
-        let claude = include_str!("../tests/fixtures/claude/empty-reply.stdout");
+        let claude = include_str!("../../../tests/fixtures/claude/empty-reply.stdout");
         assert_eq!(parsed(&CLAUDE, claude).result, empty());
-        let agy = include_str!("../tests/fixtures/agy/empty-reply.stdout");
+        let agy = include_str!("../../../tests/fixtures/agy/empty-reply.stdout");
         assert_eq!(parsed(&AGY, agy).result, empty());
-        let codex = codex(include_str!("../tests/fixtures/codex/empty-reply.stdout"));
+        let codex = codex(include_str!("../../../tests/fixtures/codex/empty-reply.stdout"));
         assert_eq!(parse(&CODEX, &codex, NOW, None).result, empty());
-        let custom = include_str!("../tests/fixtures/muse-code/empty-reply.stdout");
+        let custom = include_str!("../../../tests/fixtures/muse-code/empty-reply.stdout");
         assert_eq!(parsed(&muse, custom).result, empty());
     }
 

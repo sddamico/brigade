@@ -2,8 +2,8 @@
 //! templates, and its output read by the roster's output spec.
 
 use super::{Output, ParseFailure, Read, Reply, Request};
-use crate::access::Access;
-use crate::custom::{CustomHarness, OutputSpec, fill, placeholders};
+use brigade_domain::access::Access;
+use brigade_domain::custom::{CustomHarness, OutputSpec, fill, placeholders};
 use serde_json::Value;
 
 /// The harness's command line for a run, without the agent's own args.
@@ -119,12 +119,12 @@ fn stderr_line(stderr: &str, signs: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{muse, pointers};
     use super::*;
-    use crate::effort::Effort;
-    use crate::fixtures::{muse, pointers};
-    use crate::harness::{BuiltIn, Harness};
     use crate::invocation::{HarnessLimit, LimitScope, Parsed, parse};
-    use crate::vars::Resolved;
+    use brigade_domain::effort::Effort;
+    use brigade_domain::harness::{BuiltIn, Harness};
+    use brigade_domain::vars::Resolved;
     use std::path::Path;
 
     fn request(effort: Option<Effort>, access: Access, resume: Option<&str>) -> Request<'_> {

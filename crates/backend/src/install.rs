@@ -2,9 +2,9 @@
 //! agents directory, which the published plugin can't do: it doesn't know the
 //! user's roster.
 
-use crate::harness::Host;
 use crate::settings::Settings;
-use crate::vars::UnsetVar;
+use brigade_domain::harness::Host;
+use brigade_domain::vars::UnsetVar;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;

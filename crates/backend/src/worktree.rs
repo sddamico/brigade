@@ -1,8 +1,8 @@
 //! Worktrees give each writer on a team its own checkout, on a branch of its
 //! own, so their changes can be reviewed and merged one at a time.
 
-use crate::run_id::RunId;
 use crate::settings::Settings;
+use brigade_domain::run_id::RunId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -323,7 +323,7 @@ pub fn checkout_change(worktree: &Worktree) -> Option<CheckoutChange> {
 
 /// The task's first line as the subject, so the branch's log says what each
 /// run did.
-pub(crate) fn commit_message(task: &str, run: &RunId, agent: &str, account: &str) -> String {
+pub fn commit_message(task: &str, run: &RunId, agent: &str, account: &str) -> String {
     format!(
         "{}\n\nbrigade run {run}: {agent} on the {account} account\n",
         subject(task)
@@ -677,12 +677,12 @@ fn printed(args: &[&str], output: &Output) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::git as run_git;
+    use crate::git_fixture::git as run_git;
     use crate::json;
     use crate::settings::Probes;
     use crate::stored_fixtures;
     use crate::time::SystemClock;
-    use crate::vars::Env;
+    use brigade_domain::vars::Env;
     use std::sync::Arc;
 
     const BRANCH: &str = "brigade/sol-0a1b2c";
