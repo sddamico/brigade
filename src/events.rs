@@ -12,7 +12,6 @@ use crate::roster::Roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
-use crate::wording::{Kinded, Reader};
 use serde::de::value::StrDeserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -119,16 +118,6 @@ impl fmt::Display for LogError {
             LogError::Unreadable { file, error } => write!(f, "can't read the event log {}: {error}", file.display()),
             LogError::Unwritten(error) => f.write_str(error),
         }
-    }
-}
-
-impl Kinded for LogError {
-    fn kind(&self) -> &'static str {
-        "state"
-    }
-
-    fn message(&self, _: Reader<'_>) -> String {
-        self.to_string()
     }
 }
 
