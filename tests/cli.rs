@@ -4509,8 +4509,7 @@ fn a_run_that_ends_limited_after_waiting_says_how_its_route_stands_then() {
     let filler = detach_with(&sandbox, &["sonnet", "go"], &[("FAKE_SLEEP", "60")]).id;
     sandbox.harness_pid("claude");
     let run = detach_with(&sandbox, &["opus", "go"], &[("FAKE_LIMIT", "agy")]).id;
-    await_calls(&sandbox, "agy", 1);
-    view_once(&sandbox, &run, |view| view["status"] == "waiting");
+    await_look(&sandbox, &run);
 
     // Later, agy's backoff has run out and another run is trying it, and
     // claude is limited too, so the run ends.
@@ -4564,8 +4563,7 @@ max_runs = 1
 
     // opus hits a limit on claude, then on agy, and waits for claude-work.
     let run = detach_with(&sandbox, &["opus", "go"], &[("FAKE_LIMIT", "claude agy")]).id;
-    await_calls(&sandbox, "agy", 1);
-    view_once(&sandbox, &run, |view| view["status"] == "waiting");
+    await_look(&sandbox, &run);
     // claude's limit resets, and opus hits it there again.
     pass_reset(&sandbox, "claude");
     await_calls(&sandbox, "claude", 3);
