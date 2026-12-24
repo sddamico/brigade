@@ -196,7 +196,7 @@ fn turning_off_an_agent_an_account_doesnt_offer_is_a_warning_each_command_shows_
 fn unknown_agents_and_unsupported_efforts_are_rejected() {
     let sandbox = Sandbox::new();
     let unknown = stderr(&sandbox.brigade(&["run", "gpt", "x"]));
-    let names = Roster::built_in().names().join(", ");
+    let names = roster_file::built_in().names().join(", ");
     assert!(
         unknown.contains(&format!("no agent `gpt` in the roster; try one of: {names}")),
         "{unknown}"

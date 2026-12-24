@@ -9,11 +9,10 @@ pub mod event;
 pub mod run;
 
 use crate::roster::Origin;
-use std::path::Path;
 
 /// The roster file something is from; None, printed as null, for the built-in
 /// roster.
-fn roster_file(origin: &Origin) -> Option<&Path> {
+fn roster_file(origin: &Origin) -> Option<&str> {
     match origin {
         Origin::BuiltIn => None,
         Origin::User(file) => Some(file),

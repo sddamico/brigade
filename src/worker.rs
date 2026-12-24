@@ -7,7 +7,8 @@ use crate::accounts::{
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::json;
 use crate::process::{SignalTrap, Tree, pid, stop};
-use crate::roster::{Roster, TurnOff};
+use crate::roster::TurnOff;
+use crate::roster_file;
 use crate::run_id::RunId;
 use crate::runs::{
     CancelReason, HarnessEnd, HarnessSession, LeftBehind, Limited, Outcome, POLL, RunDir, RunError, RunRecord,
@@ -297,7 +298,7 @@ fn holding(looked: Vec<Held>) -> Holding {
 /// taken as planned. A roster that doesn't load, as while the user is
 /// editing it, turns nothing off.
 fn turned_off(settings: &Settings, routes: &[StoredRoute]) -> Vec<Option<TurnOff>> {
-    let roster = Roster::load(&settings.roster_file).ok();
+    let roster = roster_file::load(&settings.roster_file).ok();
     routes
         .iter()
         .map(|route| roster.as_ref()?.turned_off_on(&route.account, &route.agent).cloned())
@@ -832,7 +833,7 @@ fn holding_after_quotas(
     now: u64,
     log: &WorkerLog,
 ) -> Option<LimitInEffect> {
-    let roster = Roster::load(&settings.roster_file)
+    let roster = roster_file::load(&settings.roster_file)
         .map_err(|error| {
             log.note(&format!(
                 "couldn't load the roster to read the account's usage: {error}"

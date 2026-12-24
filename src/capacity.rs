@@ -483,11 +483,12 @@ mod tests {
     use super::*;
     use crate::accounts::{Cause, Forgot, Lifts};
     use crate::fixtures::settings;
+    use crate::roster_file;
     use crate::vars::Env;
 
     #[test]
     fn a_route_whose_model_variable_is_unset_is_listed_under_its_template() {
-        let roster = Roster::from_toml(
+        let roster = roster_file::from_toml(
             r#"
             [[account]]
             name = "lab"
@@ -525,7 +526,7 @@ mod tests {
 
     #[test]
     fn agents_come_in_roster_order_and_an_accounts_in_the_order_it_offers_them() {
-        let roster = Roster::from_toml(
+        let roster = roster_file::from_toml(
             r#"
             [[catalog]]
             name = "reader"
@@ -583,7 +584,7 @@ mod tests {
 
     #[test]
     fn a_route_that_needs_an_unset_variable_is_listed_as_unable_to_start() {
-        let roster = Roster::from_toml(
+        let roster = roster_file::from_toml(
             r#"
             [[catalog]]
             name = "reader"
@@ -646,7 +647,7 @@ mod tests {
     /// reader on the lab account, then writer on the shop account, with
     /// writer as reader's fallback.
     fn reader_falling_back_to_writer() -> Roster {
-        Roster::from_toml(
+        roster_file::from_toml(
             r#"
             [[account]]
             name = "lab"
@@ -722,7 +723,7 @@ mod tests {
 
     #[test]
     fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
-        let roster = Roster::from_toml(
+        let roster = roster_file::from_toml(
             r#"
             [[account]]
             name = "lab"
@@ -771,7 +772,7 @@ mod tests {
     /// without: `proxy` offers the catalog's reader second, and `local` offers
     /// an agent of its own first.
     fn served_roster() -> Roster {
-        Roster::from_toml(
+        roster_file::from_toml(
             r#"
             [benchmark_sources.mine]
             name = "My own runs"
@@ -875,7 +876,7 @@ mod tests {
 
     #[test]
     fn capacity_lists_each_roster_account_once_with_its_routes() {
-        let roster = Roster::from_toml(
+        let roster = roster_file::from_toml(
             r#"
             [[catalog]]
             name = "reader"
@@ -1018,7 +1019,7 @@ mod tests {
     fn clear_takes_only_an_account_of_the_roster() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = roster_file::built_in();
         let no_such = |account: &str| {
             Err(ClearError::NoAccount(NoAccount::Unknown {
                 name: account.into(),

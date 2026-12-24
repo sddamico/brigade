@@ -908,7 +908,7 @@ mod tests {
         usage_line,
     };
     use crate::accounts::{self, Cause, Forgot, LimitInEffect};
-    use crate::roster::Roster;
+    use crate::roster_file;
     use crate::run_id::RunId;
     use crate::testing::settings;
     use crate::vars::Env;
@@ -1143,7 +1143,7 @@ mod tests {
         })
         .saved()
         .unwrap();
-        let roster = Roster::from_toml(roster, None).unwrap();
+        let roster = roster_file::from_toml(roster, None).unwrap();
         let report = agents_report(&settings, &roster, false, Reader::CommandLine).unwrap();
         agents(&report.agents, 1_000).lines().next().unwrap().to_string()
     }

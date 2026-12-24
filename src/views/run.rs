@@ -230,7 +230,7 @@ pub enum WhyView<'a> {
     /// The account was running as many runs as it takes.
     Full,
     /// The roster turned it off after the run started, with `key` in `file`.
-    TurnedOff { key: &'static str, file: Option<&'a Path> },
+    TurnedOff { key: &'static str, file: Option<&'a str> },
 }
 
 impl<'a> WhyView<'a> {
@@ -425,7 +425,7 @@ pub struct TurnedOffRouteView<'a> {
     pub agent: &'a str,
     pub account: &'a str,
     pub key: &'static str,
-    pub file: Option<&'a Path>,
+    pub file: Option<&'a str>,
 }
 
 impl<'a> TurnedOffRouteView<'a> {
@@ -477,7 +477,7 @@ pub enum HeldView<'a> {
     /// worker cancels it on its next look.
     TurnedOff {
         key: &'static str,
-        file: Option<&'a Path>,
+        file: Option<&'a str>,
     },
     #[serde(untagged)]
     Limit(LimitHold),

@@ -155,7 +155,7 @@ fn a_custom_harness_with_a_host_section_gets_forwarders_for_every_other_agent() 
     assert!(installed.status.success(), "{}", stderr(&installed));
 
     let dir = sandbox.root().join(".muse/agents");
-    for agent in Roster::built_in().agents() {
+    for agent in roster_file::built_in().agents() {
         let name = &agent.name;
         let forwarder = fs::read_to_string(dir.join(format!("{name}.md"))).unwrap();
         assert!(

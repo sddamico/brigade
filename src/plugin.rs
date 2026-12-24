@@ -13,6 +13,7 @@ use crate::json;
 use crate::lock::write_atomic;
 use crate::report::{EXIT_LIMITED, WAIT_SLICE_SECS};
 use crate::roster::{FORWARD, Roster};
+use crate::roster_file;
 use crate::runs::KEEP_RUNS;
 use crate::settings::{DEFAULT_LEASE_SECS, MAX_DEPTH};
 use crate::time::DAY_SECS;
@@ -450,7 +451,7 @@ mod tests {
 
     fn committed_plan() -> SyncPlan {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-        sync_plan(root, &Roster::built_in(), env!("CARGO_PKG_VERSION")).unwrap()
+        sync_plan(root, &roster_file::built_in(), env!("CARGO_PKG_VERSION")).unwrap()
     }
 
     #[test]
@@ -495,7 +496,7 @@ mod tests {
 
     /// One agent of its own on each built-in harness, and two on Codex.
     fn three_hosts() -> Roster {
-        Roster::from_toml(
+        roster_file::from_toml(
             r#"
 [[account]]
 name = "claude"
@@ -751,7 +752,7 @@ description = "Test agent for agy"
 
     #[test]
     fn a_forwarder_names_every_harness_and_effort_its_agents_routes_have() {
-        let roster = Roster::from_toml(
+        let roster = roster_file::from_toml(
             r#"
 [[account]]
 name = "first"
@@ -790,7 +791,7 @@ efforts = ["high"]
 
     #[test]
     fn a_forwarder_never_passes_an_effort_to_an_agent_that_takes_none() {
-        let roster = Roster::from_toml(
+        let roster = roster_file::from_toml(
             r#"
 [[account]]
 name = "local"

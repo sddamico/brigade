@@ -17,7 +17,7 @@ use crate::settings::Settings;
 use crate::vars::{UnsetVar, needs};
 use crate::wording::{Kinded, Reader};
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// A limit or used-up quota holding runs back.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -204,7 +204,7 @@ pub enum AccountStateView {
     NoAgents,
     /// `enabled = false` in `file` turned it off.
     TurnedOff {
-        file: Option<PathBuf>,
+        file: Option<String>,
     },
     #[serde(untagged)]
     Held(LimitHold),
@@ -219,7 +219,7 @@ impl AccountStateView {
             AccountAvailability::EveryAgentUnsetVar => AccountStateView::EveryAgentUnsetVar,
             AccountAvailability::NoAgents => AccountStateView::NoAgents,
             AccountAvailability::TurnedOff { origin } => AccountStateView::TurnedOff {
-                file: roster_file(&origin).map(Path::to_path_buf),
+                file: roster_file(&origin).map(str::to_string),
             },
             AccountAvailability::Limited(limit) => AccountStateView::Held(LimitHold::of(limit)),
         }
@@ -822,6 +822,7 @@ mod tests {
     use crate::accounts;
     use crate::json;
     use crate::roster::Origin;
+    use crate::roster_file;
     use crate::run_id::RunId;
     use crate::testing::settings;
     use crate::vars::VarGap;
@@ -829,7 +830,7 @@ mod tests {
 
     /// One account, `lab`, with one agent, `reader`.
     fn lab_roster() -> Roster {
-        Roster::from_toml(
+        roster_file::from_toml(
             r#"
             [[account]]
             name = "lab"

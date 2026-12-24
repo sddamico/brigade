@@ -1,12 +1,13 @@
 use super::{Kinded, Reader};
-use crate::roster::{NoAccount, RosterError, RosterWarning};
+use crate::roster::{NoAccount, RosterWarning};
+use crate::roster_file::LoadError;
 
-impl Kinded for RosterError {
+impl Kinded for LoadError {
     fn kind(&self) -> &'static str {
         match self {
-            RosterError::Read { .. } => "roster_unreadable",
-            RosterError::Parse { .. } => "roster_not_toml",
-            RosterError::Invalid { .. } => "roster_invalid",
+            LoadError::Read { .. } => "roster_unreadable",
+            LoadError::Parse { .. } => "roster_not_toml",
+            LoadError::Invalid(_) => "roster_invalid",
         }
     }
 

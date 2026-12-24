@@ -875,7 +875,7 @@ fn a_tool_error_names_its_kind() {
     );
     assert!(failed, "{unknown}");
     assert_eq!(unknown["error"]["kind"], "no_such_agent");
-    let names = Roster::built_in().names().join(", ");
+    let names = roster_file::built_in().names().join(", ");
     assert_eq!(
         unknown["error"]["message"],
         format!("no agent `gpt` in the roster; try one of: {names}")

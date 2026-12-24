@@ -2,4 +2,5 @@
 //! no format, so a file's is all here.
 
 pub mod harness;
+pub mod roster;
 pub mod text;

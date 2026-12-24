@@ -8,6 +8,7 @@
 pub mod json;
 pub mod lock;
 pub mod process;
+pub mod roster_file;
 pub mod settings;
 pub mod stored;
 pub mod time;

@@ -20,6 +20,7 @@ use crate::roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
+use crate::stored::roster::{StoredOrigin, StoredSwitch, StoredTurnOff};
 use crate::stored::text;
 use crate::time::DAY_SECS;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, VarGap};
@@ -186,9 +187,9 @@ pub enum Why {
     /// The roster turned the agent off on the account after the run started,
     /// with `key` in `file`.
     TurnedOff {
-        #[serde(rename = "key")]
+        #[serde(rename = "key", with = "StoredSwitch")]
         by: roster::Switch,
-        #[serde(rename = "file")]
+        #[serde(rename = "file", with = "StoredOrigin")]
         origin: roster::Origin,
     },
 }
@@ -259,7 +260,7 @@ pub enum CancelReason {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TurnedOffRoute {
     pub agent: String,
-    #[serde(flatten)]
+    #[serde(flatten, with = "StoredTurnOff")]
     pub by: roster::TurnOff,
 }
 

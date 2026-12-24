@@ -12,7 +12,7 @@
 
 use brigade::accounts::{AccountState, Covers, Limit, Quota, Reset, Window};
 use brigade::lock::write_atomic;
-use brigade::roster::Roster;
+use brigade::roster_file;
 use brigade::run_id::RunId;
 use serde::Deserialize;
 use std::collections::BTreeSet;

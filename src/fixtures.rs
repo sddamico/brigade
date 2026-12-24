@@ -5,7 +5,7 @@
 use crate::access::Access;
 use crate::custom::{CustomHarness, OutputSpec, Pointers};
 use crate::effort::Effort;
-use crate::roster::Roster;
+use crate::roster_file;
 use crate::run_id::RunId;
 use crate::runs::{RUN_RECORD_VERSION, RunDir, RunRecord, StoredRoute};
 use crate::settings::{Probes, Settings};
@@ -68,7 +68,7 @@ pub(crate) fn settings(dir: &Path) -> (Settings, Arc<FixedClock>) {
 
 /// The built-in roster's route for neon.
 pub(crate) fn neon() -> StoredRoute {
-    let roster = Roster::built_in();
+    let roster = roster_file::built_in();
     let neon = &roster.agent("neon").unwrap().routes.first;
     StoredRoute::from((neon, roster.account_of(neon)))
 }

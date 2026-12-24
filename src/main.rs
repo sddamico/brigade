@@ -10,6 +10,7 @@ use brigade::plan::{self, RunRequest, plan};
 use brigade::process::{self, Lineage, SignalTrap};
 use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
 use brigade::roster::Roster;
+use brigade::roster_file;
 use brigade::run_id::RunId;
 use brigade::run_status::RunStatus;
 use brigade::runs::{self, CancelReason, Outcome, RunDir, State};
@@ -323,7 +324,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 }
                 Ok(())
             };
-            let built_in = Roster::built_in();
+            let built_in = roster_file::built_in();
             let forwarders = forwarders::installed_forwarders(&roster, &built_in);
             match install::install(&settings, forwarders) {
                 Ok(Installed::Changed(changes)) => print_changes(changes)?,
@@ -436,7 +437,7 @@ fn message(error: impl Kinded) -> String {
 
 /// The roster, with a line on stderr for each warning it loaded with.
 fn load_roster(settings: &Settings) -> Result<Roster, String> {
-    let roster = Roster::load(&settings.roster_file).map_err(message)?;
+    let roster = roster_file::load(&settings.roster_file).map_err(message)?;
     for warning in roster.warnings() {
         say(format_args!("brigade: warning: {warning}\n"));
     }

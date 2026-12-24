@@ -19,7 +19,7 @@
 mod mock;
 
 use brigade::harness::BuiltIn;
-use brigade::roster::Roster;
+use brigade::roster_file;
 use mock::{Mock, RESETS_IN, Step, TASK, now};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -550,7 +550,7 @@ mod signed_in {
     #[ignore = "reads your own accounts"]
     fn agy_offers_the_rosters_models() {
         let state = tempfile::tempdir().unwrap();
-        let roster = Roster::load(&state.path().join("none.toml")).unwrap();
+        let roster = roster_file::load(&state.path().join("none.toml")).unwrap();
         let mut agy = command("agy", state.path());
         agy.arg("models");
         let listed = text(&finish(agy));

@@ -29,7 +29,7 @@ fn a_usage_limit_is_its_own_outcome() {
 }
 
 fn built_in_account_agents(account: &str) -> String {
-    Roster::built_in()
+    roster_file::built_in()
         .routes_on(account)
         .iter()
         .map(|route| route.agent.as_str())
@@ -252,7 +252,7 @@ fn an_agy_limit_under_an_effort_suffixed_model_id_holds_the_model_at_every_effor
 #[test]
 fn a_models_own_limit_outlasts_a_shorter_account_limit_in_capacity_agents_and_the_run() {
     let sandbox = Sandbox::new();
-    let roster = Roster::built_in();
+    let roster = roster_file::built_in();
     let model = &roster.agent("opus").unwrap().routes.first.model;
     let on_opus = sandbox
         .command(&["run", "opus", "go"])
@@ -297,7 +297,13 @@ fn a_models_own_limit_outlasts_a_shorter_account_limit_in_capacity_agents_and_th
 #[test]
 fn a_limited_reply_says_other_models_may_be_free_only_while_the_account_isnt_limited() {
     let sandbox = Sandbox::new();
-    let model = Roster::built_in().agent("opus").unwrap().routes.first.model.clone();
+    let model = roster_file::built_in()
+        .agent("opus")
+        .unwrap()
+        .routes
+        .first
+        .model
+        .clone();
     let on_opus = sandbox
         .command(&["run", "opus", "go"])
         .env(FAKE_CASE, "model-limited")
@@ -337,7 +343,7 @@ fn stored_reset(sandbox: &Sandbox, account: &str) -> Option<u64> {
 #[test]
 fn a_codex_limit_for_one_model_holds_that_model_alone() {
     let sandbox = Sandbox::new();
-    let roster = Roster::built_in();
+    let roster = roster_file::built_in();
     let model = &roster.agent("sol").unwrap().routes.first.model;
     let limited = sandbox
         .command(&["run", "sol", "go"])
@@ -458,7 +464,7 @@ fn a_full_account_holds_runs_until_a_slot_frees() {
         "{capacity}"
     );
     let agents = stdout(&sandbox.brigade(&["agents"]));
-    let roster = Roster::built_in();
+    let roster = roster_file::built_in();
     let sol = roster.agent("sol").unwrap();
     let route = &sol.routes.first;
     assert!(
@@ -1286,7 +1292,7 @@ models = { agy = "gemini-4-neon" }
     assert_eq!(calls(&sandbox, "codex"), codex_calls, "the used-up quota spent no call");
 
     let agents = stdout(&sandbox.brigade(&["agents"]));
-    let roster = Roster::built_in();
+    let roster = roster_file::built_in();
     let sol_model = &roster.agent("sol").unwrap().routes.first.model;
     let opus_model = &roster.agent("opus").unwrap().routes.first.model;
     assert!(

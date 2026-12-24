@@ -385,6 +385,7 @@ pub(crate) fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError>
 mod tests {
     use super::*;
     use crate::accounts::{Lifts, UsedUp, Window};
+    use crate::roster_file;
 
     use crate::fixtures::settings;
     use std::os::unix::fs::PermissionsExt;
@@ -568,7 +569,7 @@ mod tests {
     fn a_limit_isnt_lifted_while_a_run_probes_it() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = roster_file::built_in();
         let ran_out = backoff(&settings);
         reconcile(&settings, &roster, at_going(1_000)).unwrap();
         // Once the backoff runs out, one run may try the limit.
@@ -598,7 +599,7 @@ mod tests {
     fn a_limit_that_changes_while_in_effect_is_logged_again() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = roster_file::built_in();
         change(&settings, |state| {
             state.record_limit(&Scope::Account, "session limit", Some(5_000), 1_000);
         });
@@ -624,7 +625,7 @@ mod tests {
     fn an_account_under_two_used_up_quotas_is_logged_with_the_one_that_lifts_last() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = roster_file::built_in();
         let used_up = |name: &str, resets_at: u64| accounts::Quota {
             name: name.into(),
             window: Window::Unnamed,
@@ -662,7 +663,7 @@ mod tests {
             "[[account]]\nname = \"a-second-agy\"\nharness = \"agy\"\nagents = [\"neon\"]"
         )
         .unwrap();
-        let with_it = Roster::load(file.path()).unwrap();
+        let with_it = roster_file::load(file.path()).unwrap();
         accounts::update(&settings, "a-second-agy", |state| {
             state.record_limit(&Scope::Account, "credits too low", Some(90_000), 1_000);
         })
@@ -671,7 +672,7 @@ mod tests {
         reconcile(&settings, &with_it, at_going(1_000)).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit]);
 
-        reconcile(&settings, &Roster::built_in(), at_going(1_100)).unwrap();
+        reconcile(&settings, &roster_file::built_in(), at_going(1_100)).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit], "its limit never lifted");
     }
 
@@ -680,7 +681,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         let ran_out = backoff(&settings);
-        reconcile(&settings, &Roster::built_in(), at_going(1_000)).unwrap();
+        reconcile(&settings, &roster_file::built_in(), at_going(1_000)).unwrap();
         assert_eq!(
             hits(&settings),
             [serde_json::json!({"account": "agy", "model": NEON, "retry_at": ran_out, "message": "credits too low"})]
@@ -691,7 +692,7 @@ mod tests {
     fn a_probed_limits_event_names_the_probe() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = roster_file::built_in();
         let ran_out = backoff(&settings);
         reconcile(&settings, &roster, at_going(1_000)).unwrap();
         change(&settings, |state| state.claim_probe(NEON, &run("neon-000001"), ran_out));
@@ -707,7 +708,7 @@ mod tests {
     fn a_probe_limited_again_logs_the_doubled_backoff() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = roster_file::built_in();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, at_going(ran_out + 60)).unwrap();
         let doubled = accounts::update(&settings, "agy", |state| {
@@ -731,7 +732,7 @@ mod tests {
     fn a_model_limit_isnt_lifted_when_an_account_limit_hits() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = roster_file::built_in();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, at_going(ran_out + 60)).unwrap();
         change(&settings, |state| {
@@ -813,7 +814,7 @@ mod tests {
     fn a_probe_that_died_lifts_the_limit() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = roster_file::built_in();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, at_going(ran_out + 60)).unwrap();
         assert_eq!(limit_events(&settings), [EventName::LimitHit]);
@@ -937,7 +938,7 @@ mod tests {
 
         fs::set_permissions(&log, fs::Permissions::from_mode(0o200)).unwrap();
         let finished = run_finished(&settings, &run("sol-00000b"), "sol", "codex", RunStatus::Done);
-        let reconciled = reconcile(&settings, &Roster::built_in(), at_going(1_000));
+        let reconciled = reconcile(&settings, &roster_file::built_in(), at_going(1_000));
         let cursor = latest(&settings);
         fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
 
@@ -995,7 +996,7 @@ mod tests {
     fn a_used_up_quota_on_a_model_no_route_uses_is_reconciled() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = roster_file::built_in();
         change(&settings, |state| {
             state.record_quotas(
                 vec![accounts::Quota {
@@ -1026,7 +1027,7 @@ mod tests {
     fn an_unreadable_account_is_returned_without_stopping_others_or_lifting_its_limits() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let roster = Roster::built_in();
+        let roster = roster_file::built_in();
         accounts::update(&settings, "claude", |state| {
             state.record_limit(&Scope::Account, "weekly limit", Some(9_000), 1_000);
         })

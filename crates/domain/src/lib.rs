@@ -15,6 +15,7 @@ pub mod effort;
 pub mod harness;
 pub mod names;
 mod prelude;
+pub mod roster;
 pub mod run_id;
 pub mod run_status;
 pub mod vars;

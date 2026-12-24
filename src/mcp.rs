@@ -15,7 +15,8 @@ use crate::json;
 use crate::options;
 use crate::output::{heed, say, warn};
 use crate::plan::{self, RunRequest};
-use crate::roster::{Roster, RosterError};
+use crate::roster::Roster;
+use crate::roster_file::{self, LoadError};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::runs::{self, CancelReason, KeepError, RunDir, State, Warned, Warning};
@@ -605,8 +606,8 @@ impl Server {
         named.unwrap_or_else(|| "the MCP host".into())
     }
 
-    fn roster(&self) -> Result<Roster, RosterError> {
-        Roster::load(&self.settings.roster_file)
+    fn roster(&self) -> Result<Roster, LoadError> {
+        roster_file::load(&self.settings.roster_file)
     }
 
     fn agents(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {

@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn read_only_codex_run_prints_the_reply_and_how_to_continue() {
     let sandbox = Sandbox::new();
-    let roster = Roster::built_in();
+    let roster = roster_file::built_in();
     let model = &roster.agent("sol").unwrap().routes.first.model;
     let output = sandbox.brigade(&["run", "sol", "--effort", "high", "find", "the", "bug"]);
     assert!(output.status.success(), "{}", stderr(&output));

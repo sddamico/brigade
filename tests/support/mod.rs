@@ -4,6 +4,7 @@
 use brigade::accounts::AccountState;
 use brigade::lock::write_atomic;
 use brigade::roster::Roster;
+use brigade::roster_file;
 use brigade::time::{Clock, SystemClock};
 use std::fs;
 use std::io::Write;
@@ -122,7 +123,7 @@ impl Sandbox {
 
     /// The roster runs in the sandbox see.
     pub fn roster(&self) -> Roster {
-        Roster::load(&self.user_roster_file()).unwrap()
+        roster_file::load(&self.user_roster_file()).unwrap()
     }
 
     pub fn process(&self, program: &str) -> Command {
