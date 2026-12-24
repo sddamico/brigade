@@ -12,6 +12,7 @@ extern crate alloc;
 pub mod access;
 pub mod custom;
 pub mod effort;
+pub mod events;
 pub mod harness;
 pub mod limits;
 pub mod names;

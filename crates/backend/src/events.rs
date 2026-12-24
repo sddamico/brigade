@@ -4,18 +4,16 @@
 //! records its outcome. Limits change in many places, and lift by themselves
 //! when their reset time passes, so `reconcile` appends `limit_hit` and
 //! `limit_lifted` by comparing the accounts' state with what the log last said.
+//! The file is kept here; the rules for what is in it are the domain's `events`.
 
 use crate::accounts::{self, Unreadable};
-use crate::json;
-use crate::limits::{At, Cause, Lifts, LimitInEffect, Scope};
 use crate::lock::write_atomic;
-use crate::roster::Roster;
-use crate::run_id::RunId;
-use crate::run_status::RunStatus;
 use crate::settings::Settings;
-use crate::stored::limit::{StoredCause, StoredLifts, scope};
-use crate::stored::text;
-use serde::{Deserialize, Serialize};
+use crate::stored::event::{self, Stamp};
+use brigade_domain::events::{Event, EventName, Kind, LimitKey, Log, Page, limit_changes, page};
+use brigade_domain::limits::{At, LimitInEffect};
+use brigade_domain::roster::Roster;
+use brigade_domain::run_id::RunId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
@@ -23,86 +21,6 @@ use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Event {
-    /// Increases by one with each event, and is never reused.
-    pub id: u64,
-    pub at: u64,
-    #[serde(flatten)]
-    pub kind: Kind,
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "name", content = "data", rename_all = "snake_case")]
-pub enum Kind {
-    /// A run recorded its outcome: done, failed, limited or cancelled.
-    RunFinished {
-        #[serde(with = "text")]
-        run: RunId,
-        agent: String,
-        account: String,
-        #[serde(with = "text")]
-        state: RunStatus,
-    },
-    /// A usage limit took effect, on one model or with no model on the whole
-    /// account, or changed while in effect.
-    LimitHit {
-        account: String,
-        #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account", with = "scope")]
-        scope: Scope,
-        /// One of `until`, `retry_at` and `probe`.
-        #[serde(flatten, with = "StoredLifts")]
-        lifts: Lifts,
-        /// The harness's `message` about it, or the `quota` that is used up.
-        #[serde(flatten, with = "StoredCause")]
-        cause: Cause,
-    },
-    /// A limit reset, was cleared, or ended with a run that got through.
-    LimitLifted {
-        account: String,
-        #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account", with = "scope")]
-        scope: Scope,
-    },
-}
-
-/// What each kind of event is called in the log and over MCP.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EventName {
-    RunFinished,
-    LimitHit,
-    LimitLifted,
-}
-
-impl EventName {
-    pub const ALL: [EventName; 3] = [EventName::RunFinished, EventName::LimitHit, EventName::LimitLifted];
-
-    /// The event called `name`, as an MCP client names it.
-    pub fn parse(name: &str) -> Option<EventName> {
-        EventName::ALL.into_iter().find(|event| event.as_str() == name)
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            EventName::RunFinished => "run_finished",
-            EventName::LimitHit => "limit_hit",
-            EventName::LimitLifted => "limit_lifted",
-        }
-    }
-}
-
-impl Kind {
-    pub fn name(&self) -> EventName {
-        match self {
-            Kind::RunFinished { .. } => EventName::RunFinished,
-            Kind::LimitHit { .. } => EventName::LimitHit,
-            Kind::LimitLifted { .. } => EventName::LimitLifted,
-        }
-    }
-}
-
-/// The limit an event is about: its account, and what on it the limit covers.
-type LimitKey = (String, Scope);
 
 fn log_file(state_dir: &Path) -> PathBuf {
     state_dir.join("events.jsonl")
@@ -131,31 +49,18 @@ fn lock(state_dir: &Path) -> Result<crate::lock::FileLock, LogError> {
     crate::lock::lock(&state_dir.join("events.lock")).map_err(LogError::Unwritten)
 }
 
-/// The log as this brigade reads it.
+/// The log's file, read.
 #[derive(Debug, Default)]
-struct Log {
-    /// The events it can read, oldest first.
-    events: Vec<Event>,
-    /// The highest id of any line, read or not, or 0 before the first.
-    newest: u64,
+struct LogFile {
+    log: Log,
     /// The last line was cut short, as by a disk that filled up, so the next
     /// event has to start a line of its own.
     cut_short: bool,
 }
 
-/// What every line of the log has, whatever its event. Read apart from the
-/// event, so a line this brigade can't read, such as an event an older one
-/// wrote, still holds its id, and the next event doesn't reuse it.
-#[derive(Deserialize)]
-struct Stamp {
-    id: u64,
-    at: u64,
-}
-
 /// Each line of the log with its stamp, leaving out any that has none.
 fn stamped(text: &str) -> impl Iterator<Item = (&str, Stamp)> {
-    text.lines()
-        .filter_map(|line| Some((line, serde_json::from_str(line).ok()?)))
+    text.lines().filter_map(|line| Some((line, Stamp::of(line)?)))
 }
 
 /// The log's text, empty before the first event. A line cut short inside a
@@ -169,39 +74,25 @@ fn read_text(state_dir: &Path) -> Result<String, LogError> {
     }
 }
 
-fn read(state_dir: &Path) -> Result<Log, LogError> {
+fn read(state_dir: &Path) -> Result<LogFile, LogError> {
     let text = read_text(state_dir)?;
-    let mut log = Log {
-        cut_short: !text.is_empty() && !text.ends_with('\n'),
-        ..Log::default()
-    };
+    let mut log = Log::default();
     for (line, stamp) in stamped(&text) {
         log.newest = log.newest.max(stamp.id);
-        log.events.extend(serde_json::from_str(line).ok());
+        log.events.extend(event::read(line));
     }
-    Ok(log)
+    Ok(LogFile {
+        log,
+        cut_short: !text.is_empty() && !text.ends_with('\n'),
+    })
 }
 
 /// The newest event's id, or 0 before the first.
 pub fn latest(settings: &Settings) -> Result<u64, LogError> {
-    Ok(read(&settings.state_dir)?.newest)
+    Ok(read(&settings.state_dir)?.log.newest)
 }
 
-/// Some of the events after a cursor, and the cursor to ask again with.
-#[derive(Debug, PartialEq)]
-pub struct Page {
-    pub events: Vec<Event>,
-    /// The last event here when there are more to come, otherwise the log's
-    /// end, so asking again never rereads events the filter left out.
-    pub next: u64,
-    /// Some events after the cursor are gone: pruned from the log, or older
-    /// than the caller wanted.
-    pub truncated: bool,
-    pub has_more: bool,
-}
-
-/// The events after `cursor`, oldest first: at most `max` of them, only those
-/// named `filter` when one is given, and none older than `max_age` at `now`.
+/// The log's [`page`] of events after `cursor`.
 pub fn after(
     settings: &Settings,
     cursor: u64,
@@ -210,38 +101,13 @@ pub fn after(
     max_age: Option<Duration>,
     now: u64,
 ) -> Result<Page, LogError> {
-    Ok(page(&read(&settings.state_dir)?, cursor, filter, max, max_age, now))
-}
-
-fn page(log: &Log, cursor: u64, filter: Option<EventName>, max: usize, max_age: Option<Duration>, now: u64) -> Page {
-    let pruned = log
-        .events
-        .first()
-        .is_some_and(|first| first.id > cursor.saturating_add(1));
-    let oldest = max_age.map(|age| now.saturating_sub(age.as_secs()));
-    let wanted = |event: &&Event| event.id > cursor && filter.is_none_or(|name| event.kind.name() == name);
-    let (fresh, too_old): (Vec<&Event>, Vec<&Event>) = log
-        .events
-        .iter()
-        .filter(wanted)
-        .partition(|event| oldest.is_none_or(|oldest| event.at >= oldest));
-    let has_more = fresh.len() > max;
-    let events: Vec<Event> = fresh.into_iter().take(max).cloned().collect();
-    let end = log.newest.max(cursor);
-    Page {
-        next: match events.last() {
-            Some(last) if has_more => last.id,
-            _ => end,
-        },
-        events,
-        truncated: pruned || !too_old.is_empty(),
-        has_more,
-    }
+    Ok(page(&read(&settings.state_dir)?.log, cursor, filter, max, max_age, now))
 }
 
 /// Appends events for what happened, leaving out a run already reported.
-fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(), LogError> {
-    let reported: BTreeSet<&RunId> = log
+fn append(state_dir: &Path, file: &LogFile, kinds: Vec<Kind>, now: u64) -> Result<(), LogError> {
+    let reported: BTreeSet<&RunId> = file
+        .log
         .events
         .iter()
         .filter_map(|e| match &e.kind {
@@ -249,7 +115,7 @@ fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(),
             Kind::LimitHit { .. } | Kind::LimitLifted { .. } => None,
         })
         .collect();
-    let mut next = log.newest.saturating_add(1);
+    let mut next = file.log.newest.saturating_add(1);
     let mut lines = String::new();
     for kind in kinds {
         if let Kind::RunFinished { run, .. } = &kind
@@ -262,14 +128,14 @@ fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(),
             at: now,
             kind,
         };
-        lines.push_str(&json::compact(&event));
+        lines.push_str(&event::written(event));
         lines.push('\n');
         next = next.saturating_add(1);
     }
     if lines.is_empty() {
         return Ok(());
     }
-    if log.cut_short {
+    if file.cut_short {
         lines.insert(0, '\n');
     }
     let path = log_file(state_dir);
@@ -297,40 +163,14 @@ pub fn runs_finished(settings: &Settings, runs: Vec<Kind>) -> Result<(), LogErro
 /// events.
 pub fn reconcile(settings: &Settings, roster: &Roster, at: At<'_>) -> Result<Vec<Unreadable>, LogError> {
     let _lock = lock(&settings.state_dir)?;
-    let log = read(&settings.state_dir)?;
-    let mut latest: BTreeMap<LimitKey, &Kind> = BTreeMap::new();
-    for event in &log.events {
-        if let Kind::LimitHit { account, scope, .. } | Kind::LimitLifted { account, scope } = &event.kind {
-            latest.insert((account.clone(), scope.clone()), &event.kind);
-        }
-    }
+    let file = read(&settings.state_dir)?;
     let (current, unreadable) = limits(settings, roster, at);
-    let mut kinds = Vec::new();
-    for (key, limit) in &current {
-        let hit = Kind::LimitHit {
-            account: key.0.clone(),
-            scope: limit.scope.clone(),
-            lifts: limit.lifts.clone(),
-            cause: limit.cause.clone(),
-        };
-        // An orchestrator schedules from the latest `limit_hit`, so a limit
-        // that moves its reset, doubles its backoff, gets a probe or another
-        // cause without lifting is logged again.
-        if latest.get(key) != Some(&&hit) {
-            kinds.push(hit);
-        }
-    }
-    for (key, kind) in latest {
-        // brigade no longer reads an account that left the roster, or one
-        // whose state it couldn't read, so it can't tell whether its limit
-        // lifted, and says nothing.
-        let watched = roster.account(&key.0).is_some() && !unreadable.iter().any(|u| u.account == key.0);
-        if watched && matches!(kind, Kind::LimitHit { .. }) && !current.contains_key(&key) {
-            let (account, scope) = key;
-            kinds.push(Kind::LimitLifted { account, scope });
-        }
-    }
-    append(&settings.state_dir, &log, kinds, at.now)?;
+    // brigade no longer reads an account that left the roster, or one whose
+    // state it couldn't read, so it can't tell whether its limit lifted, and
+    // says nothing.
+    let watched = |account: &str| roster.account(account).is_some() && !unreadable.iter().any(|u| u.account == account);
+    let kinds = limit_changes(&file.log.events, &current, watched);
+    append(&settings.state_dir, &file, kinds, at.now)?;
     Ok(unreadable)
 }
 
@@ -362,7 +202,7 @@ fn limits(settings: &Settings, roster: &Roster, at: At<'_>) -> (BTreeMap<LimitKe
 
 /// Drops lines older than `keep`, but never the newest, so ids keep counting
 /// up from it.
-pub(crate) fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError> {
+pub fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError> {
     let state_dir = &settings.state_dir;
     let _lock = lock(state_dir)?;
     let text = read_text(state_dir)?;
@@ -387,8 +227,9 @@ pub(crate) fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError>
 mod tests {
     use super::*;
     use crate::fixtures::settings;
-    use crate::limits::{AccountState, Covers, Lifts, Quota, UsedUp, Window};
     use crate::roster_file;
+    use brigade_domain::limits::{AccountState, Covers, Lifts, Quota, Scope, Window};
+    use brigade_domain::run_status::RunStatus;
     use std::os::unix::fs::PermissionsExt;
 
     fn going(_: &RunId) -> bool {
@@ -428,17 +269,7 @@ mod tests {
     }
 
     fn all(settings: &Settings) -> Vec<Event> {
-        read(&settings.state_dir).unwrap().events
-    }
-
-    fn logged(events: impl Into<Vec<Event>>) -> Log {
-        let events = events.into();
-        let newest = events.last().map_or(0, |e| e.id);
-        Log {
-            events,
-            newest,
-            cut_short: false,
-        }
+        read(&settings.state_dir).unwrap().log.events
     }
 
     /// Appends a `limit_hit` as brigade 0.13.0 logged a backoff limit, with
@@ -462,79 +293,8 @@ mod tests {
             .collect()
     }
 
-    fn finish(id: u64, at: u64) -> Event {
-        let kind = finished("sol-000001");
-        Event { id, at, kind }
-    }
-
-    fn lift(id: u64, at: u64) -> Event {
-        let kind = Kind::LimitLifted {
-            account: "agy".into(),
-            scope: Scope::Account,
-        };
-        Event { id, at, kind }
-    }
-
     fn ids(page: &Page) -> Vec<u64> {
         page.events.iter().map(|event| event.id).collect()
-    }
-
-    #[test]
-    fn a_page_stops_at_max_and_says_there_is_more() {
-        let log = logged([
-            finish(1, 0),
-            lift(2, 0),
-            finish(3, 0),
-            lift(4, 0),
-            finish(5, 0),
-            lift(6, 0),
-        ]);
-        let first = page(&log, 0, Some(EventName::RunFinished), 2, None, 0);
-        assert_eq!(ids(&first), [1, 3]);
-        assert!(first.has_more);
-        assert_eq!(first.next, 3, "the next page starts after the last event of this one");
-
-        let rest = page(&log, first.next, Some(EventName::RunFinished), 2, None, 0);
-        assert_eq!(ids(&rest), [5]);
-        assert!(!rest.has_more);
-        assert_eq!(
-            rest.next, 6,
-            "nothing is left, so the cursor passes the other events too"
-        );
-
-        assert_eq!(
-            ids(&page(&log, 2, None, 3, None, 0)),
-            [3, 4, 5],
-            "every name, unfiltered"
-        );
-    }
-
-    #[test]
-    fn a_cursor_older_than_the_log_is_truncated() {
-        let pruned = logged([finish(4, 0), finish(5, 0)]);
-        assert!(page(&pruned, 1, None, 10, None, 0).truncated, "events 2 and 3 are gone");
-        assert!(!page(&pruned, 3, None, 10, None, 0).truncated);
-        assert!(
-            !page(&Log::default(), 3, None, 10, None, 0).truncated,
-            "an empty log lost nothing"
-        );
-
-        let log = logged([finish(1, 100), finish(2, 900)]);
-        let recent = page(&log, 0, None, 10, Some(Duration::from_secs(200)), 1_000);
-        assert_eq!(ids(&recent), [2]);
-        assert!(recent.truncated, "event 1 is older than the caller asked for");
-    }
-
-    #[test]
-    fn an_empty_page_moves_the_cursor_to_the_logs_end() {
-        let log = logged([finish(1, 0), lift(2, 0), lift(3, 0)]);
-        let none = page(&log, 1, Some(EventName::RunFinished), 10, None, 0);
-        assert_eq!((ids(&none), none.next, none.has_more), (vec![], 3, false));
-        assert_eq!(
-            page(&Log::default(), 7, None, 10, None, 0).next,
-            7,
-            "a cursor never moves back"
-        );
     }
 
     const NEON: &str = "gemini-4-neon";
@@ -592,7 +352,10 @@ mod tests {
         all(settings)
             .iter()
             .filter(|e| e.kind.name() == EventName::LimitHit)
-            .map(|e| json::at(&json::value(&e.kind), &["data"]).clone())
+            .map(|e| {
+                let line: serde_json::Value = serde_json::from_str(&event::written(e.clone())).unwrap();
+                line["data"].clone()
+            })
             .collect()
     }
 
@@ -759,59 +522,6 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_event_names_its_model_or_none_for_the_account() {
-        let hit = |scope: Scope| {
-            serde_json::to_value(Kind::LimitHit {
-                account: "agy".into(),
-                scope,
-                lifts: Lifts::RetryAt(2_800),
-                cause: Cause::Message("credits too low".into()),
-            })
-            .unwrap()
-        };
-        let on_model = hit(Scope::Model(NEON.into()));
-        assert_eq!(on_model["data"]["model"], NEON);
-        let on_account = hit(Scope::Account);
-        assert!(on_account["data"].get("model").is_none(), "{on_account}");
-        for logged in [on_model, on_account] {
-            let read: Kind = serde_json::from_value(logged.clone()).unwrap();
-            assert_eq!(serde_json::to_value(read).unwrap(), logged);
-        }
-    }
-
-    #[test]
-    fn a_limit_event_carries_the_harnesss_message_or_the_used_up_quota() {
-        let hit = |cause: Cause| Event {
-            id: 1,
-            at: 1_000,
-            kind: Kind::LimitHit {
-                account: "codex".into(),
-                scope: Scope::Account,
-                lifts: Lifts::Until(9_000),
-                cause,
-            },
-        };
-        let said = hit(Cause::Message("try again later".into()));
-        let used_up = hit(Cause::Quota(UsedUp {
-            name: "codex".into(),
-            window: Window::Minutes(300),
-        }));
-        assert_eq!(
-            serde_json::to_value(&said).unwrap()["data"],
-            serde_json::json!({"account": "codex", "until": 9_000, "message": "try again later"})
-        );
-        assert_eq!(
-            serde_json::to_value(&used_up).unwrap()["data"],
-            serde_json::json!({"account": "codex", "until": 9_000,
-                "quota": {"name": "codex", "window": {"minutes": 300}}})
-        );
-        for event in [said, used_up] {
-            let line = serde_json::to_string(&event).unwrap();
-            assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event, "{line}");
-        }
-    }
-
-    #[test]
     fn a_probe_that_died_lifts_the_limit() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
@@ -829,28 +539,6 @@ mod tests {
             agent: "sol".into(),
             account: "codex".into(),
             state: RunStatus::Done,
-        }
-    }
-
-    #[test]
-    fn every_event_is_logged_under_its_event_name() {
-        let kinds = [
-            finished("sol-00000a"),
-            Kind::LimitHit {
-                account: "agy".into(),
-                scope: Scope::Account,
-                lifts: Lifts::RetryAt(2_800),
-                cause: Cause::Message("credits too low".into()),
-            },
-            Kind::LimitLifted {
-                account: "agy".into(),
-                scope: Scope::Account,
-            },
-        ];
-        for kind in kinds {
-            let logged = serde_json::to_value(&kind).unwrap();
-            assert_eq!(logged["name"], kind.name().as_str());
-            assert_eq!(EventName::parse(logged["name"].as_str().unwrap()), Some(kind.name()));
         }
     }
 
@@ -987,13 +675,6 @@ mod tests {
     }
 
     #[test]
-    fn a_full_page_with_nothing_after_it_has_no_more() {
-        let log = logged([finish(1, 0), finish(2, 0), lift(3, 0)]);
-        let all_of_them = page(&log, 0, Some(EventName::RunFinished), 2, None, 0);
-        assert_eq!((all_of_them.has_more, all_of_them.next), (false, 3));
-    }
-
-    #[test]
     fn a_used_up_quota_on_a_model_no_route_uses_is_reconciled() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
@@ -1084,7 +765,13 @@ mod tests {
             finished(4, "neon-000004", "lost"),
         ];
         write_atomic(&log_file(dir.path()), lines.join("\n").as_bytes()).unwrap();
-        let read: Vec<u64> = read(dir.path()).unwrap().events.iter().map(|event| event.id).collect();
+        let read: Vec<u64> = read(dir.path())
+            .unwrap()
+            .log
+            .events
+            .iter()
+            .map(|event| event.id)
+            .collect();
         assert_eq!(read, [1, 4]);
     }
 
@@ -1093,11 +780,9 @@ mod tests {
         crate::stored_fixtures::assert_kept("events", |kept| {
             let [read_in, written_in] = [(); 2].map(|()| tempfile::tempdir().unwrap());
             write_atomic(&log_file(read_in.path()), kept).unwrap();
-            for Event { id, at, kind } in read(read_in.path()).unwrap().events {
-                let before = Log {
-                    newest: id - 1,
-                    ..Log::default()
-                };
+            for Event { id, at, kind } in read(read_in.path()).unwrap().log.events {
+                let mut before = LogFile::default();
+                before.log.newest = id - 1;
                 append(written_in.path(), &before, vec![kind], at).unwrap();
             }
             read_text(written_in.path()).unwrap().into_bytes()

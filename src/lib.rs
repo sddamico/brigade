@@ -5,7 +5,11 @@ pub use brigade_backend::{
 pub use brigade_domain::{access, custom, effort, harness, limits, names, roster, run_id, run_status, vars, words};
 
 pub mod capacity;
-pub mod events;
+/// The event log: the domain's rules for it, and the backend's file.
+pub mod events {
+    pub use brigade_backend::events::{LogError, after, latest, prune, reconcile, runs_finished};
+    pub use brigade_domain::events::{Event, EventName, Kind, Page};
+}
 #[cfg(test)]
 mod fixtures;
 pub mod forwarders;

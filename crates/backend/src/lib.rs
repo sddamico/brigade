@@ -6,6 +6,9 @@
 #![deny(unreachable_pub)]
 
 pub mod accounts;
+pub mod events;
+#[cfg(test)]
+mod fixtures;
 #[cfg(test)]
 mod git_fixture;
 pub mod install;

@@ -2,6 +2,7 @@
 //! no format, so a file's is all here.
 
 pub mod account;
+pub(crate) mod event;
 pub mod harness;
 pub mod limit;
 pub mod roster;
