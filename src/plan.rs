@@ -95,6 +95,12 @@ pub enum PlanError {
     },
 }
 
+impl From<Box<Unset>> for PlanError {
+    fn from(unset: Box<Unset>) -> PlanError {
+        PlanError::UnsetVar(unset)
+    }
+}
+
 /// An option of a run whose value names something, so can't be blank.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Blank {
@@ -102,10 +108,13 @@ pub enum Blank {
     Resume,
 }
 
-/// A variable a route of the run needs that isn't set.
+/// A variable the route of `agent` on `account` needs that isn't set.
 #[derive(Debug, PartialEq)]
 pub struct Unset {
+    pub agent: String,
+    pub account: String,
     pub var: UnsetVar,
+    /// What the route is to the run.
     pub role: RouteRole,
 }
 
@@ -171,59 +180,17 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
         return Err(PlanError::FallbackWithResume);
     }
     let agent = roster.find_agent(&request.agent).map_err(PlanError::NoAgent)?;
-    let unset = |role: RouteRole| move |var: UnsetVar| PlanError::UnsetVar(Box::new(Unset { var, role }));
-
     let own = own_routes(roster, agent, &request)?;
-    let first = own.first;
-    let mut routes = Vec::new();
-    for (i, route) in own.into_iter().enumerate() {
-        let role = match i {
-            0 => RouteRole::First,
-            _ => RouteRole::Later {
-                first_account: first.account.clone(),
-            },
-        };
-        routes.push(stored(roster, route, &settings.env).map_err(unset(role))?);
-    }
-    if request.resume.is_some() && !first.harness.can_resume() {
-        return Err(PlanError::CantResume {
-            agent: agent.name.clone(),
-            harness: first.harness.clone(),
-        });
-    }
-
-    let fallback = match &request.fallback {
-        FallbackChoice::Agent(name) => {
-            let fallback = roster
-                .check_fallback(&agent.name, name)
-                .map_err(|error| PlanError::Fallback {
-                    agent: agent.name.clone(),
-                    error,
-                })?;
-            let named_by = match agent.fallback.as_deref() {
-                Some(roster_fallback) if roster_fallback == name => NamedBy::Roster,
-                _ => NamedBy::Call,
-            };
-            Some((fallback, named_by))
+    let harness = &own.first.harness;
+    let routes = planned(roster, agent, &settings.env, own, || {
+        if request.resume.is_some() && !harness.can_resume() {
+            return Err(PlanError::CantResume {
+                agent: agent.name.clone(),
+                harness: harness.clone(),
+            });
         }
-        // A resumed session leaves the roster's fallback out, too.
-        FallbackChoice::Roster if request.resume.is_none() => agent
-            .fallback
-            .as_deref()
-            .and_then(|name| roster.agent(name))
-            .map(|fallback| (fallback, NamedBy::Roster)),
-        FallbackChoice::Roster | FallbackChoice::None => None,
-    };
-    // The fallback's own fallback isn't followed: a run switches agent once.
-    if let Some((fallback, named_by)) = fallback {
-        for route in fallback.routes.iter() {
-            let role = RouteRole::Fallback {
-                of: agent.name.clone(),
-                named_by,
-            };
-            routes.push(stored(roster, route, &settings.env).map_err(unset(role))?);
-        }
-    }
+        asked_fallback(roster, agent, &request)
+    })?;
 
     let cwd = request.cwd.canonicalize().map_err(|e| PlanError::BadCwd {
         cwd: request.cwd.clone(),
@@ -249,6 +216,78 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
         resume: request.resume,
         wait: request.wait,
     })
+}
+
+/// The routes a run of `agent`, one of the roster's, tries when the call gives
+/// no options, or why it's refused. `plan` has the same answer for that call,
+/// once the caller and the directory allow a run at all.
+pub fn bare(roster: &Roster, agent: &Agent, env: &Env) -> Result<Vec<StoredRoute>, Box<Unset>> {
+    planned(roster, agent, env, agent.routes.as_ref(), || {
+        Ok(roster_fallback(roster, agent))
+    })
+}
+
+/// The routes a run of `agent` tries, in order: its `own`, then its
+/// fallback's. The run is refused when any of them needs a variable that isn't
+/// set, and the first that does says why. `fallback` is asked for only once
+/// every route of the agent's own has what it needs.
+fn planned<'a, E: From<Box<Unset>>>(
+    roster: &'a Roster,
+    agent: &Agent,
+    env: &Env,
+    own: Routes<&Route>,
+    fallback: impl FnOnce() -> Result<Option<(&'a Agent, NamedBy)>, E>,
+) -> Result<Vec<StoredRoute>, E> {
+    let first = own.first;
+    let mut routes = vec![stored(roster, first, env, RouteRole::First)?];
+    for route in own.rest {
+        let role = RouteRole::Later {
+            first_account: first.account.clone(),
+        };
+        routes.push(stored(roster, route, env, role)?);
+    }
+    // The fallback's own fallback isn't followed: a run switches agent once.
+    if let Some((fallback, named_by)) = fallback()? {
+        for route in fallback.routes.iter() {
+            let role = RouteRole::Fallback {
+                of: agent.name.clone(),
+                named_by,
+            };
+            routes.push(stored(roster, route, env, role)?);
+        }
+    }
+    Ok(routes)
+}
+
+fn roster_fallback<'a>(roster: &'a Roster, agent: &Agent) -> Option<(&'a Agent, NamedBy)> {
+    let fallback = roster.agent(agent.fallback.as_deref()?)?;
+    Some((fallback, NamedBy::Roster))
+}
+
+/// The fallback the run may switch to, and where it was named.
+fn asked_fallback<'a>(
+    roster: &'a Roster,
+    agent: &Agent,
+    request: &RunRequest,
+) -> Result<Option<(&'a Agent, NamedBy)>, PlanError> {
+    match &request.fallback {
+        FallbackChoice::Agent(name) => {
+            let fallback = roster
+                .check_fallback(&agent.name, name)
+                .map_err(|error| PlanError::Fallback {
+                    agent: agent.name.clone(),
+                    error,
+                })?;
+            let named_by = match agent.fallback.as_deref() {
+                Some(roster_fallback) if roster_fallback == name => NamedBy::Roster,
+                _ => NamedBy::Call,
+            };
+            Ok(Some((fallback, named_by)))
+        }
+        // A resumed session leaves the roster's fallback out, too.
+        FallbackChoice::Roster if request.resume.is_none() => Ok(roster_fallback(roster, agent)),
+        FallbackChoice::Roster | FallbackChoice::None => Ok(None),
+    }
 }
 
 /// The routes of `agent`, one of the roster's, that the run may take.
@@ -297,8 +336,13 @@ fn own_routes<'a>(roster: &Roster, agent: &'a Agent, request: &RunRequest) -> Re
 /// The route as the run keeps it, with its model's variables expanded, so a
 /// missing variable is reported before anything starts and the record names
 /// the model the harness really gets.
-fn stored(roster: &Roster, route: &Route, env: &Env) -> Result<StoredRoute, UnsetVar> {
-    let resolved = route.resolve(env)?;
+fn stored(roster: &Roster, route: &Route, env: &Env, role: RouteRole) -> Result<StoredRoute, Box<Unset>> {
+    let resolved = route.resolve(env).map_err(|var| Unset {
+        agent: route.agent.clone(),
+        account: route.account.clone(),
+        var,
+        role,
+    })?;
     Ok(StoredRoute {
         model: resolved.model,
         ..StoredRoute::from((route, roster.account_of(route)))
@@ -354,6 +398,37 @@ mod tests {
         [fallbacks]
         reader = "writer"
         writer = "checker"
+    "#;
+
+    /// Every route needs a variable of its own: lab's on two accounts, and
+    /// those of spare, which it falls back to, and of other.
+    const NEEDS_VARIABLES: &str = r#"
+        [[account]]
+        name = "first"
+        harness = "claude"
+        [[account.agent]]
+        name = "lab"
+        model = "$FIRST_MODEL"
+        description = "A test agent"
+
+        [[account]]
+        name = "second"
+        harness = "codex"
+        [[account.agent]]
+        name = "lab"
+        model = "$SECOND_MODEL"
+        description = "A test agent"
+        [[account.agent]]
+        name = "spare"
+        model = "$SPARE_MODEL"
+        description = "A test agent"
+        [[account.agent]]
+        name = "other"
+        model = "$OTHER_MODEL"
+        description = "A test agent"
+
+        [fallbacks]
+        lab = "spare"
     "#;
 
     fn request(agent: &str, cwd: &Path) -> RunRequest {
@@ -807,38 +882,7 @@ mod tests {
 
     #[test]
     fn a_route_that_needs_an_unset_variable_is_refused_with_what_it_is_to_the_run() {
-        let roster = Roster::from_toml(
-            r#"
-            [[account]]
-            name = "first"
-            harness = "claude"
-            [[account.agent]]
-            name = "lab"
-            model = "$FIRST_MODEL"
-            description = "A test agent"
-
-            [[account]]
-            name = "second"
-            harness = "codex"
-            [[account.agent]]
-            name = "lab"
-            model = "$SECOND_MODEL"
-            description = "A test agent"
-            [[account.agent]]
-            name = "spare"
-            model = "$SPARE_MODEL"
-            description = "A test agent"
-            [[account.agent]]
-            name = "other"
-            model = "$OTHER_MODEL"
-            description = "A test agent"
-
-            [fallbacks]
-            lab = "spare"
-        "#,
-            None,
-        )
-        .unwrap();
+        let roster = Roster::from_toml(NEEDS_VARIABLES, None).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let with = |set: &[&str], fallback: FallbackChoice| {
             let (mut settings, _) = settings(dir.path());
@@ -893,6 +937,27 @@ mod tests {
             ["example-model-30b", "example-model-30b"],
             "the run keeps the models its harnesses get"
         );
+    }
+
+    #[test]
+    fn a_bare_run_is_planned_or_refused_as_a_call_with_no_options_is() {
+        let roster = Roster::from_toml(NEEDS_VARIABLES, None).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let variables = ["FIRST_MODEL", "SECOND_MODEL", "SPARE_MODEL", "OTHER_MODEL"];
+        for lacking in [None].into_iter().chain(variables.map(Some)) {
+            let set = variables.into_iter().filter(|name| Some(*name) != lacking);
+            let (mut settings, _) = settings(dir.path());
+            settings.env = Env::from_pairs(set.map(|name| (name, "example-model-30b")));
+            for agent in roster.agents() {
+                let called = plan(&roster, &settings, request(&agent.name, dir.path()));
+                assert_eq!(
+                    bare(&roster, agent, &settings.env).map_err(PlanError::from),
+                    called.map(|run| run.routes),
+                    "{} without {lacking:?}",
+                    agent.name
+                );
+            }
+        }
     }
 
     #[test]

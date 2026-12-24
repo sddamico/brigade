@@ -11,9 +11,10 @@ use crate::capacity::{
     RouteState,
 };
 use crate::effort::Effort;
+use crate::plan::{RouteRole, Unset};
 use crate::roster::{Benchmark, BenchmarkSource, Roster, Route, Source};
 use crate::settings::Settings;
-use crate::vars::needs;
+use crate::vars::{UnsetVar, needs};
 use crate::wording::{Kinded, Reader};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -426,7 +427,60 @@ pub struct AgentView {
     pub fallback: Option<String>,
     /// Whether a run that names only the agent would start now.
     pub free: bool,
+    /// Why such a run is refused, for the text. `--json` has it in the states
+    /// of the routes.
+    #[serde(skip)]
+    pub refused: Option<RefusedView>,
     pub routes: Vec<RouteView>,
+}
+
+/// Why a run that names only an agent is refused: a route it plans needs a
+/// variable.
+#[derive(Debug)]
+pub struct RefusedView {
+    /// The agent whose route it is: the one named, or its fallback.
+    pub agent: String,
+    pub account: String,
+    /// "needs $EXAMPLE, which isn't set".
+    pub needs: String,
+    pub route: RefusedRouteView,
+}
+
+/// What the route is to the run.
+#[derive(Debug)]
+pub enum RefusedRouteView {
+    First,
+    Later {
+        /// The account of the agent's first route, which a run pinned to it
+        /// takes alone.
+        first_account: String,
+    },
+    Fallback,
+}
+
+impl RefusedView {
+    fn new(unset: Unset) -> RefusedView {
+        let Unset {
+            agent,
+            account,
+            var: UnsetVar {
+                name,
+                needed_by: _,
+                gap,
+            },
+            role,
+        } = unset;
+        RefusedView {
+            agent,
+            account,
+            needs: needs(&name, gap),
+            route: match role {
+                RouteRole::First => RefusedRouteView::First,
+                RouteRole::Later { first_account } => RefusedRouteView::Later { first_account },
+                RouteRole::Fallback { of: _, named_by: _ } => RefusedRouteView::Fallback,
+            },
+        }
+    }
 }
 
 impl AgentView {
@@ -439,6 +493,7 @@ impl AgentView {
             served_model,
             fallback,
             free,
+            refused,
             routes,
         } = agent;
         AgentView {
@@ -449,6 +504,7 @@ impl AgentView {
             served_model: served_model.map(String::from),
             fallback: fallback.map(String::from),
             free,
+            refused: refused.map(|unset| RefusedView::new(*unset)),
             routes: routes.into_iter().map(RouteView::new).collect(),
         }
     }

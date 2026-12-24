@@ -6,6 +6,7 @@
 use crate::accounts::{
     self, AccountState, At, Availability, ChangeError, Cleared, LimitInEffect, Quota, Scope, Unreadable, Usage,
 };
+use crate::plan::{self, Unset};
 use crate::roster::{Account, Agent, Benchmark, NoAccount, Origin, Roster, Route, Routes};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
@@ -233,6 +234,8 @@ pub struct ListedAgent<'a> {
     /// Whether a run that names only the agent would start now: on one of
     /// its routes, or on one of its fallback's once its own are all limited.
     pub free: bool,
+    /// Why such a run is refused, whatever its routes have room for.
+    pub refused: Option<Box<Unset>>,
     pub routes: Routes<ListedRoute<'a>>,
 }
 
@@ -278,11 +281,6 @@ pub fn agents<'a>(settings: &Settings, roster: &'a Roster, now: u64) -> Result<V
             }
         }
     }
-    let needs_unset_var: BTreeSet<&str> = listed
-        .iter()
-        .filter(|(_, routes)| routes.iter().any(|route| route.state.is_unset_var()))
-        .map(|(agent, _)| agent.name.as_str())
-        .collect();
     // A run that names only the agent looks at the agent's routes and then
     // its fallback's, by the rule its worker looks by.
     let mut starts_now: BTreeSet<&str> = BTreeSet::new();
@@ -327,12 +325,7 @@ pub fn agents<'a>(settings: &Settings, roster: &'a Roster, now: u64) -> Result<V
                 ),
                 None => (&agent.description, &agent.best_for, &agent.benchmark),
             };
-            // A run plans every route of its agent and of its fallback, and
-            // is refused when one of them needs a variable that isn't set.
-            let refused = [Some(&agent.name), agent.fallback.as_ref()]
-                .into_iter()
-                .flatten()
-                .any(|planned| needs_unset_var.contains(planned.as_str()));
+            let refused = plan::bare(roster, agent, &settings.env).err();
             ListedAgent {
                 name: &agent.name,
                 description,
@@ -340,7 +333,8 @@ pub fn agents<'a>(settings: &Settings, roster: &'a Roster, now: u64) -> Result<V
                 benchmark: benchmark.as_ref(),
                 served_model: served.map(|m| m.id.as_str()),
                 fallback: agent.fallback.as_deref(),
-                free: !refused && starts_now.contains(agent.name.as_str()),
+                free: refused.is_none() && starts_now.contains(agent.name.as_str()),
+                refused,
                 routes,
             }
         })

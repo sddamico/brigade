@@ -162,7 +162,7 @@ fn without(blank: Blank) -> &'static str {
 
 /// The variable, in whose environment, and how the run can go ahead
 /// without the route that needs it.
-fn unset(Unset { var, role }: &Unset, reader: Reader<'_>) -> String {
+fn unset(Unset { var, role, .. }: &Unset, reader: Reader<'_>) -> String {
     let unset = var.message(reader);
     match role {
         RouteRole::First => unset,
@@ -206,6 +206,8 @@ mod tests {
 
     fn unset(role: RouteRole) -> PlanError {
         PlanError::UnsetVar(Box::new(Unset {
+            agent: "lab".into(),
+            account: "second".into(),
             var: UnsetVar {
                 name: "LAB_MODEL".into(),
                 needed_by: NeededBy::route("lab", "second"),

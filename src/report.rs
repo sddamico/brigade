@@ -12,9 +12,11 @@ use crate::runs::{CancelReason, FollowUp, Limited, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
 use crate::views::capacity::{
     AccountStateView, AccountView, AgentView, BenchmarkSourceView, BenchmarkView, CauseView, LiftsView, LimitView,
-    QuotaView, RouteStateView, RouteView, SourceView, UsageStatusView, UsageView, WindowView, percent_used,
+    QuotaView, RefusedRouteView, RefusedView, RouteStateView, RouteView, SourceView, UsageStatusView, UsageView,
+    WindowView, percent_used,
 };
 use crate::views::run::RunRow;
+use crate::wording::{Reader, RunOption};
 use crate::words::listing;
 use crate::worker::{Held, Hold};
 use crate::worktree::{
@@ -531,7 +533,11 @@ pub fn agents(agents: &[AgentView], now: u64) -> String {
             "{}: {}{stop}{best_for}{score}{fallback}{}\n",
             agent.name,
             agent.description,
-            refused(agent, agents)
+            agent
+                .refused
+                .as_ref()
+                .map(|why| refused(agent, why))
+                .unwrap_or_default()
         ));
         for route in &agent.routes {
             out.push_str(&format!("  {}\n", route_line(route, now)));
@@ -540,41 +546,29 @@ pub fn agents(agents: &[AgentView], now: u64) -> String {
     out
 }
 
-/// Why a run that names only the agent is refused, when a route it plans
-/// needs a variable: the first such route of its own, else of its fallback,
-/// which no route line of the agent shows. A run pinned to the agent's first
-/// account leaves its later routes out, and one with no fallback, the
-/// fallback's. An agent's only route says what it needs on its own line, and
-/// that is all there is to say.
-fn refused(agent: &AgentView, agents: &[AgentView]) -> String {
-    let lacking = |routes: &[RouteView]| {
-        routes.iter().enumerate().find_map(|(i, route)| match &route.state {
-            RouteStateView::UnsetVar { var: _, needs } => Some((i, route.account.clone(), needs.clone())),
-            RouteStateView::Free | RouteStateView::Full | RouteStateView::Held(_) => None,
-        })
+/// Why a run that names only the agent is refused, and the option that runs
+/// without the route that needs the variable. An agent's only route says what
+/// it needs on its own line, and that is all there is to say.
+fn refused(agent: &AgentView, refused: &RefusedView) -> String {
+    let RefusedView {
+        agent: needs_it,
+        account,
+        needs,
+        route,
+    } = refused;
+    let runs_without = |option: String| format!(": {option} runs without it");
+    let (whose, without) = match route {
+        RefusedRouteView::First if agent.routes.len() == 1 => return String::new(),
+        RefusedRouteView::First => ("its route", String::new()),
+        RefusedRouteView::Later { first_account } => (
+            "its route",
+            runs_without(RunOption::Account.given_for(first_account, Reader::CommandLine)),
+        ),
+        RefusedRouteView::Fallback => (
+            needs_it.as_str(),
+            runs_without(RunOption::NoFallback.named_for(Reader::CommandLine)),
+        ),
     };
-    let fallback = agent
-        .fallback
-        .as_ref()
-        .and_then(|name| agents.iter().find(|other| &other.name == name));
-    let own = lacking(&agent.routes);
-    if own.is_some() && agent.routes.len() == 1 {
-        return String::new();
-    }
-    let (whose, account, needs, without) = if let Some((i, account, needs)) = own {
-        let first = agent.routes.first().filter(|_| i > 0);
-        let pinned = first.map(|route| format!("--account {}", shell_quote(&route.account)));
-        ("its route".to_string(), account, needs, pinned)
-    } else if let Some(fallback) = fallback
-        && let Some((_, account, needs)) = lacking(&fallback.routes)
-    {
-        (fallback.name.clone(), account, needs, Some("--no-fallback".to_string()))
-    } else {
-        return String::new();
-    };
-    let without = without
-        .map(|flag| format!(": {flag} runs without it"))
-        .unwrap_or_default();
     format!(" A run is refused while {whose} on the {account} account {needs}{without}.")
 }
 
@@ -913,9 +907,13 @@ mod tests {
         age, agents, capacity, cleared, listing, percent_used, quota_label, quota_used, route_line, said, shell_quote,
         usage_line,
     };
-    use crate::accounts::{Cause, Forgot, LimitInEffect};
+    use crate::accounts::{self, Cause, Forgot, LimitInEffect};
+    use crate::roster::Roster;
     use crate::run_id::RunId;
-    use crate::views::capacity::{AccountAgentView, LimitHold, UsedUpView};
+    use crate::testing::settings;
+    use crate::vars::Env;
+    use crate::views::capacity::{AccountAgentView, LimitHold, UsedUpView, agents_report};
+    use crate::wording::Reader;
 
     fn route(state: RouteStateView) -> RouteView {
         RouteView {
@@ -981,6 +979,7 @@ mod tests {
                 served_model: None,
                 fallback: None,
                 free: false,
+                refused: None,
                 routes: Vec::new(),
             };
             agents(&[agent], 0)
@@ -1133,91 +1132,74 @@ mod tests {
         );
     }
 
+    /// The first agent's line, with `$LAB_MODEL` as `lab_model` has it and a
+    /// usage limit on the spare account.
+    fn first_agents_line(roster: &str, lab_model: Option<&str>) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = settings(dir.path());
+        settings.env = Env::from_pairs(lab_model.map(|model| ("LAB_MODEL", model)));
+        accounts::update(&settings, "spare", |state| {
+            state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_000);
+        })
+        .saved()
+        .unwrap();
+        let roster = Roster::from_toml(roster, None).unwrap();
+        let report = agents_report(&settings, &roster, false, Reader::CommandLine).unwrap();
+        agents(&report.agents, 1_000).lines().next().unwrap().to_string()
+    }
+
+    /// An account that offers `agent` on `model`.
+    fn offers(account: &str, agent: &str, model: &str) -> String {
+        format!(
+            "[[account]]\nname = \"{account}\"\nharness = \"claude\"\n[[account.agent]]\nname = \"{agent}\"\n\
+             model = \"{model}\"\ndescription = \"A test agent\"\n"
+        )
+    }
+
     #[test]
     fn an_agent_whose_fallback_needs_an_unset_variable_says_why_a_run_is_refused() {
-        let agent = |name: &str, fallback: Option<&str>, state: RouteStateView| AgentView {
-            name: name.into(),
-            description: "A test agent".into(),
-            best_for: None,
-            benchmark: None,
-            served_model: None,
-            fallback: fallback.map(String::from),
-            free: false,
-            routes: vec![route(state)],
-        };
-        let unset = RouteStateView::UnsetVar {
-            var: "LAB_MODEL".into(),
-            needs: "needs $LAB_MODEL, which isn't set".into(),
-        };
-        let listed = agents(
-            &[
-                agent("reader", Some("writer"), RouteStateView::Free),
-                agent("writer", None, unset),
-            ],
-            0,
+        let roster = [
+            offers("home", "reader", "example-model-30b"),
+            offers("spare", "writer", "example-model-70b"),
+            offers("lab", "writer", "$LAB_MODEL"),
+            "[fallbacks]\nreader = \"writer\"\n".into(),
+        ]
+        .concat();
+        assert_eq!(
+            first_agents_line(&roster, None),
+            "reader: A test agent. Falls back to writer on a usage limit. A run is refused while writer on the lab \
+             account needs $LAB_MODEL, which isn't set: --no-fallback runs without it."
         );
-        assert!(
-            listed.starts_with(
-                "reader: A test agent. Falls back to writer on a usage limit. A run is refused while writer on the \
-                 lab account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.\n"
-            ),
-            "{listed}"
-        );
-
-        let set = agents(
-            &[
-                agent("reader", Some("writer"), RouteStateView::Free),
-                agent("writer", None, RouteStateView::Full),
-            ],
-            0,
-        );
-        assert!(
-            set.starts_with("reader: A test agent. Falls back to writer on a usage limit.\n"),
-            "{set}"
+        assert_eq!(
+            first_agents_line(&roster, Some("example-model-9b")),
+            "reader: A test agent. Falls back to writer on a usage limit.",
+            "a limit on writer refuses nothing"
         );
     }
 
     #[test]
     fn an_agent_whose_own_route_needs_an_unset_variable_says_why_a_run_is_refused() {
-        let on = |account: &str, state: RouteStateView| RouteView {
-            account: account.into(),
-            ..route(state)
-        };
-        let unset = || RouteStateView::UnsetVar {
-            var: "LAB_MODEL".into(),
-            needs: "needs $LAB_MODEL, which isn't set".into(),
-        };
-        let line = |routes: Vec<RouteView>| {
-            let agent = AgentView {
-                name: "reader".into(),
-                description: "A test agent".into(),
-                best_for: None,
-                benchmark: None,
-                served_model: None,
-                fallback: None,
-                free: false,
-                routes,
-            };
-            let listed = agents(&[agent], 0);
-            listed.lines().next().unwrap().to_string()
-        };
+        let on_spare = || offers("spare", "reader", "example-model-30b");
+        let on_lab = || offers("lab", "reader", "$LAB_MODEL");
+        let spare_first = [on_spare(), on_lab()].concat();
         assert_eq!(
-            line(vec![on("home", RouteStateView::Free), on("lab", unset())]),
+            first_agents_line(&spare_first, None),
             "reader: A test agent. A run is refused while its route on the lab account needs $LAB_MODEL, which \
-             isn't set: --account home runs without it."
+             isn't set: --account spare runs without it."
         );
         assert_eq!(
-            line(vec![on("lab", unset()), on("home", RouteStateView::Free)]),
+            first_agents_line(&[on_lab(), on_spare()].concat(), None),
             "reader: A test agent. A run is refused while its route on the lab account needs $LAB_MODEL, which \
              isn't set.",
             "a run tries its first route first, so pinning that account leaves nothing out"
         );
         assert_eq!(
-            line(vec![on("home", RouteStateView::Full), on("lab", RouteStateView::Free)]),
-            "reader: A test agent."
+            first_agents_line(&spare_first, Some("example-model-9b")),
+            "reader: A test agent.",
+            "a limit on its first route refuses nothing"
         );
         assert_eq!(
-            line(vec![on("lab", unset())]),
+            first_agents_line(&on_lab(), None),
             "reader: A test agent.",
             "its one route line already says what it needs"
         );
@@ -1244,6 +1226,7 @@ mod tests {
             served_model: None,
             fallback: None,
             free: true,
+            refused: None,
             routes: Vec::new(),
         };
         assert_eq!(
