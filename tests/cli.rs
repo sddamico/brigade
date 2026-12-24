@@ -4228,6 +4228,16 @@ agents = ["neon", "helium", "opus"]
 "#;
 
 /// The run's view once `ready` holds for it.
+/// Waits until `cli` has been called `times` times, so that what's read next
+/// isn't from before the last call.
+fn await_calls(sandbox: &Sandbox, cli: &str, times: usize) {
+    assert!(
+        eventually(Duration::from_secs(15), || calls(sandbox, cli) == times),
+        "{cli} was called {} times",
+        calls(sandbox, cli)
+    );
+}
+
 fn view_once(sandbox: &Sandbox, run: &str, ready: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
     let mut view = serde_json::Value::Null;
     assert!(
@@ -4375,9 +4385,8 @@ fn a_route_passed_over_while_full_is_taken_once_it_has_a_slot() {
     // claude is full, so opus runs on agy, hits its limit there, and waits
     // for claude's slot.
     let run = detach_with(&sandbox, &["opus", "go"], &[("FAKE_LIMIT", "agy")]).id;
-    let view = view_once(&sandbox, &run, |view| {
-        calls(&sandbox, "agy") == 1 && view["status"] == "waiting"
-    });
+    await_calls(&sandbox, "agy", 1);
+    let view = view_once(&sandbox, &run, |view| view["status"] == "waiting");
     assert_eq!(left_behind(&view), [("claude", "full"), ("agy", "limited")]);
 
     assert!(sandbox.brigade(&["cancel", &filler]).status.success());
@@ -4413,9 +4422,8 @@ fn a_route_passed_over_while_limited_is_taken_once_its_limit_resets() {
     // claude is limited, so opus runs on agy, hits its limit there too, and
     // waits them out.
     let run = detach_with(&sandbox, &["opus", "--wait", "go"], &[("FAKE_LIMIT", "agy")]).id;
-    let view = view_once(&sandbox, &run, |view| {
-        calls(&sandbox, "agy") == 1 && view["status"] == "waiting"
-    });
+    await_calls(&sandbox, "agy", 1);
+    let view = view_once(&sandbox, &run, |view| view["status"] == "waiting");
     assert_eq!(left_behind(&view), [("claude", "limited"), ("agy", "limited")]);
     assert_eq!(
         (&view["waiting_for"]["account"], &view["waiting_for"]["state"]),
@@ -4489,9 +4497,8 @@ fn a_run_that_ends_limited_after_waiting_says_how_its_route_stands_then() {
     let filler = detach_with(&sandbox, &["sonnet", "go"], &[("FAKE_SLEEP", "60")]).id;
     sandbox.harness_pid("claude");
     let run = detach_with(&sandbox, &["opus", "go"], &[("FAKE_LIMIT", "agy")]).id;
-    view_once(&sandbox, &run, |view| {
-        calls(&sandbox, "agy") == 1 && view["status"] == "waiting"
-    });
+    await_calls(&sandbox, "agy", 1);
+    view_once(&sandbox, &run, |view| view["status"] == "waiting");
 
     // Later, agy's backoff has run out and another run is trying it, and
     // claude is limited too, so the run ends.
@@ -4538,21 +4545,19 @@ max_runs = 1
     let filler = detach_with(
         &sandbox,
         &["opus", "--account", "claude-work", "go"],
-        &[("FAKE_SLEEP", "60")],
+        &[("FAKE_HOLD", "1")],
     )
     .id;
     sandbox.harness_pid("claude");
 
     // opus hits a limit on claude, then on agy, and waits for claude-work.
     let run = detach_with(&sandbox, &["opus", "go"], &[("FAKE_LIMIT", "claude agy")]).id;
-    view_once(&sandbox, &run, |view| {
-        calls(&sandbox, "agy") == 1 && view["status"] == "waiting"
-    });
+    await_calls(&sandbox, "agy", 1);
+    view_once(&sandbox, &run, |view| view["status"] == "waiting");
     // claude's limit resets, and opus hits it there again.
     pass_reset(&sandbox, "claude");
-    let view = view_once(&sandbox, &run, |view| {
-        calls(&sandbox, "claude") == 3 && view["status"] == "waiting"
-    });
+    await_calls(&sandbox, "claude", 3);
+    let view = view_once(&sandbox, &run, |view| view["status"] == "waiting");
     assert_eq!(left_behind(&view), [("claude", "limited"), ("agy", "limited")]);
     assert_eq!(view["run"]["waited"]["on"], "limit_reset", "{view}");
 
