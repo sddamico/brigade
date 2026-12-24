@@ -212,12 +212,16 @@ pub enum RosterWarning {
         /// The agents it does offer.
         offers: Vec<String>,
     },
+    /// An entry for an account the roster already has that neither defines
+    /// anything nor turns anything off, so that account stays as it was.
+    ChangesNothing { origin: Origin, account: String },
 }
 
 impl Kinded for RosterWarning {
     fn kind(&self) -> &'static str {
         match self {
             RosterWarning::TurnsOffWhatItDoesntOffer { .. } => "turns_off_what_it_doesnt_offer",
+            RosterWarning::ChangesNothing { .. } => "changes_nothing",
         }
     }
 }
@@ -243,6 +247,11 @@ impl fmt::Display for RosterWarning {
                 };
                 write!(f, "{origin}: {problem}; {hint}")
             }
+            RosterWarning::ChangesNothing { origin, account } => write!(
+                f,
+                "{origin}: account `{account}` neither defines anything nor turns anything off, so the account of \
+                 that name stays as it is; `enabled = false` turns it off, and an entry with a `harness` replaces it"
+            ),
         }
     }
 }
@@ -602,8 +611,8 @@ struct CatalogEntry {
     benchmark: Option<BenchmarkEntry>,
     /// Harness name to the model id that harness calls it.
     models: BTreeMap<String, String>,
-    /// Harness name to the efforts the model takes there, where fewer than the
-    /// harness's own.
+    /// Harness name to the efforts the model takes there: the harness's own
+    /// where unset, and none where empty.
     #[serde(default)]
     efforts: BTreeMap<String, Vec<Effort>>,
 }
@@ -689,9 +698,10 @@ struct OwnAgent {
     model: String,
     #[serde(default)]
     effort: Option<Effort>,
-    /// The efforts its model takes, where fewer than its harness's own.
+    /// The efforts its model takes: its harness's own when unset, and none when
+    /// empty.
     #[serde(default)]
-    efforts: Vec<Effort>,
+    efforts: Option<Vec<Effort>>,
     description: String,
     #[serde(default)]
     best_for: Option<String>,
@@ -722,6 +732,7 @@ struct Merged<'a> {
     served_models: Vec<Sourced<'a, ServedModelEntry>>,
     accounts: Vec<MergedAccount<'a>>,
     fallbacks: BTreeMap<&'a str, Sourced<'a, String>>,
+    warnings: Vec<RosterWarning>,
 }
 
 /// An account as the roster files lay it out: the entry that defines it, and
@@ -1063,7 +1074,7 @@ fn merge<'a>(built_in: &'a Loaded, user: Option<&'a Loaded>) -> Result<Merged<'a
             Subject::ServedModel,
             |m| &m.id,
         )?;
-        lay_accounts_over(&mut merged.accounts, &file.account, origin)?;
+        lay_accounts_over(&mut merged.accounts, &file.account, origin, &mut merged.warnings)?;
         for (agent, fallback) in &file.fallbacks {
             merged.fallbacks.insert(agent.as_str(), (fallback, origin));
         }
@@ -1097,6 +1108,7 @@ fn lay_accounts_over<'a>(
     merged: &mut Vec<MergedAccount<'a>>,
     entries: &'a [AccountEntry],
     origin: &'a Origin,
+    warnings: &mut Vec<RosterWarning>,
 ) -> Result<(), RosterError> {
     let mut seen: HashMap<&str, &AccountEntry> = HashMap::new();
     for entry in entries {
@@ -1114,7 +1126,15 @@ fn lay_accounts_over<'a>(
             .iter_mut()
             .find(|account| account.definition.0.name == entry.name)
         {
-            Some(account) if entry.only_switches() => account.switches = layer,
+            Some(account) if entry.only_switches() => {
+                if !entry.only_turns_off() {
+                    warnings.push(RosterWarning::ChangesNothing {
+                        origin: origin.clone(),
+                        account: entry.name.clone(),
+                    });
+                }
+                account.switches = layer;
+            }
             Some(account) => {
                 *account = MergedAccount {
                     definition: layer,
@@ -1224,7 +1244,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         unoffered: BTreeMap::new(),
         catalog_models: BTreeMap::new(),
         turned_off: Vec::new(),
-        warnings: Vec::new(),
+        warnings: merged.warnings.clone(),
         hosts: BuiltIn::ALL
             .into_iter()
             .map(Host::BuiltIn)
@@ -1312,7 +1332,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
                 Route {
                     agent: name.clone(),
                     account: account.name.clone(),
-                    efforts: efforts_in(&harness, entry.efforts.get(harness.name()).map_or(&[], Vec::as_slice)),
+                    efforts: efforts_in(&harness, entry.efforts.get(harness.name()).map(Vec::as_slice)),
                     harness,
                     model: model.clone(),
                     effort: None,
@@ -1351,8 +1371,9 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
             if !offered.insert(own.name.as_str()) {
                 return Err(invalid(format!("is offered twice by account `{}`", account.name)));
             }
-            check_efforts(&own.efforts, &harness).map_err(&invalid)?;
-            let efforts = efforts_in(&harness, &own.efforts);
+            let listed = own.efforts.as_deref();
+            check_efforts(listed.unwrap_or_default(), &harness).map_err(&invalid)?;
+            let efforts = efforts_in(&harness, listed);
             if let Some(effort) = own.effort.filter(|effort| !Efforts(&efforts).supports(*effort)) {
                 return Err(invalid(format!(
                     "has effort `{effort}`, but takes {}",
@@ -1451,13 +1472,10 @@ fn check_agent_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The efforts a model takes in `harness`: the ones listed for it, or every
-/// one of the harness's when none is.
-fn efforts_in(harness: &Harness, listed: &[Effort]) -> Vec<Effort> {
-    match listed {
-        [] => harness.efforts().as_slice().to_vec(),
-        listed => listed.to_vec(),
-    }
+/// The efforts a model takes in `harness`: the ones listed for it, if any, or
+/// every one of the harness's when the roster has no list.
+fn efforts_in(harness: &Harness, listed: Option<&[Effort]>) -> Vec<Effort> {
+    listed.unwrap_or(harness.efforts().as_slice()).to_vec()
 }
 
 /// What's wrong with the efforts a model is listed as taking in `harness`: the
@@ -1812,6 +1830,56 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_whose_efforts_are_empty_takes_none_and_one_without_them_takes_its_harnesss() {
+        let roster = Roster::from_test_toml(
+            r#"
+            [[catalog]]
+            name = "listed"
+            description = "A test agent"
+            models = { claude = "example-model-30b", codex = "example-model-30b" }
+            efforts = { claude = [] }
+
+            [[account]]
+            name = "claude"
+            harness = "claude"
+            agents = ["listed"]
+            [[account.agent]]
+            name = "none"
+            model = "example-model-30b"
+            efforts = []
+            description = "A test agent"
+            [[account.agent]]
+            name = "unset"
+            model = "example-model-30b"
+            description = "A test agent"
+
+            [[account]]
+            name = "codex"
+            harness = "codex"
+            agents = ["listed"]
+            "#,
+        );
+        assert_eq!(roster.routes("none")[0].efforts, []);
+        assert_eq!(roster.routes("unset")[0].efforts, BuiltIn::Claude.efforts().as_slice());
+        let [on_claude, on_codex] = roster.routes("listed")[..] else {
+            panic!("two routes")
+        };
+        assert_eq!(on_claude.efforts, []);
+        assert_eq!(on_codex.efforts, BuiltIn::Codex.efforts().as_slice());
+
+        assert_eq!(
+            invalid(
+                "[[account]]\nname = \"x\"\nharness = \"claude\"\n[[account.agent]]\nname = \"n\"\nmodel = \
+                 \"m\"\neffort = \"high\"\nefforts = []\ndescription = \"x\"\n"
+            ),
+            (
+                Subject::Agent("n".into()),
+                "has effort `high`, but takes no effort levels".into()
+            )
+        );
+    }
+
+    #[test]
     fn rejects_unknown_fields() {
         let file = user_roster("[[account]]\nname = \"x\"\nsandbox = \"none\"\n");
         assert!(matches!(Roster::load(file.path()), Err(RosterError::Parse { .. })));
@@ -2098,6 +2166,40 @@ mod tests {
             ),
             "the harness makes the entry a new definition of agy: {warning}"
         );
+    }
+
+    #[test]
+    fn an_entry_that_changes_nothing_of_the_account_of_its_name_loads_with_a_warning() {
+        for entry in [
+            "",
+            "agents = []\n",
+            "env = {}\n",
+            "enabled = true\n",
+            "disabled_agents = []\n",
+        ] {
+            let file = user_roster(&format!("[[account]]\nname = \"claude\"\n{entry}"));
+            let roster = Roster::load(file.path()).unwrap();
+            assert_eq!(roster.names(), Roster::built_in().names(), "{entry}");
+            let warnings: Vec<String> = roster.warnings().iter().map(ToString::to_string).collect();
+            assert_eq!(
+                warnings,
+                [format!(
+                    "{}: account `claude` neither defines anything nor turns anything off, so the account of that \
+                     name stays as it is; `enabled = false` turns it off, and an entry with a `harness` replaces it",
+                    file.path().display()
+                )],
+                "{entry}"
+            );
+        }
+        for entry in [
+            "name = \"claude\"\nharness = \"claude\"\nagents = []\n",
+            "name = \"claude\"\nenabled = false\n",
+            "name = \"claude\"\ndisabled_agents = [\"opus\"]\n",
+            "name = \"lab\"\n",
+        ] {
+            let file = user_roster(&format!("[[account]]\n{entry}"));
+            assert_eq!(Roster::load(file.path()).unwrap().warnings(), [], "{entry}");
+        }
     }
 
     #[test]

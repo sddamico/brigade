@@ -16,7 +16,7 @@
 
 **Harness**: a CLI an agent runs in: one of the built-in harnesses, Claude Code (`claude`), Codex (`codex`) and Antigravity (`agy`), which brigade handles in code, or a custom harness.
 
-**Effort**: a reasoning level a harness accepts. An agent can narrow the harness's levels with `efforts` in the roster. A configured `effort` or a run's `--effort` must be one of the agent's available levels. agy also lists each model once per effort, as `gemini-helium-low`; a run on such an id runs at the effort it names.
+**Effort**: a reasoning level a harness accepts. An agent can narrow the harness's levels with `efforts` in the roster, and `efforts = []` says its model takes none. A configured `effort` or a run's `--effort` must be one of the agent's available levels. agy also lists each model once per effort, as `gemini-helium-low`; a run on such an id runs at the effort it names.
 
 **Custom harness**: a harness the user declares in a `[[harness]]` table of their roster: its command line as templates, and where its output keeps the reply, session and errors. Agents run in it like a built-in one. A `[harness.host]` section, with an agents directory and a forwarder template, lets it host brigade agents too.
 
@@ -78,7 +78,7 @@
 
 **Refresh failure**: something `--refresh` couldn't read from an account (its usage, or the models its server lists) or read and couldn't record. The command line prints it to stderr; `--json` and the MCP tools list it under `refresh_failures`, with what the report shows for that account being as it was last read.
 
-**Roster warning**: something in a roster file that loads but does nothing, such as a `disabled_agents` entry naming an agent the account doesn't offer. Every command that reads the roster prints its warnings on stderr, and `brigade agents --json`, `brigade capacity --json` and their MCP tools list them in `roster_warnings`.
+**Roster warning**: something in a roster file that loads but does nothing, such as a `disabled_agents` entry naming an agent the account doesn't offer, or an `[[account]]` entry that changes nothing of the account of its name. Every command that reads the roster prints its warnings on stderr, and `brigade agents --json`, `brigade capacity --json` and their MCP tools list them in `roster_warnings`.
 
 **Team**: several runs of one agent at once, one task each.
 

@@ -535,12 +535,20 @@ fn forwarder_body(agent: Option<&Listed>, host: &Host, agents: &[Listed]) -> Str
                     listed.products(),
                 ),
                 listed.name().to_string(),
-                format!(
-                    "when it names one of: {}. If it names an effort that isn't on that list, don't run anything: \
-                     reply that {} doesn't take that effort and which ones it does",
-                    levels.join(", "),
-                    listed.name()
-                ),
+                if levels.is_empty() {
+                    format!(
+                        "never: {name} takes no effort levels. If it names one, don't run anything: reply that {name} \
+                         takes none",
+                        name = listed.name()
+                    )
+                } else {
+                    format!(
+                        "when it names one of: {}. If it names an effort that isn't on that list, don't run \
+                         anything: reply that {} doesn't take that effort and which ones it does",
+                        levels.join(", "),
+                        listed.name()
+                    )
+                },
             )
         }
         None => {
@@ -1200,6 +1208,28 @@ efforts = ["high"]
         assert!(
             skill.contains("| `lab` | Claude Code or Antigravity | `lab-claude` or `lab-agy` | Test agent |"),
             "{skill}"
+        );
+    }
+
+    #[test]
+    fn a_forwarder_never_passes_an_effort_to_an_agent_that_takes_none() {
+        let roster = Roster::from_test_toml(
+            r#"
+[[account]]
+name = "local"
+harness = "claude"
+[[account.agent]]
+name = "lab"
+model = "example-model-30b"
+description = "Test agent"
+efforts = []
+"#,
+        );
+        let files = plugin_files(&roster, "0.0.0", &templates()).unwrap();
+        let forwarder = file(&files, "plugin/codex/agents/lab.toml");
+        assert!(
+            forwarder.contains("- `--effort <level>` never: lab takes no effort levels."),
+            "{forwarder}"
         );
     }
 }

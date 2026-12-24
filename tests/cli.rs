@@ -1208,6 +1208,31 @@ fn unknown_agents_and_unsupported_efforts_are_rejected() {
 }
 
 #[test]
+fn an_agent_whose_efforts_are_empty_refuses_every_effort_and_runs_without_one() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+[[account]]
+name = "local"
+harness = "claude"
+[[account.agent]]
+name = "lab"
+model = "example-model-30b"
+description = "The local model"
+efforts = []
+"#,
+    );
+    let refused = sandbox.brigade(&["run", "lab", "--effort", "high", "x"]);
+    assert!(!refused.status.success());
+    assert_eq!(stderr(&refused), "brigade: lab takes no effort levels in Claude Code\n");
+    assert_eq!(calls(&sandbox, "claude"), 0);
+
+    let ran = sandbox.brigade(&["run", "lab", "x"]);
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    assert!(!sandbox.args("claude").contains(&"--effort".to_string()));
+}
+
+#[test]
 fn a_refused_run_doesnt_wait_for_its_task() {
     let sandbox = Sandbox::new();
     let mut refused = sandbox

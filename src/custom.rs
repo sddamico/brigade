@@ -109,12 +109,7 @@ impl CustomHarness {
         ];
         for (field, values, allowed) in fields {
             for value in values {
-                if let Some(unknown) = placeholders(value).into_iter().find(|p| !allowed.contains(p)) {
-                    return Err(format!(
-                        "has `{{{unknown}}}` in {field}, which takes {}",
-                        listed(allowed)
-                    ));
-                }
+                check_placeholders(field, value, allowed)?;
             }
         }
         let uses = |values: &[String], name: &str| values.iter().any(|v| placeholders(v).contains(&name));
@@ -138,6 +133,12 @@ impl CustomHarness {
             }
         }
         if let Some(host) = &self.host {
+            check_placeholders("host.file", &host.file, &["name"])?;
+            check_placeholders(
+                "host.template",
+                &host.template,
+                &["name", "description", "instructions", "marker"],
+            )?;
             if !placeholders(&host.file).contains(&"name") {
                 return Err("needs `{name}` in host.file".into());
             }
@@ -147,15 +148,20 @@ impl CustomHarness {
                     return Err(format!("needs `{{{needed}}}` in host.template"));
                 }
             }
-            let allowed = ["name", "description", "instructions", "marker"];
-            if let Some(unknown) = used.into_iter().find(|p| !allowed.contains(p)) {
-                return Err(format!(
-                    "has `{{{unknown}}}` in host.template, which takes {}",
-                    listed(&allowed)
-                ));
-            }
         }
         Ok(())
+    }
+}
+
+/// What's wrong with the placeholders in `field`'s template: the first that
+/// nothing fills there.
+fn check_placeholders(field: &str, template: &str, allowed: &[&str]) -> Result<(), String> {
+    match placeholders(template).into_iter().find(|p| !allowed.contains(p)) {
+        Some(unknown) => Err(format!(
+            "has `{{{unknown}}}` in {field}, which takes {}",
+            listed(allowed)
+        )),
+        None => Ok(()),
     }
 }
 
@@ -239,6 +245,37 @@ pub(crate) mod tests {
             resume_args: vec!["--resume".into(), "{session}".into()],
             output,
             host: None,
+        }
+    }
+
+    #[test]
+    fn a_hosts_templates_take_only_the_placeholders_its_forwarders_fill() {
+        let hosting = |file: &str, template: &str| CustomHarness {
+            host: Some(HostSpec {
+                agents_dir: "~/.muse/agents".into(),
+                file: file.into(),
+                template: template.into(),
+                shell_tool: default_shell_tool(),
+            }),
+            ..muse(OutputSpec::Json(pointers()))
+        };
+        let template = "# {marker}\n{name}: {description}\n{instructions}";
+        assert_eq!(hosting("{name}.md", template).check(), Ok(()));
+        for (file, template, problem) in [
+            (
+                "{name}-{model}.md",
+                template,
+                "has `{model}` in host.file, which takes `{name}`",
+            ),
+            ("lab.md", template, "needs `{name}` in host.file"),
+            (
+                "{name}.md",
+                "{marker}{instructions}{model}",
+                "has `{model}` in host.template, which takes `{name}`, `{description}`, `{instructions}`, `{marker}`",
+            ),
+            ("{name}.md", "{instructions}", "needs `{marker}` in host.template"),
+        ] {
+            assert_eq!(hosting(file, template).check(), Err(problem.into()));
         }
     }
 
