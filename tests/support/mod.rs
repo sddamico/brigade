@@ -219,9 +219,13 @@ impl Sandbox {
         fs::write(log.join("released"), "").unwrap();
     }
 
-    /// Has the next runs of `cli` under `FAKE_HOLD` wait for a release again.
+    /// Has the next runs of `cli` under `FAKE_HOLD` wait for a release again,
+    /// and `harness_pid` wait for the next one to start.
     pub fn hold_again(&self, cli: &str) {
-        fs::remove_file(self.root().join("calls").join(cli).join("released")).unwrap();
+        let log = self.root().join("calls").join(cli);
+        for left in ["released", "pid"] {
+            fs::remove_file(log.join(left)).unwrap();
+        }
     }
 
     /// When the run's lease was last renewed, in epoch seconds.
