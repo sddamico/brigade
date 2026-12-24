@@ -182,18 +182,22 @@ pub struct Output {
     pub succeeded: bool,
 }
 
-/// The attempt's output: its stdout and stderr, and the files the invocation
-/// asked the harness to write.
-pub fn read_output(invocation: &Invocation, stdout: String, stderr: String, succeeded: bool) -> Output {
+/// The attempt's output: its stdout and stderr, from their logs, and the files
+/// the invocation asked the harness to write.
+pub fn read_output(invocation: &Invocation, stdout: &Path, stderr: &Path, succeeded: bool) -> Output {
     Output {
-        stdout,
-        stderr,
-        last_message: invocation
-            .last_message
-            .as_ref()
-            .and_then(|file| fs::read_to_string(file).ok()),
+        stdout: read_lossy(stdout).unwrap_or_default(),
+        stderr: read_lossy(stderr).unwrap_or_default(),
+        last_message: invocation.last_message.as_deref().and_then(read_lossy),
         succeeded,
     }
+}
+
+/// What a harness wrote to `file`. A byte that isn't UTF-8 becomes a
+/// replacement character rather than costing the rest of the text.
+fn read_lossy(file: &Path) -> Option<String> {
+    let bytes = fs::read(file).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Everything an attempt's output shows.

@@ -673,9 +673,8 @@ fn run_harness_once(
         std::thread::sleep(POLL);
     };
 
-    let read = |file| fs::read_to_string(file).unwrap_or_default();
     let succeeded = matches!(exit, HarnessExit::Exited(status) if status.success());
-    let output = invocation::read_output(&invocation, read(&logs.stdout), read(&logs.stderr), succeeded);
+    let output = invocation::read_output(&invocation, &logs.stdout, &logs.stderr, succeeded);
     let parsed = invocation::parse(&route.harness, &output, settings.now(), settings.local_zone.as_deref());
     let status = match exit {
         HarnessExit::Exited(status) => status,

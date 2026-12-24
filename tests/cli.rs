@@ -18,6 +18,7 @@ use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Output, Stdio};
@@ -526,6 +527,19 @@ fn a_failing_harness_reports_its_error_and_logs() {
     );
     assert!(err.contains("fake codex: disk full"), "{err}");
     assert!(err.contains("[brigade] logs: "), "{err}");
+}
+
+#[test]
+fn a_failure_reason_that_isnt_all_utf8_is_still_reported() {
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command(&["run", "opus", "go"])
+        .env("FAKE_FAIL", std::ffi::OsStr::from_bytes(b"disk \xff full"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(err.contains("fake claude: disk \u{fffd} full"), "{err}");
 }
 
 #[test]
@@ -2220,6 +2234,39 @@ fn a_custom_harness_runs_agents_from_its_roster_declaration() {
         "{}",
         stderr(&limited)
     );
+}
+
+#[test]
+fn a_reply_that_isnt_all_utf8_still_comes_back() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+[[harness]]
+name = "plain"
+program = "muse-code"
+args = ["--model", "{model}"]
+
+[harness.output]
+format = "text"
+
+[[account]]
+name = "plain"
+harness = "plain"
+
+[[account.agent]]
+name = "plain"
+model = "muse-2"
+description = "Plain text"
+"#,
+    );
+    let output = sandbox
+        .command(&["run", "plain", "go"])
+        .env("FAKE_CASE", "not-utf8-reply")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    let out = stdout(&output);
+    assert!(out.starts_with("caf\u{fffd} reply\n"), "{out}");
 }
 
 #[test]
