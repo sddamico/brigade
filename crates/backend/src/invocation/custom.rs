@@ -1,12 +1,12 @@
 //! How a custom harness runs: its command line filled from the roster's
 //! templates, and its output read by the roster's output spec.
 
-use super::{Output, ParseFailure, Read, Reply, Request};
+use super::{HarnessLimit, LimitScope, Output, ParseFailure, Read, Reply, Request};
 use brigade_domain::access::Access;
 use brigade_domain::custom::{CustomHarness, OutputSpec, fill, placeholders};
 use serde_json::Value;
 
-/// The harness's command line for a run, without the agent's own args.
+/// The harness's command line for a run.
 pub(super) fn args(harness: &CustomHarness, req: &Request, prompt: &str) -> Vec<String> {
     let cwd = req.cwd.to_string_lossy();
     let effort = req.effort.map(|e| e.as_str()).unwrap_or_default();
@@ -32,6 +32,7 @@ pub(super) fn args(harness: &CustomHarness, req: &Request, prompt: &str) -> Vec<
     if req.resume.is_some() {
         out.extend(harness.resume_args.iter().map(|a| fill(a, &values)));
     }
+    out.extend_from_slice(&req.resolved.args);
     out
 }
 
@@ -42,7 +43,7 @@ pub(super) fn prompt_in_args(harness: &CustomHarness) -> bool {
 
 /// The reply or failure the harness's output spec finds, and the session at
 /// its `session` pointer, whether or not the run succeeded.
-pub(super) fn reply(harness: &CustomHarness, output: &Output, limited: impl Fn(String) -> ParseFailure) -> Read {
+pub(super) fn reply(harness: &CustomHarness, output: &Output) -> Read {
     let program = &harness.program;
     let signs = harness.output.limit_signs();
     let stderr = &output.stderr;
@@ -89,6 +90,16 @@ pub(super) fn reply(harness: &CustomHarness, output: &Output, limited: impl Fn(S
     (result, session)
 }
 
+/// The spec has nothing on what a limit covers or when it resets, so one is
+/// taken to be the model's.
+fn limited(message: String) -> ParseFailure {
+    ParseFailure::Limited(HarnessLimit {
+        message,
+        scope: LimitScope::Model,
+        resets_at: None,
+    })
+}
+
 /// A JSON value as text; null and false say nothing. An empty string is a
 /// reply, as a built-in harness's empty reply is.
 fn text(value: &Value) -> Option<String> {
@@ -121,7 +132,7 @@ fn stderr_line(stderr: &str, signs: &[String]) -> String {
 mod tests {
     use super::super::tests::{muse, pointers};
     use super::*;
-    use crate::invocation::{HarnessLimit, LimitScope, Parsed, parse};
+    use crate::invocation::{Parsed, parse};
     use brigade_domain::effort::Effort;
     use brigade_domain::harness::{BuiltIn, Harness};
     use brigade_domain::vars::Resolved;

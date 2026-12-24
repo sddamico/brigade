@@ -15,7 +15,7 @@ use crate::usage;
 use crate::worker_log::WorkerLog;
 use crate::worktree::{self, Finish};
 use brigade_domain::limits::{
-    AccountState, At, Cause, FIVE_HOURS_MINS, LimitInEffect, Scope, Usage, UsageStatus, WEEK_MINS, Window,
+    AccountState, At, Cause, FIVE_HOURS_MINS, LimitInEffect, Scope, Usage, WEEK_MINS, Window,
 };
 use brigade_domain::run_id::RunId;
 use std::fs;
@@ -462,12 +462,7 @@ fn holding_after_quotas(
 fn stored_usage(reported: RunUsage, at: u64) -> Usage {
     Usage {
         at,
-        status: match reported.status {
-            invocation::UsageStatus::Allowed => UsageStatus::Allowed,
-            invocation::UsageStatus::AllowedWarning => UsageStatus::AllowedWarning,
-            invocation::UsageStatus::Rejected => UsageStatus::Rejected,
-            invocation::UsageStatus::Other(status) => UsageStatus::Other(status),
-        },
+        status: reported.status,
         window: match reported.window {
             Some(UsageWindow::FiveHour) => Window::Minutes(FIVE_HOURS_MINS),
             Some(UsageWindow::SevenDay) => Window::Minutes(WEEK_MINS),

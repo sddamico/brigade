@@ -9,10 +9,12 @@
     reason = "the times a test generates are far from any limit, and local_time writes them in ASCII"
 )]
 
-use brigade::invocation::{claude_reset, codex_reset};
+use brigade::harness::{BuiltIn, Harness};
+use brigade::invocation::{HarnessLimit, Output, ParseFailure, claude_reset, parse};
 use brigade::time::{local_time, next_local, utc_epoch, utc_timestamp};
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, TestRunner};
+use serde_json::json;
 use std::sync::{Mutex, PoisonError};
 
 unsafe extern "C" {
@@ -122,6 +124,22 @@ impl Shown {
     }
 }
 
+/// When a Codex limit resets that says to try again at `when`, if that's still
+/// to come.
+fn codex_reset(when: &str, now: u64) -> Option<u64> {
+    let message = format!("You’ve hit your usage limit. Visit https://example.com or try again at {when}");
+    let output = Output {
+        stdout: json!({"type": "turn.failed", "error": {"message": message}}).to_string(),
+        stderr: String::new(),
+        last_message: None,
+        succeeded: false,
+    };
+    match parse(&Harness::BuiltIn(BuiltIn::Codex), &output, now, None).result {
+        Err(ParseFailure::Limited(HarnessLimit { resets_at, .. })) => resets_at,
+        other => panic!("expected a limit, got {other:?}"),
+    }
+}
+
 /// Whether the clock shows `at`'s time twice, before and after it's put back.
 /// The wording doesn't say which is meant, and in that hour brigade can read
 /// the wrong one, or the next day's.
@@ -148,8 +166,9 @@ fn a_reset_worded_with_its_date_is_read_as_that_time() {
             claude,
             local_time(now)
         );
-        let codex = format!("or try again at {} {}", shown.codex_date(), shown.codex_clock());
-        prop_assert_eq!(codex_reset(&codex, now), Some(at), "{} at {}", codex, local_time(now));
+        let codex = format!("{} {}", shown.codex_date(), shown.codex_clock());
+        let to_come = Some(at).filter(|at| *at > now);
+        prop_assert_eq!(codex_reset(&codex, now), to_come, "{} at {}", codex, local_time(now));
         Ok(())
     });
 }
@@ -169,7 +188,7 @@ fn a_reset_worded_as_a_clock_time_is_the_next_time_the_clock_shows_it() {
             claude,
             local_time(now)
         );
-        let codex = format!("or try again at {}", shown.codex_clock());
+        let codex = shown.codex_clock();
         prop_assert_eq!(codex_reset(&codex, now), Some(at), "{} at {}", codex, local_time(now));
         Ok(())
     });
@@ -207,7 +226,7 @@ fn a_clock_time_already_past_is_the_same_clock_time_on_the_next_day_across_a_dst
         ] {
             assert_eq!(next_local(9, 0, now), Some(tomorrow));
             assert_eq!(claude_reset("9am", now, None), Some(tomorrow));
-            assert_eq!(codex_reset("try again at 9:00 AM.", now), Some(tomorrow));
+            assert_eq!(codex_reset("9:00 AM.", now), Some(tomorrow));
         }
     });
 }
