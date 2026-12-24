@@ -2,14 +2,30 @@
 # Runs the tests that start processes and race them, over and over, to find the
 # ones that only fail now and then: tests/cli/ and the crates' own. Two of
 # each go at once, since a busy machine is where such a test fails. Every round
-# runs whatever fails, and the tests that did are listed at the end.
+# runs whatever fails, and the tests that did are listed at the end. A round
+# that takes far too long is stuck: it stops there and names the tests that
+# were still going.
 # Usage: scripts/repeat-tests <rounds>
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 rounds=${1:?usage: scripts/repeat-tests <rounds>}
+# Seconds. A round takes a few minutes on the slowest machine CI has.
+round_limit=900
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
+
+# The tests in a log that ran for over a minute and never ended.
+stuck_in() {
+  sed -n 's/^test \(.*\) has been running for over .*/\1/p' "$1" | while read -r name; do
+    grep -qF "test $name ... " "$1" || echo "$name"
+  done
+}
+
+stop_tree() {
+  for child in $(pgrep -P "$1"); do stop_tree "$child"; done
+  kill "$1" 2> /dev/null || true
+}
 
 cargo test --locked --no-run --lib --bins --test cli
 for round in $(seq "$rounds"); do
@@ -18,7 +34,20 @@ for round in $(seq "$rounds"); do
     # Cargo's own failure is the tests', which the log tells.
     (cargo test --locked --no-fail-fast --lib --bins --test cli > "$log" 2>&1 || touch "$log.failed") &
   done
-  wait
+  started=$SECONDS
+  while [ -n "$(jobs -rp)" ]; do
+    if [ $((SECONDS - started)) -gt "$round_limit" ]; then
+      echo "round $round is stuck after $round_limit seconds, in:"
+      for log in "$logs/$round"-?; do stuck_in "$log"; done | sort | uniq -c
+      echo "::group::what is running"
+      ps -eo pid,ppid,etime,stat,args | cut -c1-200
+      echo "::endgroup::"
+      for job in $(jobs -rp); do stop_tree "$job"; done
+      exit 1
+    fi
+    sleep 1
+  done
+  echo "round $round took $((SECONDS - started)) seconds"
   for log in "$logs/$round"-?.failed; do
     [ -e "$log" ] || continue
     echo "::group::round $round failed"
