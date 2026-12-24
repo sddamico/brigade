@@ -10,7 +10,7 @@
 
 use crate::access::Access;
 use crate::accounts::{Cause, ChangeError, Lifts, LimitInEffect, Scope, Unreadable};
-use crate::effort::{Effort, Efforts};
+use crate::effort::Effort;
 use crate::events::{self, LogError};
 use crate::harness::{self, Harness};
 use crate::json;
@@ -127,7 +127,7 @@ pub struct StoredRoute {
 
 impl StoredRoute {
     pub fn supports(&self, effort: Effort) -> bool {
-        Efforts(&self.efforts).supports(effort)
+        self.efforts.contains(&effort)
     }
 
     /// The effort a run asking for `asked` gets on this route: that one if

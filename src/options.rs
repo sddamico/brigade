@@ -1,0 +1,57 @@
+//! Reading a call's options into what the library takes, for the command line
+//! and the MCP tools alike.
+
+use crate::plan::FallbackChoice;
+use crate::wording::{Kinded, Reader, RunOption};
+
+/// A call names an agent to fall back to, and says not to fall back.
+#[derive(Debug, PartialEq)]
+pub struct FallbackAndNoFallback;
+
+impl Kinded for FallbackAndNoFallback {
+    fn kind(&self) -> &'static str {
+        "fallback_and_no_fallback"
+    }
+
+    fn message(&self, reader: Reader<'_>) -> String {
+        format!(
+            "{} and {} can't go together",
+            RunOption::Fallback.named_for(reader),
+            RunOption::NoFallback.named_for(reader)
+        )
+    }
+}
+
+/// The choice a call makes with its two options: an agent to fall back to, and
+/// not falling back at all.
+pub fn fallback_choice(fallback: Option<String>, no_fallback: bool) -> Result<FallbackChoice, FallbackAndNoFallback> {
+    match (fallback, no_fallback) {
+        (Some(_), true) => Err(FallbackAndNoFallback),
+        (Some(agent), false) => Ok(FallbackChoice::Agent(agent)),
+        (None, true) => Ok(FallbackChoice::None),
+        (None, false) => Ok(FallbackChoice::Roster),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_cant_both_name_a_fallback_and_refuse_one() {
+        let both = fallback_choice(Some("writer".into()), true).unwrap_err();
+        assert_eq!(
+            both.message(Reader::CommandLine),
+            "--fallback and --no-fallback can't go together"
+        );
+        assert_eq!(
+            both.message(Reader::Session { host: "Codex" }),
+            "`fallback` and `no_fallback` can't go together"
+        );
+        assert_eq!(
+            fallback_choice(None, false),
+            Ok(FallbackChoice::Roster),
+            "a call that says nothing gets the roster's fallback"
+        );
+    }
+}

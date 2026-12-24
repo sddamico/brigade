@@ -12,8 +12,9 @@ use crate::capacity;
 use crate::effort::Effort;
 use crate::events::{self, Event, EventName, LogError};
 use crate::json;
+use crate::options;
 use crate::output::{heed, say, warn};
-use crate::plan::{self, FallbackChoice, RunRequest};
+use crate::plan::{self, RunRequest};
 use crate::roster::{Roster, RosterError};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
@@ -600,7 +601,7 @@ impl Server {
             .map_err(|refusal| InvalidArguments::of("cwd", refusal.message_for(&self.host())))?;
         let roster = self.roster()?;
         let request = RunRequest {
-            fallback: FallbackChoice::from_options(args.fallback, args.no_fallback)?,
+            fallback: options::fallback_choice(args.fallback, args.no_fallback)?,
             cwd,
             agent: args.agent,
             model: args.model,

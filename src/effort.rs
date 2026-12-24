@@ -45,28 +45,13 @@ impl fmt::Display for Effort {
     }
 }
 
-pub struct Efforts<'a>(pub(crate) &'a [Effort]);
-
-impl<'a> Efforts<'a> {
-    pub fn as_slice(&self) -> &'a [Effort] {
-        self.0
-    }
-
-    pub fn supports(&self, effort: Effort) -> bool {
-        self.0.contains(&effort)
-    }
-}
-
-impl fmt::Display for Efforts<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some((first, rest)) = self.0.split_first() else {
-            return f.write_str("no effort levels");
-        };
-        write!(f, "effort {first}")?;
-        for effort in rest {
-            write!(f, ", {effort}")?;
-        }
-        Ok(())
+/// The efforts something takes, as a message says it after "takes": "effort
+/// low, medium, high".
+pub fn phrase(efforts: &[Effort]) -> String {
+    let names: Vec<&str> = efforts.iter().map(|effort| effort.as_str()).collect();
+    match names.as_slice() {
+        [] => "no effort levels".into(),
+        names => format!("effort {}", names.join(", ")),
     }
 }
 

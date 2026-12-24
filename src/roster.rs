@@ -4,7 +4,7 @@
 //! run takes the first route with capacity, in account order.
 
 use crate::custom::CustomHarness;
-use crate::effort::{Effort, Efforts};
+use crate::effort::{self, Effort};
 use crate::harness::{self, BuiltIn, Harness, Host};
 use crate::names::{NAME_RULE, is_valid_name};
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, is_blank};
@@ -153,10 +153,6 @@ impl Route {
     pub fn resolve(&self, vars: &Env) -> Result<Resolved, UnsetVar> {
         let needed = NeededBy::route(&self.agent, &self.account);
         needed.resolve(needed.expand_model(&self.model, vars)?, &self.env, &self.args, vars)
-    }
-
-    pub fn efforts(&self) -> Efforts<'_> {
-        Efforts(&self.efforts)
     }
 
     /// The model as a listing names it: the template when a variable it reads
@@ -1524,10 +1520,10 @@ fn own_offer(
     let listed = own.efforts.as_deref();
     check_efforts(listed.unwrap_or_default(), &harness).map_err(&invalid)?;
     let efforts = efforts_in(&harness, listed);
-    if let Some(effort) = own.effort.filter(|effort| !Efforts(&efforts).supports(*effort)) {
+    if let Some(effort) = own.effort.filter(|effort| !efforts.contains(effort)) {
         return Err(invalid(format!(
             "has effort `{effort}`, but takes {}",
-            Efforts(&efforts)
+            effort::phrase(&efforts)
         )));
     }
     let benchmark = catalog.benchmark(own.benchmark.as_ref()).map_err(&invalid)?;
@@ -1596,15 +1592,18 @@ fn check_agent_name(name: &str) -> Result<(), String> {
 /// The efforts a model takes in `harness`: the ones listed for it, if any, or
 /// every one of the harness's when the roster has no list.
 fn efforts_in(harness: &Harness, listed: Option<&[Effort]>) -> Vec<Effort> {
-    listed.unwrap_or(harness.efforts().as_slice()).to_vec()
+    listed.unwrap_or(harness.efforts()).to_vec()
 }
 
 /// What's wrong with the efforts a model is listed as taking in `harness`: the
 /// first its harness doesn't take.
 fn check_efforts(listed: &[Effort], harness: &Harness) -> Result<(), String> {
     let supported = harness.efforts();
-    match listed.iter().find(|effort| !supported.supports(**effort)) {
-        Some(effort) => Err(format!("takes effort `{effort}` in {harness}, which takes {supported}")),
+    match listed.iter().find(|effort| !supported.contains(effort)) {
+        Some(effort) => Err(format!(
+            "takes effort `{effort}` in {harness}, which takes {}",
+            effort::phrase(supported)
+        )),
         None => Ok(()),
     }
 }
@@ -1669,7 +1668,7 @@ mod tests {
             panic!("two routes")
         };
         assert_eq!(via_claude.model, "example-claude-model");
-        assert_eq!(via_claude.efforts, BuiltIn::Claude.efforts().as_slice());
+        assert_eq!(via_claude.efforts, BuiltIn::Claude.efforts());
         assert_eq!(via_agy.model, "example-agy-model");
         assert_eq!(via_agy.harness, Harness::BuiltIn(BuiltIn::Agy));
         assert_eq!(via_agy.efforts, [Effort::Low, Effort::Medium, Effort::High]);
@@ -1992,15 +1991,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(routes(&roster, "none")[0].efforts, []);
-        assert_eq!(
-            routes(&roster, "unset")[0].efforts,
-            BuiltIn::Claude.efforts().as_slice()
-        );
+        assert_eq!(routes(&roster, "unset")[0].efforts, BuiltIn::Claude.efforts());
         let [on_claude, on_codex] = routes(&roster, "listed")[..] else {
             panic!("two routes")
         };
         assert_eq!(on_claude.efforts, []);
-        assert_eq!(on_codex.efforts, BuiltIn::Codex.efforts().as_slice());
+        assert_eq!(on_codex.efforts, BuiltIn::Codex.efforts());
 
         assert_eq!(
             invalid(

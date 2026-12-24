@@ -1,7 +1,8 @@
 //! What brigade's frontends say about what the rest of brigade returns: the
 //! kind a caller can branch on, and a sentence for whoever reads it.
 
-pub mod accounts;
+mod accounts;
+mod plan;
 pub mod runs;
 
 /// Who reads a message, which decides how it names what they can do next.

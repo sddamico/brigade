@@ -4,16 +4,13 @@
 //! that starts runs share them.
 
 use crate::access::Access;
-use crate::effort::{Effort, Efforts};
+use crate::effort::Effort;
 use crate::harness::Harness;
-use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route, Routes, TurnOff, turned_off_by};
+use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route, Routes, TurnOff};
 use crate::runs::{NewRun, StoredRoute, Task};
 use crate::settings::{MAX_DEPTH, Settings};
 use crate::vars::{Env, UnsetVar, is_blank};
-use crate::wording::{Kinded, Reader, RunOption};
-use crate::words::listing;
 use crate::worktree::{self, CantBranch};
-use std::fmt;
 use std::path::PathBuf;
 
 /// What a caller asks for when it starts a run, but for the task, which
@@ -45,19 +42,6 @@ pub enum FallbackChoice {
     Roster,
     Agent(String),
     None,
-}
-
-impl FallbackChoice {
-    /// The choice a call makes with its two options: an agent to fall back
-    /// to, and not falling back at all.
-    pub fn from_options(fallback: Option<String>, no_fallback: bool) -> Result<FallbackChoice, PlanError> {
-        match (fallback, no_fallback) {
-            (Some(_), true) => Err(PlanError::FallbackAndNoFallback),
-            (Some(agent), false) => Ok(FallbackChoice::Agent(agent)),
-            (None, true) => Ok(FallbackChoice::None),
-            (None, false) => Ok(FallbackChoice::Roster),
-        }
-    }
 }
 
 /// Why a run can't start as asked.
@@ -104,7 +88,6 @@ pub enum PlanError {
     /// The run asked for a worktree where there is nothing to make one from.
     Worktree(CantBranch),
     FallbackWithResume,
-    FallbackAndNoFallback,
     EmptyTask,
     BadCwd {
         cwd: PathBuf,
@@ -117,23 +100,6 @@ pub enum PlanError {
 pub enum Blank {
     Model,
     Resume,
-}
-
-impl Blank {
-    fn option(self) -> RunOption {
-        match self {
-            Blank::Model => RunOption::Model,
-            Blank::Resume => RunOption::Resume,
-        }
-    }
-
-    /// What leaving the option out does.
-    fn without(self) -> &'static str {
-        match self {
-            Blank::Model => "run the agent's own model",
-            Blank::Resume => "start a new session",
-        }
-    }
 }
 
 /// A variable a route of the run needs that isn't set.
@@ -171,190 +137,6 @@ pub enum NamedBy {
     Call,
     /// The roster, whether or not the call names the same agent.
     Roster,
-}
-
-impl Kinded for PlanError {
-    fn kind(&self) -> &'static str {
-        match self {
-            PlanError::InCodexSandbox => "in_codex_sandbox",
-            PlanError::TooDeep { .. } => "too_deep",
-            PlanError::NoAgent(NoAgent::Unknown { .. }) => "no_such_agent",
-            PlanError::NoAgent(NoAgent::NotOffered { .. }) => "not_offered",
-            PlanError::NoAgent(NoAgent::TurnedOff { .. }) => "turned_off",
-            PlanError::NoAccount(no_account) => no_account.kind(),
-            PlanError::AccountDoesntOffer { turned_off: None, .. } => "account_doesnt_offer",
-            PlanError::AccountDoesntOffer {
-                turned_off: Some(_), ..
-            } => "turned_off_on_account",
-            PlanError::ResumeNeedsAccount { .. } => "resume_needs_account",
-            PlanError::EffortNotTaken { .. } => "effort_not_taken",
-            PlanError::CantResume { .. } => "cant_resume",
-            PlanError::Fallback {
-                error: FallbackError::ItSelf,
-                ..
-            } => "fallback_to_itself",
-            PlanError::Fallback {
-                error: FallbackError::NoAgent(NoAgent::Unknown { .. }),
-                ..
-            } => "no_such_fallback",
-            PlanError::Fallback {
-                error: FallbackError::NoAgent(NoAgent::NotOffered { .. }),
-                ..
-            } => "fallback_not_offered",
-            PlanError::Fallback {
-                error: FallbackError::NoAgent(NoAgent::TurnedOff { .. }),
-                ..
-            } => "fallback_turned_off",
-            PlanError::UnsetVar(_) => "unset_var",
-            PlanError::Blank(Blank::Model) => "blank_model",
-            PlanError::Blank(Blank::Resume) => "blank_resume",
-            PlanError::WorktreeNeedsWrite => "worktree_needs_write",
-            PlanError::WorktreeWithResume => "worktree_with_resume",
-            PlanError::Worktree(cant) => cant.kind(),
-            PlanError::FallbackWithResume => "fallback_with_resume",
-            PlanError::FallbackAndNoFallback => "fallback_and_no_fallback",
-            PlanError::EmptyTask => "empty_task",
-            PlanError::BadCwd { .. } => "bad_cwd",
-        }
-    }
-
-    /// Each option the refusal names is named as its reader passes it.
-    fn message(&self, reader: Reader<'_>) -> String {
-        let option = |option: RunOption| option.named_for(reader);
-        match self {
-            PlanError::InCodexSandbox => String::from(
-                "can't start a run inside Codex's sandbox, where a run ends with the shell call that started it and \
-                 the agent's CLI may not reach its API. Run brigade with `sandbox_permissions: \
-                 \"require_escalated\"`, or outside the sandbox",
-            ),
-            PlanError::TooDeep { depth } => format!(
-                "this is already a depth-{depth} brigade worker, and runs nest at most {MAX_DEPTH} deep; do the task \
-                 yourself"
-            ),
-            PlanError::NoAgent(no_agent) => no_agent.to_string(),
-            PlanError::NoAccount(no_account) => no_account.to_string(),
-            PlanError::AccountDoesntOffer {
-                account,
-                agent,
-                offered_by,
-                turned_off,
-            } => {
-                let one = offered_by.len() == 1;
-                let (doesnt, they_do) = match turned_off {
-                    Some(turn_off) => (
-                        format!(
-                            "{agent} is turned off by {}",
-                            turned_off_by(std::slice::from_ref(&**turn_off), None)
-                        ),
-                        if one { "account offers it" } else { "accounts offer it" },
-                    ),
-                    None => (
-                        format!("the {account} account doesn't offer {agent}"),
-                        if one { "account does" } else { "accounts do" },
-                    ),
-                };
-                format!("{doesnt}; the {} {they_do}", and_list(offered_by))
-            }
-            PlanError::ResumeNeedsAccount { agent, accounts } => format!(
-                "{agent} is offered by the {} accounts; say which one the session is on with {}",
-                and_list(accounts),
-                option(RunOption::Account)
-            ),
-            PlanError::EffortNotTaken { agent, routes } => {
-                let takes = match routes.as_slice() {
-                    [only] => format!("{} in {}", Efforts(&only.takes), only.harness.product()),
-                    routes => routes
-                        .iter()
-                        .map(|route| {
-                            let RouteEfforts {
-                                account,
-                                harness,
-                                takes,
-                            } = route;
-                            format!("{} in {} on the {account} account", Efforts(takes), harness.product())
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", and "),
-                };
-                format!("{agent} takes {takes}")
-            }
-            PlanError::CantResume { agent, harness } => {
-                format!("{agent} runs in {harness}, which can't continue a session: its harness has no resume_args")
-            }
-            PlanError::Fallback { agent, error } => format!("{agent} {error}"),
-            PlanError::UnsetVar(unset) => unset.message(reader),
-            PlanError::Blank(blank) => format!(
-                "{} is blank; leave it out to {}",
-                option(blank.option()),
-                blank.without()
-            ),
-            PlanError::WorktreeNeedsWrite => format!(
-                "{} needs {}: brigade commits the run's changes on the worktree's branch",
-                option(RunOption::Worktree),
-                option(RunOption::Write)
-            ),
-            PlanError::WorktreeWithResume => format!(
-                "{} can't go with {}: a session continues in the directory it ran in",
-                option(RunOption::Worktree),
-                option(RunOption::Resume)
-            ),
-            PlanError::Worktree(cant) => cant.message(reader),
-            PlanError::FallbackWithResume => format!(
-                "{} can't go with {}: only the session's own harness can continue it",
-                option(RunOption::Fallback),
-                option(RunOption::Resume)
-            ),
-            PlanError::FallbackAndNoFallback => format!(
-                "{} and {} can't go together",
-                option(RunOption::Fallback),
-                option(RunOption::NoFallback)
-            ),
-            PlanError::EmptyTask => "the task is empty".into(),
-            PlanError::BadCwd { cwd, why } => format!("can't use {} as the cwd: {why}", cwd.display()),
-        }
-    }
-}
-
-impl Unset {
-    /// The variable, in whose environment, and how the run can go ahead
-    /// without the route that needs it.
-    fn message(&self, reader: Reader<'_>) -> String {
-        let unset = self.var.message(reader);
-        match &self.role {
-            RouteRole::First => unset,
-            RouteRole::Later { first_account } => format!(
-                "{unset}; {} runs without that route",
-                RunOption::Account.given_for(first_account, reader)
-            ),
-            RouteRole::Fallback {
-                of,
-                named_by: NamedBy::Call,
-            } => format!(
-                "{unset}; it's {of}'s fallback, so leave out {} to run without it",
-                RunOption::Fallback.named_for(reader)
-            ),
-            RouteRole::Fallback {
-                of,
-                named_by: NamedBy::Roster,
-            } => format!(
-                "{unset}; it's {of}'s fallback, so {} runs without it",
-                RunOption::NoFallback.named_for(reader)
-            ),
-        }
-    }
-}
-
-/// The error as the command line says it.
-impl fmt::Display for PlanError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message(Reader::CommandLine))
-    }
-}
-
-/// "claude, codex and agy".
-fn and_list(names: &[String]) -> String {
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    listing(&names, "and")
 }
 
 /// The task as a run takes it, or the refusal of an empty one.
@@ -498,7 +280,7 @@ fn own_routes<'a>(roster: &Roster, agent: &'a Agent, request: &RunRequest) -> Re
     };
     routes
         .clone()
-        .filter(|route| route.efforts().supports(effort))
+        .filter(|route| route.efforts.contains(&effort))
         .ok_or_else(|| PlanError::EffortNotTaken {
             agent: agent.name.clone(),
             routes: routes
@@ -532,7 +314,7 @@ mod tests {
     use super::*;
     use crate::fixtures::{git, settings};
     use crate::harness::BuiltIn;
-    use crate::vars::{NeededBy, VarGap};
+    use crate::roster::{Origin, Switch};
     use std::path::Path;
 
     /// reader runs on two accounts, and falls back to writer, which falls
@@ -623,10 +405,9 @@ mod tests {
             "reader's model doesn't take max in agy"
         );
 
-        let none_takes_it = asking(Effort::Ultra).unwrap_err();
         use Effort::*;
         assert_eq!(
-            none_takes_it,
+            asking(Ultra).unwrap_err(),
             PlanError::EffortNotTaken {
                 agent: "reader".into(),
                 routes: vec![
@@ -642,11 +423,6 @@ mod tests {
                     },
                 ],
             }
-        );
-        assert_eq!(
-            none_takes_it.to_string(),
-            "reader takes effort low, medium, high, xhigh, max in Claude Code on the work account, and effort low, \
-             medium, high in Antigravity on the home account"
         );
     }
 
@@ -746,29 +522,23 @@ mod tests {
                 account: Some(account.into()),
                 ..request(agent, dir.path())
             };
-            let refused = plan(&roster, &settings, request).unwrap_err();
-            (refused.kind(), refused.to_string())
+            plan(&roster, &settings, request).unwrap_err()
         };
         assert_eq!(
             on("reader", "nope"),
-            (
-                "no_such_account",
-                "there's no account `nope`; the accounts are work, home and side".into()
-            )
-        );
-        assert_eq!(
-            on("reader", "side"),
-            (
-                "account_doesnt_offer",
-                "the side account doesn't offer reader; the work and home accounts do".into()
-            )
+            PlanError::NoAccount(NoAccount::Unknown {
+                name: "nope".into(),
+                known: vec!["work".into(), "home".into(), "side".into()],
+            })
         );
         assert_eq!(
             on("writer", "work"),
-            (
-                "account_doesnt_offer",
-                "the work account doesn't offer writer; the side account does".into()
-            )
+            PlanError::AccountDoesntOffer {
+                account: "work".into(),
+                agent: "writer".into(),
+                offered_by: vec!["side".into()],
+                turned_off: None,
+            }
         );
     }
 
@@ -845,7 +615,6 @@ mod tests {
         };
         let refused = plan(&roster, &settings, request("spare", dir.path())).unwrap_err();
         assert_eq!(refused, PlanError::NoAgent(not_offered.clone()));
-        assert_eq!(refused.kind(), "not_offered");
         let request = RunRequest {
             fallback: FallbackChoice::Agent("spare".into()),
             ..request("reader", dir.path())
@@ -858,7 +627,6 @@ mod tests {
                 error: FallbackError::NoAgent(not_offered),
             }
         );
-        assert_eq!(refused.kind(), "fallback_not_offered");
     }
 
     #[test]
@@ -908,50 +676,53 @@ mod tests {
             None,
         )
         .unwrap();
-        let refused = |request| {
-            let refused = plan(&roster, &settings, request).unwrap_err();
-            (refused.kind(), refused.to_string())
+        let refused = |request| plan(&roster, &settings, request).unwrap_err();
+        let on = |account: &str, by| TurnOff {
+            account: account.into(),
+            by,
+            origin: Origin::BuiltIn,
         };
         assert_eq!(
             refused(request("checker", dir.path())),
-            (
-                "turned_off",
-                "agent `checker` is turned off by `enabled = false` on account `home` in built-in roster".into()
-            )
+            PlanError::NoAgent(NoAgent::TurnedOff {
+                name: "checker".into(),
+                by: vec![on("home", Switch::Enabled)],
+            })
         );
         assert_eq!(
             refused(RunRequest {
                 fallback: FallbackChoice::Agent("writer".into()),
                 ..request("reader", dir.path())
             }),
-            (
-                "fallback_turned_off",
-                "reader can't fall back to `writer`, which is turned off by `disabled_agents` on account `side` in \
-                 built-in roster"
-                    .into()
-            )
+            PlanError::Fallback {
+                agent: "reader".into(),
+                error: FallbackError::NoAgent(NoAgent::TurnedOff {
+                    name: "writer".into(),
+                    by: vec![on("side", Switch::DisabledAgents)],
+                }),
+            }
         );
         assert_eq!(
             refused(RunRequest {
                 account: Some("home".into()),
                 ..request("reader", dir.path())
             }),
-            (
-                "account_turned_off",
-                "account `home` is turned off by `enabled = false` in built-in roster".into()
-            )
+            PlanError::NoAccount(NoAccount::TurnedOff {
+                name: "home".into(),
+                origin: Origin::BuiltIn,
+            })
         );
         assert_eq!(
             refused(RunRequest {
                 account: Some("lab".into()),
                 ..request("reader", dir.path())
             }),
-            (
-                "turned_off_on_account",
-                "reader is turned off by `disabled_agents` on account `lab` in built-in roster; the work account \
-                 offers it"
-                    .into()
-            )
+            PlanError::AccountDoesntOffer {
+                account: "lab".into(),
+                agent: "reader".into(),
+                offered_by: vec!["work".into()],
+                turned_off: Some(Box::new(on("lab", Switch::DisabledAgents))),
+            }
         );
     }
 
@@ -984,19 +755,6 @@ mod tests {
             plan(&roster, &settings, two_accounts).unwrap_err(),
             PlanError::FallbackWithResume,
             "refused before the run is asked which account its session is on"
-        );
-    }
-
-    #[test]
-    fn a_call_cant_both_name_a_fallback_and_refuse_one() {
-        assert_eq!(
-            FallbackChoice::from_options(Some("writer".into()), true),
-            Err(PlanError::FallbackAndNoFallback)
-        );
-        assert_eq!(
-            FallbackChoice::from_options(None, false),
-            Ok(FallbackChoice::Roster),
-            "a call that says nothing gets the roster's fallback"
         );
     }
 
@@ -1048,7 +806,7 @@ mod tests {
     }
 
     #[test]
-    fn a_route_that_needs_an_unset_variable_says_how_to_run_without_it() {
+    fn a_route_that_needs_an_unset_variable_is_refused_with_what_it_is_to_the_run() {
         let roster = Roster::from_toml(
             r#"
             [[account]]
@@ -1092,36 +850,41 @@ mod tests {
             plan(&roster, &settings, request)
         };
         let unset = |set: &[&str], fallback: FallbackChoice| match with(set, fallback) {
-            Err(error @ PlanError::UnsetVar(_)) => error.to_string(),
+            Err(PlanError::UnsetVar(unset)) => (unset.var.name, unset.role),
             other => panic!("not an unset variable: {other:?}"),
         };
 
         assert_eq!(
             unset(&[], FallbackChoice::Roster),
-            "`lab` on the first account needs $FIRST_MODEL, which isn't set"
+            ("FIRST_MODEL".into(), RouteRole::First)
         );
         assert_eq!(
             unset(&["FIRST_MODEL"], FallbackChoice::Roster),
-            "`lab` on the second account needs $SECOND_MODEL, which isn't set; --account first runs without that \
-             route"
+            (
+                "SECOND_MODEL".into(),
+                RouteRole::Later {
+                    first_account: "first".into(),
+                }
+            )
         );
         let own = ["FIRST_MODEL", "SECOND_MODEL"];
+        let labs_fallback = |named_by| RouteRole::Fallback {
+            of: "lab".into(),
+            named_by,
+        };
         assert_eq!(
             unset(&own, FallbackChoice::Roster),
-            "`spare` on the second account needs $SPARE_MODEL, which isn't set; it's lab's fallback, so \
-             --no-fallback runs without it"
+            ("SPARE_MODEL".into(), labs_fallback(NamedBy::Roster))
         );
         assert_eq!(
             unset(&own, FallbackChoice::Agent("spare".into())),
-            "`spare` on the second account needs $SPARE_MODEL, which isn't set; it's lab's fallback, so \
-             --no-fallback runs without it",
+            ("SPARE_MODEL".into(), labs_fallback(NamedBy::Roster)),
             "leaving out a call's fallback that the roster gives too would pick it again"
         );
         let with_spare = ["FIRST_MODEL", "SECOND_MODEL", "SPARE_MODEL"];
         assert_eq!(
             unset(&with_spare, FallbackChoice::Agent("other".into())),
-            "`other` on the second account needs $OTHER_MODEL, which isn't set; it's lab's fallback, so leave out \
-             --fallback to run without it"
+            ("OTHER_MODEL".into(), labs_fallback(NamedBy::Call))
         );
         assert!(with(&with_spare, FallbackChoice::Roster).is_ok());
         let run = with(&own, FallbackChoice::None).unwrap();
@@ -1129,135 +892,6 @@ mod tests {
             run.routes.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(),
             ["example-model-30b", "example-model-30b"],
             "the run keeps the models its harnesses get"
-        );
-    }
-
-    #[test]
-    fn a_refusal_for_an_mcp_host_names_the_tools_arguments_not_the_commands_flags() {
-        let unset = |role| {
-            PlanError::UnsetVar(Box::new(Unset {
-                var: UnsetVar {
-                    name: "LAB_MODEL".into(),
-                    needed_by: NeededBy::route("lab", "second"),
-                    gap: VarGap::Unset,
-                },
-                role,
-            }))
-        };
-        let fallback = |named_by| RouteRole::Fallback {
-            of: "reader".into(),
-            named_by,
-        };
-        let refusals = [
-            PlanError::InCodexSandbox,
-            PlanError::TooDeep { depth: MAX_DEPTH },
-            PlanError::NoAgent(NoAgent::Unknown {
-                name: "nope".into(),
-                known: vec!["reader".into()],
-            }),
-            PlanError::NoAgent(NoAgent::NotOffered {
-                name: "spare".into(),
-                harnesses: vec!["agy".into()],
-            }),
-            PlanError::NoAccount(NoAccount::Unknown {
-                name: "nope".into(),
-                known: vec!["work".into()],
-            }),
-            PlanError::AccountDoesntOffer {
-                account: "side".into(),
-                agent: "reader".into(),
-                offered_by: vec!["work".into()],
-                turned_off: None,
-            },
-            PlanError::ResumeNeedsAccount {
-                agent: "reader".into(),
-                accounts: vec!["work".into(), "home".into()],
-            },
-            PlanError::EffortNotTaken {
-                agent: "reader".into(),
-                routes: vec![RouteEfforts {
-                    account: "home".into(),
-                    harness: BuiltIn::Agy.into(),
-                    takes: vec![Effort::Low],
-                }],
-            },
-            PlanError::CantResume {
-                agent: "reader".into(),
-                harness: BuiltIn::Agy.into(),
-            },
-            PlanError::Fallback {
-                agent: "reader".into(),
-                error: FallbackError::ItSelf,
-            },
-            unset(RouteRole::First),
-            unset(RouteRole::Later {
-                first_account: "first".into(),
-            }),
-            unset(fallback(NamedBy::Call)),
-            unset(fallback(NamedBy::Roster)),
-            PlanError::Blank(Blank::Model),
-            PlanError::Blank(Blank::Resume),
-            PlanError::WorktreeNeedsWrite,
-            PlanError::WorktreeWithResume,
-            PlanError::Worktree(CantBranch::NotInARepo { cwd: "/work".into() }),
-            PlanError::Worktree(CantBranch::NoCommit { repo: "/work".into() }),
-            PlanError::Worktree(CantBranch::Git("can't run git".into())),
-            PlanError::FallbackWithResume,
-            PlanError::FallbackAndNoFallback,
-            PlanError::EmptyTask,
-            PlanError::BadCwd {
-                cwd: "/work".into(),
-                why: "it isn't a directory".into(),
-            },
-        ];
-        for refusal in &refusals {
-            assert_eq!(refusal.message(Reader::CommandLine), refusal.to_string());
-            let for_codex = refusal.message(Reader::Session { host: "Codex" });
-            assert!(!for_codex.contains("--"), "{for_codex}");
-        }
-
-        let both = |refusal: &PlanError| (refusal.to_string(), refusal.message(Reader::Session { host: "Codex" }));
-        assert_eq!(
-            both(&PlanError::WorktreeNeedsWrite),
-            (
-                "--worktree needs --write: brigade commits the run's changes on the worktree's branch".into(),
-                "`worktree` needs `write`: brigade commits the run's changes on the worktree's branch".into()
-            )
-        );
-        assert_eq!(
-            both(&PlanError::Blank(Blank::Model)),
-            (
-                "--model is blank; leave it out to run the agent's own model".into(),
-                "`model` is blank; leave it out to run the agent's own model".into()
-            )
-        );
-        assert_eq!(
-            both(&PlanError::Blank(Blank::Resume)),
-            (
-                "--resume is blank; leave it out to start a new session".into(),
-                "`resume` is blank; leave it out to start a new session".into()
-            )
-        );
-        assert_eq!(
-            both(&PlanError::FallbackAndNoFallback),
-            (
-                "--fallback and --no-fallback can't go together".into(),
-                "`fallback` and `no_fallback` can't go together".into()
-            )
-        );
-        assert_eq!(
-            both(&unset(RouteRole::Later {
-                first_account: "first".into(),
-            })),
-            (
-                "`lab` on the second account needs $LAB_MODEL, which isn't set; --account first runs without that \
-                 route"
-                    .into(),
-                "`lab` on the second account needs $LAB_MODEL, which isn't set in the environment Codex gave \
-                 brigade's MCP server, so write the value into the roster; `\"account\": \"first\"` runs without \
-                 that route"
-                    .into()
-            )
         );
     }
 

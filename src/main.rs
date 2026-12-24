@@ -4,8 +4,9 @@ use brigade::effort::Effort;
 use brigade::forwarders;
 use brigade::install::{self, Change, Failed, Installed};
 use brigade::json;
+use brigade::options;
 use brigade::output::{heed, print, say, warn};
-use brigade::plan::{self, FallbackChoice, RunRequest, plan};
+use brigade::plan::{self, RunRequest, plan};
 use brigade::process::{self, Lineage, SignalTrap};
 use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
 use brigade::roster::Roster;
@@ -345,7 +346,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
 fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     let roster = load_roster(settings)?;
     let request = RunRequest {
-        fallback: FallbackChoice::from_options(args.fallback, args.no_fallback).map_err(message)?,
+        fallback: options::fallback_choice(args.fallback, args.no_fallback).map_err(message)?,
         cwd: args
             .cwd
             .map(Ok)

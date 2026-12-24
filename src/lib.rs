@@ -14,6 +14,7 @@ pub mod harness;
 pub mod install;
 pub mod invocation;
 pub mod mcp;
+pub mod options;
 pub mod output;
 pub mod plan;
 #[cfg(test)]

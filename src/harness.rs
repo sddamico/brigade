@@ -1,5 +1,5 @@
 use crate::custom::{CustomHarness, HostSpec};
-use crate::effort::{Effort, Efforts};
+use crate::effort::Effort;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -39,13 +39,13 @@ impl BuiltIn {
 
     /// The effort levels the harness's CLI accepts. agy's Gemini 4 families only
     /// come in low through xhigh tiers.
-    pub fn efforts(self) -> Efforts<'static> {
+    pub fn efforts(self) -> &'static [Effort] {
         use Effort::*;
-        Efforts(match self {
+        match self {
             BuiltIn::Claude => &[Low, Medium, High, Xhigh, Max],
             BuiltIn::Codex => &[Low, Medium, High, Xhigh, Max, Ultra],
             BuiltIn::Agy => &[Low, Medium, High, Xhigh],
-        })
+        }
     }
 }
 
@@ -87,10 +87,10 @@ impl Harness {
         }
     }
 
-    pub fn efforts(&self) -> Efforts<'_> {
+    pub fn efforts(&self) -> &[Effort] {
         match self {
             Harness::BuiltIn(built_in) => built_in.efforts(),
-            Harness::Custom(custom) => Efforts(&custom.efforts),
+            Harness::Custom(custom) => &custom.efforts,
         }
     }
 
