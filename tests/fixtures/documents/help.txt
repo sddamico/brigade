@@ -1,0 +1,258 @@
+$ brigade --version
+exit 0
+--- stdout
+brigade <version>
+
+$ brigade --help
+exit 0
+--- stdout
+Tag in named agents (sol, opus, astra...) that run in their own CLI from Claude Code, Codex or
+Antigravity
+
+Usage: brigade <COMMAND>
+
+Commands:
+  agents          List every agent: what it's best for, how it scored, and whether each of its
+                  routes would take a run now. The built-in agents plus your own from your roster
+                  file ($XDG_CONFIG_HOME/brigade/roster.toml, or ~/.config/brigade/roster.toml)
+  run             Hand a task to a roster agent and print its reply
+  wait            Wait for a detached run and print its reply
+  cancel          Stop a run and everything its harness started
+  capacity        Show which accounts can take runs now: limits and when they reset, and runs going
+  runs            List runs, oldest first
+  mcp             Serve brigade's commands as MCP tools on stdio, with events as runs finish and
+                  limits change. Hosts start it from the plugin; runs it starts are cancelled about
+                  90s ($BRIGADE_LEASE_SECS) after it exits
+  install-agents  Give the agents from your own roster subagents in Claude Code, Codex and agy: in
+                  each, one for every agent from another harness, and for one of its own family that
+                  env or args set apart. Run it again after changing the roster or upgrading brigade
+  help            Print this message or the help of the given subcommand(s)
+
+Options:
+  -h, --help     Print help
+  -V, --version  Print version
+
+$ brigade agents --help
+exit 0
+--- stdout
+List every agent: what it's best for, how it scored, and whether each of its routes would take a run
+now. The built-in agents plus your own from your roster file ($XDG_CONFIG_HOME/brigade/roster.toml,
+or ~/.config/brigade/roster.toml)
+
+Usage: brigade agents [OPTIONS]
+
+Options:
+      --refresh  First read every account's quotas from its harness, and the models each models_url
+                 lists. Free, but takes a few seconds
+      --json     Print the result as JSON
+  -h, --help     Print help
+
+$ brigade run --help
+exit 0
+--- stdout
+Hand a task to a roster agent and print its reply
+
+Usage: brigade run [OPTIONS] <AGENT> [TASK]...
+
+Arguments:
+  <AGENT>    A roster agent, e.g. sol or opus (see `brigade agents`)
+  [TASK]...  The task; read from stdin when omitted or `-`. Everything after the agent's options is
+             the task, so words in it like `--write` stay words. A task that starts with `-` goes
+             after `--`
+
+Options:
+      --model <MODEL>      Model to use instead of the agent's own, passed to its harness as written
+      --effort <EFFORT>    Reasoning effort; defaults to the agent's roster effort, or else the
+                           harness's own default [possible values: low, medium, high, xhigh, max,
+                           ultra]
+      --write              Let the agent change files; runs are read-only otherwise
+      --cwd <DIR>          Directory to run in; defaults to the current one
+      --worktree           Run in a new git worktree on its own branch, made from the HEAD of the
+                           cwd's repo. Needs --write; brigade commits the run's changes on that
+                           branch when it finishes
+      --resume <SESSION>   Continue the session a previous run printed
+      --account <ACCOUNT>  Run on this account's route alone, when more than one account offers the
+                           agent. A usage limit there still hands the task to the fallback, unless
+                           --no-fallback
+      --fallback <AGENT>   Agent to hand the task to once every route of this one hits a usage
+                           limit, in place of the roster's fallback
+      --no-fallback        Don't switch to the roster's fallback agent on a usage limit
+      --wait               Wait until one of its routes has capacity instead of ending as limited
+      --detach             Start the run in the background, print its id and return. It's cancelled
+                           if nobody waits on it for 90s ($BRIGADE_LEASE_SECS)
+      --json               Print the result as JSON
+  -h, --help               Print help
+
+$ brigade wait --help
+exit 0
+--- stdout
+Wait for a detached run and print its reply
+
+Usage: brigade wait [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>  The run's id, as `brigade run --detach` or `brigade runs` printed it
+
+Options:
+      --timeout <SECONDS>  Give up after this many seconds and report the run as still running or
+                           waiting. Without one, wait until the run ends
+      --json               Print the result as JSON
+  -h, --help               Print help
+
+$ brigade cancel --help
+exit 0
+--- stdout
+Stop a run and everything its harness started
+
+Usage: brigade cancel [OPTIONS] <RUN>
+
+Arguments:
+  <RUN>  The run's id, as `brigade run --detach` or `brigade runs` printed it
+
+Options:
+      --json  Print the result as JSON
+  -h, --help  Print help
+
+$ brigade capacity --help
+exit 0
+--- stdout
+Show which accounts can take runs now: limits and when they reset, and runs going
+
+Usage: brigade capacity [OPTIONS]
+
+Options:
+      --clear <ACCOUNT>  Forget this account's limits and used-up quotas, e.g. once agy credits are
+                         topped up
+      --refresh          First read every account's quotas from its harness, and the models each
+                         models_url lists. Free, but takes a few seconds
+      --json             Print the result as JSON
+  -h, --help             Print help
+
+$ brigade runs --help
+exit 0
+--- stdout
+List runs, oldest first
+
+Usage: brigade runs [OPTIONS]
+
+Options:
+      --state <STATE>
+          Only runs in this state
+
+          Possible values:
+          - waiting:   Accepted, but held until one of its routes has capacity
+          - running:   Its harness is working on the task
+          - done:      Finished, with the agent's reply
+          - failed:    Ended in an error
+          - limited:   Ended on a usage limit
+          - cancelled: Stopped by a cancel, an interrupt or its lease lapsing
+          - lost:      Its worker died without recording an outcome, or whoever started it stopped
+            before it got a worker
+
+      --prune
+          Delete every finished run's directory. Finished runs older than 7 days are deleted anyway
+
+      --json
+          Print the result as JSON
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ brigade mcp --help
+exit 0
+--- stdout
+Serve brigade's commands as MCP tools on stdio, with events as runs finish and limits change. Hosts
+start it from the plugin; runs it starts are cancelled about 90s ($BRIGADE_LEASE_SECS) after it
+exits
+
+Usage: brigade mcp
+
+Options:
+  -h, --help  Print help
+
+$ brigade install-agents --help
+exit 0
+--- stdout
+Give the agents from your own roster subagents in Claude Code, Codex and agy: in each, one for every
+agent from another harness, and for one of its own family that env or args set apart. Run it again
+after changing the roster or upgrading brigade
+
+Usage: brigade install-agents
+
+Options:
+  -h, --help  Print help
+
+$ brigade agent
+exit 2
+--- stderr
+error: unrecognized subcommand 'agent'
+
+  tip: a similar subcommand exists: 'agents'
+
+Usage: brigade <COMMAND>
+
+For more information, try '--help'.
+
+$ brigade run
+exit 2
+--- stderr
+error: the following required arguments were not provided:
+  <AGENT>
+
+Usage: brigade run <AGENT> [TASK]...
+
+For more information, try '--help'.
+
+$ brigade run builder --effort extreme go
+exit 2
+--- stderr
+error: invalid value 'extreme' for '--effort <EFFORT>'
+  [possible values: low, medium, high, xhigh, max, ultra]
+
+For more information, try '--help'.
+
+$ brigade run --wirte builder go
+exit 2
+--- stderr
+error: unexpected argument '--wirte' found
+
+  tip: a similar argument exists: '--write'
+  tip: to pass '--wirte' as a value, use '-- --wirte'
+
+Usage: brigade run --write <AGENT> [TASK]...
+
+For more information, try '--help'.
+
+$ brigade wait ../builder
+exit 2
+--- stderr
+error: invalid value '../builder' for '<RUN>': `../builder` isn't a run id: one is an agent's name, a hyphen and 6 hex digits, as `brigade run --detach` or `brigade runs` prints it
+
+For more information, try '--help'.
+
+$ brigade runs --state over
+exit 2
+--- stderr
+error: invalid value 'over' for '--state <STATE>'
+  [possible values: waiting, running, done, failed, limited, cancelled, lost]
+
+For more information, try '--help'.
+
+$ brigade runs --prune --json
+exit 2
+--- stderr
+error: the argument '--prune' cannot be used with '--json'
+
+Usage: brigade runs --prune
+
+For more information, try '--help'.
+
+$ brigade capacity --clear agy --refresh
+exit 2
+--- stderr
+error: the argument '--clear <ACCOUNT>' cannot be used with '--refresh'
+
+Usage: brigade capacity --clear <ACCOUNT>
+
+For more information, try '--help'.
+

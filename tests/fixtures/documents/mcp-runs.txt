@@ -1,0 +1,504 @@
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"next_event"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cursor": "0",
+            "events": [],
+            "truncated": false
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cursor": "0",
+            "logs": "<root>/state/brigade/runs/builder-000001",
+            "run": {
+              "access": "read-only",
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "harness": "codex",
+              "id": "builder-000001",
+              "model": "example-builder",
+              "started_at": <now>
+            },
+            "status": "running"
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000001","timeout":0},"name":"wait"}}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "logs": "<root>/state/brigade/runs/builder-000001",
+            "run": {
+              "access": "read-only",
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "harness": "codex",
+              "id": "builder-000001",
+              "model": "example-builder",
+              "started_at": <now>
+            },
+            "status": "running"
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 4,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cursor": "0",
+            "logs": "<root>/state/brigade/runs/builder-000002",
+            "run": {
+              "access": "read-only",
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "harness": "codex",
+              "id": "builder-000002",
+              "model": "example-builder",
+              "started_at": <now>
+            },
+            "status": "waiting",
+            "waiting_for": {
+              "account": "codex",
+              "agent": "builder",
+              "max_runs": 1,
+              "model": "example-builder",
+              "state": "full"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":5,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000002","timeout":0},"name":"wait"}}
+{
+  "id": 5,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "logs": "<root>/state/brigade/runs/builder-000002",
+            "run": {
+              "access": "read-only",
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "harness": "codex",
+              "id": "builder-000002",
+              "model": "example-builder",
+              "started_at": <now>
+            },
+            "status": "waiting",
+            "waiting_for": {
+              "account": "codex",
+              "agent": "builder",
+              "max_runs": 1,
+              "model": "example-builder",
+              "state": "full"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":6,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000002"},"name":"cancel"}}
+{
+  "id": 6,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cancel": "stopped",
+            "logs": "<root>/state/brigade/runs/builder-000002",
+            "reason": {
+              "kind": "user"
+            },
+            "run": {
+              "access": "read-only",
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "harness": "codex",
+              "id": "builder-000002",
+              "model": "example-builder",
+              "started_at": <now>
+            },
+            "status": "cancelled"
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000002"},"name":"cancel"}}
+{
+  "id": 7,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cancel": "already_finished",
+            "logs": "<root>/state/brigade/runs/builder-000002",
+            "reason": {
+              "kind": "user"
+            },
+            "run": {
+              "access": "read-only",
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "harness": "codex",
+              "id": "builder-000002",
+              "model": "example-builder",
+              "started_at": <now>
+            },
+            "status": "cancelled"
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":8,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000001"},"name":"wait"}}
+{
+  "id": 8,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "logs": "<root>/state/brigade/runs/builder-000001",
+            "message": "codex reply",
+            "run": {
+              "access": "read-only",
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "harness": "codex",
+              "id": "builder-000001",
+              "model": "example-builder",
+              "started_at": <now>
+            },
+            "session": "codex-thread",
+            "status": "done"
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":9,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"cursor":"0","timeout":0},"name":"next_event"}}
+{
+  "id": 9,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cursor": "2",
+            "events": [
+              {
+                "data": {
+                  "account": "codex",
+                  "agent": "builder",
+                  "run": "builder-000002",
+                  "state": "cancelled"
+                },
+                "eventId": "1",
+                "name": "run_finished",
+                "timestamp": "<now>"
+              },
+              {
+                "data": {
+                  "account": "codex",
+                  "agent": "builder",
+                  "run": "builder-000001",
+                  "state": "done"
+                },
+                "eventId": "2",
+                "name": "run_finished",
+                "timestamp": "<now>"
+              }
+            ],
+            "truncated": false
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":10,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"cursor":"2","timeout":0},"name":"next_event"}}
+{
+  "id": 10,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cursor": "2",
+            "events": [],
+            "truncated": false
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":11,"jsonrpc":"2.0","method":"events/poll","params":{"cursor":"0","maxEvents":1,"name":"run_finished"}}
+{
+  "id": 11,
+  "jsonrpc": "2.0",
+  "result": {
+    "cursor": "1",
+    "events": [
+      {
+        "data": {
+          "account": "codex",
+          "agent": "builder",
+          "run": "builder-000002",
+          "state": "cancelled"
+        },
+        "eventId": "1",
+        "name": "run_finished",
+        "timestamp": "<now>"
+      }
+    ],
+    "hasMore": true,
+    "nextPollMs": 5000,
+    "resultType": "complete",
+    "truncated": false
+  }
+}
+
+> {"id":12,"jsonrpc":"2.0","method":"events/poll","params":{"cursor":null,"name":"run_finished"}}
+{
+  "id": 12,
+  "jsonrpc": "2.0",
+  "result": {
+    "cursor": "2",
+    "events": [],
+    "hasMore": false,
+    "nextPollMs": 5000,
+    "resultType": "complete",
+    "truncated": false
+  }
+}
+
+> {"id":13,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"runs"}}
+{
+  "id": 13,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          [
+            {
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "id": "builder-000002",
+              "started_at": <now-1d>,
+              "state": "cancelled"
+            },
+            {
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "id": "builder-000001",
+              "started_at": <now>,
+              "state": "done"
+            }
+          ]
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":14,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"state":"cancelled"},"name":"runs"}}
+{
+  "id": 14,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          [
+            {
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "id": "builder-000002",
+              "started_at": <now-1d>,
+              "state": "cancelled"
+            }
+          ]
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":15,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"state":"waiting"},"name":"runs"}}
+{
+  "id": 15,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": "[]",
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":16,"jsonrpc":"2.0","method":"events/stream","params":{"cursor":"0","name":"run_finished"}}
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/events/active",
+  "params": {
+    "_meta": {
+      "io.modelcontextprotocol/subscriptionId": 16
+    },
+    "cursor": "0",
+    "heartbeatMs": 30000,
+    "truncated": false
+  }
+}
+
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/events/event",
+  "params": {
+    "_meta": {
+      "io.modelcontextprotocol/subscriptionId": 16
+    },
+    "cursor": "1",
+    "data": {
+      "account": "codex",
+      "agent": "builder",
+      "run": "builder-000002",
+      "state": "cancelled"
+    },
+    "eventId": "1",
+    "name": "run_finished",
+    "timestamp": "<now>"
+  }
+}
+
+{
+  "jsonrpc": "2.0",
+  "method": "notifications/events/event",
+  "params": {
+    "_meta": {
+      "io.modelcontextprotocol/subscriptionId": 16
+    },
+    "cursor": "2",
+    "data": {
+      "account": "codex",
+      "agent": "builder",
+      "run": "builder-000001",
+      "state": "done"
+    },
+    "eventId": "2",
+    "name": "run_finished",
+    "timestamp": "<now>"
+  }
+}
+

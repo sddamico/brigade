@@ -1,0 +1,294 @@
+$ brigade run planner go
+exit 0
+--- stdout
+claude reply
+
+[brigade] planner ran in Claude Code on the claude account (example-planner, the harness's default effort, read-only) as run planner-000001
+[brigade] continue it with: brigade run planner --account claude --resume claude-session --cwd <root>/work
+
+$ brigade capacity
+exit 0
+--- stdout
+claude (planner): free, 0 running
+  weekly window: 82% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+codex (builder): free, 0 of 1 runs going
+agy (scout, planner): free, 0 running
+
+$ brigade capacity --json
+exit 0
+--- stdout
+{
+  "accounts": [
+    {
+      "account": "claude",
+      "agents": [
+        {
+          "name": "planner",
+          "model": "example-planner",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free",
+      "usage": {
+        "at": <now>,
+        "status": "allowed_warning",
+        "window": {
+          "minutes": 10080
+        },
+        "utilization": 0.82,
+        "resets_at": 1900000000
+      }
+    },
+    {
+      "account": "codex",
+      "agents": [
+        {
+          "name": "builder",
+          "model": "example-builder",
+          "state": "free"
+        }
+      ],
+      "max_runs": 1,
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "agy",
+      "agents": [
+        {
+          "name": "scout",
+          "model": "gemini-helium",
+          "state": "free"
+        },
+        {
+          "name": "planner",
+          "model": "example-planner-agy",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ brigade capacity
+exit 0
+--- stdout
+claude (planner): limited until 2030-03-17 17:46 UTC, 0 running
+  You've hit your weekly limit
+  weekly window: 82% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+  Weekly, weekly: 100% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+codex (builder): free, 0 of 1 runs going
+agy (scout, planner): free, 0 running
+
+$ brigade capacity --clear claude
+exit 0
+--- stdout
+forgot 1 limit and 1 used-up quota on the claude account
+
+$ brigade capacity --clear claude
+exit 0
+--- stdout
+the claude account had no limit or used-up quota to forget
+
+$ FAKE_LIMIT=agy brigade run scout go
+exit 4
+--- stderr
+[brigade] scout hit a usage limit in Antigravity: Your AI credits balance is too low to continue.
+[brigade] brigade has no reset time it can use from Antigravity, so it lets one run try gemini-helium on the agy account again after <now+30m>
+[brigade] runs on gemini-helium share this limit, though other models on the agy account may not, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] its Antigravity session is agy-conversation
+[brigade] logs: <root>/state/brigade/runs/scout-000002
+
+$ brigade capacity --clear agy --json
+exit 0
+--- stdout
+{
+  "cleared": {
+    "account": "agy",
+    "outcome": "forgot",
+    "limits": 1,
+    "quotas": 0,
+    "used_up_window": false
+  },
+  "accounts": [
+    {
+      "account": "claude",
+      "agents": [
+        {
+          "name": "planner",
+          "model": "example-planner",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free",
+      "usage": {
+        "at": <now>,
+        "status": "allowed_warning",
+        "window": {
+          "minutes": 10080
+        },
+        "utilization": 0.82,
+        "resets_at": 1900000000
+      },
+      "quotas_read_at": <now>
+    },
+    {
+      "account": "codex",
+      "agents": [
+        {
+          "name": "builder",
+          "model": "example-builder",
+          "state": "free"
+        }
+      ],
+      "max_runs": 1,
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "agy",
+      "agents": [
+        {
+          "name": "scout",
+          "model": "gemini-helium",
+          "state": "free"
+        },
+        {
+          "name": "planner",
+          "model": "example-planner-agy",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free",
+      "quotas": [
+        {
+          "name": "Gemini Models",
+          "window": {
+            "named": "weekly"
+          },
+          "used": 0.42,
+          "resets_at": 1900000000,
+          "models": [
+            "gemini-4-neon",
+            "gemini-helium",
+            "gemini-4-carbon"
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "window": {
+            "named": "5h"
+          },
+          "used": 0.07,
+          "resets_at": 1900000000,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      ],
+      "quotas_read_at": <now>
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ brigade capacity --clear agy
+exit 0
+--- stdout
+replaced the agy account's state in <root>/state/brigade/accounts/agy.json, which brigade couldn't read (expected ident at line 1 column 2), so every limit and quota it held is forgotten
+
+$ brigade capacity --clear agy --json
+exit 0
+--- stdout
+{
+  "cleared": {
+    "account": "agy",
+    "outcome": "replaced",
+    "file": "<root>/state/brigade/accounts/agy.json",
+    "error": "expected ident at line 1 column 2"
+  },
+  "accounts": [
+    {
+      "account": "claude",
+      "agents": [
+        {
+          "name": "planner",
+          "model": "example-planner",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free",
+      "usage": {
+        "at": <now>,
+        "status": "allowed_warning",
+        "window": {
+          "minutes": 10080
+        },
+        "utilization": 0.82,
+        "resets_at": 1900000000
+      },
+      "quotas_read_at": <now>
+    },
+    {
+      "account": "codex",
+      "agents": [
+        {
+          "name": "builder",
+          "model": "example-builder",
+          "state": "free"
+        }
+      ],
+      "max_runs": 1,
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "agy",
+      "agents": [
+        {
+          "name": "scout",
+          "model": "gemini-helium",
+          "state": "free"
+        },
+        {
+          "name": "planner",
+          "model": "example-planner-agy",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ brigade capacity --clear home
+exit 1
+--- stderr
+brigade: there's no account `home`; the accounts are claude, codex and agy
+
+$ brigade capacity --clear agy
+exit 1
+--- stderr
+brigade: account `agy` is turned off by `enabled = false` in <root>/config/brigade/roster.toml
+

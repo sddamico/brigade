@@ -1,0 +1,1733 @@
+$ brigade agents
+exit 0
+--- stdout
+Scores (example): Example Index v1 (https://example.com/index), read 2026-01-02.
+
+builder: Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
+  codex account: Codex (example-builder, the harness's default effort, from your roster): free, 0 of 1 runs going
+scout: Is it fast? Yes! Falls back to unset-agent on a usage limit. A run is refused while unset-agent on the unset account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.
+  agy account: Antigravity (gemini-helium, the harness's default effort, from your roster): free
+planner: Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
+  agy account: Antigravity (example-planner-agy, the harness's default effort, from your roster): free
+served-agent: Example Local.
+  served account: Codex (example-model-30b, effort low, from your roster): free
+broken-agent: Example Local.
+  broken account: Codex (example-model-9b, effort low, from your roster): free
+unset-agent: Example Local.
+  unset account: Codex ($LAB_MODEL, effort low, from your roster): needs $LAB_MODEL, which isn't set
+
+$ brigade agents --json
+exit 0
+--- stdout
+{
+  "agents": [
+    {
+      "name": "builder",
+      "description": "Example Builder",
+      "best_for": "everyday work",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 54.5,
+        "cost_per_task": 1.14
+      },
+      "fallback": "served-agent",
+      "free": true,
+      "routes": [
+        {
+          "account": "codex",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-builder",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0,
+          "max_runs": 1
+        }
+      ]
+    },
+    {
+      "name": "scout",
+      "description": "Is it fast? Yes!",
+      "fallback": "unset-agent",
+      "free": false,
+      "routes": [
+        {
+          "account": "agy",
+          "harness": "agy",
+          "product": "Antigravity",
+          "model": "gemini-helium",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "planner",
+      "description": "Example Planner",
+      "best_for": "long plans",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 62.0,
+        "cost_per_task": 3.5,
+        "minutes_per_task": 20.4,
+        "effort": "max"
+      },
+      "free": true,
+      "routes": [
+        {
+          "account": "agy",
+          "harness": "agy",
+          "product": "Antigravity",
+          "model": "example-planner-agy",
+          "efforts": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "served-agent",
+      "description": "Example Local",
+      "free": true,
+      "routes": [
+        {
+          "account": "served",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-model-30b",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "broken-agent",
+      "description": "Example Local",
+      "free": true,
+      "routes": [
+        {
+          "account": "broken",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-model-9b",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "unset-agent",
+      "description": "Example Local",
+      "free": false,
+      "routes": [
+        {
+          "account": "unset",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "$LAB_MODEL",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_MODEL",
+          "running": 0
+        }
+      ]
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ brigade capacity
+exit 0
+--- stdout
+codex (builder): free, 0 of 1 runs going
+agy (scout, planner): free, 0 running
+empty: no agents, 0 running
+served (served-agent): free, 0 running
+broken (broken-agent): free, 0 running
+unset (unset-agent): every agent needs a variable that isn't set or is blank, 0 running
+  unset-agent ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+
+$ brigade capacity --json
+exit 0
+--- stdout
+{
+  "accounts": [
+    {
+      "account": "codex",
+      "agents": [
+        {
+          "name": "builder",
+          "model": "example-builder",
+          "state": "free"
+        }
+      ],
+      "max_runs": 1,
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "agy",
+      "agents": [
+        {
+          "name": "scout",
+          "model": "gemini-helium",
+          "state": "free"
+        },
+        {
+          "name": "planner",
+          "model": "example-planner-agy",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "empty",
+      "agents": [],
+      "running": 0,
+      "waiting": 0,
+      "state": "no_agents"
+    },
+    {
+      "account": "served",
+      "agents": [
+        {
+          "name": "served-agent",
+          "model": "example-model-30b",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "broken",
+      "agents": [
+        {
+          "name": "broken-agent",
+          "model": "example-model-9b",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "unset",
+      "agents": [
+        {
+          "name": "unset-agent",
+          "model": "$LAB_MODEL",
+          "state": "unset_var",
+          "var": "LAB_MODEL"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "every_agent_unset_var"
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ FAKE_HOLD=1 brigade run --detach --json builder go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000001",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/builder-000001"
+}
+
+$ brigade run --detach --json builder go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000002",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "waiting",
+  "waiting_for": {
+    "agent": "builder",
+    "account": "codex",
+    "model": "example-builder",
+    "state": "full",
+    "max_runs": 1
+  },
+  "logs": "<root>/state/brigade/runs/builder-000002"
+}
+
+$ FAKE_LIMIT=agy brigade run scout --no-fallback go
+exit 4
+--- stderr
+[brigade] scout hit a usage limit in Antigravity: Your AI credits balance is too low to continue.
+[brigade] brigade has no reset time it can use from Antigravity, so it lets one run try gemini-helium on the agy account again after <now+30m>
+[brigade] runs on gemini-helium share this limit, though other models on the agy account may not, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] its Antigravity session is agy-conversation
+[brigade] logs: <root>/state/brigade/runs/scout-000003
+
+$ FAKE_LIMIT=agy brigade run scout --no-fallback --model example-model go
+exit 4
+--- stderr
+[brigade] scout hit a usage limit in Antigravity: Your AI credits balance is too low to continue.
+[brigade] brigade has no reset time it can use from Antigravity, so it lets one run try example-model on the agy account again after <now+30m>
+[brigade] runs on example-model share this limit, though other models on the agy account may not, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] its Antigravity session is agy-conversation
+[brigade] logs: <root>/state/brigade/runs/scout-000004
+
+$ brigade agents
+exit 0
+--- stdout
+Scores (example): Example Index v1 (https://example.com/index), read 2026-01-02.
+
+builder: Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
+  codex account: Codex (example-builder, the harness's default effort, from your roster): full, 1 of 1 runs going
+scout: Is it fast? Yes! Falls back to unset-agent on a usage limit. A run is refused while unset-agent on the unset account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.
+  agy account: Antigravity (gemini-helium, the harness's default effort, from your roster): limited, tries again after <now+30m>: Your AI credits balance is too low to continue.; Gemini Models, weekly: 42% used (read <a moment> ago)
+planner: Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
+  agy account: Antigravity (example-planner-agy, the harness's default effort, from your roster): free
+served-agent: Example Local.
+  served account: Codex (example-model-30b, effort low, from your roster): free
+broken-agent: Example Local.
+  broken account: Codex (example-model-9b, effort low, from your roster): free
+unset-agent: Example Local.
+  unset account: Codex ($LAB_MODEL, effort low, from your roster): needs $LAB_MODEL, which isn't set
+
+$ brigade agents --json
+exit 0
+--- stdout
+{
+  "agents": [
+    {
+      "name": "builder",
+      "description": "Example Builder",
+      "best_for": "everyday work",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 54.5,
+        "cost_per_task": 1.14
+      },
+      "fallback": "served-agent",
+      "free": false,
+      "routes": [
+        {
+          "account": "codex",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-builder",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "full",
+          "running": 1,
+          "max_runs": 1
+        }
+      ]
+    },
+    {
+      "name": "scout",
+      "description": "Is it fast? Yes!",
+      "fallback": "unset-agent",
+      "free": false,
+      "routes": [
+        {
+          "account": "agy",
+          "harness": "agy",
+          "product": "Antigravity",
+          "model": "gemini-helium",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "source": "user",
+          "state": "limited",
+          "limit": {
+            "model": "gemini-helium",
+            "since": <now>,
+            "message": "Your AI credits balance is too low to continue.",
+            "retry_at": <now+30m>
+          },
+          "running": 0,
+          "quotas": [
+            {
+              "name": "Gemini Models",
+              "window": {
+                "named": "weekly"
+              },
+              "used": 0.42,
+              "resets_at": 1900000000,
+              "models": [
+                "gemini-4-neon",
+                "gemini-helium",
+                "gemini-4-carbon"
+              ]
+            }
+          ],
+          "quotas_read_at": <now>
+        }
+      ]
+    },
+    {
+      "name": "planner",
+      "description": "Example Planner",
+      "best_for": "long plans",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 62.0,
+        "cost_per_task": 3.5,
+        "minutes_per_task": 20.4,
+        "effort": "max"
+      },
+      "free": true,
+      "routes": [
+        {
+          "account": "agy",
+          "harness": "agy",
+          "product": "Antigravity",
+          "model": "example-planner-agy",
+          "efforts": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "served-agent",
+      "description": "Example Local",
+      "free": true,
+      "routes": [
+        {
+          "account": "served",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-model-30b",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "broken-agent",
+      "description": "Example Local",
+      "free": true,
+      "routes": [
+        {
+          "account": "broken",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-model-9b",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "unset-agent",
+      "description": "Example Local",
+      "free": false,
+      "routes": [
+        {
+          "account": "unset",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "$LAB_MODEL",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_MODEL",
+          "running": 0
+        }
+      ]
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ brigade capacity
+exit 0
+--- stdout
+codex (builder): full, 1 of 1 runs going, 1 waiting
+agy (scout, planner): free, 0 running
+  scout (gemini-helium): limited, tries again after <now+30m>: Your AI credits balance is too low to continue.
+  example-model (no agent on this account uses it): limited, tries again after <now+30m>: Your AI credits balance is too low to continue.
+  Gemini Models, weekly: 42% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+  Claude and GPT models, 5-hour: 7% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+empty: no agents, 0 running
+served (served-agent): free, 0 running
+broken (broken-agent): free, 0 running
+unset (unset-agent): every agent needs a variable that isn't set or is blank, 0 running
+  unset-agent ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+
+$ brigade capacity --json
+exit 0
+--- stdout
+{
+  "accounts": [
+    {
+      "account": "codex",
+      "agents": [
+        {
+          "name": "builder",
+          "model": "example-builder",
+          "state": "full"
+        }
+      ],
+      "max_runs": 1,
+      "running": 1,
+      "waiting": 1,
+      "state": "full"
+    },
+    {
+      "account": "agy",
+      "agents": [
+        {
+          "name": "scout",
+          "model": "gemini-helium",
+          "state": "limited",
+          "limit": {
+            "model": "gemini-helium",
+            "since": <now>,
+            "message": "Your AI credits balance is too low to continue.",
+            "retry_at": <now+30m>
+          }
+        },
+        {
+          "name": "planner",
+          "model": "example-planner-agy",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free",
+      "other_limits": [
+        {
+          "state": "limited",
+          "limit": {
+            "model": "example-model",
+            "since": <now>,
+            "message": "Your AI credits balance is too low to continue.",
+            "retry_at": <now+30m>
+          }
+        }
+      ],
+      "quotas": [
+        {
+          "name": "Gemini Models",
+          "window": {
+            "named": "weekly"
+          },
+          "used": 0.42,
+          "resets_at": 1900000000,
+          "models": [
+            "gemini-4-neon",
+            "gemini-helium",
+            "gemini-4-carbon"
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "window": {
+            "named": "5h"
+          },
+          "used": 0.07,
+          "resets_at": 1900000000,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      ],
+      "quotas_read_at": <now>
+    },
+    {
+      "account": "empty",
+      "agents": [],
+      "running": 0,
+      "waiting": 0,
+      "state": "no_agents"
+    },
+    {
+      "account": "served",
+      "agents": [
+        {
+          "name": "served-agent",
+          "model": "example-model-30b",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "broken",
+      "agents": [
+        {
+          "name": "broken-agent",
+          "model": "example-model-9b",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "unset",
+      "agents": [
+        {
+          "name": "unset-agent",
+          "model": "$LAB_MODEL",
+          "state": "unset_var",
+          "var": "LAB_MODEL"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "every_agent_unset_var"
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ brigade agents
+exit 0
+--- stdout
+Scores (example): Example Index v1 (https://example.com/index), read 2026-01-02.
+
+builder: Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
+  codex account: Codex (example-builder, the harness's default effort, from your roster): full, 1 of 1 runs going
+scout: Is it fast? Yes! Falls back to unset-agent on a usage limit. A run is refused while unset-agent on the unset account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.
+  agy account: Antigravity (gemini-helium, the harness's default effort, from your roster): probing, run builder-000001 is trying it now: Your AI credits balance is too low to continue.; Gemini Models, weekly: 42% used (read <a moment> ago)
+planner: Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
+  agy account: Antigravity (example-planner-agy, the harness's default effort, from your roster): free
+served-agent: Example Local.
+  served account: Codex (example-model-30b, effort low, from your roster): free
+broken-agent: Example Local.
+  broken account: Codex (example-model-9b, effort low, from your roster): free
+unset-agent: Example Local.
+  unset account: Codex ($LAB_MODEL, effort low, from your roster): needs $LAB_MODEL, which isn't set
+
+$ brigade agents --json
+exit 0
+--- stdout
+{
+  "agents": [
+    {
+      "name": "builder",
+      "description": "Example Builder",
+      "best_for": "everyday work",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 54.5,
+        "cost_per_task": 1.14
+      },
+      "fallback": "served-agent",
+      "free": false,
+      "routes": [
+        {
+          "account": "codex",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-builder",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "full",
+          "running": 1,
+          "max_runs": 1
+        }
+      ]
+    },
+    {
+      "name": "scout",
+      "description": "Is it fast? Yes!",
+      "fallback": "unset-agent",
+      "free": false,
+      "routes": [
+        {
+          "account": "agy",
+          "harness": "agy",
+          "product": "Antigravity",
+          "model": "gemini-helium",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "source": "user",
+          "state": "probing",
+          "limit": {
+            "model": "gemini-helium",
+            "since": <now>,
+            "message": "Your AI credits balance is too low to continue.",
+            "probe": "builder-000001"
+          },
+          "running": 0,
+          "quotas": [
+            {
+              "name": "Gemini Models",
+              "window": {
+                "named": "weekly"
+              },
+              "used": 0.42,
+              "resets_at": 1900000000,
+              "models": [
+                "gemini-4-neon",
+                "gemini-helium",
+                "gemini-4-carbon"
+              ]
+            }
+          ],
+          "quotas_read_at": <now>
+        }
+      ]
+    },
+    {
+      "name": "planner",
+      "description": "Example Planner",
+      "best_for": "long plans",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 62.0,
+        "cost_per_task": 3.5,
+        "minutes_per_task": 20.4,
+        "effort": "max"
+      },
+      "free": true,
+      "routes": [
+        {
+          "account": "agy",
+          "harness": "agy",
+          "product": "Antigravity",
+          "model": "example-planner-agy",
+          "efforts": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "served-agent",
+      "description": "Example Local",
+      "free": true,
+      "routes": [
+        {
+          "account": "served",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-model-30b",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "broken-agent",
+      "description": "Example Local",
+      "free": true,
+      "routes": [
+        {
+          "account": "broken",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-model-9b",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "unset-agent",
+      "description": "Example Local",
+      "free": false,
+      "routes": [
+        {
+          "account": "unset",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "$LAB_MODEL",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_MODEL",
+          "running": 0
+        }
+      ]
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ brigade capacity
+exit 0
+--- stdout
+codex (builder): full, 1 of 1 runs going, 1 waiting
+agy (scout, planner): free, 0 running
+  scout (gemini-helium): probing, run builder-000001 is trying it now: Your AI credits balance is too low to continue.
+  example-model (no agent on this account uses it): probing, run builder-000001 is trying it now: Your AI credits balance is too low to continue.
+  Gemini Models, weekly: 42% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+  Claude and GPT models, 5-hour: 7% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+empty: no agents, 0 running
+served (served-agent): free, 0 running
+broken (broken-agent): free, 0 running
+unset (unset-agent): every agent needs a variable that isn't set or is blank, 0 running
+  unset-agent ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+
+$ brigade capacity --json
+exit 0
+--- stdout
+{
+  "accounts": [
+    {
+      "account": "codex",
+      "agents": [
+        {
+          "name": "builder",
+          "model": "example-builder",
+          "state": "full"
+        }
+      ],
+      "max_runs": 1,
+      "running": 1,
+      "waiting": 1,
+      "state": "full"
+    },
+    {
+      "account": "agy",
+      "agents": [
+        {
+          "name": "scout",
+          "model": "gemini-helium",
+          "state": "probing",
+          "limit": {
+            "model": "gemini-helium",
+            "since": <now>,
+            "message": "Your AI credits balance is too low to continue.",
+            "probe": "builder-000001"
+          }
+        },
+        {
+          "name": "planner",
+          "model": "example-planner-agy",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free",
+      "other_limits": [
+        {
+          "state": "probing",
+          "limit": {
+            "model": "example-model",
+            "since": <now>,
+            "message": "Your AI credits balance is too low to continue.",
+            "probe": "builder-000001"
+          }
+        }
+      ],
+      "quotas": [
+        {
+          "name": "Gemini Models",
+          "window": {
+            "named": "weekly"
+          },
+          "used": 0.42,
+          "resets_at": 1900000000,
+          "models": [
+            "gemini-4-neon",
+            "gemini-helium",
+            "gemini-4-carbon"
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "window": {
+            "named": "5h"
+          },
+          "used": 0.07,
+          "resets_at": 1900000000,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      ],
+      "quotas_read_at": <now>
+    },
+    {
+      "account": "empty",
+      "agents": [],
+      "running": 0,
+      "waiting": 0,
+      "state": "no_agents"
+    },
+    {
+      "account": "served",
+      "agents": [
+        {
+          "name": "served-agent",
+          "model": "example-model-30b",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "broken",
+      "agents": [
+        {
+          "name": "broken-agent",
+          "model": "example-model-9b",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "unset",
+      "agents": [
+        {
+          "name": "unset-agent",
+          "model": "$LAB_MODEL",
+          "state": "unset_var",
+          "var": "LAB_MODEL"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "every_agent_unset_var"
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ brigade capacity
+exit 0
+--- stdout
+agy (scout, planner): free, 0 running
+  scout (gemini-helium): probing, run builder-000001 is trying it now: Your AI credits balance is too low to continue.
+  example-model (no agent on this account uses it): probing, run builder-000001 is trying it now: Your AI credits balance is too low to continue.
+  Gemini Models, weekly: 42% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+  Claude and GPT models, 5-hour: 7% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+empty: no agents, 0 running
+served (served-agent): free, 0 running
+broken (broken-agent): free, 0 running
+unset (unset-agent): every agent needs a variable that isn't set or is blank, 0 running
+  unset-agent ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+codex: turned off by `enabled = false` in <root>/config/brigade/roster.toml, 1 running, 1 waiting
+
+$ brigade capacity --json
+exit 0
+--- stdout
+{
+  "accounts": [
+    {
+      "account": "agy",
+      "agents": [
+        {
+          "name": "scout",
+          "model": "gemini-helium",
+          "state": "probing",
+          "limit": {
+            "model": "gemini-helium",
+            "since": <now>,
+            "message": "Your AI credits balance is too low to continue.",
+            "probe": "builder-000001"
+          }
+        },
+        {
+          "name": "planner",
+          "model": "example-planner-agy",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free",
+      "other_limits": [
+        {
+          "state": "probing",
+          "limit": {
+            "model": "example-model",
+            "since": <now>,
+            "message": "Your AI credits balance is too low to continue.",
+            "probe": "builder-000001"
+          }
+        }
+      ],
+      "quotas": [
+        {
+          "name": "Gemini Models",
+          "window": {
+            "named": "weekly"
+          },
+          "used": 0.42,
+          "resets_at": 1900000000,
+          "models": [
+            "gemini-4-neon",
+            "gemini-helium",
+            "gemini-4-carbon"
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "window": {
+            "named": "5h"
+          },
+          "used": 0.07,
+          "resets_at": 1900000000,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      ],
+      "quotas_read_at": <now>
+    },
+    {
+      "account": "empty",
+      "agents": [],
+      "running": 0,
+      "waiting": 0,
+      "state": "no_agents"
+    },
+    {
+      "account": "served",
+      "agents": [
+        {
+          "name": "served-agent",
+          "model": "example-model-30b",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "broken",
+      "agents": [
+        {
+          "name": "broken-agent",
+          "model": "example-model-9b",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "unset",
+      "agents": [
+        {
+          "name": "unset-agent",
+          "model": "$LAB_MODEL",
+          "state": "unset_var",
+          "var": "LAB_MODEL"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "every_agent_unset_var"
+    },
+    {
+      "account": "codex",
+      "agents": [],
+      "running": 1,
+      "waiting": 1,
+      "state": "turned_off",
+      "file": "<root>/config/brigade/roster.toml"
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ brigade agents --refresh
+exit 0
+--- stdout
+Scores (example): Example Index v1 (https://example.com/index), read 2026-01-02.
+
+builder: Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
+  codex account: Codex (example-builder, the harness's default effort, from your roster): limited until 2030-03-17 17:46 UTC, 0 of 1 runs going: codex, 5-hour is used up; codex, 5-hour: 100% used; codex, weekly: 40% used (read <a moment> ago)
+scout: Is it fast? Yes! Falls back to unset-agent on a usage limit. A run is refused while unset-agent on the unset account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.
+  agy account: Antigravity (gemini-helium, the harness's default effort, from your roster): free; Gemini Models, weekly: 42% used (read <a moment> ago)
+planner: Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
+  agy account: Antigravity (example-planner-agy, the harness's default effort, from your roster): free
+served-agent: Example Model 30B. Best for private work. Scores 41 (example), 9 min a task.
+  served account: Codex (example-model-30b, effort low, from your roster, serving example-model-30b): free
+broken-agent: Example Local.
+  broken account: Codex (example-model-9b, effort low, from your roster): free
+unset-agent: Example Local.
+  unset account: Codex ($LAB_MODEL, effort low, from your roster): needs $LAB_MODEL, which isn't set
+--- stderr
+brigade: couldn't read which models the broken account serves: file://<root>/not-models.json didn't list models as JSON
+brigade: couldn't read which models the unset account serves: the unset account's models_url needs $LAB_SERVER, which isn't set
+
+$ brigade agents --refresh --json
+exit 0
+--- stdout
+{
+  "agents": [
+    {
+      "name": "builder",
+      "description": "Example Builder",
+      "best_for": "everyday work",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 54.5,
+        "cost_per_task": 1.14
+      },
+      "fallback": "served-agent",
+      "free": true,
+      "routes": [
+        {
+          "account": "codex",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-builder",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "limited",
+          "limit": {
+            "since": <now>,
+            "quota": {
+              "name": "codex",
+              "window": {
+                "minutes": 300
+              }
+            },
+            "until": 1900000000
+          },
+          "running": 0,
+          "max_runs": 1,
+          "quotas": [
+            {
+              "name": "codex",
+              "window": {
+                "minutes": 300
+              },
+              "used": 1.0,
+              "resets_at": 1900000000
+            },
+            {
+              "name": "codex",
+              "window": {
+                "minutes": 10080
+              },
+              "used": 0.4,
+              "resets_at": 1900100000
+            }
+          ],
+          "quotas_read_at": <now>
+        }
+      ]
+    },
+    {
+      "name": "scout",
+      "description": "Is it fast? Yes!",
+      "fallback": "unset-agent",
+      "free": false,
+      "routes": [
+        {
+          "account": "agy",
+          "harness": "agy",
+          "product": "Antigravity",
+          "model": "gemini-helium",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0,
+          "quotas": [
+            {
+              "name": "Gemini Models",
+              "window": {
+                "named": "weekly"
+              },
+              "used": 0.42,
+              "resets_at": 1900000000,
+              "models": [
+                "gemini-4-neon",
+                "gemini-helium",
+                "gemini-4-carbon"
+              ]
+            }
+          ],
+          "quotas_read_at": <now>
+        }
+      ]
+    },
+    {
+      "name": "planner",
+      "description": "Example Planner",
+      "best_for": "long plans",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 62.0,
+        "cost_per_task": 3.5,
+        "minutes_per_task": 20.4,
+        "effort": "max"
+      },
+      "free": true,
+      "routes": [
+        {
+          "account": "agy",
+          "harness": "agy",
+          "product": "Antigravity",
+          "model": "example-planner-agy",
+          "efforts": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "served-agent",
+      "description": "Example Model 30B",
+      "best_for": "private work",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 41.0,
+        "minutes_per_task": 9.0
+      },
+      "served_model": "example-model-30b",
+      "free": true,
+      "routes": [
+        {
+          "account": "served",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-model-30b",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0,
+          "serving": [
+            "example-model-30b"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "broken-agent",
+      "description": "Example Local",
+      "free": true,
+      "routes": [
+        {
+          "account": "broken",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-model-9b",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "unset-agent",
+      "description": "Example Local",
+      "free": false,
+      "routes": [
+        {
+          "account": "unset",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "$LAB_MODEL",
+          "effort": "low",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_MODEL",
+          "running": 0
+        }
+      ]
+    }
+  ],
+  "refresh_failures": [
+    {
+      "account": "broken",
+      "what": "served_models",
+      "kind": "unread",
+      "message": "couldn't read which models the broken account serves: file://<root>/not-models.json didn't list models as JSON"
+    },
+    {
+      "account": "unset",
+      "what": "served_models",
+      "kind": "unset_var",
+      "message": "couldn't read which models the unset account serves: the unset account's models_url needs $LAB_SERVER, which isn't set"
+    }
+  ],
+  "roster_warnings": []
+}
+
+$ brigade capacity --refresh
+exit 0
+--- stdout
+codex (builder): limited until 2030-03-17 17:46 UTC, 0 of 1 runs going
+  codex, 5-hour is used up
+  codex, 5-hour: 100% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+  codex, weekly: 40% used, resets 2030-03-18 21:33 UTC (read <a moment> ago)
+agy (scout, planner): free, 0 running
+  Gemini Models, weekly: 42% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+  Claude and GPT models, 5-hour: 7% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+empty: limited until 2030-03-17 17:46 UTC, 0 running
+  codex, 5-hour is used up
+  codex, 5-hour: 100% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+  codex, weekly: 40% used, resets 2030-03-18 21:33 UTC (read <a moment> ago)
+served (served-agent): free, 0 running, serving example-model-30b
+broken (broken-agent): free, 0 running
+unset (unset-agent): every agent needs a variable that isn't set or is blank, 0 running
+  unset-agent ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+--- stderr
+brigade: couldn't read which models the broken account serves: file://<root>/not-models.json didn't list models as JSON
+brigade: couldn't read which models the unset account serves: the unset account's models_url needs $LAB_SERVER, which isn't set
+
+$ brigade capacity --refresh --json
+exit 0
+--- stdout
+{
+  "accounts": [
+    {
+      "account": "codex",
+      "agents": [
+        {
+          "name": "builder",
+          "model": "example-builder",
+          "state": "limited",
+          "limit": {
+            "since": <now>,
+            "quota": {
+              "name": "codex",
+              "window": {
+                "minutes": 300
+              }
+            },
+            "until": 1900000000
+          }
+        }
+      ],
+      "max_runs": 1,
+      "running": 0,
+      "waiting": 0,
+      "state": "limited",
+      "limit": {
+        "since": <now>,
+        "quota": {
+          "name": "codex",
+          "window": {
+            "minutes": 300
+          }
+        },
+        "until": 1900000000
+      },
+      "quotas": [
+        {
+          "name": "codex",
+          "window": {
+            "minutes": 300
+          },
+          "used": 1.0,
+          "resets_at": 1900000000
+        },
+        {
+          "name": "codex",
+          "window": {
+            "minutes": 10080
+          },
+          "used": 0.4,
+          "resets_at": 1900100000
+        }
+      ],
+      "quotas_read_at": <now>
+    },
+    {
+      "account": "agy",
+      "agents": [
+        {
+          "name": "scout",
+          "model": "gemini-helium",
+          "state": "free"
+        },
+        {
+          "name": "planner",
+          "model": "example-planner-agy",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free",
+      "quotas": [
+        {
+          "name": "Gemini Models",
+          "window": {
+            "named": "weekly"
+          },
+          "used": 0.42,
+          "resets_at": 1900000000,
+          "models": [
+            "gemini-4-neon",
+            "gemini-helium",
+            "gemini-4-carbon"
+          ]
+        },
+        {
+          "name": "Claude and GPT models",
+          "window": {
+            "named": "5h"
+          },
+          "used": 0.07,
+          "resets_at": 1900000000,
+          "models": [
+            "claude-opus-5-5"
+          ]
+        }
+      ],
+      "quotas_read_at": <now>
+    },
+    {
+      "account": "empty",
+      "agents": [],
+      "running": 0,
+      "waiting": 0,
+      "state": "limited",
+      "limit": {
+        "since": <now>,
+        "quota": {
+          "name": "codex",
+          "window": {
+            "minutes": 300
+          }
+        },
+        "until": 1900000000
+      },
+      "quotas": [
+        {
+          "name": "codex",
+          "window": {
+            "minutes": 300
+          },
+          "used": 1.0,
+          "resets_at": 1900000000
+        },
+        {
+          "name": "codex",
+          "window": {
+            "minutes": 10080
+          },
+          "used": 0.4,
+          "resets_at": 1900100000
+        }
+      ],
+      "quotas_read_at": <now>
+    },
+    {
+      "account": "served",
+      "agents": [
+        {
+          "name": "served-agent",
+          "model": "example-model-30b",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free",
+      "serving": [
+        "example-model-30b"
+      ]
+    },
+    {
+      "account": "broken",
+      "agents": [
+        {
+          "name": "broken-agent",
+          "model": "example-model-9b",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "unset",
+      "agents": [
+        {
+          "name": "unset-agent",
+          "model": "$LAB_MODEL",
+          "state": "unset_var",
+          "var": "LAB_MODEL"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "every_agent_unset_var"
+    }
+  ],
+  "refresh_failures": [
+    {
+      "account": "broken",
+      "what": "served_models",
+      "kind": "unread",
+      "message": "couldn't read which models the broken account serves: file://<root>/not-models.json didn't list models as JSON"
+    },
+    {
+      "account": "unset",
+      "what": "served_models",
+      "kind": "unset_var",
+      "message": "couldn't read which models the unset account serves: the unset account's models_url needs $LAB_SERVER, which isn't set"
+    }
+  ],
+  "roster_warnings": []
+}
+

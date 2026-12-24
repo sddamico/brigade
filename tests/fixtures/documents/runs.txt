@@ -1,0 +1,211 @@
+$ brigade runs
+exit 0
+--- stdout
+no runs
+
+$ brigade runs --json
+exit 0
+--- stdout
+[]
+
+$ brigade run planner go
+exit 0
+--- stdout
+claude reply
+
+[brigade] planner ran in Claude Code on the claude account (example-planner, the harness's default effort, read-only) as run planner-000001
+[brigade] continue it with: brigade run planner --account claude --resume claude-session --cwd <root>/work
+
+$ FAKE_FAIL='disk full' brigade run scout go
+exit 1
+--- stderr
+[brigade] scout failed on the agy account: `agy` exited with code 1: Antigravity didn't print a JSON result
+fake agy: disk full
+[brigade] logs: <root>/state/brigade/runs/scout-000002
+
+$ FAKE_HOLD=1 brigade run --detach --json scout go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "scout-000003",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/scout-000003"
+}
+
+$ brigade cancel scout-000003
+exit 0
+--- stderr
+[brigade] run scout-000003 was cancelled with `brigade cancel`
+[brigade] logs: <root>/state/brigade/runs/scout-000003
+
+$ FAKE_LIMIT=codex brigade run builder go
+exit 4
+--- stderr
+[brigade] builder hit a usage limit in Codex: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.
+[brigade] the codex account is limited until 2030-11-14 07:50 UTC
+[brigade] agents on the codex account share this limit, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] its Codex session is codex-thread
+[brigade] logs: <root>/state/brigade/runs/builder-000004
+
+$ brigade run --detach --json builder --wait go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000005",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "waiting",
+  "waiting_for": {
+    "agent": "builder",
+    "account": "codex",
+    "model": "example-builder",
+    "state": "limited",
+    "limit": {
+      "since": <now>,
+      "message": "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.",
+      "until": 1920873000
+    }
+  },
+  "logs": "<root>/state/brigade/runs/builder-000005"
+}
+
+$ FAKE_HOLD=1 brigade run --detach --json planner go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "planner-000006",
+    "agent": "planner",
+    "account": "claude",
+    "harness": "claude",
+    "model": "example-planner",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/planner-000006"
+}
+
+$ brigade runs
+exit 0
+--- stdout
+RUN             AGENT    ACCOUNT  STATE      STARTED
+planner-000001  planner  claude   done       5d ago
+scout-000002    scout    agy      failed     4d ago
+scout-000003    scout    agy      cancelled  3d ago
+builder-000004  builder  codex    limited    2d ago
+builder-000005  builder  codex    waiting    <a moment> ago
+planner-000006  planner  claude   running    <a moment> ago
+
+$ brigade runs --json
+exit 0
+--- stdout
+[
+  {
+    "id": "planner-000001",
+    "agent": "planner",
+    "account": "claude",
+    "state": "done",
+    "started_at": <now-5d>,
+    "cwd": "<root>/work"
+  },
+  {
+    "id": "scout-000002",
+    "agent": "scout",
+    "account": "agy",
+    "state": "failed",
+    "started_at": <now-4d>,
+    "cwd": "<root>/work"
+  },
+  {
+    "id": "scout-000003",
+    "agent": "scout",
+    "account": "agy",
+    "state": "cancelled",
+    "started_at": <now-3d>,
+    "cwd": "<root>/work"
+  },
+  {
+    "id": "builder-000004",
+    "agent": "builder",
+    "account": "codex",
+    "state": "limited",
+    "started_at": <now-2d>,
+    "cwd": "<root>/work"
+  },
+  {
+    "id": "builder-000005",
+    "agent": "builder",
+    "account": "codex",
+    "state": "waiting",
+    "started_at": <now>,
+    "cwd": "<root>/work"
+  },
+  {
+    "id": "planner-000006",
+    "agent": "planner",
+    "account": "claude",
+    "state": "running",
+    "started_at": <now>,
+    "cwd": "<root>/work"
+  }
+]
+
+$ brigade runs --state failed
+exit 0
+--- stdout
+RUN           AGENT  ACCOUNT  STATE   STARTED
+scout-000002  scout  agy      failed  4d ago
+
+$ brigade runs --state failed --json
+exit 0
+--- stdout
+[
+  {
+    "id": "scout-000002",
+    "agent": "scout",
+    "account": "agy",
+    "state": "failed",
+    "started_at": <now-4d>,
+    "cwd": "<root>/work"
+  }
+]
+
+$ brigade runs --state lost
+exit 0
+--- stdout
+no lost runs
+
+$ brigade runs --prune
+exit 0
+--- stdout
+deleted 4 finished runs
+
+$ brigade cancel planner-000006
+exit 0
+--- stderr
+[brigade] run planner-000006 was cancelled with `brigade cancel`
+[brigade] logs: <root>/state/brigade/runs/planner-000006
+
+$ brigade runs --prune
+exit 0
+--- stdout
+deleted 1 finished run
+

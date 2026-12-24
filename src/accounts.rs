@@ -1051,37 +1051,25 @@ mod tests {
     }
 
     #[test]
-    fn a_limit_hit_again_after_its_backoff_doubles_the_backoff_up_to_the_cap() {
+    fn a_models_limit_hit_again_holds_that_model_alone_until_a_run_on_it_succeeds() {
         let mut state = AccountState::default();
         let helium = model("helium");
-        let first = state.record_limit(&helium, "credits too low", None, 1_000);
-        assert_eq!(first.lifts, Lifts::RetryAt(1_000 + FIRST_BACKOFF_SECS));
-
-        let mut hit_at = 1_000;
-        let mut secs = FIRST_BACKOFF_SECS;
-        while secs < MAX_BACKOFF_SECS {
-            // The probe let through once the backoff ran out is limited too.
-            hit_at += secs;
-            secs = (secs * 2).min(MAX_BACKOFF_SECS);
-            let again = state.record_limit(&helium, "credits too low", None, hit_at);
-            assert_eq!((again.lifts, again.since), (Lifts::RetryAt(hit_at + secs), 1_000));
-        }
-        hit_at += secs;
-        let capped = state.record_limit(&helium, "credits too low", None, hit_at);
-        assert_eq!(capped.lifts, Lifts::RetryAt(hit_at + MAX_BACKOFF_SECS));
+        state.record_limit(&helium, "credits too low", None, 1_000);
+        let again = state.record_limit(&helium, "credits too low", None, 9_000);
+        assert_eq!(again.since, 1_000, "it's still the limit first hit then");
 
         assert_eq!(
-            available(&state, "helium", hit_at),
-            Availability::Limited(capped),
+            available(&state, "helium", 9_000),
+            Availability::Limited(again),
             "the limit holds the model as it was recorded"
         );
         assert_eq!(
-            available(&state, "neon", hit_at),
+            available(&state, "neon", 9_000),
             Availability::Free,
             "other models aren't limited"
         );
-        state.record_success("helium", hit_at + 1);
-        assert_eq!(available(&state, "helium", hit_at), Availability::Free);
+        state.record_success("helium", 9_001);
+        assert_eq!(available(&state, "helium", 9_001), Availability::Free);
     }
 
     #[test]

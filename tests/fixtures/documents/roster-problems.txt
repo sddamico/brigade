@@ -1,0 +1,210 @@
+$ brigade agents
+exit 1
+--- stderr
+brigade: <root>/config/brigade/roster.toml: TOML parse error at line 1, column 9
+  |
+1 | [[broken
+  |         ^
+unclosed array table, expected `]]`
+
+
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"agents"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "roster_not_toml",
+              "message": "<root>/config/brigade/roster.toml: TOML parse error at line 1, column 9\n  |\n1 | [[broken\n  |         ^\nunclosed array table, expected `]]`\n"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade agents
+exit 1
+--- stderr
+brigade: <root>/config/brigade/roster.toml: TOML parse error at line 3, column 1
+  |
+3 | max_run = 1
+  | ^^^^^^^
+unknown field `max_run`, expected one of `name`, `enabled`, `disabled_agents`, `harness`, `agents`, `agent`, `max_runs`, `models_url`, `env`, `args`
+
+
+> {"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"agents"}}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "roster_not_toml",
+              "message": "<root>/config/brigade/roster.toml: TOML parse error at line 3, column 1\n  |\n3 | max_run = 1\n  | ^^^^^^^\nunknown field `max_run`, expected one of `name`, `enabled`, `disabled_agents`, `harness`, `agents`, `agent`, `max_runs`, `models_url`, `env`, `args`\n"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade agents
+exit 1
+--- stderr
+brigade: <root>/config/brigade/roster.toml: account `claude` is defined twice
+
+> {"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"agents"}}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "roster_invalid",
+              "message": "<root>/config/brigade/roster.toml: account `claude` is defined twice"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade agents
+exit 1
+--- stderr
+brigade: can't read <root>/config/brigade/roster.toml: Is a directory (os error 21)
+
+> {"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"agents"}}
+{
+  "id": 4,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "roster_unreadable",
+              "message": "can't read <root>/config/brigade/roster.toml: Is a directory (os error 21)"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade capacity --clear claude
+exit 0
+--- stdout
+the claude account had no limit or used-up quota to forget
+--- stderr
+brigade: warning: <root>/config/brigade/roster.toml: account `claude` neither defines anything nor turns anything off, so the account of that name stays as it is; `enabled = false` turns it off, and an entry with a `harness` replaces it
+
+$ brigade run scout go
+exit 0
+--- stdout
+agy reply
+
+[brigade] scout ran in Antigravity on the agy account (gemini-helium, the harness's default effort, read-only) as run scout-000001
+[brigade] continue it with: brigade run scout --account agy --resume agy-conversation --cwd <root>/work
+--- stderr
+brigade: warning: <root>/config/brigade/roster.toml: account `agy` has `planer` in `disabled_agents`, but doesn't offer it, so that turns nothing off; try one of: scout, planner
+
+$ brigade capacity
+exit 0
+--- stdout
+claude (planner): free, 0 running
+codex (builder): free, 0 of 1 runs going
+agy (scout, planner): free, 0 running
+--- stderr
+brigade: warning: <root>/config/brigade/roster.toml: account `agy` has `planer` in `disabled_agents`, but doesn't offer it, so that turns nothing off; try one of: scout, planner
+
+$ brigade capacity --json
+exit 0
+--- stdout
+{
+  "accounts": [
+    {
+      "account": "claude",
+      "agents": [
+        {
+          "name": "planner",
+          "model": "example-planner",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "codex",
+      "agents": [
+        {
+          "name": "builder",
+          "model": "example-builder",
+          "state": "free"
+        }
+      ],
+      "max_runs": 1,
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    },
+    {
+      "account": "agy",
+      "agents": [
+        {
+          "name": "scout",
+          "model": "gemini-helium",
+          "state": "free"
+        },
+        {
+          "name": "planner",
+          "model": "example-planner-agy",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": [
+    {
+      "kind": "turns_off_what_it_doesnt_offer",
+      "message": "<root>/config/brigade/roster.toml: account `agy` has `planer` in `disabled_agents`, but doesn't offer it, so that turns nothing off; try one of: scout, planner"
+    }
+  ]
+}
+--- stderr
+brigade: warning: <root>/config/brigade/roster.toml: account `agy` has `planer` in `disabled_agents`, but doesn't offer it, so that turns nothing off; try one of: scout, planner
+

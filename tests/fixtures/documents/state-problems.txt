@@ -1,0 +1,435 @@
+$ brigade wait builder-000000
+exit 1
+--- stderr
+brigade: there's no run `builder-000000`; `brigade runs` lists them, and finished runs are deleted after 7 days
+
+$ brigade cancel builder-000000
+exit 1
+--- stderr
+brigade: there's no run `builder-000000`; `brigade runs` lists them, and finished runs are deleted after 7 days
+
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000000"},"name":"wait"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "no_such_run",
+              "message": "there's no run `builder-000000`; the `runs` tool lists them, and finished runs are deleted after 7 days"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"../builder"},"name":"wait"}}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`run`: `../builder` isn't a run id: one is an agent's name, a hyphen and 6 hex digits, as `run` or `runs` gave it"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000000"},"name":"cancel"}}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "no_such_run",
+              "message": "there's no run `builder-000000`; the `runs` tool lists them, and finished runs are deleted after 7 days"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"../builder"},"name":"cancel"}}
+{
+  "id": 4,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`run`: `../builder` isn't a run id: one is an agent's name, a hyphen and 6 hex digits, as `run` or `runs` gave it"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run builder go
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run builder-000001
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
+
+$ brigade wait builder-000001
+exit 1
+--- stderr
+brigade: run builder-000001 was written by another brigade version
+
+> {"id":5,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000001"},"name":"wait"}}
+{
+  "id": 5,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "run_from_another_version",
+              "message": "run builder-000001 was written by another brigade version"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade wait builder-000001
+exit 1
+--- stderr
+brigade: can't read run builder-000001: expected ident at line 1 column 2
+
+> {"id":6,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000001"},"name":"wait"}}
+{
+  "id": 6,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "run_unreadable",
+              "message": "can't read run builder-000001: expected ident at line 1 column 2"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade wait builder-000001
+exit 1
+--- stderr
+[brigade] builder failed on the codex account: can't read <root>/state/brigade/runs/builder-000001/result.json: expected ident at line 1 column 2
+[brigade] logs: <root>/state/brigade/runs/builder-000001
+
+> {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000001"},"name":"wait"}}
+{
+  "id": 7,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": "can't read <root>/state/brigade/runs/builder-000001/result.json: expected ident at line 1 column 2",
+            "logs": "<root>/state/brigade/runs/builder-000001",
+            "run": {
+              "access": "read-only",
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "harness": "codex",
+              "id": "builder-000001",
+              "model": "example-builder",
+              "started_at": <now>
+            },
+            "status": "failed"
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+$ brigade agents
+exit 1
+--- stderr
+brigade: can't read the codex account's state in <root>/state/brigade/accounts/codex.json: expected ident at line 1 column 2. `brigade capacity --clear codex` replaces it, forgetting the account's limits
+
+> {"id":8,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"agents"}}
+{
+  "id": 8,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "state",
+              "message": "can't read the codex account's state in <root>/state/brigade/accounts/codex.json: expected ident at line 1 column 2. The `clear_limits` tool with `\"account\": \"codex\"` replaces it, forgetting the account's limits"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade capacity
+exit 1
+--- stderr
+brigade: can't read the codex account's state in <root>/state/brigade/accounts/codex.json: expected ident at line 1 column 2. `brigade capacity --clear codex` replaces it, forgetting the account's limits
+
+> {"id":9,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"capacity"}}
+{
+  "id": 9,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "state",
+              "message": "can't read the codex account's state in <root>/state/brigade/accounts/codex.json: expected ident at line 1 column 2. The `clear_limits` tool with `\"account\": \"codex\"` replaces it, forgetting the account's limits"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run builder go
+exit 1
+--- stderr
+[brigade] builder failed on the codex account: can't read the codex account's state in <root>/state/brigade/accounts/codex.json: expected ident at line 1 column 2. `brigade capacity --clear codex` replaces it, forgetting the account's limits
+[brigade] logs: <root>/state/brigade/runs/builder-000002
+
+$ brigade wait builder-000002 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "builder-000002",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "failed",
+  "error": "can't read the codex account's state in <root>/state/brigade/accounts/codex.json: expected ident at line 1 column 2. `brigade capacity --clear codex` replaces it, forgetting the account's limits",
+  "logs": "<root>/state/brigade/runs/builder-000002"
+}
+
+> {"id":10,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000002"},"name":"wait"}}
+{
+  "id": 10,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": "can't read the codex account's state in <root>/state/brigade/accounts/codex.json: expected ident at line 1 column 2. The `clear_limits` tool with `\"account\": \"codex\"` replaces it, forgetting the account's limits",
+            "logs": "<root>/state/brigade/runs/builder-000002",
+            "run": {
+              "access": "read-only",
+              "account": "codex",
+              "agent": "builder",
+              "cwd": "<root>/work",
+              "harness": "codex",
+              "id": "builder-000002",
+              "model": "example-builder",
+              "started_at": <now>
+            },
+            "status": "failed"
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":11,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"account":"codex"},"name":"clear_limits"}}
+{
+  "id": 11,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "accounts": [
+              {
+                "account": "claude",
+                "agents": [
+                  {
+                    "model": "example-planner",
+                    "name": "planner",
+                    "state": "free"
+                  }
+                ],
+                "running": 0,
+                "state": "free",
+                "waiting": 0
+              },
+              {
+                "account": "codex",
+                "agents": [
+                  {
+                    "model": "example-builder",
+                    "name": "builder",
+                    "state": "free"
+                  }
+                ],
+                "max_runs": 1,
+                "running": 0,
+                "state": "free",
+                "waiting": 0
+              },
+              {
+                "account": "agy",
+                "agents": [
+                  {
+                    "model": "gemini-helium",
+                    "name": "scout",
+                    "state": "free"
+                  },
+                  {
+                    "model": "example-planner-agy",
+                    "name": "planner",
+                    "state": "free"
+                  }
+                ],
+                "running": 0,
+                "state": "free",
+                "waiting": 0
+              }
+            ],
+            "cleared": {
+              "account": "codex",
+              "error": "expected ident at line 1 column 2",
+              "file": "<root>/state/brigade/accounts/codex.json",
+              "outcome": "replaced"
+            },
+            "refresh_failures": [],
+            "roster_warnings": []
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run builder go
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run builder-000003
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
+--- stderr
+<now> couldn't log the runs that finished: can't read the event log <root>/state/brigade/events.jsonl: Is a directory (os error 21)
+brigade: couldn't prune the event log: can't read the event log <root>/state/brigade/events.jsonl: Is a directory (os error 21)
+
+> {"id":12,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"next_event"}}
+{
+  "id": 12,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "state",
+              "message": "can't read the event log <root>/state/brigade/events.jsonl: Is a directory (os error 21)"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":13,"jsonrpc":"2.0","method":"events/poll","params":{"cursor":"0","name":"run_finished"}}
+{
+  "error": {
+    "code": -32603,
+    "message": "can't read the event log <root>/state/brigade/events.jsonl: Is a directory (os error 21)"
+  },
+  "id": 13,
+  "jsonrpc": "2.0"
+}
+

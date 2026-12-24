@@ -1,0 +1,161 @@
+> {"id":1,"jsonrpc":"2.0","method":"ping","params":{}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "resultType": "complete"
+  }
+}
+
+> {"id":2,"jsonrpc":"2.0","method":"initialize","params":{"clientInfo":{"name":"example-host"},"protocolVersion":"2025-06-18"}}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "capabilities": {
+      "tools": {}
+    },
+    "instructions": "brigade starts named agents (Claude, GPT and Gemini models, and the user's own) in their own CLIs. Call `agents` to see each agent, what it's best for and whether it can take a run now; `run` to start one; then `wait` for its reply, or `next_event` to hear as runs finish and usage limits change. Runs started here are cancelled about 90 seconds after this session ends. A tool that can't do what it was asked returns an `error` with a `kind` and a `message`; `invalid_arguments` means the call itself was wrong.",
+    "protocolVersion": "2025-06-18",
+    "resultType": "complete",
+    "serverInfo": {
+      "name": "brigade",
+      "version": "<version>"
+    }
+  }
+}
+
+> {"id":3,"jsonrpc":"2.0","method":"initialize","params":{"clientInfo":{"name":"example-host"},"protocolVersion":"2020-01-01"}}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "capabilities": {
+      "tools": {}
+    },
+    "instructions": "brigade starts named agents (Claude, GPT and Gemini models, and the user's own) in their own CLIs. Call `agents` to see each agent, what it's best for and whether it can take a run now; `run` to start one; then `wait` for its reply, or `next_event` to hear as runs finish and usage limits change. Runs started here are cancelled about 90 seconds after this session ends. A tool that can't do what it was asked returns an `error` with a `kind` and a `message`; `invalid_arguments` means the call itself was wrong.",
+    "protocolVersion": "2025-11-25",
+    "resultType": "complete",
+    "serverInfo": {
+      "name": "brigade",
+      "version": "<version>"
+    }
+  }
+}
+
+> {"id":4,"jsonrpc":"2.0","method":"server/discover","params":{}}
+{
+  "id": 4,
+  "jsonrpc": "2.0",
+  "result": {
+    "_meta": {
+      "io.modelcontextprotocol/serverInfo": {
+        "name": "brigade",
+        "version": "<version>"
+      }
+    },
+    "cacheScope": "public",
+    "capabilities": {
+      "extensions": {
+        "io.modelcontextprotocol/events": {}
+      },
+      "tools": {}
+    },
+    "instructions": "brigade starts named agents (Claude, GPT and Gemini models, and the user's own) in their own CLIs. Call `agents` to see each agent, what it's best for and whether it can take a run now; `run` to start one; then `wait` for its reply, or `next_event` to hear as runs finish and usage limits change. Runs started here are cancelled about 90 seconds after this session ends. A tool that can't do what it was asked returns an `error` with a `kind` and a `message`; `invalid_arguments` means the call itself was wrong.",
+    "resultType": "complete",
+    "supportedVersions": [
+      "2026-07-28"
+    ],
+    "ttlMs": 3600000
+  }
+}
+
+> {"id":5,"jsonrpc":"2.0","method":"ping","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2027-01-01"}}}
+{
+  "error": {
+    "code": -32022,
+    "data": {
+      "requested": "2027-01-01",
+      "supported": [
+        "2026-07-28"
+      ]
+    },
+    "message": "Unsupported protocol version"
+  },
+  "id": 5,
+  "jsonrpc": "2.0"
+}
+
+> {"id":6,"jsonrpc":"2.0","method":"tools/find","params":{}}
+{
+  "error": {
+    "code": -32601,
+    "message": "brigade has no method tools/find"
+  },
+  "id": 6,
+  "jsonrpc": "2.0"
+}
+
+> {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"stroll"}}
+{
+  "error": {
+    "code": -32602,
+    "message": "brigade has no tool stroll"
+  },
+  "id": 7,
+  "jsonrpc": "2.0"
+}
+
+> {"id":8,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":["done"],"name":"runs"}}
+{
+  "error": {
+    "code": -32602,
+    "message": "`runs` takes its arguments as an object"
+  },
+  "id": 8,
+  "jsonrpc": "2.0"
+}
+
+> {"id":9,"jsonrpc":"2.0","method":"events/poll","params":{"cursor":null,"name":"lunch"}}
+{
+  "error": {
+    "code": -32023,
+    "data": {
+      "kind": "event"
+    },
+    "message": "brigade has no event lunch"
+  },
+  "id": 9,
+  "jsonrpc": "2.0"
+}
+
+> {"id":10,"jsonrpc":"2.0","method":"events/poll","params":{"cursor":"soon","name":"limit_hit"}}
+{
+  "error": {
+    "code": -32602,
+    "message": "`soon` isn't a cursor brigade gave"
+  },
+  "id": 10,
+  "jsonrpc": "2.0"
+}
+
+> {"id":11,"jsonrpc":"2.0","method":"events/poll","params":{"arguments":{"account":"agy"},"name":"limit_hit"}}
+{
+  "error": {
+    "code": -32602,
+    "message": "limit_hit takes no arguments"
+  },
+  "id": 11,
+  "jsonrpc": "2.0"
+}
+
+> {"jsonrpc"
+{
+  "error": {
+    "code": -32700,
+    "message": "not JSON: EOF while parsing an object at line 1 column 10"
+  },
+  "id": null,
+  "jsonrpc": "2.0"
+}
+

@@ -1,0 +1,49 @@
+$ FAKE_SLEEP=60 brigade run --detach --json builder go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000001",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/builder-000001"
+}
+
+$ brigade runs
+exit 0
+--- stdout
+RUN             AGENT    ACCOUNT  STATE  STARTED
+builder-000001  builder  codex    lost   <a moment> ago
+
+$ brigade wait builder-000001
+exit 1
+--- stderr
+[brigade] builder failed on the codex account: brigade's worker process died before the run finished; nothing it had started was still running
+[brigade] logs: <root>/state/brigade/runs/builder-000001
+
+$ brigade wait builder-000001 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "builder-000001",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "failed",
+  "error": "brigade's worker process died before the run finished; nothing it had started was still running",
+  "logs": "<root>/state/brigade/runs/builder-000001"
+}
+

@@ -1,0 +1,87 @@
+$ FAKE_FAIL='disk full' brigade run builder go
+exit 1
+--- stderr
+[brigade] builder failed on the codex account: `codex` exited with code 1: Codex stopped before finishing the turn
+fake codex: disk full
+[brigade] logs: <root>/state/brigade/runs/builder-000001
+
+$ brigade wait builder-000001 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "builder-000001",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "failed",
+  "error": "`codex` exited with code 1: Codex stopped before finishing the turn\nfake codex: disk full",
+  "logs": "<root>/state/brigade/runs/builder-000001"
+}
+
+$ brigade cancel builder-000001
+exit 1
+--- stderr
+[brigade] run builder-000001 had already finished, so there was nothing to cancel
+[brigade] builder failed on the codex account: `codex` exited with code 1: Codex stopped before finishing the turn
+fake codex: disk full
+[brigade] logs: <root>/state/brigade/runs/builder-000001
+
+$ FAKE_FIRST=cut-short FAKE_FAIL='disk full' brigade run planner go
+exit 1
+--- stderr
+[brigade] planner failed on the claude account: `claude` exited with code 1: Claude Code didn't print a result
+fake claude: disk full
+[brigade] its Claude Code session is claude-session
+[brigade] logs: <root>/state/brigade/runs/planner-000002
+
+$ brigade wait planner-000002 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "planner-000002",
+    "agent": "planner",
+    "account": "claude",
+    "harness": "claude",
+    "model": "example-planner",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "harness_session": {
+      "id": "claude-session",
+      "agent": "planner",
+      "account": "claude"
+    }
+  },
+  "status": "failed",
+  "error": "`claude` exited with code 1: Claude Code didn't print a result\nfake claude: disk full",
+  "logs": "<root>/state/brigade/runs/planner-000002"
+}
+
+$ FAKE_CASE=error brigade run planner go
+exit 1
+--- stderr
+[brigade] planner failed on the claude account: Claude Code ended with error_max_turns
+[brigade] its Claude Code session is claude-session
+[brigade] logs: <root>/state/brigade/runs/planner-000003
+
+$ FAKE_CASE=no-reply brigade run scout go
+exit 1
+--- stderr
+[brigade] scout failed on the agy account: Antigravity's result had no response
+[brigade] its Antigravity session is agy-conversation
+[brigade] logs: <root>/state/brigade/runs/scout-000004
+
+$ FAKE_NEW_SESSION=1 brigade run builder --resume codex-thread 'go on'
+exit 1
+--- stderr
+[brigade] builder failed on the codex account: Codex didn't continue session codex-thread; it started session new-codex-session instead, so the earlier conversation isn't in it
+[brigade] its Codex session is new-codex-session, a new one, not codex-thread as asked
+[brigade] logs: <root>/state/brigade/runs/builder-000005
+

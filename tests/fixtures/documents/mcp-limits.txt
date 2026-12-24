@@ -1,0 +1,579 @@
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"scout","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cursor": "0",
+            "logs": "<root>/state/brigade/runs/scout-000001",
+            "run": {
+              "access": "read-only",
+              "account": "agy",
+              "agent": "scout",
+              "cwd": "<root>/work",
+              "harness": "agy",
+              "id": "scout-000001",
+              "model": "gemini-helium",
+              "started_at": <now>
+            },
+            "status": "running"
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"scout-000001"},"name":"wait"}}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": "Your AI credits balance is too low to continue.",
+            "logs": "<root>/state/brigade/runs/scout-000001",
+            "model": "gemini-helium",
+            "ran": true,
+            "retry_at": <now+30m>,
+            "run": {
+              "access": "read-only",
+              "account": "agy",
+              "agent": "scout",
+              "cwd": "<root>/work",
+              "harness": "agy",
+              "harness_session": {
+                "account": "agy",
+                "agent": "scout",
+                "id": "agy-conversation"
+              },
+              "id": "scout-000001",
+              "model": "gemini-helium",
+              "started_at": <now>
+            },
+            "status": "limited"
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"agents"}}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "agents": [
+              {
+                "benchmark": {
+                  "cost_per_task": 3.5,
+                  "effort": "max",
+                  "intelligence": 62.0,
+                  "minutes_per_task": 20.4,
+                  "source": {
+                    "key": "example",
+                    "name": "Example Index v1",
+                    "read": "2026-01-02",
+                    "url": "https://example.com/index"
+                  }
+                },
+                "best_for": "long plans",
+                "description": "Example Planner",
+                "free": true,
+                "name": "planner",
+                "routes": [
+                  {
+                    "account": "claude",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "harness": "claude",
+                    "model": "example-planner",
+                    "product": "Claude Code",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  },
+                  {
+                    "account": "agy",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high"
+                    ],
+                    "harness": "agy",
+                    "model": "example-planner-agy",
+                    "product": "Antigravity",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  }
+                ]
+              },
+              {
+                "benchmark": {
+                  "cost_per_task": 1.14,
+                  "intelligence": 54.5,
+                  "source": {
+                    "key": "example",
+                    "name": "Example Index v1",
+                    "read": "2026-01-02",
+                    "url": "https://example.com/index"
+                  }
+                },
+                "best_for": "everyday work",
+                "description": "Example Builder",
+                "free": true,
+                "name": "builder",
+                "routes": [
+                  {
+                    "account": "codex",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                      "ultra"
+                    ],
+                    "harness": "codex",
+                    "max_runs": 1,
+                    "model": "example-builder",
+                    "product": "Codex",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  }
+                ]
+              },
+              {
+                "description": "Is it fast? Yes!",
+                "free": false,
+                "name": "scout",
+                "routes": [
+                  {
+                    "account": "agy",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
+                    ],
+                    "harness": "agy",
+                    "limit": {
+                      "message": "Your AI credits balance is too low to continue.",
+                      "model": "gemini-helium",
+                      "retry_at": <now+30m>,
+                      "since": <now>
+                    },
+                    "model": "gemini-helium",
+                    "product": "Antigravity",
+                    "quotas": [
+                      {
+                        "models": [
+                          "gemini-4-neon",
+                          "gemini-helium",
+                          "gemini-4-carbon"
+                        ],
+                        "name": "Gemini Models",
+                        "resets_at": 1900000000,
+                        "used": 0.42,
+                        "window": {
+                          "named": "weekly"
+                        }
+                      }
+                    ],
+                    "quotas_read_at": <now>,
+                    "running": 0,
+                    "source": "user",
+                    "state": "limited"
+                  }
+                ]
+              }
+            ],
+            "refresh_failures": [],
+            "roster_warnings": []
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"capacity"}}
+{
+  "id": 4,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "accounts": [
+              {
+                "account": "claude",
+                "agents": [
+                  {
+                    "model": "example-planner",
+                    "name": "planner",
+                    "state": "free"
+                  }
+                ],
+                "running": 0,
+                "state": "free",
+                "waiting": 0
+              },
+              {
+                "account": "codex",
+                "agents": [
+                  {
+                    "model": "example-builder",
+                    "name": "builder",
+                    "state": "free"
+                  }
+                ],
+                "max_runs": 1,
+                "running": 0,
+                "state": "free",
+                "waiting": 0
+              },
+              {
+                "account": "agy",
+                "agents": [
+                  {
+                    "limit": {
+                      "message": "Your AI credits balance is too low to continue.",
+                      "model": "gemini-helium",
+                      "retry_at": <now+30m>,
+                      "since": <now>
+                    },
+                    "model": "gemini-helium",
+                    "name": "scout",
+                    "state": "limited"
+                  },
+                  {
+                    "model": "example-planner-agy",
+                    "name": "planner",
+                    "state": "free"
+                  }
+                ],
+                "quotas": [
+                  {
+                    "models": [
+                      "gemini-4-neon",
+                      "gemini-helium",
+                      "gemini-4-carbon"
+                    ],
+                    "name": "Gemini Models",
+                    "resets_at": 1900000000,
+                    "used": 0.42,
+                    "window": {
+                      "named": "weekly"
+                    }
+                  },
+                  {
+                    "models": [
+                      "claude-opus-5-5"
+                    ],
+                    "name": "Claude and GPT models",
+                    "resets_at": 1900000000,
+                    "used": 0.07,
+                    "window": {
+                      "named": "5h"
+                    }
+                  }
+                ],
+                "quotas_read_at": <now>,
+                "running": 0,
+                "state": "free",
+                "waiting": 0
+              }
+            ],
+            "refresh_failures": [],
+            "roster_warnings": []
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":5,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"cursor":"0","timeout":0},"name":"next_event"}}
+{
+  "id": 5,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cursor": "2",
+            "events": [
+              {
+                "data": {
+                  "account": "agy",
+                  "agent": "scout",
+                  "run": "scout-000001",
+                  "state": "limited"
+                },
+                "eventId": "1",
+                "name": "run_finished",
+                "timestamp": "<now>"
+              },
+              {
+                "data": {
+                  "account": "agy",
+                  "message": "Your AI credits balance is too low to continue.",
+                  "model": "gemini-helium",
+                  "retry_at": <now+30m>
+                },
+                "eventId": "2",
+                "name": "limit_hit",
+                "timestamp": "<now>"
+              }
+            ],
+            "truncated": false
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":6,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"account":"agy"},"name":"clear_limits"}}
+{
+  "id": 6,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "accounts": [
+              {
+                "account": "claude",
+                "agents": [
+                  {
+                    "model": "example-planner",
+                    "name": "planner",
+                    "state": "free"
+                  }
+                ],
+                "running": 0,
+                "state": "free",
+                "waiting": 0
+              },
+              {
+                "account": "codex",
+                "agents": [
+                  {
+                    "model": "example-builder",
+                    "name": "builder",
+                    "state": "free"
+                  }
+                ],
+                "max_runs": 1,
+                "running": 0,
+                "state": "free",
+                "waiting": 0
+              },
+              {
+                "account": "agy",
+                "agents": [
+                  {
+                    "model": "gemini-helium",
+                    "name": "scout",
+                    "state": "free"
+                  },
+                  {
+                    "model": "example-planner-agy",
+                    "name": "planner",
+                    "state": "free"
+                  }
+                ],
+                "quotas": [
+                  {
+                    "models": [
+                      "gemini-4-neon",
+                      "gemini-helium",
+                      "gemini-4-carbon"
+                    ],
+                    "name": "Gemini Models",
+                    "resets_at": 1900000000,
+                    "used": 0.42,
+                    "window": {
+                      "named": "weekly"
+                    }
+                  },
+                  {
+                    "models": [
+                      "claude-opus-5-5"
+                    ],
+                    "name": "Claude and GPT models",
+                    "resets_at": 1900000000,
+                    "used": 0.07,
+                    "window": {
+                      "named": "5h"
+                    }
+                  }
+                ],
+                "quotas_read_at": <now>,
+                "running": 0,
+                "state": "free",
+                "waiting": 0
+              }
+            ],
+            "cleared": {
+              "account": "agy",
+              "limits": 1,
+              "outcome": "forgot",
+              "quotas": 0,
+              "used_up_window": false
+            },
+            "refresh_failures": [],
+            "roster_warnings": []
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"cursor":"2","timeout":0},"name":"next_event"}}
+{
+  "id": 7,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cursor": "3",
+            "events": [
+              {
+                "data": {
+                  "account": "agy",
+                  "model": "gemini-helium"
+                },
+                "eventId": "3",
+                "name": "limit_lifted",
+                "timestamp": "<now>"
+              }
+            ],
+            "truncated": false
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+> {"id":8,"jsonrpc":"2.0","method":"events/poll","params":{"cursor":"0","name":"limit_hit"}}
+{
+  "id": 8,
+  "jsonrpc": "2.0",
+  "result": {
+    "cursor": "3",
+    "events": [
+      {
+        "data": {
+          "account": "agy",
+          "message": "Your AI credits balance is too low to continue.",
+          "model": "gemini-helium",
+          "retry_at": <now+30m>
+        },
+        "eventId": "2",
+        "name": "limit_hit",
+        "timestamp": "<now>"
+      }
+    ],
+    "hasMore": false,
+    "nextPollMs": 5000,
+    "resultType": "complete",
+    "truncated": false
+  }
+}
+
+> {"id":9,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"cursor":"3","timeout":0},"name":"next_event"}}
+{
+  "id": 9,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "cursor": "5",
+            "events": [
+              {
+                "data": {
+                  "account": "claude",
+                  "message": "You've hit your weekly limit",
+                  "until": 1900000000
+                },
+                "eventId": "4",
+                "name": "limit_hit",
+                "timestamp": "<now>"
+              },
+              {
+                "data": {
+                  "account": "codex",
+                  "quota": {
+                    "name": "Weekly",
+                    "window": {
+                      "named": "weekly"
+                    }
+                  },
+                  "until": 1900000000
+                },
+                "eventId": "5",
+                "name": "limit_hit",
+                "timestamp": "<now>"
+              }
+            ],
+            "truncated": false
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+

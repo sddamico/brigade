@@ -1,0 +1,34 @@
+$ brigade install-agents
+exit 0
+--- stdout
+wrote <root>/.claude/agents/builder.md
+wrote <root>/.gemini/config/agents/builder.md
+
+$ brigade install-agents
+exit 0
+--- stdout
+removed <root>/.claude/agents/builder.md
+removed <root>/.gemini/config/agents/builder.md
+
+$ brigade install-agents
+exit 0
+--- stdout
+wrote <root>/.claude/agents/lab-agent.md
+wrote <root>/.gemini/config/agents/lab-agent.md
+
+$ brigade install-agents
+exit 0
+--- stdout
+the subagents for your roster's agents are up to date
+
+$ brigade install-agents
+exit 0
+--- stdout
+removed <root>/.claude/agents/lab-agent.md
+removed <root>/.gemini/config/agents/lab-agent.md
+
+$ brigade install-agents
+exit 1
+--- stderr
+brigade: can't read <root>/.claude/agents/lab-agent.md: Is a directory (os error 21)
+

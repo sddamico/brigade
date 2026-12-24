@@ -25,6 +25,9 @@ use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+#[path = "cli/documents.rs"]
+mod documents;
+
 const SANDBOX_ENV: &[(&str, &str)] = &[
     // Match the zone of the fake harness reset times.
     ("TZ", "America/New_York"),
@@ -559,17 +562,16 @@ fn a_failure_reason_that_isnt_all_utf8_is_still_reported() {
 fn a_usage_limit_is_its_own_outcome() {
     let sandbox = Sandbox::new();
     let output = sandbox
-        .command(&["run", "sol", "go"])
+        .command(&["run", "sol", "--json", "go"])
         .env("FAKE_LIMIT", "codex")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(4));
-    let err = stderr(&output);
-    assert!(
-        err.contains("[brigade] sol hit a usage limit in Codex: You’ve hit your usage limit."),
-        "{err}"
-    );
-    assert!(err.contains("try again at Nov 14th, 2030 7:50 AM."), "{err}");
+    let value = json_of(&output);
+    assert_eq!(value["status"], "limited");
+    let error = value["error"].as_str().unwrap();
+    assert!(error.starts_with("You’ve hit your usage limit."), "{error}");
+    assert!(error.ends_with("try again at Nov 14th, 2030 7:50 AM."), "{error}");
 
     let json = sandbox
         .command(&["run", "neon", "--json", "go"])
@@ -588,48 +590,37 @@ fn a_limited_run_switches_to_its_fallback() {
     sandbox.user_roster("[fallbacks]\nsol = \"opus\"\n");
 
     let output = sandbox
-        .command(&["run", "sol", "go"])
+        .command(&["run", "sol", "--json", "go"])
         .env("FAKE_LIMIT", "codex")
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
-    let out = stdout(&output);
-    assert!(out.starts_with("claude reply\n"), "{out}");
-    assert!(
-        out.contains("[brigade] sol on the codex account is limited: You’ve hit your usage limit.")
-            && out.contains("[brigade] opus ran in Claude Code on the claude account ("),
-        "{out}"
-    );
-    assert!(
-        out.contains("continue it with: brigade run opus --account claude --resume claude-session"),
-        "{out}"
-    );
+    let view = json_of(&output);
+    assert_eq!(view["message"], "claude reply", "{view}");
+    assert_eq!(view["session"], "claude-session", "{view}");
+    assert_eq!(ran_on(&view), ("opus", "claude"));
+    assert_eq!(left_behind(&view), [("codex", "limited")]);
+    assert_eq!(view["run"]["fell_back_from"][0]["agent"], "sol", "{view}");
     let args = sandbox.args("claude");
     assert!(args.windows(2).any(|pair| pair == ["--model", "opus"]), "{args:?}");
 
     let started = detach_with(&sandbox, &["sol", "go"], &[("FAKE_LIMIT", "codex")]);
-    let waited = sandbox.brigade(&["wait", &started.id]);
-    assert!(
-        stdout(&waited).contains("[brigade] opus ran in Claude Code"),
-        "{}",
-        stdout(&waited)
-    );
+    let waited = json_of(&sandbox.brigade(&["wait", &started.id, "--json"]));
+    assert_eq!(ran_on(&waited), ("opus", "claude"));
 
     let both = sandbox
-        .command(&["run", "sol", "go"])
+        .command(&["run", "sol", "--json", "go"])
         .env("FAKE_LIMIT", "codex claude")
         .output()
         .unwrap();
     assert_eq!(both.status.code(), Some(4));
-    let err = stderr(&both);
-    assert!(err.contains("[brigade] sol on the codex account is limited: "), "{err}");
-    assert!(
-        err.contains("[brigade] opus hit a usage limit in Claude Code: You've hit your session limit"),
-        "{err}"
-    );
-    assert!(
-        !err.contains("opus on the claude account is limited: "),
-        "the run ended on the route it last ran on, so it didn't leave that one behind: {err}"
+    let view = json_of(&both);
+    assert_eq!(ran_on(&view), ("opus", "claude"));
+    assert_eq!(view["ran"], true, "{view}");
+    assert_eq!(
+        left_behind(&view),
+        [("codex", "limited")],
+        "the run ended on the route it last ran on, so it didn't leave that one behind"
     );
 }
 
@@ -739,15 +730,6 @@ fn a_run_waiting_for_a_slot_falls_back_once_the_roster_turns_its_agent_off() {
         file.to_str().unwrap(),
         "{view}"
     );
-    let text = stdout(&sandbox.brigade(&["wait", &run]));
-    assert!(
-        text.contains(&format!(
-            "[brigade] sol on the codex account was passed over: it's turned off by `disabled_agents` on account \
-             `codex` in {}\n",
-            file.display()
-        )),
-        "{text}"
-    );
     assert_eq!(calls(&sandbox, "codex"), 1, "sol never ran on codex");
 }
 
@@ -757,17 +739,14 @@ fn a_run_falls_back_to_one_agent_and_no_further() {
     sandbox.user_roster("[fallbacks]\nsol = \"opus\"\nopus = \"neon\"\n");
 
     let output = sandbox
-        .command(&["run", "sol", "go"])
+        .command(&["run", "sol", "--json", "go"])
         .env("FAKE_LIMIT", "codex claude")
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
-    let err = stderr(&output);
-    assert!(
-        err.contains("[brigade] sol on the codex account is limited: ")
-            && err.contains("[brigade] opus hit a usage limit in Claude Code: "),
-        "{err}"
-    );
+    let view = json_of(&output);
+    assert_eq!(left_behind(&view), [("codex", "limited")]);
+    assert_eq!(ran_on(&view), ("opus", "claude"));
     assert_eq!(calls(&sandbox, "agy"), 0, "opus's fallback, neon, isn't sol's");
 
     let opus = sandbox
@@ -835,17 +814,14 @@ fn a_call_can_pick_or_refuse_the_fallback() {
     assert_eq!(refused.status.code(), Some(4));
 
     let picked = sandbox
-        .command(&["run", "sol", "--fallback", "neon", "go"])
+        .command(&["run", "sol", "--fallback", "neon", "--json", "go"])
         .env("FAKE_LIMIT", "codex")
         .output()
         .unwrap();
     assert!(picked.status.success(), "{}", stderr(&picked));
-    assert!(stdout(&picked).starts_with("agy reply\n"), "{}", stdout(&picked));
-    assert!(
-        stdout(&picked).contains("[brigade] neon ran in Antigravity on the agy account ("),
-        "{}",
-        stdout(&picked)
-    );
+    let view = json_of(&picked);
+    assert_eq!(view["message"], "agy reply", "{view}");
+    assert_eq!(ran_on(&view), ("neon", "agy"));
 
     let resumed = sandbox
         .command(&["run", "sol", "--resume", "codex-thread", "go"])
@@ -2347,34 +2323,27 @@ fn built_in_account_agents(account: &str) -> String {
 fn a_limited_account_is_remembered_so_the_next_run_spends_no_call() {
     let sandbox = Sandbox::new();
     let limited = sandbox
-        .command(&["run", "sol", "go"])
+        .command(&["run", "sol", "--json", "go"])
         .env("FAKE_LIMIT", "codex")
         .output()
         .unwrap();
     assert_eq!(limited.status.code(), Some(4));
-    assert!(
-        stderr(&limited).contains("[brigade] the codex account is limited until 2030-11-14 07:50"),
-        "{}",
-        stderr(&limited)
-    );
+    let limited = json_of(&limited);
+    assert_eq!(limited["ran"], true, "{limited}");
+    assert_eq!(limited["until"].as_u64(), stored_reset(&sandbox, "codex"));
 
     // A ChatGPT plan's limit covers every model on it.
-    let again = sandbox.brigade(&["run", "astra", "go"]);
+    let again = sandbox.brigade(&["run", "astra", "--json", "go"]);
     assert_eq!(again.status.code(), Some(4));
-    assert!(
-        stderr(&again)
-            .contains("[brigade] astra didn't run: the codex account is still limited: You’ve hit your usage limit"),
-        "{}",
-        stderr(&again)
+    let again = json_of(&again);
+    assert_eq!(again["ran"], false, "{again}");
+    assert_eq!(
+        (&again["error"], &again["until"]),
+        (&limited["error"], &limited["until"]),
+        "{again}"
     );
     assert_eq!(calls(&sandbox, "codex"), 1, "the second run never called codex");
 
-    let capacity = stdout(&sandbox.brigade(&["capacity"]));
-    let names = built_in_account_agents("codex");
-    assert!(
-        capacity.contains(&format!("codex ({names}): limited until 2030-11-14 07:50")),
-        "{capacity}"
-    );
     let codex = &account_json(&sandbox, "codex");
     assert_eq!(codex["state"], "limited");
     assert_eq!(codex["limit"]["until"].as_u64(), stored_reset(&sandbox, "codex"));
@@ -2797,14 +2766,11 @@ fn a_known_limited_account_falls_back_at_once() {
         .unwrap();
     assert!(first.status.success(), "{}", stderr(&first));
 
-    let second = sandbox.brigade(&["run", "sol", "go"]);
+    let second = sandbox.brigade(&["run", "sol", "--json", "go"]);
     assert!(second.status.success(), "{}", stderr(&second));
-    assert!(stdout(&second).starts_with("claude reply\n"), "{}", stdout(&second));
-    assert!(
-        stdout(&second).contains("[brigade] sol on the codex account is limited: "),
-        "{}",
-        stdout(&second)
-    );
+    let view = json_of(&second);
+    assert_eq!(view["message"], "claude reply", "{view}");
+    assert_eq!(left_behind(&view), [("codex", "limited")]);
     assert_eq!(calls(&sandbox, "codex"), 1, "the known limit skipped codex");
 }
 
@@ -2878,15 +2844,11 @@ fn wait_holds_a_run_until_its_accounts_limit_resets() {
     assert_eq!(refused.status.code(), Some(4), "without --wait it ends at once");
 
     let started = Instant::now();
-    let waited = sandbox.brigade(&["run", "opus", "--wait", "go"]);
+    let waited = sandbox.brigade(&["run", "opus", "--wait", "--json", "go"]);
     assert!(waited.status.success(), "{}", stderr(&waited));
     assert!(started.elapsed() >= Duration::from_secs(2), "it waited for the reset");
-    assert!(
-        stdout(&waited).contains("[brigade] it waited ")
-            && stdout(&waited).contains("for a usage limit to reset before it ran"),
-        "{}",
-        stdout(&waited)
-    );
+    let view = json_of(&waited);
+    assert_eq!(view["run"]["waited"]["on"], "limit_reset", "{view}");
     assert_eq!(calls(&sandbox, "claude"), 2);
 }
 
@@ -3062,22 +3024,16 @@ agents = ["neon", "helium", "opus"]
     );
 
     let first = sandbox
-        .command(&["run", "opus", "go"])
+        .command(&["run", "opus", "--json", "go"])
         .env("FAKE_LIMIT", "claude")
         .output()
         .unwrap();
     assert!(first.status.success(), "{}", stderr(&first));
-    let out = stdout(&first);
-    assert!(out.starts_with("agy reply\n"), "{out}");
-    assert!(
-        out.contains("[brigade] opus on the claude account is limited: ")
-            && out.contains("[brigade] opus ran in Antigravity on the agy account ("),
-        "{out}"
-    );
-    assert!(
-        out.contains("continue it with: brigade run opus --account agy --resume agy-conversation"),
-        "{out}"
-    );
+    let view = json_of(&first);
+    assert_eq!(view["message"], "agy reply", "{view}");
+    assert_eq!(view["session"], "agy-conversation", "{view}");
+    assert_eq!(ran_on(&view), ("opus", "agy"));
+    assert_eq!(left_behind(&view), [("claude", "limited")]);
     let args = sandbox.args("agy");
     assert!(
         args.windows(2).any(|pair| pair == ["--model", "example-agy-model"]),
@@ -3812,11 +3768,6 @@ models = { agy = "gemini-4-neon" }
     let codex_calls = calls(&sandbox, "codex");
     let held = sandbox.brigade(&["run", "sol", "go"]);
     assert_eq!(held.status.code(), Some(4));
-    assert!(
-        stderr(&held).contains("sol didn't run: the codex account is still limited: codex, 5-hour is used up"),
-        "{}",
-        stderr(&held)
-    );
     assert_eq!(calls(&sandbox, "codex"), codex_calls, "the used-up quota spent no call");
 
     let agents = stdout(&sandbox.brigade(&["agents"]));
@@ -4185,24 +4136,23 @@ fn refresh_reads_only_accounts_whose_harness_reports_usage() {
 }
 
 #[test]
-fn every_route_a_run_leaves_behind_gets_its_own_line() {
+fn every_route_a_run_leaves_behind_is_listed() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(
         "[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\n\n[fallbacks]\nopus = \"sol\"\n",
     );
     let output = sandbox
-        .command(&["run", "opus", "go"])
+        .command(&["run", "opus", "--json", "go"])
         .env("FAKE_LIMIT", "claude agy")
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", stderr(&output));
-    let out = stdout(&output);
-    assert!(
-        out.contains("[brigade] opus on the claude account is limited: You've hit your session limit")
-            && out.contains("[brigade] opus on the agy account is limited: Your AI credits")
-            && out.contains("[brigade] sol ran in Codex on the codex account ("),
-        "{out}"
-    );
+    let view = json_of(&output);
+    assert_eq!(ran_on(&view), ("sol", "codex"));
+    assert_eq!(left_behind(&view), [("claude", "limited"), ("agy", "limited")]);
+    let said = |hop: usize| view["run"]["fell_back_from"][hop]["message"].as_str().unwrap();
+    assert!(said(0).starts_with("You've hit your session limit"), "{view}");
+    assert!(said(1).starts_with("Your AI credits"), "{view}");
 
     let resume = sandbox.brigade(&["run", "opus", "--resume", "s-1", "go"]);
     assert!(
@@ -4248,6 +4198,24 @@ fn view_once(sandbox: &Sandbox, run: &str, ready: impl Fn(&serde_json::Value) ->
         "{view}"
     );
     view
+}
+
+/// Waits until the run's worker has looked for a slot and found none. A run
+/// reads as waiting from before that.
+fn await_look(sandbox: &Sandbox, run: &str) {
+    let log = sandbox.run_dir(run).join("worker.log");
+    assert!(
+        eventually(Duration::from_secs(15), || {
+            fs::read_to_string(&log).is_ok_and(|text| text.contains("waiting: none of the run's routes has capacity"))
+        }),
+        "its worker never looked"
+    );
+}
+
+/// The agent and account the run took last.
+fn ran_on(view: &serde_json::Value) -> (&str, &str) {
+    let named = |key: &str| view["run"][key].as_str().unwrap_or_else(|| panic!("{view}"));
+    (named("agent"), named("account"))
 }
 
 fn left_behind(view: &serde_json::Value) -> Vec<(&str, &str)> {
@@ -4390,21 +4358,13 @@ fn a_route_passed_over_while_full_is_taken_once_it_has_a_slot() {
     assert_eq!(left_behind(&view), [("claude", "full"), ("agy", "limited")]);
 
     assert!(sandbox.brigade(&["cancel", &filler]).status.success());
-    let output = sandbox.brigade(&["wait", &run, "--timeout", "30"]);
+    let output = sandbox.brigade(&["wait", &run, "--json", "--timeout", "30"]);
     assert!(output.status.success(), "{}", stderr(&output));
-    let out = stdout(&output);
-    assert!(out.starts_with("claude reply\n"), "{out}");
-    assert!(
-        out.contains(
-            "[brigade] opus on the claude account was passed over: the account was running as many runs as it takes\n\
-             [brigade] opus on the agy account is limited: Your AI credits"
-        ),
-        "{out}"
-    );
-    assert!(
-        out.contains("for a free slot before it ran\n[brigade] opus ran in Claude Code on the claude account ("),
-        "{out}"
-    );
+    let view = json_of(&output);
+    assert_eq!(view["message"], "claude reply", "{view}");
+    assert_eq!(left_behind(&view), [("claude", "full"), ("agy", "limited")]);
+    assert_eq!(view["run"]["waited"]["on"], "slot", "{view}");
+    assert_eq!(ran_on(&view), ("opus", "claude"));
     assert_eq!((calls(&sandbox, "claude"), calls(&sandbox, "agy")), (2, 1));
 }
 
@@ -4432,24 +4392,14 @@ fn a_route_passed_over_while_limited_is_taken_once_its_limit_resets() {
     );
 
     // Its reset time comes, once its worker has looked and found it limited.
-    let log = sandbox.run_dir(&run).join("worker.log");
-    assert!(
-        eventually(Duration::from_secs(15), || fs::read_to_string(&log)
-            .unwrap()
-            .contains("waiting: none of the run's routes has capacity")),
-        "its worker never looked"
-    );
+    await_look(&sandbox, &run);
     pass_reset(&sandbox, "claude");
-    let output = sandbox.brigade(&["wait", &run, "--timeout", "30"]);
+    let output = sandbox.brigade(&["wait", &run, "--json", "--timeout", "30"]);
     assert!(output.status.success(), "{}", stderr(&output));
-    let out = stdout(&output);
-    assert!(out.starts_with("claude reply\n"), "{out}");
-    assert!(
-        out.contains(
-            "for a usage limit to reset before it ran\n[brigade] opus ran in Claude Code on the claude account ("
-        ),
-        "{out}"
-    );
+    let view = json_of(&output);
+    assert_eq!(view["message"], "claude reply", "{view}");
+    assert_eq!(view["run"]["waited"]["on"], "limit_reset", "{view}");
+    assert_eq!(ran_on(&view), ("opus", "claude"));
     assert_eq!((calls(&sandbox, "claude"), calls(&sandbox, "agy")), (2, 1));
 }
 
@@ -4479,14 +4429,12 @@ fn a_run_that_hits_a_limit_with_every_other_route_limited_names_them() {
     assert_eq!(view["run"]["fell_back_from"][0]["agent"], "opus", "{view}");
 
     // Known to be limited now, so it doesn't run at all.
-    let known = sandbox.brigade(&["run", "sol", "--fallback", "opus", "go"]);
+    let known = sandbox.brigade(&["run", "sol", "--fallback", "opus", "--json", "go"]);
     assert_eq!(known.status.code(), Some(4));
-    let err = stderr(&known);
-    assert!(
-        err.contains("[brigade] opus on the claude account is limited: ")
-            && err.contains("[brigade] sol didn't run: the codex account is still limited: "),
-        "{err}"
-    );
+    let view = json_of(&known);
+    assert_eq!(ran_on(&view), ("sol", "codex"));
+    assert_eq!(view["ran"], false, "{view}");
+    assert_eq!(left_behind(&view), [("claude", "limited")]);
     assert_eq!(calls(&sandbox, "codex"), 1);
 }
 
@@ -4562,12 +4510,8 @@ max_runs = 1
     assert_eq!(view["run"]["waited"]["on"], "limit_reset", "{view}");
 
     assert!(sandbox.brigade(&["cancel", &run]).status.success());
-    let text = stderr(&sandbox.brigade(&["wait", &run]));
-    assert_eq!(
-        text.matches("opus on the claude account is limited: ").count(),
-        1,
-        "{text}"
-    );
+    let view = json_of(&sandbox.brigade(&["wait", &run, "--json"]));
+    assert_eq!(left_behind(&view), [("claude", "limited"), ("agy", "limited")]);
     assert!(sandbox.brigade(&["cancel", &filler]).status.success());
 }
 
@@ -4801,11 +4745,6 @@ fn cancelling_a_finished_run_says_so_and_exits_with_its_outcome() {
     let id = json_of(&limited)["run"]["id"].as_str().unwrap().to_string();
     let output = sandbox.brigade(&["cancel", &id]);
     assert_eq!(output.status.code(), Some(4), "a limited run's own exit code");
-    assert!(
-        stderr(&output).contains("[brigade] neon hit a usage limit"),
-        "{}",
-        stderr(&output)
-    );
     let view = json_of(&sandbox.brigade(&["cancel", &id, "--json"]));
     assert_eq!(
         (&view["cancel"], &view["status"]),
@@ -6893,14 +6832,4 @@ fn a_poll_leaves_out_old_events_only_when_asked() {
         found(serde_json::json!({ "name": "limit_lifted", "cursor": "0", "maxAgeMs": 1000 })),
         0
     );
-}
-
-#[test]
-fn a_request_still_going_when_stdin_closes_is_answered() {
-    let sandbox = Sandbox::new();
-    let wait = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": { "name": "next_event", "arguments": { "cursor": "0", "timeout": 50 } } });
-    let ping = serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" });
-    let output = sandbox.brigade_with_stdin(&["mcp"], &format!("{wait}\n{ping}\n"));
-    assert_eq!(stdout(&output).lines().count(), 2, "{}", stdout(&output));
 }

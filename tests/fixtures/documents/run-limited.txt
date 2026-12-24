@@ -1,0 +1,302 @@
+$ FAKE_LIMIT=codex brigade run builder go
+exit 4
+--- stderr
+[brigade] builder hit a usage limit in Codex: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.
+[brigade] the codex account is limited until 2030-11-14 07:50 UTC
+[brigade] agents on the codex account share this limit, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] its Codex session is codex-thread
+[brigade] logs: <root>/state/brigade/runs/builder-000001
+
+$ brigade wait builder-000001 --json
+exit 4
+--- stdout
+{
+  "run": {
+    "id": "builder-000001",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "harness_session": {
+      "id": "codex-thread",
+      "agent": "builder",
+      "account": "codex"
+    }
+  },
+  "status": "limited",
+  "ran": true,
+  "error": "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.",
+  "until": 1920873000,
+  "logs": "<root>/state/brigade/runs/builder-000001"
+}
+
+$ brigade cancel builder-000001
+exit 4
+--- stderr
+[brigade] run builder-000001 had already finished, so there was nothing to cancel
+[brigade] builder hit a usage limit in Codex: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.
+[brigade] the codex account is limited until 2030-11-14 07:50 UTC
+[brigade] agents on the codex account share this limit, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] its Codex session is codex-thread
+[brigade] logs: <root>/state/brigade/runs/builder-000001
+
+$ brigade run --detach --json builder go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000002",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/builder-000002"
+}
+
+$ brigade wait builder-000002
+exit 4
+--- stderr
+[brigade] builder didn't run: the codex account is still limited: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.
+[brigade] the codex account is limited until 2030-11-14 07:50 UTC
+[brigade] agents on the codex account share this limit, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] logs: <root>/state/brigade/runs/builder-000002
+
+$ brigade wait builder-000002 --json
+exit 4
+--- stdout
+{
+  "run": {
+    "id": "builder-000002",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "limited",
+  "ran": false,
+  "error": "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.",
+  "until": 1920873000,
+  "logs": "<root>/state/brigade/runs/builder-000002"
+}
+
+$ FAKE_LIMIT=agy brigade run scout go
+exit 4
+--- stderr
+[brigade] scout hit a usage limit in Antigravity: Your AI credits balance is too low to continue.
+[brigade] brigade has no reset time it can use from Antigravity, so it lets one run try gemini-helium on the agy account again after <now+30m>
+[brigade] runs on gemini-helium share this limit, though other models on the agy account may not, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] its Antigravity session is agy-conversation
+[brigade] logs: <root>/state/brigade/runs/scout-000003
+
+$ brigade wait scout-000003 --json
+exit 4
+--- stdout
+{
+  "run": {
+    "id": "scout-000003",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "harness_session": {
+      "id": "agy-conversation",
+      "agent": "scout",
+      "account": "agy"
+    }
+  },
+  "status": "limited",
+  "ran": true,
+  "error": "Your AI credits balance is too low to continue.",
+  "model": "gemini-helium",
+  "retry_at": <now+30m>,
+  "logs": "<root>/state/brigade/runs/scout-000003"
+}
+
+$ brigade wait scout-000003
+exit 4
+--- stderr
+[brigade] scout hit a usage limit in Antigravity: Your AI credits balance is too low to continue.
+[brigade] brigade has no reset time it can use from Antigravity, so it lets one run try gemini-helium on the agy account again after <now+30m>
+[brigade] runs on gemini-helium share this limit, and the whole agy account is limited too, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] its Antigravity session is agy-conversation
+[brigade] logs: <root>/state/brigade/runs/scout-000003
+
+$ FAKE_HOLD=1 brigade run --detach --json scout go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "scout-000004",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/scout-000004"
+}
+
+$ brigade run --detach --json scout go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "scout-000005",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/scout-000005"
+}
+
+$ brigade wait scout-000005
+exit 4
+--- stderr
+[brigade] scout didn't run: gemini-helium on the agy account is still limited: Your AI credits balance is too low to continue.
+[brigade] run scout-000004 is trying gemini-helium on the agy account now, and brigade holds other runs until it ends
+[brigade] runs on gemini-helium share this limit, though other models on the agy account may not, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] logs: <root>/state/brigade/runs/scout-000005
+
+$ brigade wait scout-000005 --json
+exit 4
+--- stdout
+{
+  "run": {
+    "id": "scout-000005",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "limited",
+  "ran": false,
+  "error": "Your AI credits balance is too low to continue.",
+  "model": "gemini-helium",
+  "probe": "scout-000004",
+  "logs": "<root>/state/brigade/runs/scout-000005"
+}
+
+$ brigade run --detach --json scout --wait go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "scout-000006",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "waiting",
+  "waiting_for": {
+    "agent": "scout",
+    "account": "agy",
+    "model": "gemini-helium",
+    "state": "probing",
+    "limit": {
+      "model": "gemini-helium",
+      "since": <now>,
+      "message": "Your AI credits balance is too low to continue.",
+      "probe": "scout-000004"
+    }
+  },
+  "logs": "<root>/state/brigade/runs/scout-000006"
+}
+
+$ brigade wait scout-000006 --timeout 0
+exit 3
+--- stdout
+[brigade] run scout-000006 is still waiting for gemini-helium on the agy account, which is probing while run scout-000004 tries its limit; this wait gave up after <a moment>. Wait again with: brigade wait scout-000006 --timeout 100
+
+$ brigade wait scout-000006 --timeout 0 --json
+exit 3
+--- stdout
+{
+  "run": {
+    "id": "scout-000006",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "waiting",
+  "waiting_for": {
+    "agent": "scout",
+    "account": "agy",
+    "model": "gemini-helium",
+    "state": "probing",
+    "limit": {
+      "model": "gemini-helium",
+      "since": <now>,
+      "message": "Your AI credits balance is too low to continue.",
+      "probe": "scout-000004"
+    }
+  },
+  "logs": "<root>/state/brigade/runs/scout-000006"
+}
+
+$ brigade wait scout-000006
+exit 0
+--- stdout
+agy reply
+
+[brigade] it waited <a moment> for run scout-000004 to try a usage limit before it ran
+[brigade] scout ran in Antigravity on the agy account (gemini-helium, the harness's default effort, read-only) as run scout-000006
+[brigade] continue it with: brigade run scout --account agy --resume agy-conversation --cwd <root>/work
+
+$ brigade wait scout-000006 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "scout-000006",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "waited": {
+      "secs": <a moment>,
+      "on": "probe",
+      "run": "scout-000004"
+    }
+  },
+  "status": "done",
+  "session": "agy-conversation",
+  "message": "agy reply",
+  "logs": "<root>/state/brigade/runs/scout-000006"
+}
+

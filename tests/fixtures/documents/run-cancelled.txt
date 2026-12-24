@@ -1,0 +1,262 @@
+$ FAKE_FIRST=cut-short FAKE_HOLD=1 brigade run --detach --json planner go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "planner-000001",
+    "agent": "planner",
+    "account": "claude",
+    "harness": "claude",
+    "model": "example-planner",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/planner-000001"
+}
+
+$ brigade cancel planner-000001
+exit 0
+--- stderr
+[brigade] run planner-000001 was cancelled with `brigade cancel`
+[brigade] its Claude Code session is claude-session
+[brigade] logs: <root>/state/brigade/runs/planner-000001
+
+$ brigade wait planner-000001
+exit 1
+--- stderr
+[brigade] run planner-000001 was cancelled with `brigade cancel`
+[brigade] its Claude Code session is claude-session
+[brigade] logs: <root>/state/brigade/runs/planner-000001
+
+$ brigade wait planner-000001 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "planner-000001",
+    "agent": "planner",
+    "account": "claude",
+    "harness": "claude",
+    "model": "example-planner",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "harness_session": {
+      "id": "claude-session",
+      "agent": "planner",
+      "account": "claude"
+    }
+  },
+  "status": "cancelled",
+  "reason": {
+    "kind": "user"
+  },
+  "logs": "<root>/state/brigade/runs/planner-000001"
+}
+
+$ FAKE_HOLD=1 brigade run --detach --json scout go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "scout-000002",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/scout-000002"
+}
+
+$ brigade cancel scout-000002 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "scout-000002",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "cancelled",
+  "reason": {
+    "kind": "user"
+  },
+  "logs": "<root>/state/brigade/runs/scout-000002",
+  "cancel": "stopped"
+}
+
+$ FAKE_HOLD=1 brigade run builder go
+exit 130
+--- stderr
+[brigade] run builder-000003 was cancelled because brigade was interrupted (SIGINT)
+[brigade] logs: <root>/state/brigade/runs/builder-000003
+
+$ FAKE_HOLD=1 brigade run builder go
+exit 143
+--- stderr
+[brigade] run builder-000004 was cancelled because brigade was told to stop (SIGTERM)
+[brigade] logs: <root>/state/brigade/runs/builder-000004
+
+$ FAKE_HOLD=1 brigade run builder go
+exit 129
+--- stderr
+[brigade] run builder-000005 was cancelled because its terminal closed (SIGHUP)
+[brigade] logs: <root>/state/brigade/runs/builder-000005
+
+$ brigade wait builder-000005 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "builder-000005",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "cancelled",
+  "reason": {
+    "kind": "interrupted",
+    "signal": 1
+  },
+  "logs": "<root>/state/brigade/runs/builder-000005"
+}
+
+$ FAKE_HOLD=1 BRIGADE_LEASE_SECS=1 brigade run --detach --json builder go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000006",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/builder-000006"
+}
+
+$ brigade wait builder-000006
+exit 1
+--- stderr
+[brigade] run builder-000006 was cancelled because nobody waited on it for 1s
+[brigade] logs: <root>/state/brigade/runs/builder-000006
+
+$ brigade wait builder-000006 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "builder-000006",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "cancelled",
+  "reason": {
+    "kind": "lease_lapsed",
+    "secs": 1
+  },
+  "logs": "<root>/state/brigade/runs/builder-000006"
+}
+
+$ FAKE_HOLD=1 brigade run --detach --json scout go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "scout-000007",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/scout-000007"
+}
+
+$ brigade run --detach --json scout go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "scout-000008",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "waiting",
+  "waiting_for": {
+    "agent": "scout",
+    "account": "agy",
+    "model": "gemini-helium",
+    "state": "full",
+    "max_runs": 1
+  },
+  "logs": "<root>/state/brigade/runs/scout-000008"
+}
+
+$ brigade wait scout-000008
+exit 1
+--- stderr
+[brigade] run scout-000008 was cancelled because the roster turned off scout on the agy account, all it could run on, by `disabled_agents` on account `agy` in <root>/config/brigade/roster.toml
+[brigade] logs: <root>/state/brigade/runs/scout-000008
+
+$ brigade wait scout-000008 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "scout-000008",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "cancelled",
+  "reason": {
+    "kind": "turned_off",
+    "routes": [
+      {
+        "agent": "scout",
+        "account": "agy",
+        "key": "disabled_agents",
+        "file": "<root>/config/brigade/roster.toml"
+      }
+    ]
+  },
+  "logs": "<root>/state/brigade/runs/scout-000008"
+}
+

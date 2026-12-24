@@ -1,0 +1,147 @@
+$ FAKE_HOLD=1 brigade run --detach --json planner --account claude go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "planner-000001",
+    "agent": "planner",
+    "account": "claude",
+    "harness": "claude",
+    "model": "example-planner",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/planner-000001"
+}
+
+$ brigade run planner go
+exit 0
+--- stdout
+agy reply
+
+[brigade] planner on the claude account was passed over: the account was running as many runs as it takes
+[brigade] planner ran in Antigravity on the agy account (example-planner-agy, the harness's default effort, read-only) as run planner-000002
+[brigade] continue it with: brigade run planner --account agy --resume agy-conversation --cwd <root>/work
+
+$ brigade wait planner-000002 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "planner-000002",
+    "agent": "planner",
+    "account": "agy",
+    "harness": "agy",
+    "model": "example-planner-agy",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "fell_back_from": [
+      {
+        "agent": "planner",
+        "account": "claude",
+        "harness": "claude",
+        "why": "full"
+      }
+    ]
+  },
+  "status": "done",
+  "session": "agy-conversation",
+  "message": "agy reply",
+  "logs": "<root>/state/brigade/runs/planner-000002"
+}
+
+$ FAKE_HOLD=1 brigade run --detach --json scout go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "scout-000003",
+    "agent": "scout",
+    "account": "agy",
+    "harness": "agy",
+    "model": "gemini-helium",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/scout-000003"
+}
+
+$ brigade run --detach --json planner go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "planner-000004",
+    "agent": "planner",
+    "account": "claude",
+    "harness": "claude",
+    "model": "example-planner",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "waiting",
+  "waiting_for": {
+    "agent": "planner",
+    "account": "claude",
+    "model": "example-planner",
+    "state": "full",
+    "max_runs": 1
+  },
+  "logs": "<root>/state/brigade/runs/planner-000004"
+}
+
+$ brigade wait planner-000004 --timeout 0
+exit 3
+--- stdout
+[brigade] run planner-000004 is still waiting for the claude account, which is already running as many as it takes (1); this wait gave up after <a moment>. Wait again with: brigade wait planner-000004 --timeout 100
+
+$ brigade wait planner-000004
+exit 0
+--- stdout
+agy reply
+
+[brigade] planner on the claude account was passed over: it's turned off by `enabled = false` on account `claude` in <root>/config/brigade/roster.toml
+[brigade] it waited <a moment> for a free slot before it ran
+[brigade] planner ran in Antigravity on the agy account (example-planner-agy, the harness's default effort, read-only) as run planner-000004
+[brigade] continue it with: brigade run planner --account agy --resume agy-conversation --cwd <root>/work
+
+$ brigade wait planner-000004 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "planner-000004",
+    "agent": "planner",
+    "account": "agy",
+    "harness": "agy",
+    "model": "example-planner-agy",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "fell_back_from": [
+      {
+        "agent": "planner",
+        "account": "claude",
+        "harness": "claude",
+        "why": "turned_off",
+        "key": "enabled",
+        "file": "<root>/config/brigade/roster.toml"
+      }
+    ],
+    "waited": {
+      "secs": <a moment>,
+      "on": "slot"
+    }
+  },
+  "status": "done",
+  "session": "agy-conversation",
+  "message": "agy reply",
+  "logs": "<root>/state/brigade/runs/planner-000004"
+}
+

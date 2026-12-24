@@ -1,0 +1,172 @@
+$ FAKE_LIMIT='claude agy' brigade run planner go
+exit 0
+--- stdout
+codex reply
+
+[brigade] planner on the claude account is limited: You've hit your session limit · resets 1am (America/New_York)
+[brigade] planner on the agy account is limited: Your AI credits balance is too low to continue.
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run planner-000001
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
+
+$ brigade wait planner-000001 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "planner-000001",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "fell_back_from": [
+      {
+        "agent": "planner",
+        "account": "claude",
+        "harness": "claude",
+        "why": "limited",
+        "message": "You've hit your session limit · resets 1am (America/New_York)"
+      },
+      {
+        "agent": "planner",
+        "account": "agy",
+        "harness": "agy",
+        "why": "limited",
+        "message": "Your AI credits balance is too low to continue."
+      }
+    ],
+    "harness_session": {
+      "id": "agy-conversation",
+      "agent": "planner",
+      "account": "agy"
+    }
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/planner-000001"
+}
+
+$ FAKE_LIMIT=codex brigade run --detach --json planner go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "planner-000002",
+    "agent": "planner",
+    "account": "claude",
+    "harness": "claude",
+    "model": "example-planner",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/planner-000002"
+}
+
+$ brigade wait planner-000002
+exit 4
+--- stderr
+[brigade] planner on the claude account is limited: You've hit your session limit · resets 1am (America/New_York)
+[brigade] planner on the agy account is limited: Your AI credits balance is too low to continue.
+[brigade] builder hit a usage limit in Codex: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.
+[brigade] the codex account is limited until 2030-11-14 07:50 UTC
+[brigade] agents on the codex account share this limit, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] its Codex session is codex-thread
+[brigade] logs: <root>/state/brigade/runs/planner-000002
+
+$ brigade wait planner-000002 --json
+exit 4
+--- stdout
+{
+  "run": {
+    "id": "planner-000002",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "fell_back_from": [
+      {
+        "agent": "planner",
+        "account": "claude",
+        "harness": "claude",
+        "why": "limited",
+        "message": "You've hit your session limit · resets 1am (America/New_York)"
+      },
+      {
+        "agent": "planner",
+        "account": "agy",
+        "harness": "agy",
+        "why": "limited",
+        "message": "Your AI credits balance is too low to continue."
+      }
+    ],
+    "harness_session": {
+      "id": "codex-thread",
+      "agent": "builder",
+      "account": "codex"
+    }
+  },
+  "status": "limited",
+  "ran": true,
+  "error": "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.",
+  "until": 1920873000,
+  "logs": "<root>/state/brigade/runs/planner-000002"
+}
+
+$ FAKE_LIMIT=claude brigade run planner go
+exit 1
+--- stderr
+[brigade] planner on the claude account is limited: You've hit your session limit · resets 1am (America/New_York)
+[brigade] planner on the agy account is limited: Your AI credits balance is too low to continue.
+[brigade] builder failed on the codex account: `codex` exited with code 1: Codex stopped before finishing the turn
+disk full
+[brigade] its Claude Code session on the claude account is claude-session
+[brigade] logs: <root>/state/brigade/runs/planner-000003
+
+$ brigade wait planner-000003 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "planner-000003",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "fell_back_from": [
+      {
+        "agent": "planner",
+        "account": "claude",
+        "harness": "claude",
+        "why": "limited",
+        "message": "You've hit your session limit · resets 1am (America/New_York)"
+      },
+      {
+        "agent": "planner",
+        "account": "agy",
+        "harness": "agy",
+        "why": "limited",
+        "message": "Your AI credits balance is too low to continue."
+      }
+    ],
+    "harness_session": {
+      "id": "claude-session",
+      "agent": "planner",
+      "account": "claude"
+    }
+  },
+  "status": "failed",
+  "error": "`codex` exited with code 1: Codex stopped before finishing the turn\ndisk full",
+  "logs": "<root>/state/brigade/runs/planner-000003"
+}
+

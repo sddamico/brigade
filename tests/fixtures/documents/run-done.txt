@@ -1,0 +1,123 @@
+$ brigade run builder fix it
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run builder-000001
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
+
+$ brigade wait builder-000001 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000001",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000001"
+}
+
+$ brigade cancel builder-000001
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run builder-000001
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
+--- stderr
+[brigade] run builder-000001 had already finished, so there was nothing to cancel
+
+$ brigade cancel builder-000001 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000001",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000001",
+  "cancel": "already_finished"
+}
+
+$ brigade run scout --effort high --write --model $MY_MODEL go
+exit 0
+--- stdout
+agy reply
+
+[brigade] scout ran in Antigravity on the agy account ($MY_MODEL, effort high, write) as run scout-000002
+[brigade] continue it with: brigade run scout --account agy --resume agy-conversation --cwd <root>/work --model '$MY_MODEL' --effort high --write
+
+$ brigade run planner --account agy --resume agy-conversation --json 'go on'
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "planner-000003",
+    "agent": "planner",
+    "account": "agy",
+    "harness": "agy",
+    "model": "example-planner-agy",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "agy-conversation",
+  "message": "agy reply",
+  "logs": "<root>/state/brigade/runs/planner-000003"
+}
+
+$ FAKE_HOLD=1 brigade run --detach builder go
+exit 0
+--- stdout
+[brigade] started run builder-000004 (builder in Codex). Wait for it with: brigade wait builder-000004 --timeout 100
+
+$ brigade wait builder-000004 --timeout 0
+exit 3
+--- stdout
+[brigade] run builder-000004 is still running; this wait gave up after <a moment>. Wait again with: brigade wait builder-000004 --timeout 100
+
+$ brigade wait builder-000004 --timeout 0 --json
+exit 3
+--- stdout
+{
+  "run": {
+    "id": "builder-000004",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/builder-000004"
+}
+
+$ brigade wait builder-000004
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run builder-000004
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
+

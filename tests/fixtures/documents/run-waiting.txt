@@ -1,0 +1,235 @@
+$ FAKE_HOLD=1 brigade run --detach --json builder go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000001",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/builder-000001"
+}
+
+$ brigade run --detach builder go
+exit 0
+--- stdout
+[brigade] started run builder-000002 (builder in Codex); it is waiting for the codex account, which is already running as many as it takes (1). Wait for it with: brigade wait builder-000002 --timeout 100
+
+$ brigade wait builder-000002 --timeout 0
+exit 3
+--- stdout
+[brigade] run builder-000002 is still waiting for the codex account, which is already running as many as it takes (1); this wait gave up after <a moment>. Wait again with: brigade wait builder-000002 --timeout 100
+
+$ brigade wait builder-000002 --timeout 0 --json
+exit 3
+--- stdout
+{
+  "run": {
+    "id": "builder-000002",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "waiting",
+  "waiting_for": {
+    "agent": "builder",
+    "account": "codex",
+    "model": "example-builder",
+    "state": "full",
+    "max_runs": 1
+  },
+  "logs": "<root>/state/brigade/runs/builder-000002"
+}
+
+$ brigade cancel builder-000002
+exit 0
+--- stderr
+[brigade] run builder-000002 was cancelled with `brigade cancel`
+[brigade] logs: <root>/state/brigade/runs/builder-000002
+
+$ brigade run --detach --json builder go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000003",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "waiting",
+  "waiting_for": {
+    "agent": "builder",
+    "account": "codex",
+    "model": "example-builder",
+    "state": "full",
+    "max_runs": 1
+  },
+  "logs": "<root>/state/brigade/runs/builder-000003"
+}
+
+$ brigade wait builder-000001
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run builder-000001
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
+
+$ brigade wait builder-000003
+exit 0
+--- stdout
+codex reply
+
+[brigade] it waited <a moment> for a free slot before it ran
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run builder-000003
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
+
+$ brigade wait builder-000003 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000003",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "waited": {
+      "secs": <a moment>,
+      "on": "slot"
+    }
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000003"
+}
+
+$ FAKE_HOLD=1 brigade run --detach --json builder go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000004",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/builder-000004"
+}
+
+$ brigade run builder go
+exit 0
+--- stdout
+codex reply
+
+[brigade] it waited <a moment> for a free slot before it ran
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run builder-000005
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
+--- stderr
+[brigade] run builder-000005 is waiting for the codex account, which is already running as many as it takes (1)
+
+$ FAKE_LIMIT=codex brigade run builder go
+exit 4
+--- stderr
+[brigade] builder hit a usage limit in Codex: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.
+[brigade] the codex account is limited until 2030-11-14 07:50 UTC
+[brigade] agents on the codex account share this limit, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free
+[brigade] its Codex session is codex-thread
+[brigade] logs: <root>/state/brigade/runs/builder-000006
+
+$ brigade run --detach builder --wait go
+exit 0
+--- stdout
+[brigade] started run builder-000007 (builder in Codex); it is waiting for the codex account, which is limited until 2030-11-14 07:50 UTC. Wait for it with: brigade wait builder-000007 --timeout 100
+
+$ brigade wait builder-000007 --timeout 0
+exit 3
+--- stdout
+[brigade] run builder-000007 is still waiting for the codex account, which is limited until 2030-11-14 07:50 UTC; this wait gave up after <a moment>. Wait again with: brigade wait builder-000007 --timeout 100
+
+$ brigade wait builder-000007 --timeout 0 --json
+exit 3
+--- stdout
+{
+  "run": {
+    "id": "builder-000007",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>
+  },
+  "status": "waiting",
+  "waiting_for": {
+    "agent": "builder",
+    "account": "codex",
+    "model": "example-builder",
+    "state": "limited",
+    "limit": {
+      "since": <now>,
+      "message": "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM.",
+      "until": 1920873000
+    }
+  },
+  "logs": "<root>/state/brigade/runs/builder-000007"
+}
+
+$ brigade wait builder-000007
+exit 0
+--- stdout
+codex reply
+
+[brigade] it waited <a moment> for a usage limit to reset before it ran
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run builder-000007
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
+
+$ brigade wait builder-000007 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000007",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "read-only",
+    "cwd": "<root>/work",
+    "started_at": <now>,
+    "waited": {
+      "secs": <a moment>,
+      "on": "limit_reset"
+    }
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000007"
+}
+

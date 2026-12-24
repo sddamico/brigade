@@ -1,0 +1,407 @@
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder"},"name":"run"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "missing field `task`"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","task":"go","write":"yes"},"name":"run"}}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`write`: invalid type: string \"yes\", expected a boolean"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","effort":"extreme","task":"go"},"name":"run"}}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`effort`: unknown variant `extreme`, expected one of `low`, `medium`, `high`, `xhigh`, `max`, `ultra`"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","bogus":1,"cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 4,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`bogus`: unknown field `bogus`, expected one of `agent`, `task`, `cwd`, `write`, `worktree`, `model`, `effort`, `resume`, `account`, `fallback`, `no_fallback`, `wait`"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":5,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"work","task":"go"},"name":"run"}}
+{
+  "id": 5,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`cwd`: `work` isn't an absolute path; give the absolute path of the directory to run in"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":6,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","task":"go"},"name":"run"}}
+{
+  "id": 6,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`cwd`: give the absolute path of the directory to run in; without one, brigade runs in the one directory the MCP host names as an MCP root, and it doesn't offer roots"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"state":"over"},"name":"runs"}}
+{
+  "id": 7,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`state`: unknown variant `over`, expected one of `waiting`, `running`, `done`, `failed`, `limited`, `cancelled`, `lost`"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":8,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000000","timeout":-1},"name":"wait"}}
+{
+  "id": 8,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`timeout`: invalid value: integer `-1`, expected a whole number of seconds"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":9,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"run":"builder-000000","timeout":"soon"},"name":"wait"}}
+{
+  "id": 9,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`timeout`: invalid type: string \"soon\", expected a whole number of seconds"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":10,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"refresh":"now"},"name":"agents"}}
+{
+  "id": 10,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`refresh`: invalid type: string \"now\", expected a boolean"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":11,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"cursor":"soon"},"name":"next_event"}}
+{
+  "id": 11,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`cursor`: `soon` isn't a cursor brigade gave"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":12,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"clear_limits"}}
+{
+  "id": 12,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "missing field `account`"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":13,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"account":"home"},"name":"clear_limits"}}
+{
+  "id": 13,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "no_such_account",
+              "message": "there's no account `home`; the accounts are claude, codex and agy"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":14,"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{"roots":{}},"clientInfo":{"name":"example-host","title":"Example Host"},"protocolVersion":"2025-06-18"}}
+{
+  "id": 14,
+  "jsonrpc": "2.0",
+  "result": {
+    "capabilities": {
+      "tools": {}
+    },
+    "instructions": "brigade starts named agents (Claude, GPT and Gemini models, and the user's own) in their own CLIs. Call `agents` to see each agent, what it's best for and whether it can take a run now; `run` to start one; then `wait` for its reply, or `next_event` to hear as runs finish and usage limits change. Runs started here are cancelled about 90 seconds after this session ends. A tool that can't do what it was asked returns an `error` with a `kind` and a `message`; `invalid_arguments` means the call itself was wrong.",
+    "protocolVersion": "2025-06-18",
+    "resultType": "complete",
+    "serverInfo": {
+      "name": "brigade",
+      "version": "<version>"
+    }
+  }
+}
+
+> {"id":15,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","task":"go"},"name":"run"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "method": "roots/list"
+}
+
+> {"error":{"code":-32603,"message":"no"},"id":1,"jsonrpc":"2.0"}
+{
+  "id": 15,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`cwd`: give the absolute path of the directory to run in; without one, brigade runs in the one directory Example Host names as an MCP root, and it didn't list them when asked"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":16,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","task":"go"},"name":"run"}}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "method": "roots/list"
+}
+
+> {"id":2,"jsonrpc":"2.0","result":{"roots":[]}}
+{
+  "id": 16,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`cwd`: give the absolute path of the directory to run in; without one, brigade runs in the one directory Example Host names as an MCP root, and it names none"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+> {"id":17,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","task":"go"},"name":"run"}}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "method": "roots/list"
+}
+
+> {"id":3,"jsonrpc":"2.0","result":{"roots":[{"uri":"file://<root>/work"},{"uri":"file://<root>/bin"}]}}
+{
+  "id": 17,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "invalid_arguments",
+              "message": "`cwd`: give the absolute path of the directory to run in; without one, brigade runs in the one directory Example Host names as an MCP root, and it names 2: <root>/work, <root>/bin"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+

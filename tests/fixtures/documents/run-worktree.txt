@@ -1,0 +1,434 @@
+$ brigade run builder --write --worktree go
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, write) as run builder-000001
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/state/brigade/worktrees/work/builder-000001 --write
+[brigade] it changed nothing; its worktree <root>/state/brigade/worktrees/work/builder-000001 is on branch brigade/builder-000001
+
+$ brigade wait builder-000001 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000001",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000001",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000001",
+      "branch": "brigade/builder-000001"
+    },
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000001",
+  "worktree": {
+    "state": "unchanged"
+  }
+}
+
+$ FAKE_WRITE=a.txt brigade run builder --write --worktree go
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, write) as run builder-000002
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/state/brigade/worktrees/work/builder-000002 --write
+[brigade] its changes are committed as 1111111 on branch brigade/builder-000002, in worktree <root>/state/brigade/worktrees/work/builder-000002
+
+$ brigade wait builder-000002 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000002",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000002",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000002",
+      "branch": "brigade/builder-000002"
+    },
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000002",
+  "worktree": {
+    "state": "committed",
+    "commit": "1111111"
+  }
+}
+
+$ FAKE_FAIL='disk full' brigade run builder --write --worktree go
+exit 1
+--- stderr
+[brigade] builder failed on the codex account: `codex` exited with code 1: Codex stopped before finishing the turn
+fake codex: disk full
+[brigade] it left no changes, so its worktree and branch brigade/builder-000003 were removed
+[brigade] logs: <root>/state/brigade/runs/builder-000003
+
+$ brigade wait builder-000003 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "builder-000003",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000003",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000003",
+      "branch": "brigade/builder-000003"
+    },
+    "started_at": <now>
+  },
+  "status": "failed",
+  "error": "`codex` exited with code 1: Codex stopped before finishing the turn\nfake codex: disk full",
+  "logs": "<root>/state/brigade/runs/builder-000003",
+  "worktree": {
+    "state": "removed"
+  }
+}
+
+$ FAKE_FAIL='disk full' FAKE_WRITE=b.txt brigade run builder --write --worktree go
+exit 1
+--- stderr
+[brigade] builder failed on the codex account: `codex` exited with code 1: Codex stopped before finishing the turn
+fake codex: disk full
+[brigade] its worktree <root>/state/brigade/worktrees/work/builder-000004 on branch brigade/builder-000004 is still there
+[brigade] logs: <root>/state/brigade/runs/builder-000004
+
+$ brigade wait builder-000004 --json
+exit 1
+--- stdout
+{
+  "run": {
+    "id": "builder-000004",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000004",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000004",
+      "branch": "brigade/builder-000004"
+    },
+    "started_at": <now>
+  },
+  "status": "failed",
+  "error": "`codex` exited with code 1: Codex stopped before finishing the turn\nfake codex: disk full",
+  "logs": "<root>/state/brigade/runs/builder-000004",
+  "worktree": {
+    "state": "kept"
+  }
+}
+
+$ FAKE_BRANCH=own FAKE_COMMIT=c.txt brigade run builder --write --worktree go
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, write) as run builder-000005
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/state/brigade/worktrees/work/builder-000005 --write
+[brigade] its changes are committed as 2222222 on branch brigade/builder-000005, in worktree <root>/state/brigade/worktrees/work/builder-000005
+[brigade] the agent also made branch own; anything it committed there is on brigade/builder-000005 too, so delete it once brigade/builder-000005 is merged
+
+$ brigade wait builder-000005 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000005",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000005",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000005",
+      "branch": "brigade/builder-000005"
+    },
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000005",
+  "worktree": {
+    "state": "committed",
+    "commit": "2222222",
+    "agent_branch": {
+      "name": "own"
+    }
+  }
+}
+
+$ FAKE_BRANCH=own-unused brigade run builder --write --worktree go
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, write) as run builder-000006
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/state/brigade/worktrees/work/builder-000006 --write
+[brigade] it changed nothing; its worktree <root>/state/brigade/worktrees/work/builder-000006 is on branch brigade/builder-000006
+[brigade] the agent also made branch own-unused, with nothing committed on it; delete it if it isn't needed
+
+$ brigade wait builder-000006 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000006",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000006",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000006",
+      "branch": "brigade/builder-000006"
+    },
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000006",
+  "worktree": {
+    "state": "unchanged",
+    "agent_branch": {
+      "name": "own-unused"
+    }
+  }
+}
+
+$ FAKE_COMMIT=d.txt FAKE_LEAVE=elsewhere FAKE_OTHER_COMMIT=e.txt brigade run builder --write --worktree go
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, write) as run builder-000007
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/state/brigade/worktrees/work/builder-000007 --write
+[brigade] its changes are committed as 3333333 on branch brigade/builder-000007, in worktree <root>/state/brigade/worktrees/work/builder-000007
+[brigade] the agent also made branch elsewhere, which went another way; brigade/builder-000007 doesn't have what it committed there (4444444), so merge or cherry-pick that if it's wanted
+
+$ brigade wait builder-000007 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000007",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000007",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000007",
+      "branch": "brigade/builder-000007"
+    },
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000007",
+  "worktree": {
+    "state": "committed",
+    "commit": "3333333",
+    "agent_branch": {
+      "name": "elsewhere",
+      "diverged": [
+        "4444444"
+      ]
+    }
+  }
+}
+
+$ FAKE_COMMIT=f.txt FAKE_LEAVE=in-the-way FAKE_OTHER_COMMIT=g.txt FAKE_DIRTY=f.txt brigade run builder --write --worktree go
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, write) as run builder-000008
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/state/brigade/worktrees/work/builder-000008 --write
+[brigade] its changes are in worktree <root>/state/brigade/worktrees/work/builder-000008, at 5555555 on branch in-the-way, but not on branch brigade/builder-000008: checking out brigade/builder-000008 would overwrite what the agent left uncommitted there
+
+$ brigade wait builder-000008 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000008",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000008",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000008",
+      "branch": "brigade/builder-000008"
+    },
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000008",
+  "worktree": {
+    "state": "off_branch",
+    "commit": "5555555",
+    "on_branch": "in-the-way",
+    "reason": "uncommitted_in_the_way"
+  }
+}
+
+$ FAKE_COMMIT=h.txt FAKE_DETACH=1 FAKE_OTHER_COMMIT=i.txt brigade run builder --write --worktree go
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, write) as run builder-000009
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/state/brigade/worktrees/work/builder-000009 --write
+[brigade] its changes are committed as 6666666 in worktree <root>/state/brigade/worktrees/work/builder-000009, but not on branch brigade/builder-000009: the agent committed on a detached HEAD, which checking out brigade/builder-000009 would leave on no branch
+
+$ brigade wait builder-000009 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000009",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000009",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000009",
+      "branch": "brigade/builder-000009"
+    },
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000009",
+  "worktree": {
+    "state": "off_branch",
+    "commit": "6666666",
+    "reason": "detached_commits"
+  }
+}
+
+$ FAKE_WRITE=j.txt FAKE_ESCAPE=<root>/work brigade run builder --write --worktree go
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, write) as run builder-000010
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/state/brigade/worktrees/work/builder-000010 --write
+[brigade] warning: the user's checkout <root>/work changed during the run: it's on branch escaped now, not branch main. Unless the user did that, the agent worked there instead of in its worktree. Check that checkout before carrying on
+[brigade] its changes are committed as 7777777 on branch brigade/builder-000010, in worktree <root>/state/brigade/worktrees/work/builder-000010
+[brigade] note: the worktree started from HEAD, so uncommitted changes in <root>/work aren't in it
+
+$ brigade wait builder-000010 --json
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000010",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000010",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000010",
+      "branch": "brigade/builder-000010"
+    },
+    "started_at": <now>
+  },
+  "status": "done",
+  "session": "codex-thread",
+  "message": "codex reply",
+  "logs": "<root>/state/brigade/runs/builder-000010",
+  "worktree": {
+    "state": "committed",
+    "commit": "7777777"
+  },
+  "checkout_changed": {
+    "kind": "branch",
+    "was": "main",
+    "now": "escaped"
+  }
+}
+
+$ brigade run --detach --json builder --write --worktree go
+exit 0
+--- stdout
+{
+  "run": {
+    "id": "builder-000011",
+    "agent": "builder",
+    "account": "codex",
+    "harness": "codex",
+    "model": "example-builder",
+    "access": "write",
+    "cwd": "<root>/state/brigade/worktrees/work/builder-000011",
+    "worktree": {
+      "path": "<root>/state/brigade/worktrees/work/builder-000011",
+      "branch": "brigade/builder-000011"
+    },
+    "started_at": <now>
+  },
+  "status": "running",
+  "logs": "<root>/state/brigade/runs/builder-000011"
+}
+
+$ brigade wait builder-000011
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, write) as run builder-000011
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/state/brigade/worktrees/work/builder-000011 --write
+[brigade] it changed nothing; its worktree <root>/state/brigade/worktrees/work/builder-000011 is on branch brigade/builder-000011
+[brigade] note: the worktree started from HEAD, so uncommitted changes in <root>/work aren't in it
+
+$ brigade run --detach builder --write --worktree go
+exit 0
+--- stdout
+[brigade] started run builder-000012 (builder in Codex, in worktree <root>/state/brigade/worktrees/work/builder-000012 on branch brigade/builder-000012). Wait for it with: brigade wait builder-000012 --timeout 100
+
+$ brigade wait builder-000012
+exit 0
+--- stdout
+codex reply
+
+[brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, write) as run builder-000012
+[brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/state/brigade/worktrees/work/builder-000012 --write
+[brigade] it changed nothing; its worktree <root>/state/brigade/worktrees/work/builder-000012 is on branch brigade/builder-000012
+[brigade] note: the worktree started from HEAD, so uncommitted changes in <root>/work aren't in it
+

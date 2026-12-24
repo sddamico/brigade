@@ -1,0 +1,980 @@
+$ brigade run gpt go
+exit 1
+--- stderr
+brigade: no agent `gpt` in the roster; try one of: planner, twin, steady, roamer, builder, scout, lab-agent, plain
+
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"gpt","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "no_such_agent",
+              "message": "no agent `gpt` in the roster; try one of: planner, twin, steady, roamer, builder, scout, lab-agent, plain"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run spare go
+exit 1
+--- stderr
+brigade: no account offers `spare`; the catalog has it for claude, so declare an account in your roster with `harness = "claude"` and `agents = ["spare"]`
+
+> {"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"spare","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "not_offered",
+              "message": "no account offers `spare`; the catalog has it for claude, so declare an account in your roster with `harness = \"claude\"` and `agents = [\"spare\"]`"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run sleeper go
+exit 1
+--- stderr
+brigade: agent `sleeper` is turned off by `disabled_agents` on account `agy` in <root>/config/brigade/roster.toml
+
+> {"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"sleeper","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "turned_off",
+              "message": "agent `sleeper` is turned off by `disabled_agents` on account `agy` in <root>/config/brigade/roster.toml"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --account work builder go
+exit 1
+--- stderr
+brigade: there's no account `work`; the accounts are claude, codex, agy, lab and plain
+
+> {"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"account":"work","agent":"builder","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 4,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "no_such_account",
+              "message": "there's no account `work`; the accounts are claude, codex, agy, lab and plain"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --account home planner go
+exit 1
+--- stderr
+brigade: account `home` is turned off by `enabled = false` in <root>/config/brigade/roster.toml
+
+> {"id":5,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"account":"home","agent":"planner","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 5,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "account_turned_off",
+              "message": "account `home` is turned off by `enabled = false` in <root>/config/brigade/roster.toml"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --account codex planner go
+exit 1
+--- stderr
+brigade: the codex account doesn't offer planner; the claude and agy accounts do
+
+> {"id":6,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"account":"codex","agent":"planner","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 6,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "account_doesnt_offer",
+              "message": "the codex account doesn't offer planner; the claude and agy accounts do"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --account agy twin go
+exit 1
+--- stderr
+brigade: twin is turned off by `disabled_agents` on account `agy` in <root>/config/brigade/roster.toml; the claude account offers it
+
+> {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"account":"agy","agent":"twin","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 7,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "turned_off_on_account",
+              "message": "twin is turned off by `disabled_agents` on account `agy` in <root>/config/brigade/roster.toml; the claude account offers it"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --resume a-session planner go
+exit 1
+--- stderr
+brigade: planner is offered by the claude and agy accounts; say which one the session is on with --account
+
+> {"id":8,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"planner","cwd":"<root>/work","resume":"a-session","task":"go"},"name":"run"}}
+{
+  "id": 8,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "resume_needs_account",
+              "message": "planner is offered by the claude and agy accounts; say which one the session is on with `account`"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --effort ultra scout go
+exit 1
+--- stderr
+brigade: scout takes effort low, medium, high, xhigh in Antigravity
+
+> {"id":9,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"scout","cwd":"<root>/work","effort":"ultra","task":"go"},"name":"run"}}
+{
+  "id": 9,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "effort_not_taken",
+              "message": "scout takes effort low, medium, high, xhigh in Antigravity"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --effort high steady go
+exit 1
+--- stderr
+brigade: steady takes effort low in Claude Code on the claude account, and effort low in Antigravity on the agy account
+
+> {"id":10,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"steady","cwd":"<root>/work","effort":"high","task":"go"},"name":"run"}}
+{
+  "id": 10,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "effort_not_taken",
+              "message": "steady takes effort low in Claude Code on the claude account, and effort low in Antigravity on the agy account"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --effort high plain go
+exit 1
+--- stderr
+brigade: plain takes no effort levels in plain
+
+> {"id":11,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"plain","cwd":"<root>/work","effort":"high","task":"go"},"name":"run"}}
+{
+  "id": 11,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "effort_not_taken",
+              "message": "plain takes no effort levels in plain"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --resume a-session plain go
+exit 1
+--- stderr
+brigade: plain runs in plain, which can't continue a session: its harness has no resume_args
+
+> {"id":12,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"plain","cwd":"<root>/work","resume":"a-session","task":"go"},"name":"run"}}
+{
+  "id": 12,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "cant_resume",
+              "message": "plain runs in plain, which can't continue a session: its harness has no resume_args"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --fallback builder builder go
+exit 1
+--- stderr
+brigade: builder can't fall back to itself
+
+> {"id":13,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","fallback":"builder","task":"go"},"name":"run"}}
+{
+  "id": 13,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "fallback_to_itself",
+              "message": "builder can't fall back to itself"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --fallback gpt builder go
+exit 1
+--- stderr
+brigade: builder can't fall back to `gpt`, which isn't in the roster; try one of: planner, twin, steady, roamer, builder, scout, lab-agent, plain
+
+> {"id":14,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","fallback":"gpt","task":"go"},"name":"run"}}
+{
+  "id": 14,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "no_such_fallback",
+              "message": "builder can't fall back to `gpt`, which isn't in the roster; try one of: planner, twin, steady, roamer, builder, scout, lab-agent, plain"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --fallback spare builder go
+exit 1
+--- stderr
+brigade: builder can't fall back to `spare`, which isn't offered by any account; the catalog has it for claude, so declare an account in your roster with `harness = "claude"` and `agents = ["spare"]`
+
+> {"id":15,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","fallback":"spare","task":"go"},"name":"run"}}
+{
+  "id": 15,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "fallback_not_offered",
+              "message": "builder can't fall back to `spare`, which isn't offered by any account; the catalog has it for claude, so declare an account in your roster with `harness = \"claude\"` and `agents = [\"spare\"]`"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --fallback sleeper builder go
+exit 1
+--- stderr
+brigade: builder can't fall back to `sleeper`, which is turned off by `disabled_agents` on account `agy` in <root>/config/brigade/roster.toml
+
+> {"id":16,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","fallback":"sleeper","task":"go"},"name":"run"}}
+{
+  "id": 16,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "fallback_turned_off",
+              "message": "builder can't fall back to `sleeper`, which is turned off by `disabled_agents` on account `agy` in <root>/config/brigade/roster.toml"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run lab-agent go
+exit 1
+--- stderr
+brigade: `lab-agent` on the lab account needs $LAB_SERVER, which isn't set
+
+> {"id":17,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"lab-agent","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 17,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`lab-agent` on the lab account needs $LAB_SERVER, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run roamer go
+exit 1
+--- stderr
+brigade: `roamer` on the lab account needs $LAB_SERVER, which isn't set; --account claude runs without that route
+
+> {"id":18,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"roamer","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 18,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`roamer` on the lab account needs $LAB_SERVER, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster; `\"account\": \"claude\"` runs without that route"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --fallback lab-agent builder go
+exit 1
+--- stderr
+brigade: `lab-agent` on the lab account needs $LAB_SERVER, which isn't set; it's builder's fallback, so leave out --fallback to run without it
+
+> {"id":19,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","fallback":"lab-agent","task":"go"},"name":"run"}}
+{
+  "id": 19,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`lab-agent` on the lab account needs $LAB_SERVER, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster; it's builder's fallback, so leave out `fallback` to run without it"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run scout go
+exit 1
+--- stderr
+brigade: `lab-agent` on the lab account needs $LAB_SERVER, which isn't set; it's scout's fallback, so --no-fallback runs without it
+
+> {"id":20,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"scout","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 20,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`lab-agent` on the lab account needs $LAB_SERVER, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster; it's scout's fallback, so `no_fallback` runs without it"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --model ' ' builder go
+exit 1
+--- stderr
+brigade: --model is blank; leave it out to run the agent's own model
+
+> {"id":21,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","model":" ","task":"go"},"name":"run"}}
+{
+  "id": 21,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "blank_model",
+              "message": "`model` is blank; leave it out to run the agent's own model"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --resume ' ' builder go
+exit 1
+--- stderr
+brigade: --resume is blank; leave it out to start a new session
+
+> {"id":22,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","resume":" ","task":"go"},"name":"run"}}
+{
+  "id": 22,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "blank_resume",
+              "message": "`resume` is blank; leave it out to start a new session"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --worktree builder go
+exit 1
+--- stderr
+brigade: --worktree needs --write: brigade commits the run's changes on the worktree's branch
+
+> {"id":23,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","task":"go","worktree":true},"name":"run"}}
+{
+  "id": 23,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "worktree_needs_write",
+              "message": "`worktree` needs `write`: brigade commits the run's changes on the worktree's branch"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --resume a-session --worktree --write builder go
+exit 1
+--- stderr
+brigade: --worktree can't go with --resume: a session continues in the directory it ran in
+
+> {"id":24,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","resume":"a-session","task":"go","worktree":true,"write":true},"name":"run"}}
+{
+  "id": 24,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "worktree_with_resume",
+              "message": "`worktree` can't go with `resume`: a session continues in the directory it ran in"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --fallback planner --resume a-session builder go
+exit 1
+--- stderr
+brigade: --fallback can't go with --resume: only the session's own harness can continue it
+
+> {"id":25,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","fallback":"planner","resume":"a-session","task":"go"},"name":"run"}}
+{
+  "id": 25,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "fallback_with_resume",
+              "message": "`fallback` can't go with `resume`: only the session's own harness can continue it"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --fallback planner --no-fallback builder go
+exit 1
+--- stderr
+brigade: --fallback and --no-fallback can't go together
+
+> {"id":26,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","fallback":"planner","no_fallback":true,"task":"go"},"name":"run"}}
+{
+  "id": 26,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "fallback_and_no_fallback",
+              "message": "`fallback` and `no_fallback` can't go together"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run builder ' '
+exit 1
+--- stderr
+brigade: the task is empty
+
+> {"id":27,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","task":" "},"name":"run"}}
+{
+  "id": 27,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "empty_task",
+              "message": "the task is empty"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --cwd <root>/missing builder go
+exit 1
+--- stderr
+brigade: can't use <root>/missing as the cwd: No such file or directory (os error 2)
+
+> {"id":28,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/missing","task":"go"},"name":"run"}}
+{
+  "id": 28,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "bad_cwd",
+              "message": "can't use <root>/missing as the cwd: No such file or directory (os error 2)"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --cwd <root>/file builder go
+exit 1
+--- stderr
+brigade: can't use <root>/file as the cwd: it isn't a directory
+
+> {"id":29,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/file","task":"go"},"name":"run"}}
+{
+  "id": 29,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "bad_cwd",
+              "message": "can't use <root>/file as the cwd: it isn't a directory"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --worktree --write builder go
+exit 1
+--- stderr
+brigade: --worktree needs a git repo, and <root>/work isn't in one
+
+> {"id":30,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","task":"go","worktree":true,"write":true},"name":"run"}}
+{
+  "id": 30,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "worktree_needs_a_repo",
+              "message": "`worktree` needs a git repo, and <root>/work isn't in one"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --cwd <root>/new-repo --worktree --write builder go
+exit 1
+--- stderr
+brigade: --worktree needs a commit to branch from, and <root>/new-repo has none yet
+
+> {"id":31,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/new-repo","task":"go","worktree":true,"write":true},"name":"run"}}
+{
+  "id": 31,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "worktree_needs_a_commit",
+              "message": "`worktree` needs a commit to branch from, and <root>/new-repo has none yet"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run --cwd <root>/work/uncommitted --worktree --write builder go
+exit 1
+--- stderr
+brigade: --worktree makes the worktree from HEAD, and <root>/work/uncommitted isn't in that commit; run from a directory that is, or commit this one first
+
+> {"id":32,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work/uncommitted","task":"go","worktree":true,"write":true},"name":"run"}}
+{
+  "id": 32,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "worktree_needs_a_committed_dir",
+              "message": "`worktree` makes the worktree from HEAD, and <root>/work/uncommitted isn't in that commit; run from a directory that is, or commit this one first"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run builder go
+exit 1
+--- stderr
+brigade: can't create <root>/state/brigade/runs: File exists (os error 17)
+
+> {"id":33,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 33,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "run_dir",
+              "message": "can't create <root>/state/brigade/runs: File exists (os error 17)"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ BRIGADE_DEPTH=2 brigade run builder go
+exit 1
+--- stderr
+brigade: this is already a depth-2 brigade worker, and runs nest at most 2 deep; do the task yourself
+
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "too_deep",
+              "message": "this is already a depth-2 brigade worker, and runs nest at most 2 deep; do the task yourself"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ CODEX_SANDBOX=seatbelt brigade run builder go
+exit 1
+--- stderr
+brigade: can't start a run inside Codex's sandbox, where a run ends with the shell call that started it and the agent's CLI may not reach its API. Run brigade with `sandbox_permissions: "require_escalated"`, or outside the sandbox
+
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "in_codex_sandbox",
+              "message": "can't start a run inside Codex's sandbox, where a run ends with the shell call that started it and the agent's CLI may not reach its API. Run brigade with `sandbox_permissions: \"require_escalated\"`, or outside the sandbox"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
