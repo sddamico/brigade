@@ -5114,6 +5114,33 @@ fn a_lost_run_whose_directory_cant_be_written_still_has_its_harness_stopped() {
 }
 
 #[test]
+fn an_outcome_that_cant_be_written_is_logged_and_the_reply_still_names_the_commit() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    let started = detach_with(
+        &sandbox,
+        &["helium", "--write", "--worktree", "job"],
+        &[("FAKE_SLEEP", "2"), ("FAKE_WRITE", "made.txt")],
+    );
+    let run_dir = sandbox.run_dir(&started.id);
+    sandbox.harness_pid("agy");
+    fs::create_dir_all(run_dir.join("result.json")).unwrap();
+
+    let log = || fs::read_to_string(run_dir.join("worker.log")).unwrap();
+    assert!(
+        eventually(Duration::from_secs(20), || log()
+            .contains("couldn't record the run's outcome: can't write")),
+        "{}",
+        log()
+    );
+    let waited = sandbox.brigade(&["wait", &started.id]);
+    let err = stderr(&waited);
+    let result = run_dir.join("result.json");
+    assert!(err.contains(&format!("can't read {}: ", result.display())), "{err}");
+    assert!(err.contains("[brigade] its changes are committed as "), "{err}");
+}
+
+#[test]
 fn pruning_reaps_a_lost_run_nobody_waits_on() {
     let sandbox = Sandbox::new();
     let (_, harness) = lose_worker(&sandbox);

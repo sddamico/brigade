@@ -29,6 +29,7 @@ use crate::worker_log::note;
 #[cfg(test)]
 use crate::worktree::WorktreeState;
 use crate::worktree::{self, CantBranch, CreateError, Finish, Worktree, WorktreeReport};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -56,7 +57,7 @@ const START_WINDOW: Duration = Duration::from_secs(30);
 /// The format of run.json, and of the outcome in result.json, which only a
 /// run of this version is read for. A run another version wrote is dropped,
 /// not read, so this goes up whenever either changes in a way the other can't
-/// parse: an older brigade would otherwise list such a run as lost.
+/// parse: an older brigade would otherwise misreport such a run.
 pub const RUN_RECORD_VERSION: u32 = 2;
 
 /// A run as run.json keeps it. It's brigade's own: what a run prints is a
@@ -628,6 +629,34 @@ impl CancelOutcome {
     }
 }
 
+/// Why one of a run's files that is there can't be read.
+#[derive(Debug, PartialEq)]
+struct FileError {
+    path: PathBuf,
+    error: String,
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "can't read {}: {}", self.path.display(), self.error)
+    }
+}
+
+/// What the JSON file at `path` holds; None only when there's no such file.
+fn read<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, FileError> {
+    let unreadable = |error: String| FileError {
+        path: path.to_path_buf(),
+        error,
+    };
+    match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| unreadable(e.to_string())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(unreadable(e.to_string())),
+    }
+}
+
 /// Where one harness attempt writes.
 pub(crate) struct HarnessLogs {
     pub(crate) stdout: PathBuf,
@@ -731,8 +760,10 @@ impl RunDir {
     }
 
     pub fn worktree_report(&self) -> Option<WorktreeReport> {
-        let text = fs::read_to_string(self.file("worktree.json")).ok()?;
-        serde_json::from_str(&text).ok()
+        read(&self.file("worktree.json")).unwrap_or_else(|error| {
+            note(&format!("can't tell what became of the run's worktree: {error}"));
+            None
+        })
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -814,8 +845,8 @@ impl RunDir {
         write_atomic(&self.file("pid"), pid.to_string().as_bytes())
     }
 
-    fn pid(&self, name: &str) -> Option<i32> {
-        fs::read_to_string(self.file(name)).ok()?.trim().parse().ok()
+    fn pid(&self, name: &str) -> Result<Option<i32>, FileError> {
+        read(&self.file(name))
     }
 
     pub(crate) fn write_outcome(&self, outcome: &Outcome) -> Result<(), String> {
@@ -835,9 +866,15 @@ impl RunDir {
         }
     }
 
+    /// The run's outcome, once it has one. A run whose outcome is there but
+    /// can't be read has ended, so it reads as failed, and the file stays as
+    /// it is.
     pub(crate) fn outcome(&self) -> Option<Outcome> {
-        let text = fs::read_to_string(self.file("result.json")).ok()?;
-        serde_json::from_str(&text).ok()
+        read(&self.file("result.json")).unwrap_or_else(|error| {
+            Some(Outcome::Failed {
+                error: RunError::Said(error.to_string()),
+            })
+        })
     }
 
     /// Commits or tidies the run's worktree, if it owns one, and records what
@@ -883,9 +920,13 @@ impl RunDir {
         write_atomic(&self.file("cancel"), json::compact(reason).as_bytes())
     }
 
+    /// Why the run was asked to stop, if it was. The file is only there once
+    /// someone asked, so one that can't be read still stops the run.
     pub(crate) fn cancel_reason(&self) -> Option<CancelReason> {
-        let text = fs::read_to_string(self.file("cancel")).ok()?;
-        serde_json::from_str(&text).ok()
+        read(&self.file("cancel")).unwrap_or_else(|error| {
+            note(&format!("can't tell why the run was cancelled: {error}"));
+            Some(CancelReason::User)
+        })
     }
 
     pub fn state(&self) -> State {
@@ -907,8 +948,10 @@ impl RunDir {
     /// lock tells: a pid may by now be another process's, as after a reboot,
     /// and isn't recorded when the starter is killed as it starts the worker.
     fn worker_lives(&self) -> Option<bool> {
-        // A run an earlier brigade started has only its worker's pid.
-        is_held(&self.file("worker.lock")).or_else(|| self.pid("pid").map(is_alive))
+        // A run an earlier brigade started has only its worker's pid. One
+        // that can't be read doesn't show the worker is gone, and a live
+        // worker's run must not be reaped.
+        is_held(&self.file("worker.lock")).or_else(|| self.pid("pid").map_or(Some(true), |pid| pid.map(is_alive)))
     }
 
     /// Takes the lock its worker holds as long as it lives.
@@ -970,8 +1013,9 @@ impl RunDir {
     /// For a run whose worker died without recording an outcome: stops the
     /// processes the harness had started that are still running (an agent's
     /// commands run in sessions of their own, so they outlive the harness),
-    /// tidies its worktree, and records the run as failed. Returns the run's
-    /// outcome, which is the worker's if it wrote one after all.
+    /// tidies its worktree unless the worker had, and records the run as
+    /// failed. Returns the run's outcome, which is the worker's if it wrote
+    /// one after all.
     pub fn reap_lost(&self) -> Result<Outcome, String> {
         // Waiters, a cancel, an MCP server and every run's start may reap the
         // same run at once. One after the first would find the worktree gone,
@@ -983,25 +1027,15 @@ impl RunDir {
         if let Some(outcome) = self.outcome() {
             return Ok(outcome);
         }
-        let saved: Vec<(i32, String)> = fs::read_to_string(self.file("tree.json"))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        // The worker saves the harness's pid before its tree, so with no pid
-        // it never started the harness.
-        let stopped = match self.pid("harness.pid") {
-            Some(harness) => {
-                let recorded = fs::metadata(self.file("harness.pid")).and_then(|file| file.modified());
-                Tree::kill_left(&saved, harness, recorded.ok())
-            }
-            None => Ok(0),
-        };
-        if let Ok(record) = self.record() {
+        let stopped = self.stop_left();
+        if let Ok(record) = self.record()
+            && matches!(read::<WorktreeReport>(&self.file("worktree.json")), Ok(None))
+        {
             self.finish_worktree(&record, Finish::Tidy);
         }
         let outcome = Outcome::Failed {
             error: RunError::Said(match stopped {
-                _ if self.pid("pid").is_none() => {
+                _ if self.pid("pid") == Ok(None) => {
                     "brigade never started the run's worker: whatever started the run stopped first".to_string()
                 }
                 Ok(stopped) => format!(
@@ -1020,6 +1054,22 @@ impl RunDir {
         };
         self.write_outcome(&outcome)?;
         Ok(outcome)
+    }
+
+    /// Stops what the harness left running when the worker died, and returns
+    /// how many processes that was.
+    fn stop_left(&self) -> Result<usize, String> {
+        // The worker saves the harness's pid before its tree, so with no pid
+        // it never started the harness.
+        let Some(harness) = self.pid("harness.pid").map_err(|e| e.to_string())? else {
+            return Ok(0);
+        };
+        let saved: Option<Vec<(i32, String)>> = read(&self.file("tree.json")).unwrap_or_else(|error| {
+            note(&format!("can't tell all the harness had started: {error}"));
+            None
+        });
+        let recorded = fs::metadata(self.file("harness.pid")).and_then(|file| file.modified());
+        Tree::kill_left(&saved.unwrap_or_default(), harness, recorded.ok())
     }
 }
 
@@ -1240,8 +1290,10 @@ pub fn list(settings: &Settings) -> Vec<Run> {
     let mut runs: Vec<Run> = dirs(settings)
         .into_iter()
         .filter_map(|dir| {
-            let record = dir.record().ok()?;
+            // A run that takes a slot writes its record first, so a record read
+            // after the state names the route a running run is on.
             let state = dir.state();
+            let record = dir.record().ok()?;
             Some(Run { record, dir, state })
         })
         .collect();
@@ -1505,21 +1557,19 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn a_second_reaper_leaves_what_the_first_one_recorded() {
-        let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
-        let (id, run) = RunDir::allocate(&settings, "neon").unwrap();
-        let gone = dir.path().join("gone");
+    /// A write run in a worktree at `path` that isn't there, whose worker is
+    /// gone.
+    fn worktree_run(settings: &Settings, path: &Path) -> (RunId, RunDir) {
+        let (id, run) = RunDir::allocate(settings, "neon").unwrap();
         let worktree = Worktree {
-            path: gone.clone(),
+            path: path.to_path_buf(),
             branch: format!("brigade/{id}"),
-            repo: gone.clone(),
+            repo: path.to_path_buf(),
             base: "0".repeat(40),
             left_out_uncommitted: false,
             reused: false,
             off_branch: false,
-            checkout: gone,
+            checkout: path.to_path_buf(),
             checkout_head: "0".repeat(40),
             checkout_branch: Some("main".into()),
         };
@@ -1529,9 +1579,15 @@ pub(crate) mod tests {
             ..record(id.as_str(), vec![neon()])
         };
         run.write_request(&record, "go").unwrap();
-        let mut worker = Command::new("true").spawn().unwrap();
-        worker.wait().unwrap();
-        run.write_pid(worker.id()).unwrap();
+        run.write_pid(dead_pid()).unwrap();
+        (id, run)
+    }
+
+    #[test]
+    fn a_second_reaper_leaves_what_the_first_one_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (_, run) = worktree_run(&settings, &dir.path().join("gone"));
         // The first reaper removed the worktree, and recorded that and the outcome.
         let removed = WorktreeReport {
             worktree: WorktreeState::Removed,
@@ -1546,6 +1602,125 @@ pub(crate) mod tests {
 
         assert_eq!(run.reap_lost(), Ok(failed));
         assert_eq!(run.worktree_report(), Some(removed));
+    }
+
+    /// The pid of a process that has come and gone.
+    fn dead_pid() -> u32 {
+        let mut gone = Command::new("true").spawn().unwrap();
+        gone.wait().unwrap();
+        gone.id()
+    }
+
+    #[test]
+    fn an_outcome_that_cant_be_read_is_reported_as_that_and_left_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (_, run) = waiting_run(&settings, &neon());
+        run.write_pid(dead_pid()).unwrap();
+        let half = r#"{"status": "done", "mess"#;
+        fs::write(run.file("result.json"), half).unwrap();
+
+        match run.wait(None, &|| false) {
+            State::Finished(Outcome::Failed { error }) => {
+                let file = run.file("result.json");
+                let cant_read = format!("can't read {}: ", file.display());
+                assert!(error.to_string().starts_with(&cant_read), "{error}");
+            }
+            other @ (State::Finished(_) | State::Waiting | State::Running | State::Lost) => {
+                panic!("the run ended, and how can't be read: {other:?}")
+            }
+        }
+        prune(&settings, KEEP_RUNS, None);
+        assert_eq!(fs::read_to_string(run.file("result.json")).unwrap(), half);
+    }
+
+    #[test]
+    fn reaping_a_run_keeps_what_its_worker_recorded_of_its_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (_, run) = worktree_run(&settings, &dir.path().join("gone"));
+        // Its worker committed the work, and died before it recorded an outcome.
+        let committed = WorktreeReport {
+            worktree: WorktreeState::Committed {
+                commit: "20ff84b".into(),
+            },
+            agent_branch: None,
+            checkout_changed: None,
+        };
+        write_atomic(&run.file("worktree.json"), &serde_json::to_vec(&committed).unwrap()).unwrap();
+
+        assert!(matches!(run.reap_lost(), Ok(Outcome::Failed { .. })));
+        assert_eq!(run.worktree_report(), Some(committed));
+    }
+
+    #[test]
+    fn a_cancel_whose_reason_cant_be_read_still_cancels() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (_, run) = waiting_run(&settings, &neon());
+        assert_eq!(run.cancel_reason(), None);
+        fs::write(run.file("cancel"), "").unwrap();
+        assert!(run.cancel_reason().is_some());
+    }
+
+    #[test]
+    fn a_run_whose_workers_pid_cant_be_read_isnt_taken_for_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        clock.set(1_000);
+        let (_, run) = waiting_run(&settings, &neon());
+        fs::write(run.file("pid"), "").unwrap();
+        clock.set(1_001 + START_WINDOW.as_secs());
+        assert_eq!(run.state(), State::Waiting);
+    }
+
+    #[test]
+    fn a_reap_that_cant_read_the_harnesss_pid_says_it_may_still_be_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (_, run) = waiting_run(&settings, &neon());
+        run.write_pid(dead_pid()).unwrap();
+        fs::write(run.file("harness.pid"), "").unwrap();
+        match run.reap_lost() {
+            Ok(Outcome::Failed { error }) => {
+                assert!(
+                    error
+                        .to_string()
+                        .contains("couldn't stop what the harness left running"),
+                    "{error}"
+                );
+            }
+            other => panic!("a lost run is recorded as failed: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_running_run_is_listed_on_the_route_it_took_and_not_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let routes = [
+            route("opus", "claude", &[], None),
+            route("opus", "claude-work", &[], None),
+        ];
+        for _ in 0..200 {
+            let (_, run) = waiting_run_on(&settings, routes.to_vec());
+            let mut record = run.record().unwrap();
+            record.switch(1, Vec::new());
+            std::thread::scope(|scope| {
+                scope.spawn(|| run.take_slot(&record).unwrap());
+                loop {
+                    let listed = list(&settings);
+                    let [listed] = listed.as_slice() else {
+                        panic!("one run: {}", listed.len());
+                    };
+                    if listed.state == State::Running {
+                        assert_eq!(listed.record.route().account, "claude-work");
+                        break;
+                    }
+                }
+            });
+            run.discard();
+        }
     }
 
     #[test]
@@ -1895,15 +2070,13 @@ pub(crate) mod tests {
     fn prune_drops_an_unreadable_run_once_its_worker_is_gone() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        let mut gone = Command::new("true").spawn().unwrap();
-        gone.wait().unwrap();
         let other_version = |worker: u32| {
             let (_, run_dir) = waiting_run(&settings, &neon());
             fs::write(run_dir.file("run.json"), r#"{"id": "neon-1", "agent": {}}"#).unwrap();
             run_dir.write_pid(worker).unwrap();
             run_dir
         };
-        let finished = other_version(gone.id());
+        let finished = other_version(dead_pid());
         let going = other_version(std::process::id());
         let (_, starting) = RunDir::allocate(&settings, "neon").unwrap();
 

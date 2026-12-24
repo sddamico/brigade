@@ -38,7 +38,7 @@ const SLOT_POLL: Duration = Duration::from_secs(2);
 /// limited, runs the harness CLI until it exits, the run is cancelled or its
 /// lease lapses, and records the outcome. A limit hit during the run sends it
 /// back to look at its routes again.
-pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Duration) -> Outcome {
+pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Duration) {
     let signals = SignalTrap::install(&[libc::SIGTERM, libc::SIGHUP]);
     let mut record = record;
     let task = dir.task();
@@ -115,9 +115,8 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
     };
     dir.finish_worktree(&record, finish);
     if let Err(error) = dir.write_outcome(&outcome) {
-        return Outcome::Failed { error: error.into() };
+        note(&format!("couldn't record the run's outcome: {error}"));
     }
-    outcome
 }
 
 /// Saves what a run that's ending came to know: the session to resume, or the
