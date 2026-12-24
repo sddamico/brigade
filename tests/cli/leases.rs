@@ -1,0 +1,402 @@
+//! Leases, cancellation, signals, process trees and reaping lost runs.
+
+use super::*;
+
+#[test]
+fn cancel_stops_the_harness_and_records_why() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(
+        &sandbox,
+        &["neon", "--write", "long", "job"],
+        &[(FAKE_SLEEP, LONG_SLEEP)],
+    )
+    .id;
+    let harness = sandbox.harness_pid("agy");
+    assert!(is_alive(harness));
+
+    let cancelled = sandbox.brigade(&["cancel", &id]);
+    assert!(cancelled.status.success(), "{}", stderr(&cancelled));
+    assert!(
+        stderr(&cancelled).contains("was cancelled with `brigade cancel`"),
+        "{}",
+        stderr(&cancelled)
+    );
+    assert!(!is_alive(harness), "the harness outlived its cancel");
+
+    let waited = sandbox.brigade(&["wait", &id]);
+    assert_eq!(waited.status.code(), Some(1));
+    assert!(stderr(&waited).contains("was cancelled"), "{}", stderr(&waited));
+}
+
+#[test]
+fn cancel_reaches_commands_the_harness_started_in_their_own_session() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(
+        &sandbox,
+        &["astra", "job"],
+        &[(FAKE_SLEEP, LONG_SLEEP), (FAKE_DETACHED_CHILD, "1")],
+    )
+    .id;
+    let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
+    assert!(is_alive(detached));
+
+    assert!(sandbox.brigade(&["cancel", &id]).status.success());
+    assert!(
+        eventually(|| !is_alive(detached)),
+        "a command in its own session outlived the cancel"
+    );
+}
+
+#[test]
+fn a_run_nobody_waits_on_says_its_lease_lapsed_as_data() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(
+        &sandbox,
+        &["sol", "long", "job"],
+        &[(FAKE_SLEEP, LONG_SLEEP), ("BRIGADE_LEASE_SECS", "60")],
+    )
+    .id;
+    let harness = sandbox.harness_pid("codex");
+    sandbox.lapse_lease(&id);
+    assert!(eventually(|| !is_alive(harness)), "the harness outlived its lease");
+    let view = json_of(&sandbox.brigade(&["wait", &id, "--json"]));
+    assert_eq!(view["status"], "cancelled", "{view}");
+    assert_eq!(
+        view["reason"],
+        serde_json::json!({ "kind": "lease_lapsed", "secs": 60 }),
+        "{view}"
+    );
+    let waited = sandbox.brigade(&["wait", &id]);
+    assert!(
+        stderr(&waited).contains("was cancelled because nobody waited on it for 60s"),
+        "{}",
+        stderr(&waited)
+    );
+}
+
+#[test]
+fn waiting_on_a_run_keeps_its_lease() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(&sandbox, &["sol", "job"], &[(FAKE_HOLD, "1")]).id;
+    let waiter = sandbox.command(&["wait", &id]).stdout(Stdio::piped()).spawn().unwrap();
+    await_renewals(&sandbox, &id, 3);
+    sandbox.release("codex");
+    let done = waiter.wait_with_output().unwrap();
+    assert!(done.status.success(), "{}", stderr(&done));
+    assert!(stdout(&done).starts_with("codex reply\n"));
+}
+
+#[test]
+fn ctrl_c_on_a_foreground_run_cancels_it() {
+    let sandbox = Sandbox::new();
+    let child = sandbox
+        .command(&["run", "opus", "job"])
+        .env(FAKE_SLEEP, LONG_SLEEP)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let harness = sandbox.harness_pid("claude");
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT);
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130));
+    assert!(
+        stderr(&output).contains("was cancelled because brigade was interrupted (SIGINT)"),
+        "{}",
+        stderr(&output)
+    );
+    assert!(!is_alive(harness), "the harness outlived Ctrl-C");
+}
+
+#[test]
+fn ctrl_c_while_a_run_starts_cancels_it_once_it_has() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    // A git that's slow to add the worktree, and says when it starts to.
+    let real_git = Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
+    let real_git = String::from_utf8(real_git.stdout).unwrap();
+    let adding = sandbox.root().join("adding");
+    sandbox.stand_in(
+        "git",
+        &format!(
+            "if [ \"$3\" = worktree ]; then touch '{}'; sleep 2; fi\nexec {} \"$@\"\n",
+            adding.display(),
+            real_git.trim()
+        ),
+    );
+
+    let child = sandbox
+        .command(&["run", "sol", "--write", "--worktree", "job"])
+        .env(FAKE_SLEEP, LONG_SLEEP)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(eventually(|| adding.exists()));
+    unsafe {
+        libc::kill(child.id() as i32, libc::SIGINT);
+    }
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130), "{}", stderr(&output));
+    let rows = run_rows(&sandbox);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0]["state"], "cancelled", "{rows:?}");
+}
+
+/// As a host does that kills its shell command, where nothing can be passed on.
+#[test]
+fn a_foreground_run_killed_outright_is_cancelled_once_its_lease_lapses() {
+    let sandbox = Sandbox::new();
+    let mut child = sandbox
+        .command(&["run", "opus", "job"])
+        .env(FAKE_SLEEP, LONG_SLEEP)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let harness = sandbox.harness_pid("claude");
+    let run = run_rows(&sandbox)[0]["id"].as_str().unwrap().to_string();
+    await_renewals(&sandbox, &run, 3);
+    child.kill().unwrap();
+    child.wait().unwrap();
+    sandbox.lapse_lease(&run);
+    assert!(
+        eventually(|| run_state(&sandbox, &run) == "cancelled"),
+        "the run outlived the killed command"
+    );
+    assert!(!is_alive(harness), "the harness outlived the killed command");
+}
+
+#[test]
+fn a_waiter_whose_caller_was_killed_stops_holding_the_run() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(&sandbox, &["neon", "job"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
+    let harness = sandbox.harness_pid("agy");
+
+    // A stand-in for a forwarder's shell: it waits on the run, then is killed
+    // outright, leaving its `brigade wait` orphaned.
+    let waiter_pid = sandbox.root().join("waiter.pid");
+    let mut caller = sandbox
+        .process("sh")
+        .arg("-c")
+        .arg(r#""$BRIGADE" wait "$RUN" > /dev/null 2>&1 & echo $! > "$WAITER_PID"; wait"#)
+        .env("BRIGADE", brigade())
+        .env("RUN", &id)
+        .env("WAITER_PID", &waiter_pid)
+        .spawn()
+        .unwrap();
+    let waiter = await_pid(&waiter_pid);
+    await_renewals(&sandbox, &id, 1);
+    caller.kill().unwrap();
+    caller.wait().unwrap();
+
+    assert!(eventually(|| !is_alive(waiter)), "the orphaned waiter kept going");
+    sandbox.lapse_lease(&id);
+    assert!(eventually(|| !is_alive(harness)), "the run outlived its killed caller");
+}
+
+#[test]
+fn a_sigterm_or_a_closed_terminal_cancels_a_foreground_run() {
+    for (signal, reason) in [
+        (libc::SIGTERM, "because brigade was told to stop (SIGTERM)"),
+        (libc::SIGHUP, "because its terminal closed (SIGHUP)"),
+    ] {
+        let sandbox = Sandbox::new();
+        let child = sandbox
+            .command(&["run", "opus", "job"])
+            .env(FAKE_SLEEP, LONG_SLEEP)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let harness = sandbox.harness_pid("claude");
+        unsafe {
+            libc::kill(child.id() as i32, signal);
+        }
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            stderr(&output).contains(&format!("was cancelled {reason}")),
+            "{}",
+            stderr(&output)
+        );
+        assert_eq!(output.status.code(), Some(128 + signal));
+        assert!(!is_alive(harness), "the harness outlived signal {signal}");
+    }
+}
+
+#[test]
+fn a_run_whose_worker_died_has_what_it_left_running_stopped() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(
+        &sandbox,
+        &["astra", "job"],
+        &[(FAKE_SLEEP, LONG_SLEEP), (FAKE_DETACHED_CHILD, "1")],
+    )
+    .id;
+    let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
+    await_in_saved_tree(&sandbox, &id, detached);
+    kill_worker(&sandbox, &id);
+    assert!(is_alive(detached));
+
+    let waited = sandbox.brigade(&["wait", &id]);
+    assert!(
+        stderr(&waited).contains("brigade's worker process died before the run finished"),
+        "{}",
+        stderr(&waited)
+    );
+    assert!(
+        eventually(|| !is_alive(detached)),
+        "a command the harness started outlived its dead worker"
+    );
+}
+
+/// Waits until the run's worker has saved its harness's process tree with
+/// `pid` in it.
+fn await_in_saved_tree(sandbox: &Sandbox, id: &str, pid: i32) {
+    let saved_tree = sandbox.run_dir(id).join("tree.json");
+    assert!(
+        eventually(|| {
+            fs::read(&saved_tree)
+                .ok()
+                .and_then(|json| serde_json::from_slice::<Vec<(i32, String)>>(&json).ok())
+                .is_some_and(|tree| tree.iter().any(|(saved, _)| *saved == pid))
+        }),
+        "the worker never saved process {pid} in its tree"
+    );
+}
+
+#[test]
+fn a_harness_that_is_killed_has_what_it_started_stopped() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(
+        &sandbox,
+        &["astra", "job"],
+        &[(FAKE_SLEEP, LONG_SLEEP), (FAKE_DETACHED_CHILD, "1")],
+    )
+    .id;
+    let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
+    await_in_saved_tree(&sandbox, &id, detached);
+    let harness = sandbox.harness_pid("codex");
+    assert_eq!(unsafe { libc::kill(harness, libc::SIGKILL) }, 0);
+
+    let waited = sandbox.brigade(&["wait", &id]);
+    assert!(
+        stderr(&waited).contains("astra failed on the codex account: `codex` was killed by SIGKILL: "),
+        "{}",
+        stderr(&waited)
+    );
+    assert!(
+        eventually(|| group_is_gone(harness)),
+        "the command the harness was running outlived it"
+    );
+    assert!(
+        eventually(|| !is_alive(detached)),
+        "a command in its own session outlived the killed harness"
+    );
+}
+
+#[test]
+fn a_harness_that_exits_by_itself_leaves_what_it_detached() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(
+        &sandbox,
+        &["astra", "job"],
+        &[(FAKE_HOLD, "1"), (FAKE_DETACHED_CHILD, "1")],
+    )
+    .id;
+    let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
+    await_in_saved_tree(&sandbox, &id, detached);
+
+    sandbox.release("codex");
+    assert!(sandbox.brigade(&["wait", &id]).status.success());
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        is_alive(detached),
+        "such as a server the task asked the agent to leave running"
+    );
+    unsafe { libc::kill(detached, libc::SIGKILL) };
+}
+
+#[test]
+fn reaping_a_lost_run_stops_its_harnesss_whole_process_group() {
+    let sandbox = Sandbox::new();
+    let (id, harness) = lose_worker(&sandbox);
+    sandbox.brigade(&["wait", &id]);
+    assert!(
+        eventually(|| group_is_gone(harness)),
+        "a process in the harness's group outlived the reaping"
+    );
+}
+
+/// As after a reboot, when pids are handed out again from the start.
+#[test]
+fn a_lost_run_whose_workers_pid_went_to_another_process_is_reaped() {
+    let sandbox = Sandbox::new();
+    let (id, _) = lose_worker(&sandbox);
+    fs::write(sandbox.run_dir(&id).join("pid"), std::process::id().to_string()).unwrap();
+    let waited = sandbox.brigade(&["wait", &id, "--timeout", "5"]);
+    assert!(
+        stderr(&waited).contains("brigade's worker process died before the run finished"),
+        "{}",
+        stderr(&waited)
+    );
+}
+
+#[test]
+fn concurrent_reapers_of_a_lost_worktree_run_record_one_outcome() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    let started = detach_with(
+        &sandbox,
+        &["astra", "--write", "--worktree", "job"],
+        &[(FAKE_SLEEP, LONG_SLEEP)],
+    );
+    let worktree = started.worktree.unwrap().path;
+    let harness = sandbox.harness_pid("codex");
+    // The harness itself dies with the worker, so what's left to stop is its child.
+    await_pid(&sandbox.root().join("calls/codex/sleep"));
+    kill_worker(&sandbox, &started.id);
+
+    let reapers: Vec<Child> = (0..6)
+        .map(|n| match n {
+            0 => sandbox.command(&["cancel", &started.id]),
+            _ => sandbox.command(&["wait", &started.id]),
+        })
+        .map(|mut reaper| reaper.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap())
+        .collect();
+    for mut reaper in reapers {
+        reaper.wait().unwrap();
+    }
+
+    let view = json_of(&sandbox.brigade(&["wait", &started.id, "--json"]));
+    assert_eq!(view["worktree"]["state"], "removed", "{view}");
+    assert!(!worktree.exists());
+    let error = view["error"].as_str().unwrap();
+    assert!(error.contains("brigade stopped the"), "a later reaper's count: {error}");
+    assert!(eventually(|| group_is_gone(harness)));
+}
+
+#[test]
+fn a_lost_run_whose_directory_cant_be_written_still_has_its_harness_stopped() {
+    let sandbox = Sandbox::new();
+    let (id, harness) = lose_worker(&sandbox);
+    let dir = sandbox.run_dir(&id);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let waited = sandbox.brigade(&["wait", &id]);
+    let stopped = eventually(|| group_is_gone(harness));
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(stopped, "the harness outlived the reaping: {}", stderr(&waited));
+}
+
+#[test]
+fn pruning_reaps_a_lost_run_nobody_waits_on() {
+    let sandbox = Sandbox::new();
+    let (_, harness) = lose_worker(&sandbox);
+    assert_eq!(pruned_runs(&sandbox), 1);
+    assert!(
+        eventually(|| group_is_gone(harness)),
+        "a process in the harness's group outlived pruning"
+    );
+}

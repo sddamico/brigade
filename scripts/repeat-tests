@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the tests that start processes and race them, over and over, to find the
-# ones that only fail now and then: tests/cli.rs and the library's own. Two of
+# ones that only fail now and then: tests/cli/ and the library's own. Two of
 # each go at once, since a busy machine is where such a test fails. Every round
 # runs whatever fails, and the tests that did are listed at the end.
 # Usage: scripts/repeat-tests <rounds>

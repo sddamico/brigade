@@ -9,7 +9,8 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const SANDBOX_ENV: &[(&str, &str)] = &[
@@ -344,4 +345,204 @@ pub fn await_pid(path: &Path) -> i32 {
         path.display()
     );
     pid.unwrap()
+}
+
+pub fn json_of(output: &Output) -> serde_json::Value {
+    serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|e| panic!("not JSON ({e}): {}{}", stdout(output), stderr(output)))
+}
+
+/// A `brigade mcp` session: requests go to its stdin, and each line it prints
+/// is a response or a notification.
+pub struct Mcp {
+    pub child: Child,
+    stdin: Option<ChildStdin>,
+    lines: mpsc::Receiver<serde_json::Value>,
+    unread: Vec<serde_json::Value>,
+    next_id: u64,
+    /// The `_meta` every request carries, as a 2026-07-28 host sends it.
+    meta: Option<serde_json::Value>,
+}
+
+/// How a host offers its roots.
+#[derive(Clone, Copy)]
+pub enum RootsOffer {
+    Initialize,
+    Meta,
+}
+
+/// How a host answers the server's `roots/list`.
+pub enum RootsAnswer<'a> {
+    Roots(&'a [&'a Path]),
+    Error,
+    Silence,
+}
+
+impl Mcp {
+    pub fn start(mut command: Command) -> Mcp {
+        let mut child = command
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take().unwrap();
+        let (send, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
+                if send.send(serde_json::from_str(&line).unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Mcp {
+            child,
+            stdin,
+            lines,
+            unread: Vec::new(),
+            next_id: 1,
+            meta: None,
+        }
+    }
+
+    pub fn send(&mut self, message: serde_json::Value) {
+        writeln!(self.stdin.as_mut().unwrap(), "{message}").unwrap();
+    }
+
+    /// The first unread message `wanted` picks, waiting up to `within`.
+    pub fn next(&mut self, within: Duration, wanted: impl Fn(&serde_json::Value) -> bool) -> Option<serde_json::Value> {
+        if let Some(at) = self.unread.iter().position(&wanted) {
+            return Some(self.unread.remove(at));
+        }
+        let deadline = Instant::now() + within;
+        while let Ok(message) = self
+            .lines
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            if wanted(&message) {
+                return Some(message);
+            }
+            self.unread.push(message);
+        }
+        None
+    }
+
+    pub fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        let id = self.ask(method, params);
+        self.next(Duration::from_secs(70), |m| m["id"] == id)
+            .unwrap_or_else(|| panic!("no reply to {method}"))
+    }
+
+    /// Sends a request and returns its id.
+    pub fn ask(&mut self, method: &str, mut params: serde_json::Value) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        if let Some(meta) = &self.meta {
+            params["_meta"] = meta.clone();
+        }
+        self.send(serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
+        id
+    }
+
+    /// A tool's result, parsed from its text, and whether it's an error.
+    pub fn call(&mut self, tool: &str, arguments: serde_json::Value) -> (serde_json::Value, bool) {
+        let reply = self.request(
+            "tools/call",
+            serde_json::json!({ "name": tool, "arguments": arguments }),
+        );
+        Mcp::tool_result(&reply)
+    }
+
+    /// Opens the session as a host that offers its roots: in `initialize`
+    /// before 2026-07-28, in each request's `_meta` since, as agy does.
+    pub fn offer_roots(&mut self, offer: RootsOffer) {
+        let capabilities = serde_json::json!({ "roots": { "listChanged": true } });
+        let opened = match offer {
+            RootsOffer::Initialize => {
+                let initialized = self.request(
+                    "initialize",
+                    serde_json::json!({
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": capabilities,
+                        "clientInfo": { "name": "example-host" },
+                    }),
+                );
+                self.send(serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+                initialized
+            }
+            RootsOffer::Meta => {
+                self.meta = Some(serde_json::json!({
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": capabilities,
+                    "io.modelcontextprotocol/clientInfo": { "name": "example-host" },
+                }));
+                self.request("server/discover", serde_json::json!({}))
+            }
+        };
+        assert!(opened["result"].is_object(), "{opened}");
+    }
+
+    /// Calls `run`, answering the server's `roots/list` as `answer` says, and
+    /// says whether the server asked.
+    pub fn run_in_roots(
+        &mut self,
+        arguments: serde_json::Value,
+        answer: RootsAnswer,
+    ) -> (serde_json::Value, bool, bool) {
+        let id = self.ask(
+            "tools/call",
+            serde_json::json!({ "name": "run", "arguments": arguments }),
+        );
+        let reply_or_ask = |m: &serde_json::Value| m["id"] == id || m["method"] == "roots/list";
+        let mut message = self.next(SOON, reply_or_ask).expect("no reply to run");
+        let asked = message["method"] == "roots/list";
+        if asked {
+            let reply = match answer {
+                RootsAnswer::Roots(roots) => {
+                    let roots: Vec<serde_json::Value> = roots
+                        .iter()
+                        .map(|root| serde_json::json!({ "uri": format!("file://{}", root.display()) }))
+                        .collect();
+                    Some(serde_json::json!({ "result": { "roots": roots } }))
+                }
+                RootsAnswer::Error => Some(serde_json::json!({ "error": { "code": -32603, "message": "no" } })),
+                RootsAnswer::Silence => None,
+            };
+            if let Some(mut reply) = reply {
+                reply["jsonrpc"] = serde_json::json!("2.0");
+                reply["id"] = message["id"].clone();
+                self.send(reply);
+            }
+            message = self.next(SOON, |m| m["id"] == id).expect("no reply to run");
+        }
+        let (result, failed) = Mcp::tool_result(&message);
+        (result, failed, asked)
+    }
+
+    pub fn tool_result(reply: &serde_json::Value) -> (serde_json::Value, bool) {
+        let text = reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{reply}"));
+        let value = serde_json::from_str(text).unwrap_or_else(|_| serde_json::json!(text));
+        (value, reply["result"]["isError"] == true)
+    }
+
+    pub fn notification(&mut self, method: &str, within: Duration) -> Option<serde_json::Value> {
+        self.next(within, |m| m["method"] == method)
+    }
+
+    /// Closes the server's stdin, as a host does when its session ends.
+    pub fn close(&mut self) {
+        self.stdin = None;
+        drop(self.child.wait());
+    }
+}
+
+impl Drop for Mcp {
+    fn drop(&mut self) {
+        drop(self.child.kill());
+        drop(self.child.wait());
+    }
 }
