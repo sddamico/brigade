@@ -305,7 +305,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 }
                 Err(Failed { done, error }) => {
                     print_changes(done)?;
-                    return Err(error);
+                    return Err(error.to_string());
                 }
             }
             Ok(ExitCode::SUCCESS)

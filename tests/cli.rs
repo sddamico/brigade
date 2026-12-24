@@ -2060,7 +2060,8 @@ env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
     );
     let home = sandbox.root();
     let blocked = home.join(".codex/agents/lab-claude.toml");
-    fs::create_dir_all(&blocked).unwrap();
+    fs::create_dir_all(blocked.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(home.join("gone/lab-claude.toml"), &blocked).unwrap();
 
     let output = sandbox.brigade(&["install-agents"]);
     assert!(!output.status.success());
@@ -2073,6 +2074,24 @@ env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
         "{}",
         stderr(&output)
     );
+}
+
+#[test]
+fn install_agents_leaves_alone_a_file_that_isnt_utf_8() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(&MUSE_ROSTER.replace("\nname = \"muse\"\nmodel", "\nname = \"lab\"\nmodel"));
+    let theirs = sandbox.root().join(".claude/agents/lab.md");
+    fs::create_dir_all(theirs.parent().unwrap()).unwrap();
+    let latin_1 = b"---\nname: lab\n---\nR\xe9sum\xe9s\n";
+    fs::write(&theirs, latin_1).unwrap();
+
+    let output = sandbox.brigade(&["install-agents"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        format!("left {} alone: brigade didn't write it\n", theirs.display())
+    );
+    assert_eq!(fs::read(&theirs).unwrap(), latin_1);
 }
 
 const MUSE_ROSTER: &str = r#"
