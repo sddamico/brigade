@@ -11,6 +11,7 @@
 )]
 
 use brigade::accounts::{AccountState, Covers, Limit, Quota, Reset, Window};
+use brigade::lock::write_atomic;
 use brigade::roster::Roster;
 use brigade::run_id::RunId;
 use serde::Deserialize;
@@ -269,7 +270,7 @@ fn a_detached_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
     let start = |agent: &str| {
         let output = sandbox
             .command(&["run", agent, "--detach", "--json", "go"])
-            .env(FAKE_SLEEP, "30")
+            .env(FAKE_SLEEP, LONG_SLEEP)
             .output()
             .unwrap();
         assert!(output.status.success(), "{}", stderr(&output));
@@ -510,7 +511,7 @@ fn a_run_waiting_for_a_slot_falls_back_once_its_route_is_limited() {
     sandbox.harness_pid("codex");
 
     let run = detach(&sandbox, &["sol", "go"]).id;
-    view_once(&sandbox, &run, |view| view["waiting_for"]["state"] == "full");
+    await_look(&sandbox, &run);
     sandbox.release("codex");
     let done = sandbox.brigade(&["wait", &run, "--json"]);
     let view = json_of(&done);
@@ -1041,7 +1042,7 @@ fn a_refused_run_doesnt_wait_for_its_task() {
     // Held open: the task would only end when this closes.
     let stdin = refused.stdin.take().unwrap();
     assert!(
-        eventually(Duration::from_secs(10), || refused.try_wait().unwrap().is_some()),
+        eventually(|| refused.try_wait().unwrap().is_some()),
         "the refusal waited for the task on stdin"
     );
     drop(stdin);
@@ -1056,7 +1057,12 @@ fn a_refused_run_doesnt_wait_for_its_task() {
 #[test]
 fn cancel_stops_the_harness_and_records_why() {
     let sandbox = Sandbox::new();
-    let id = detach_with(&sandbox, &["neon", "--write", "long", "job"], &[(FAKE_SLEEP, "30")]).id;
+    let id = detach_with(
+        &sandbox,
+        &["neon", "--write", "long", "job"],
+        &[(FAKE_SLEEP, LONG_SLEEP)],
+    )
+    .id;
     let harness = sandbox.harness_pid("agy");
     assert!(is_alive(harness));
 
@@ -1080,7 +1086,7 @@ fn cancel_reaches_commands_the_harness_started_in_their_own_session() {
     let id = detach_with(
         &sandbox,
         &["astra", "job"],
-        &[(FAKE_SLEEP, "30"), (FAKE_DETACHED_CHILD, "1")],
+        &[(FAKE_SLEEP, LONG_SLEEP), (FAKE_DETACHED_CHILD, "1")],
     )
     .id;
     let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
@@ -1088,7 +1094,7 @@ fn cancel_reaches_commands_the_harness_started_in_their_own_session() {
 
     assert!(sandbox.brigade(&["cancel", &id]).status.success());
     assert!(
-        eventually(Duration::from_secs(5), || !is_alive(detached)),
+        eventually(|| !is_alive(detached)),
         "a command in its own session outlived the cancel"
     );
 }
@@ -1099,43 +1105,48 @@ fn a_run_nobody_waits_on_says_its_lease_lapsed_as_data() {
     let id = detach_with(
         &sandbox,
         &["sol", "long", "job"],
-        &[(FAKE_SLEEP, "30"), ("BRIGADE_LEASE_SECS", "1")],
+        &[(FAKE_SLEEP, LONG_SLEEP), ("BRIGADE_LEASE_SECS", "60")],
     )
     .id;
     let harness = sandbox.harness_pid("codex");
-    assert!(
-        eventually(Duration::from_secs(5), || !is_alive(harness)),
-        "the harness outlived its lease"
-    );
+    sandbox.lapse_lease(&id);
+    assert!(eventually(|| !is_alive(harness)), "the harness outlived its lease");
     let view = json_of(&sandbox.brigade(&["wait", &id, "--json"]));
     assert_eq!(view["status"], "cancelled", "{view}");
     assert_eq!(
         view["reason"],
-        serde_json::json!({ "kind": "lease_lapsed", "secs": 1 }),
+        serde_json::json!({ "kind": "lease_lapsed", "secs": 60 }),
         "{view}"
     );
     let waited = sandbox.brigade(&["wait", &id]);
     assert!(
-        stderr(&waited).contains("was cancelled because nobody waited on it for 1s"),
+        stderr(&waited).contains("was cancelled because nobody waited on it for 60s"),
         "{}",
         stderr(&waited)
     );
 }
 
+/// Waits until the run's lease has been renewed `times` times from here on. It
+/// says when only to the second, so renewals within the same one count once.
+fn await_renewals(sandbox: &Sandbox, run: &str, times: usize) {
+    let mut last = sandbox.lease(run);
+    for renewed in 0..times {
+        assert!(
+            eventually(|| sandbox.lease(run) > last),
+            "nobody renewed the lease of {run} after {renewed} of {times} times"
+        );
+        last = sandbox.lease(run);
+    }
+}
+
 #[test]
 fn waiting_on_a_run_keeps_its_lease() {
     let sandbox = Sandbox::new();
-    let id = detach_with(
-        &sandbox,
-        &["sol", "job"],
-        &[(FAKE_SLEEP, "3"), ("BRIGADE_LEASE_SECS", "1")],
-    )
-    .id;
-    let done = sandbox
-        .command(&["wait", &id])
-        .env("BRIGADE_LEASE_SECS", "1")
-        .output()
-        .unwrap();
+    let id = detach_with(&sandbox, &["sol", "job"], &[(FAKE_HOLD, "1")]).id;
+    let waiter = sandbox.command(&["wait", &id]).stdout(Stdio::piped()).spawn().unwrap();
+    await_renewals(&sandbox, &id, 3);
+    sandbox.release("codex");
+    let done = waiter.wait_with_output().unwrap();
     assert!(done.status.success(), "{}", stderr(&done));
     assert!(stdout(&done).starts_with("codex reply\n"));
 }
@@ -1145,7 +1156,7 @@ fn ctrl_c_on_a_foreground_run_cancels_it() {
     let sandbox = Sandbox::new();
     let child = sandbox
         .command(&["run", "opus", "job"])
-        .env(FAKE_SLEEP, "30")
+        .env(FAKE_SLEEP, LONG_SLEEP)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1172,26 +1183,23 @@ fn ctrl_c_while_a_run_starts_cancels_it_once_it_has() {
     let real_git = Command::new("sh").args(["-c", "command -v git"]).output().unwrap();
     let real_git = String::from_utf8(real_git.stdout).unwrap();
     let adding = sandbox.root().join("adding");
-    let git = sandbox.root().join("bin/git");
-    fs::write(
-        &git,
-        format!(
-            "#!/bin/sh\nif [ \"$3\" = worktree ]; then touch '{}'; sleep 2; fi\nexec {} \"$@\"\n",
+    sandbox.stand_in(
+        "git",
+        &format!(
+            "if [ \"$3\" = worktree ]; then touch '{}'; sleep 2; fi\nexec {} \"$@\"\n",
             adding.display(),
             real_git.trim()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let child = sandbox
         .command(&["run", "sol", "--write", "--worktree", "job"])
-        .env(FAKE_SLEEP, "30")
+        .env(FAKE_SLEEP, LONG_SLEEP)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    assert!(eventually(Duration::from_secs(10), || adding.exists()));
+    assert!(eventually(|| adding.exists()));
     unsafe {
         libc::kill(child.id() as i32, libc::SIGINT);
     }
@@ -1208,21 +1216,19 @@ fn a_foreground_run_killed_outright_is_cancelled_once_its_lease_lapses() {
     let sandbox = Sandbox::new();
     let mut child = sandbox
         .command(&["run", "opus", "job"])
-        .env(FAKE_SLEEP, "30")
-        .env("BRIGADE_LEASE_SECS", "3")
+        .env(FAKE_SLEEP, LONG_SLEEP)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let harness = sandbox.harness_pid("claude");
-    // Longer than its lease, which the command holds as long as it lives.
-    std::thread::sleep(Duration::from_secs(5));
-    assert!(is_alive(harness), "its lease lapsed while it was waited on");
+    let run = run_rows(&sandbox)[0]["id"].as_str().unwrap().to_string();
+    await_renewals(&sandbox, &run, 3);
     child.kill().unwrap();
     child.wait().unwrap();
+    sandbox.lapse_lease(&run);
     assert!(
-        eventually(Duration::from_secs(10), || run_rows(&sandbox)[0]["state"]
-            == "cancelled"),
+        eventually(|| run_state(&sandbox, &run) == "cancelled"),
         "the run outlived the killed command"
     );
     assert!(!is_alive(harness), "the harness outlived the killed command");
@@ -1264,16 +1270,8 @@ fn an_agy_model_id_with_an_effort_suffix_runs_at_that_effort() {
 #[test]
 fn a_waiter_whose_caller_was_killed_stops_holding_the_run() {
     let sandbox = Sandbox::new();
-    let id = detach_with(
-        &sandbox,
-        &["neon", "job"],
-        &[(FAKE_SLEEP, "30"), ("BRIGADE_LEASE_SECS", "2")],
-    )
-    .id;
+    let id = detach_with(&sandbox, &["neon", "job"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
     let harness = sandbox.harness_pid("agy");
-    let lease = sandbox.run_dir(&id).join("lease");
-    let renewed_at = || fs::read_to_string(&lease).ok()?.trim().parse::<u64>().ok();
-    let detached_at = renewed_at().unwrap();
 
     // A stand-in for a forwarder's shell: it waits on the run, then is killed
     // outright, leaving its `brigade wait` orphaned.
@@ -1288,21 +1286,13 @@ fn a_waiter_whose_caller_was_killed_stops_holding_the_run() {
         .spawn()
         .unwrap();
     let waiter = await_pid(&waiter_pid);
-    let held_lease = eventually(Duration::from_secs(5), || {
-        renewed_at().is_some_and(|renewed| renewed > detached_at)
-    });
+    await_renewals(&sandbox, &id, 1);
     caller.kill().unwrap();
     caller.wait().unwrap();
-    assert!(held_lease, "the waiter never renewed the lease");
 
-    assert!(
-        eventually(Duration::from_secs(5), || !is_alive(waiter)),
-        "the orphaned waiter kept going"
-    );
-    assert!(
-        eventually(Duration::from_secs(5), || !is_alive(harness)),
-        "the run outlived its killed caller"
-    );
+    assert!(eventually(|| !is_alive(waiter)), "the orphaned waiter kept going");
+    sandbox.lapse_lease(&id);
+    assert!(eventually(|| !is_alive(harness)), "the run outlived its killed caller");
 }
 
 #[test]
@@ -2388,9 +2378,7 @@ fn a_run_waiting_on_an_agy_limit_with_no_reset_time_waits_for_the_used_up_quotas
     )
     .id;
     assert!(
-        eventually(Duration::from_secs(10), || {
-            calls(&sandbox, "agy") == 1 && run_state(&sandbox, &run) == "waiting"
-        }),
+        eventually(|| { calls(&sandbox, "agy") == 1 && run_state(&sandbox, &run) == "waiting" }),
         "the run never went back to waiting on its limit"
     );
     let view = json_of(&sandbox.brigade(&["wait", &run, "--json", "--timeout", "1"]));
@@ -2588,13 +2576,12 @@ fn a_cancelled_run_keeps_the_session_its_harness_reported() {
     let id = detach_with(
         &sandbox,
         &["opus", "job"],
-        &[(FAKE_FIRST, "cut-short"), (FAKE_SLEEP, "30")],
+        &[(FAKE_FIRST, "cut-short"), (FAKE_SLEEP, LONG_SLEEP)],
     )
     .id;
     let log = sandbox.run_dir(&id).join("stdout.log");
     assert!(
-        eventually(Duration::from_secs(5), || fs::read_to_string(&log)
-            .is_ok_and(|text| text.contains("session_id"))),
+        eventually(|| fs::read_to_string(&log).is_ok_and(|text| text.contains("session_id"))),
         "the harness never named its session"
     );
     assert!(sandbox.brigade(&["cancel", &id]).status.success());
@@ -2678,16 +2665,20 @@ fn a_run_that_started_before_a_limit_leaves_the_limit_and_its_usage_reading() {
 #[test]
 fn wait_holds_a_run_until_its_accounts_limit_resets() {
     let sandbox = Sandbox::new();
-    let reset = now() + 4;
-    sandbox.hit_limit_with("claude", &["opus", "go"], &[(FAKE_RESETS_AT, &reset.to_string())]);
+    let in_an_hour = (now() + 3600).to_string();
+    sandbox.hit_limit_with("claude", &["opus", "go"], &[(FAKE_RESETS_AT, &in_an_hour)]);
 
     let refused = sandbox.brigade(&["run", "opus", "go"]);
     assert_eq!(refused.status.code(), Some(4), "without --wait it ends at once");
 
-    let started = Instant::now();
-    let waited = sandbox.brigade(&["run", "opus", "--wait", "--json", "go"]);
+    let run = detach(&sandbox, &["opus", "--wait", "go"]).id;
+    await_look(&sandbox, &run);
+    let view = json_of(&sandbox.brigade(&["wait", &run, "--json", "--timeout", "0"]));
+    assert_eq!(view["waiting_for"]["state"], "limited", "{view}");
+    assert_eq!(calls(&sandbox, "claude"), 1, "it waits for the reset");
+    pass_reset(&sandbox, "claude");
+    let waited = sandbox.brigade(&["wait", &run, "--json"]);
     assert!(waited.status.success(), "{}", stderr(&waited));
-    assert!(started.elapsed() >= Duration::from_secs(2), "it waited for the reset");
     let view = json_of(&waited);
     assert_eq!(view["run"]["waited"]["on"], "limit_reset", "{view}");
     assert_eq!(calls(&sandbox, "claude"), 2);
@@ -2816,9 +2807,7 @@ fn a_foreground_run_that_waits_says_what_holds_it() {
         all
     });
     for _ in 0..2 {
-        lines
-            .recv_timeout(Duration::from_secs(15))
-            .expect("a line on what holds the run");
+        lines.recv_timeout(SOON).expect("a line on what holds the run");
         sandbox.release("codex");
     }
     unsafe {
@@ -2952,11 +2941,9 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
     sandbox.hit_limit("agy", &["neon", "go"]);
     run_out_backoffs(&sandbox, "agy", None);
 
-    let probe = detach_with(&sandbox, &["neon", "go"], &[(FAKE_SLEEP, "30")]).id;
-    assert!(
-        eventually(Duration::from_secs(10), || run_state(&sandbox, &probe) == "running"),
-        "the probe never took its slot"
-    );
+    let probe = detach_with(&sandbox, &["neon", "go"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
+    // It reads as running from just before the limit names it as the probe.
+    await_calls(&sandbox, "agy", 2);
 
     let neon = agent_json(&sandbox, "neon");
     let route = &neon["routes"][0];
@@ -3495,11 +3482,9 @@ fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
     let sandbox = Sandbox::new();
     sandbox.hit_limit("agy", &["neon", "go"]);
     run_out_backoffs(&sandbox, "agy", None);
-    let probe = detach_with(&sandbox, &["neon", "go"], &[(FAKE_SLEEP, "30")]).id;
-    assert!(
-        eventually(Duration::from_secs(10), || run_state(&sandbox, &probe) == "running"),
-        "the probe never took its slot"
-    );
+    let probe = detach_with(&sandbox, &["neon", "go"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
+    // It reads as running from just before the limit names it as the probe.
+    await_calls(&sandbox, "agy", 2);
 
     let held = detach(&sandbox, &["neon", "--wait", "go"]).id;
     let view = json_of(&sandbox.brigade(&["wait", &held, "--json", "--timeout", "1"]));
@@ -3507,6 +3492,7 @@ fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
     assert_eq!(view["waiting_for"]["state"], "probing", "{view}");
     assert_eq!(view["waiting_for"]["limit"]["probe"], probe.as_str(), "{view}");
 
+    await_look(&sandbox, &held);
     assert!(sandbox.brigade(&["cancel", &probe]).status.success());
     let ran = sandbox.brigade(&["wait", &held]);
     assert!(ran.status.success(), "{}", stderr(&ran));
@@ -3537,9 +3523,7 @@ fn a_probe_that_hits_a_model_limit_lets_the_next_run_try_the_account_limit() {
     // agy's limits are on the model alone, so neon's attempt doesn't settle the account's.
     let neon = detach_with(&sandbox, &["neon", "--wait", "go"], &[(FAKE_LIMIT, "agy")]).id;
     assert!(
-        eventually(Duration::from_secs(10), || {
-            calls(&sandbox, "agy") == 1 && run_state(&sandbox, &neon) == "waiting"
-        }),
+        eventually(|| { calls(&sandbox, "agy") == 1 && run_state(&sandbox, &neon) == "waiting" }),
         "neon never went back to waiting on its model's limit"
     );
     let helium = agent_json(&sandbox, "helium");
@@ -3985,16 +3969,6 @@ fn refresh_reads_only_accounts_whose_harness_reports_usage() {
     );
 }
 
-/// Puts `script` on the sandbox's PATH as `program`, in place of any fake there.
-fn stand_in(sandbox: &Sandbox, program: &str, script: &str) {
-    let path = sandbox.root().join("bin").join(program);
-    if path.exists() {
-        fs::remove_file(&path).unwrap();
-    }
-    fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
 /// What `capacity --refresh` couldn't read: each account, with its message.
 fn refresh_failures(sandbox: &Sandbox) -> Vec<(String, String)> {
     let report = json_of(&sandbox.brigade(&["capacity", "--refresh", "--json"]));
@@ -4011,8 +3985,7 @@ fn refresh_failures(sandbox: &Sandbox) -> Vec<(String, String)> {
 fn a_usage_read_that_fails_says_what_the_harness_said() {
     let sandbox = Sandbox::new();
     for harness in ["claude", "codex", "agy"] {
-        stand_in(
-            &sandbox,
+        sandbox.stand_in(
             harness,
             &format!("echo 'Error: not logged in, run {harness} login' >&2; exit 1\n"),
         );
@@ -4039,7 +4012,7 @@ fn an_agy_group_that_doesnt_say_its_models_is_a_refresh_failure_and_holds_no_run
     );
     assert_ne!(unnamed, used_up);
     fs::write(sandbox.root().join("usage"), unnamed).unwrap();
-    stand_in(&sandbox, "agy", "cat \"$HOME/usage\"\n");
+    sandbox.stand_in("agy", "cat \"$HOME/usage\"\n");
 
     let failures = refresh_failures(&sandbox);
     let agy = account_json(&sandbox, "agy");
@@ -4071,9 +4044,9 @@ fn a_refresh_reads_usage_and_model_servers_at_the_same_time() {
         )
     };
     let usage = "Current week (all models): 37% used · resets Dec 2, 2am";
-    stand_in(&sandbox, "claude", &meet("usage-read", "models-read", usage));
+    sandbox.stand_in("claude", &meet("usage-read", "models-read", usage));
     let models = r#"{"data":[{"id":"example-model-30b"}]}"#;
-    stand_in(&sandbox, "curl", &meet("models-read", "usage-read", models));
+    sandbox.stand_in("curl", &meet("models-read", "usage-read", models));
 
     assert_eq!(refresh_failures(&sandbox), []);
 }
@@ -4088,22 +4061,21 @@ away = os.path.join(os.environ["HOME"], "away")
 with open(away + ".new", "w") as f:
     f.write(str(os.getpid()))
 os.rename(away + ".new", away)
-time.sleep(60)
+time.sleep(300)
 ' > /dev/null 2>&1 &
 until [ -e "$HOME/away" ]; do sleep 0.05; done
 "#;
 
 fn away_is_gone(sandbox: &Sandbox) -> bool {
     let away = await_pid(&sandbox.root().join("away"));
-    eventually(Duration::from_secs(10), || !is_alive(away))
+    eventually(|| !is_alive(away))
 }
 
 #[test]
 fn a_usage_read_stops_a_child_its_harness_started_in_a_session_of_its_own() {
     let sandbox = Sandbox::new();
     // An app server goes on running after its reply.
-    stand_in(
-        &sandbox,
+    sandbox.stand_in(
         "codex",
         &format!(
             "{START_AWAY}head -n 3 > /dev/null\necho '{{\"id\":2,\"result\":{{\"rateLimitsByLimitId\":{{}}}}}}'\nwait\n"
@@ -4120,15 +4092,13 @@ fn a_usage_read_stops_a_child_left_in_its_own_session_by_a_harness_that_exits() 
     sandbox.user_roster(
         "[[account]]\nname = \"codex\"\nenabled = false\n\n[[account]]\nname = \"agy\"\nenabled = false\n",
     );
-    stand_in(
-        &sandbox,
+    sandbox.stand_in(
         "ps",
         "PATH=${PATH#*:} ps \"$@\"\ncode=$?\necho >> \"$HOME/listed\"\nexit $code\n",
     );
     // The first listing to finish from here on may have begun before the child
     // was there; the one after it didn't.
-    stand_in(
-        &sandbox,
+    sandbox.stand_in(
         "claude",
         &format!(
             "touch \"$HOME/listed\"\n{START_AWAY}\
@@ -4185,21 +4155,21 @@ harness = "agy"
 agents = ["neon", "helium", "opus"]
 "#;
 
-/// The run's view once `ready` holds for it.
 /// Waits until `cli` has been called `times` times, so that what's read next
 /// isn't from before the last call.
 fn await_calls(sandbox: &Sandbox, cli: &str, times: usize) {
     assert!(
-        eventually(Duration::from_secs(15), || calls(sandbox, cli) == times),
+        eventually(|| calls(sandbox, cli) == times),
         "{cli} was called {} times",
         calls(sandbox, cli)
     );
 }
 
+/// The run's view once `ready` holds for it.
 fn view_once(sandbox: &Sandbox, run: &str, ready: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
     let mut view = serde_json::Value::Null;
     assert!(
-        eventually(Duration::from_secs(15), || {
+        eventually(|| {
             view = json_of(&sandbox.brigade(&["wait", run, "--json", "--timeout", "0"]));
             ready(&view)
         }),
@@ -4213,7 +4183,7 @@ fn view_once(sandbox: &Sandbox, run: &str, ready: impl Fn(&serde_json::Value) ->
 fn await_look(sandbox: &Sandbox, run: &str) {
     let log = sandbox.run_dir(run).join("worker.log");
     assert!(
-        eventually(Duration::from_secs(15), || {
+        eventually(|| {
             fs::read_to_string(&log).is_ok_and(|text| text.contains("waiting: none of the run's routes has capacity"))
         }),
         "its worker never looked"
@@ -4282,15 +4252,14 @@ agents = ["opus"]
 "#,
     );
     sandbox.hit_limit("claude", &["sonnet", "go"]);
-    let filler = detach_with(&sandbox, &["neon", "go"], &[(FAKE_SLEEP, "30")]).id;
+    let filler = detach_with(&sandbox, &["neon", "go"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
     sandbox.harness_pid("agy");
 
     // claude is limited and agy full, so opus runs on claude-work, which hits
     // a limit too.
     let run = detach_with(&sandbox, &["opus", "go"], &[(FAKE_LIMIT, "claude")]).id;
-    let view = view_once(&sandbox, &run, |view| {
-        calls(&sandbox, "claude") == 2 && view["status"] == "waiting"
-    });
+    await_calls(&sandbox, "claude", 2);
+    let view = view_once(&sandbox, &run, |view| view["status"] == "waiting");
     assert_eq!(
         left_behind(&view),
         [("claude", "limited"), ("agy", "full"), ("claude-work", "limited")],
@@ -4336,7 +4305,7 @@ agents = ["opus"]
 fn a_route_passed_over_while_full_is_taken_once_it_has_a_slot() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(OPUS_ON_FULL_CLAUDE_THEN_AGY);
-    let filler = detach_with(&sandbox, &["sonnet", "go"], &[(FAKE_SLEEP, "60")]).id;
+    let filler = detach_with(&sandbox, &["sonnet", "go"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
     sandbox.harness_pid("claude");
 
     // claude is full, so opus runs on agy, hits its limit there, and waits
@@ -4346,6 +4315,7 @@ fn a_route_passed_over_while_full_is_taken_once_it_has_a_slot() {
     let view = view_once(&sandbox, &run, |view| view["status"] == "waiting");
     assert_eq!(left_behind(&view), [("claude", "full"), ("agy", "limited")]);
 
+    await_look(&sandbox, &run);
     assert!(sandbox.brigade(&["cancel", &filler]).status.success());
     let output = sandbox.brigade(&["wait", &run, "--json", "--timeout", "30"]);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -4421,7 +4391,7 @@ fn a_run_that_hits_a_limit_with_every_other_route_limited_names_them() {
 fn a_run_that_ends_limited_after_waiting_says_how_its_route_stands_then() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(OPUS_ON_FULL_CLAUDE_THEN_AGY);
-    let filler = detach_with(&sandbox, &["sonnet", "go"], &[(FAKE_SLEEP, "60")]).id;
+    let filler = detach_with(&sandbox, &["sonnet", "go"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
     sandbox.harness_pid("claude");
     let run = detach_with(&sandbox, &["opus", "go"], &[(FAKE_LIMIT, "agy")]).id;
     await_look(&sandbox, &run);
@@ -4758,7 +4728,7 @@ fn a_sigterm_or_a_closed_terminal_cancels_a_foreground_run() {
         let sandbox = Sandbox::new();
         let child = sandbox
             .command(&["run", "opus", "job"])
-            .env(FAKE_SLEEP, "30")
+            .env(FAKE_SLEEP, LONG_SLEEP)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -4784,7 +4754,7 @@ fn a_run_whose_worker_died_has_what_it_left_running_stopped() {
     let id = detach_with(
         &sandbox,
         &["astra", "job"],
-        &[(FAKE_SLEEP, "30"), (FAKE_DETACHED_CHILD, "1")],
+        &[(FAKE_SLEEP, LONG_SLEEP), (FAKE_DETACHED_CHILD, "1")],
     )
     .id;
     let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
@@ -4799,7 +4769,7 @@ fn a_run_whose_worker_died_has_what_it_left_running_stopped() {
         stderr(&waited)
     );
     assert!(
-        eventually(Duration::from_secs(5), || !is_alive(detached)),
+        eventually(|| !is_alive(detached)),
         "a command the harness started outlived its dead worker"
     );
 }
@@ -4809,7 +4779,7 @@ fn a_run_whose_worker_died_has_what_it_left_running_stopped() {
 fn await_in_saved_tree(sandbox: &Sandbox, id: &str, pid: i32) {
     let saved_tree = sandbox.run_dir(id).join("tree.json");
     assert!(
-        eventually(Duration::from_secs(10), || {
+        eventually(|| {
             fs::read(&saved_tree)
                 .ok()
                 .and_then(|json| serde_json::from_slice::<Vec<(i32, String)>>(&json).ok())
@@ -4825,7 +4795,7 @@ fn a_harness_that_is_killed_has_what_it_started_stopped() {
     let id = detach_with(
         &sandbox,
         &["astra", "job"],
-        &[(FAKE_SLEEP, "30"), (FAKE_DETACHED_CHILD, "1")],
+        &[(FAKE_SLEEP, LONG_SLEEP), (FAKE_DETACHED_CHILD, "1")],
     )
     .id;
     let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
@@ -4840,11 +4810,11 @@ fn a_harness_that_is_killed_has_what_it_started_stopped() {
         stderr(&waited)
     );
     assert!(
-        eventually(Duration::from_secs(5), || group_is_gone(harness)),
+        eventually(|| group_is_gone(harness)),
         "the command the harness was running outlived it"
     );
     assert!(
-        eventually(Duration::from_secs(5), || !is_alive(detached)),
+        eventually(|| !is_alive(detached)),
         "a command in its own session outlived the killed harness"
     );
 }
@@ -4978,16 +4948,13 @@ fn kill_worker(sandbox: &Sandbox, id: &str) {
     let worker = await_pid(&sandbox.run_dir(id).join("pid"));
     await_pid(&sandbox.run_dir(id).join("harness.pid"));
     assert_eq!(unsafe { libc::kill(worker, libc::SIGKILL) }, 0);
-    assert!(
-        eventually(Duration::from_secs(5), || !is_alive(worker)),
-        "worker {worker} survived"
-    );
+    assert!(eventually(|| !is_alive(worker)), "worker {worker} survived");
 }
 
 /// A detached run whose worker is killed once its harness has started the
 /// sleep that outlives it.
 fn lose_worker(sandbox: &Sandbox) -> (String, i32) {
-    let id = detach_with(sandbox, &["astra", "job"], &[(FAKE_SLEEP, "30")]).id;
+    let id = detach_with(sandbox, &["astra", "job"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
     let harness = sandbox.harness_pid("codex");
     await_pid(&sandbox.root().join("calls/codex/sleep"));
     kill_worker(sandbox, &id);
@@ -5001,7 +4968,7 @@ fn reaping_a_lost_run_stops_its_harnesss_whole_process_group() {
     let (id, harness) = lose_worker(&sandbox);
     sandbox.brigade(&["wait", &id]);
     assert!(
-        eventually(Duration::from_secs(5), || group_is_gone(harness)),
+        eventually(|| group_is_gone(harness)),
         "a process in the harness's group outlived the reaping"
     );
 }
@@ -5027,7 +4994,7 @@ fn concurrent_reapers_of_a_lost_worktree_run_record_one_outcome() {
     let started = detach_with(
         &sandbox,
         &["astra", "--write", "--worktree", "job"],
-        &[(FAKE_SLEEP, "30")],
+        &[(FAKE_SLEEP, LONG_SLEEP)],
     );
     let worktree = started.worktree.unwrap().path;
     let harness = sandbox.harness_pid("codex");
@@ -5051,7 +5018,7 @@ fn concurrent_reapers_of_a_lost_worktree_run_record_one_outcome() {
     assert!(!worktree.exists());
     let error = view["error"].as_str().unwrap();
     assert!(error.contains("brigade stopped the"), "a later reaper's count: {error}");
-    assert!(eventually(Duration::from_secs(5), || group_is_gone(harness)));
+    assert!(eventually(|| group_is_gone(harness)));
 }
 
 #[test]
@@ -5061,7 +5028,7 @@ fn a_lost_run_whose_directory_cant_be_written_still_has_its_harness_stopped() {
     let dir = sandbox.run_dir(&id);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
     let waited = sandbox.brigade(&["wait", &id]);
-    let stopped = eventually(Duration::from_secs(5), || group_is_gone(harness));
+    let stopped = eventually(|| group_is_gone(harness));
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(stopped, "the harness outlived the reaping: {}", stderr(&waited));
 }
@@ -5082,8 +5049,7 @@ fn an_outcome_that_cant_be_written_is_logged_and_the_reply_still_names_the_commi
 
     let log = || fs::read_to_string(run_dir.join("worker.log")).unwrap();
     assert!(
-        eventually(Duration::from_secs(20), || log()
-            .contains("couldn't record the run's outcome: can't write")),
+        eventually(|| log().contains("couldn't record the run's outcome: can't write")),
         "{}",
         log()
     );
@@ -5100,7 +5066,7 @@ fn pruning_reaps_a_lost_run_nobody_waits_on() {
     let (_, harness) = lose_worker(&sandbox);
     assert_eq!(pruned_runs(&sandbox), 1);
     assert!(
-        eventually(Duration::from_secs(5), || group_is_gone(harness)),
+        eventually(|| group_is_gone(harness)),
         "a process in the harness's group outlived pruning"
     );
 }
@@ -5175,7 +5141,7 @@ fn no_run_output_carries_a_routes_env_or_args() {
     // A run going on sol still has its fallback among its routes.
     let detached = sandbox
         .command(&["run", "--detach", "--json", "sol", "go"])
-        .env(FAKE_SLEEP, "30")
+        .env(FAKE_SLEEP, LONG_SLEEP)
         .output()
         .unwrap();
     assert!(detached.status.success(), "{}", stderr(&detached));
@@ -5282,7 +5248,7 @@ fn no_mcp_result_or_event_carries_a_routes_env_or_args() {
 
     let mut cursor = cursor;
     let mut finished = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + SOON;
     while finished.len() < 2 && Instant::now() < deadline {
         let (next, failed) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 10 }));
         assert!(!failed, "{next}");
@@ -5444,11 +5410,11 @@ fn pruning_keeps_a_worktree_a_running_run_uses() {
     let id = detach_with(
         &sandbox,
         &["helium", "--write", "--cwd", worktree.to_str().unwrap(), "more"],
-        &[(FAKE_SLEEP, "30")],
+        &[(FAKE_SLEEP, LONG_SLEEP)],
     )
     .id;
     assert!(
-        eventually(Duration::from_secs(5), || run_state(&sandbox, &id) == "running"),
+        eventually(|| run_state(&sandbox, &id) == "running"),
         "the follow-up run never started"
     );
 
@@ -5688,9 +5654,7 @@ impl Mcp {
             serde_json::json!({ "name": "run", "arguments": arguments }),
         );
         let reply_or_ask = |m: &serde_json::Value| m["id"] == id || m["method"] == "roots/list";
-        let mut message = self
-            .next(Duration::from_secs(10), reply_or_ask)
-            .expect("no reply to run");
+        let mut message = self.next(SOON, reply_or_ask).expect("no reply to run");
         let asked = message["method"] == "roots/list";
         if asked {
             let reply = match answer {
@@ -5709,9 +5673,7 @@ impl Mcp {
                 reply["id"] = message["id"].clone();
                 self.send(reply);
             }
-            message = self
-                .next(Duration::from_secs(10), |m| m["id"] == id)
-                .expect("no reply to run");
+            message = self.next(SOON, |m| m["id"] == id).expect("no reply to run");
         }
         let (result, failed) = Mcp::tool_result(&message);
         (result, failed, asked)
@@ -5784,11 +5746,15 @@ fn a_roster_that_stops_loading_is_logged_by_the_server() {
     assert_eq!(stderr.matches("config/brigade/roster.toml").count(), 1, "{stderr}");
 }
 
+/// A server renews its runs' leases three times in one, so this is 5 seconds
+/// between renewals, with 10 to spare.
+const MCP_LEASE_SECS: &str = "15";
+
 #[test]
 fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
     let sandbox = Sandbox::new();
     let mut server = sandbox.command(&[]);
-    server.env("BRIGADE_LEASE_SECS", "2").env(FAKE_HOLD, "1");
+    server.env("BRIGADE_LEASE_SECS", MCP_LEASE_SECS).env(FAKE_HOLD, "1");
     let mut mcp = Mcp::start(server);
     let discovered = mcp.request(
         "server/discover",
@@ -5806,10 +5772,10 @@ fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
     assert!(!failed, "{started}");
     let run = started["run"]["id"].as_str().unwrap().to_string();
     let cursor = started["cursor"].as_str().unwrap().to_string();
-    // Nobody waits on the run, yet it outlives its 2s lease: the server holds it.
-    std::thread::sleep(Duration::from_secs(4));
+    // Nobody waits on the run, so it's the server that holds it.
+    await_renewals(&sandbox, &run, 2);
     sandbox.release("codex");
-    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 20 }));
+    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 50 }));
     let event = &next["events"][0];
     assert_eq!(event["name"], "run_finished", "{next}");
     assert_eq!(event["data"]["run"], run.as_str());
@@ -5826,12 +5792,13 @@ fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
     );
     let later = later["run"]["id"].as_str().unwrap().to_string();
     assert!(
-        eventually(Duration::from_secs(15), || run_state(&sandbox, &later) == "running"),
+        eventually(|| run_state(&sandbox, &later) == "running"),
         "the second run never started"
     );
     mcp.close();
+    sandbox.lapse_lease(&later);
     assert!(
-        eventually(Duration::from_secs(10), || run_state(&sandbox, &later) == "cancelled"),
+        eventually(|| run_state(&sandbox, &later) == "cancelled"),
         "a run outlived the session that started it"
     );
 }
@@ -5842,7 +5809,7 @@ fn an_mcp_run_ends_with_its_server_whatever_ended_that() {
     for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGKILL] {
         let sandbox = Sandbox::new();
         let mut server = sandbox.command(&[]);
-        server.env(FAKE_SLEEP, "30").env("BRIGADE_LEASE_SECS", "2");
+        server.env(FAKE_SLEEP, LONG_SLEEP);
         let mut mcp = Mcp::start(server);
         let (started, failed) = mcp.call(
             "run",
@@ -5853,8 +5820,9 @@ fn an_mcp_run_ends_with_its_server_whatever_ended_that() {
         let harness = sandbox.harness_pid("codex");
         assert_eq!(unsafe { libc::kill(mcp.child.id() as i32, signal) }, 0);
         mcp.child.wait().unwrap();
+        sandbox.lapse_lease(id);
         assert!(
-            eventually(Duration::from_secs(10), || run_state(&sandbox, id) == "cancelled"),
+            eventually(|| run_state(&sandbox, id) == "cancelled"),
             "the run outlived its server's signal {signal}"
         );
         assert!(!is_alive(harness), "the harness outlived its server's signal {signal}");
@@ -5866,7 +5834,7 @@ fn an_mcp_run_ends_with_its_server_whatever_ended_that() {
 fn an_mcp_server_logs_the_end_of_a_run_its_worker_didnt_log() {
     let sandbox = Sandbox::new();
     let mut server = sandbox.command(&[]);
-    server.env(FAKE_HOLD, "1").env("BRIGADE_LEASE_SECS", "3");
+    server.env(FAKE_HOLD, "1").env("BRIGADE_LEASE_SECS", MCP_LEASE_SECS);
     let mut mcp = Mcp::start(server);
     let (started, failed) = mcp.call(
         "run",
@@ -5876,11 +5844,11 @@ fn an_mcp_server_logs_the_end_of_a_run_its_worker_didnt_log() {
     let id = started["run"]["id"].as_str().unwrap();
     sandbox.harness_pid("codex");
     let outcome = serde_json::json!({ "status": "done", "message": "all done" });
-    fs::write(sandbox.run_dir(id).join("result.json"), outcome.to_string()).unwrap();
+    write_atomic(&sandbox.run_dir(id).join("result.json"), outcome.to_string().as_bytes()).unwrap();
 
     let (next, _) = mcp.call(
         "next_event",
-        serde_json::json!({ "cursor": started["cursor"], "timeout": 20 }),
+        serde_json::json!({ "cursor": started["cursor"], "timeout": 50 }),
     );
     let event = &next["events"][0];
     assert_eq!(
@@ -5894,7 +5862,7 @@ fn an_mcp_server_logs_the_end_of_a_run_its_worker_didnt_log() {
 #[test]
 fn a_cancel_that_cant_reach_the_run_says_why_and_leaves_it_going() {
     let sandbox = Sandbox::new();
-    let id = detach_with(&sandbox, &["astra", "job"], &[(FAKE_SLEEP, "30")]).id;
+    let id = detach_with(&sandbox, &["astra", "job"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
     let dir = sandbox.run_dir(&id);
     await_pid(&dir.join("harness.pid"));
     let mut mcp = Mcp::start(sandbox.command(&[]));
@@ -6186,14 +6154,14 @@ fn an_event_stream_pushes_each_event_until_it_is_cancelled() {
         "params": { "name": "run_finished", "cursor": null, "heartbeatMs": 5000 },
     }));
     let active = mcp
-        .notification("notifications/events/active", Duration::from_secs(5))
+        .notification("notifications/events/active", SOON)
         .expect("the stream opened");
     assert_eq!(active["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"], 99);
 
     let run = detach(&sandbox, &["sol", "go"]).id;
     assert!(sandbox.brigade(&["wait", &run]).status.success());
     let event = mcp
-        .notification("notifications/events/event", Duration::from_secs(10))
+        .notification("notifications/events/event", SOON)
         .expect("the run's end was pushed");
     assert_eq!(event["params"]["data"]["run"], run.as_str());
     assert_eq!(event["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"], 99);
@@ -6230,23 +6198,19 @@ fn a_cancelled_next_event_stops_waiting() {
     let threads = || fs::read_dir(&tasks).unwrap().count();
     // One thread reads requests, one renews leases, and each request has its own.
     let idle = 2;
-    let within = Duration::from_secs(20);
 
     let waiting = mcp.ask(
         "tools/call",
         serde_json::json!({ "name": "next_event", "arguments": { "cursor": "0", "timeout": 50 } }),
     );
     mcp.request("ping", serde_json::json!({}));
-    assert!(eventually(within, || threads() == idle + 1), "{} threads", threads());
+    assert!(eventually(|| threads() == idle + 1), "{} threads", threads());
     mcp.send(serde_json::json!({
         "jsonrpc": "2.0",
         "method": "notifications/cancelled",
         "params": { "requestId": waiting },
     }));
-    assert!(
-        eventually(within, || threads() == idle),
-        "the cancelled call still waits"
-    );
+    assert!(eventually(|| threads() == idle), "the cancelled call still waits");
     assert!(
         mcp.next(Duration::ZERO, |m| m["id"] == waiting).is_none(),
         "a cancelled request got a reply"
@@ -6442,7 +6406,7 @@ fn a_tool_argument_the_tool_cant_take_is_refused_in_its_result() {
 fn a_worker_the_mcp_server_started_reads_as_gone_once_it_dies() {
     let sandbox = Sandbox::new();
     let mut server = sandbox.command(&[]);
-    server.env(FAKE_SLEEP, "30");
+    server.env(FAKE_SLEEP, LONG_SLEEP);
     let mut mcp = Mcp::start(server);
     let (started, failed) = mcp.call(
         "run",
@@ -6469,7 +6433,7 @@ fn a_worker_the_mcp_server_started_reads_as_gone_once_it_dies() {
         "{ended}"
     );
     assert!(
-        eventually(Duration::from_secs(5), || group_is_gone(harness)),
+        eventually(|| group_is_gone(harness)),
         "the harness outlived the reaping"
     );
 }
@@ -6478,7 +6442,9 @@ fn a_worker_the_mcp_server_started_reads_as_gone_once_it_dies() {
 fn an_mcp_server_reaps_a_lost_run_and_logs_its_end_without_a_wait() {
     let sandbox = Sandbox::new();
     let mut server = sandbox.command(&[]);
-    server.env(FAKE_SLEEP, "30").env("BRIGADE_LEASE_SECS", "3");
+    server
+        .env(FAKE_SLEEP, LONG_SLEEP)
+        .env("BRIGADE_LEASE_SECS", MCP_LEASE_SECS);
     let mut mcp = Mcp::start(server);
     let (started, failed) = mcp.call(
         "run",
@@ -6489,7 +6455,7 @@ fn an_mcp_server_reaps_a_lost_run_and_logs_its_end_without_a_wait() {
     let harness = sandbox.harness_pid("codex");
     kill_worker(&sandbox, id.as_str().unwrap());
 
-    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 20 }));
+    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 50 }));
     let finished = next["events"]
         .as_array()
         .unwrap()
@@ -6501,7 +6467,7 @@ fn an_mcp_server_reaps_a_lost_run_and_logs_its_end_without_a_wait() {
         (&id, &"failed".into())
     );
     assert!(
-        eventually(Duration::from_secs(5), || group_is_gone(harness)),
+        eventually(|| group_is_gone(harness)),
         "the harness outlived the server's reaping"
     );
 }
@@ -6510,7 +6476,11 @@ fn an_mcp_server_reaps_a_lost_run_and_logs_its_end_without_a_wait() {
 fn an_mcp_server_keeps_a_run_whose_lease_it_couldnt_write_once() {
     let sandbox = Sandbox::new();
     let mut server = sandbox.command(&[]);
-    server.env(FAKE_SLEEP, "30").env("BRIGADE_LEASE_SECS", "4");
+    server
+        .env(FAKE_SLEEP, LONG_SLEEP)
+        .env("BRIGADE_LEASE_SECS", MCP_LEASE_SECS);
+    let log = sandbox.root().join("server.stderr");
+    server.stderr(fs::File::create(&log).unwrap());
     let mut mcp = Mcp::start(server);
     let (started, failed) = mcp.call(
         "run",
@@ -6521,11 +6491,13 @@ fn an_mcp_server_keeps_a_run_whose_lease_it_couldnt_write_once() {
     let dir = sandbox.run_dir(id);
     await_pid(&dir.join("harness.pid"));
 
-    // Longer than the server goes between renewals, shorter than the lease.
+    // Just renewed, so the lease outlasts the renewal that fails.
+    await_renewals(&sandbox, id, 1);
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
-    std::thread::sleep(Duration::from_millis(1_800));
+    let failed_to_renew = eventually(|| fs::read_to_string(&log).unwrap().contains("couldn't renew run"));
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-    std::thread::sleep(Duration::from_secs(6));
+    assert!(failed_to_renew, "the server never tried to renew the lease");
+    await_renewals(&sandbox, id, 1);
     let (view, _) = mcp.call("wait", serde_json::json!({ "run": id, "timeout": 1 }));
     assert_eq!(view["status"], "running", "{view}");
 }
@@ -6534,7 +6506,9 @@ fn an_mcp_server_keeps_a_run_whose_lease_it_couldnt_write_once() {
 fn a_slow_reap_doesnt_keep_the_server_from_renewing_its_other_runs() {
     let sandbox = Sandbox::new();
     let mut server = sandbox.command(&[]);
-    server.env(FAKE_SLEEP, "30").env("BRIGADE_LEASE_SECS", "2");
+    server
+        .env(FAKE_SLEEP, LONG_SLEEP)
+        .env("BRIGADE_LEASE_SECS", MCP_LEASE_SECS);
     let mut mcp = Mcp::start(server);
     let mut start = |agent: &str| {
         let (started, failed) = mcp.call(
@@ -6549,22 +6523,18 @@ fn a_slow_reap_doesnt_keep_the_server_from_renewing_its_other_runs() {
         await_pid(&sandbox.run_dir(run).join("harness.pid"));
     }
 
-    // Another reaper holds the lost run's lock for longer than a lease.
+    // Another reaper holds the lost run's lock meanwhile.
     let reaping = fs::File::open(sandbox.run_dir(&lost)).unwrap();
     assert_eq!(
         unsafe { libc::flock(std::os::fd::AsRawFd::as_raw_fd(&reaping), libc::LOCK_EX) },
         0
     );
     kill_worker(&sandbox, &lost);
-    std::thread::sleep(Duration::from_secs(5));
-    assert_eq!(
-        run_state(&sandbox, &kept),
-        "running",
-        "its lease lapsed during the reap"
-    );
+    // The first may come before the server finds the other run lost.
+    await_renewals(&sandbox, &kept, 2);
     drop(reaping);
     assert!(
-        eventually(Duration::from_secs(10), || run_state(&sandbox, &lost) == "failed"),
+        eventually(|| run_state(&sandbox, &lost) == "failed"),
         "the lost run was never reaped"
     );
     mcp.call("cancel", serde_json::json!({ "run": kept }));
@@ -6575,7 +6545,7 @@ fn an_mcp_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(ONE_SLOT_CODEX);
     let mut server = sandbox.command(&[]);
-    server.env(FAKE_SLEEP, "30");
+    server.env(FAKE_SLEEP, LONG_SLEEP);
     let mut mcp = Mcp::start(server);
     let (first, _) = mcp.call(
         "run",
@@ -6857,7 +6827,7 @@ fn events_go_on_after_a_log_line_cut_inside_a_character() {
     assert_eq!(started["cursor"], "1", "{started}");
     let (next, _) = mcp.call(
         "next_event",
-        serde_json::json!({ "cursor": started["cursor"], "timeout": 20 }),
+        serde_json::json!({ "cursor": started["cursor"], "timeout": 50 }),
     );
     let events = next["events"].as_array().unwrap();
     assert_eq!(events.len(), 1, "the first run's end was logged again: {next}");

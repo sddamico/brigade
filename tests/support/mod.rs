@@ -2,6 +2,7 @@
 //! harness CLIs, and what sets those up and reads what came of it.
 
 use brigade::accounts::AccountState;
+use brigade::lock::write_atomic;
 use brigade::roster::Roster;
 use brigade::time::{Clock, SystemClock};
 use std::fs;
@@ -220,6 +221,41 @@ impl Sandbox {
         fs::remove_file(self.root().join("calls").join(cli).join("released")).unwrap();
     }
 
+    /// When the run's lease was last renewed, in epoch seconds.
+    pub fn lease(&self, run: &str) -> u64 {
+        let lease = fs::read_to_string(self.run_dir(run).join("lease")).unwrap();
+        lease.trim().parse().unwrap()
+    }
+
+    /// Has the run's lease read as last renewed a day ago, which lapses it
+    /// unless someone still renews it.
+    pub fn lapse_lease(&self, run: &str) {
+        let a_day_ago = now() - 24 * 60 * 60;
+        write_atomic(&self.run_dir(run).join("lease"), a_day_ago.to_string().as_bytes()).unwrap();
+    }
+
+    /// Puts `script` on the sandbox's PATH as `program`, in place of any fake
+    /// there. Another process writes it: a file this one had open for writing
+    /// could still be open in a child another test forks meanwhile, and
+    /// running it would then fail with "Text file busy".
+    pub fn stand_in(&self, program: &str, script: &str) {
+        let path = self.root().join("bin").join(program);
+        // Written through the link, it would replace the checked-in fake.
+        if path.is_symlink() {
+            fs::remove_file(&path).unwrap();
+        }
+        let mut writer = Command::new("sh")
+            .args(["-c", r#"cat > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = writer.stdin.take().unwrap();
+        stdin.write_all(format!("#!/bin/sh\n{script}").as_bytes()).unwrap();
+        drop(stdin);
+        assert!(writer.wait().unwrap().success(), "couldn't write {}", path.display());
+    }
+
     pub fn git_in(&self, dir: &Path, args: &[&str]) -> String {
         let output = self.process("git").args(args).current_dir(dir).output().unwrap();
         assert!(output.status.success(), "git {args:?}: {}", stderr(&output));
@@ -274,8 +310,17 @@ pub fn now() -> u64 {
     SystemClock.now()
 }
 
-pub fn eventually(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + timeout;
+/// How long something that should happen gets, on however slow a machine. Only
+/// a test that fails waits this long.
+pub const SOON: Duration = Duration::from_secs(60);
+
+/// Longer than any test looks at it: a harness that outlives what should have
+/// stopped it is still there to be found.
+pub const LONG_SLEEP: &str = "300";
+
+/// Whether `condition` holds before long.
+pub fn eventually(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + SOON;
     loop {
         if condition() {
             return true;
@@ -291,7 +336,7 @@ pub fn eventually(timeout: Duration, mut condition: impl FnMut() -> bool) -> boo
 pub fn await_pid(path: &Path) -> i32 {
     let mut pid = None;
     assert!(
-        eventually(Duration::from_secs(10), || {
+        eventually(|| {
             pid = fs::read_to_string(path).ok().and_then(|text| text.trim().parse().ok());
             pid.is_some()
         }),

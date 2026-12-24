@@ -126,7 +126,9 @@ impl<'a> Document<'a> {
     }
 
     fn brigade_with(&mut self, env: &[(&str, &str)], args: &[&str]) -> Output {
-        let output = self.command(env, args).output().unwrap();
+        // Nobody renews the lease of a run held while other commands print.
+        let mut command = self.command(&[("BRIGADE_LEASE_SECS", "3600")], args);
+        let output = command.envs(env.iter().copied()).output().unwrap();
         self.printed(env, args, &output);
         output
     }
@@ -637,7 +639,7 @@ fn in_foreground(document: &Document, env: &[(&str, &str)], args: &[&str]) -> Ch
 /// recording the outcomes.
 fn await_ends_logged(sandbox: &Sandbox, count: usize) {
     let log = sandbox.root().join("state/brigade/events.jsonl");
-    assert!(eventually(Duration::from_secs(10), || {
+    assert!(eventually(|| {
         fs::read_to_string(&log).is_ok_and(|text| text.matches("run_finished").count() == count)
     }));
 }
@@ -818,7 +820,7 @@ fn a_run_whose_worker_died_is_lost() {
     kill_worker(&sandbox, &run);
     // With nothing left to stop, the reaper's count of it is always the same.
     unsafe { libc::kill(sleep, libc::SIGKILL) };
-    assert!(eventually(Duration::from_secs(10), || !is_alive(sleep) && !is_alive(harness)));
+    assert!(eventually(|| !is_alive(sleep) && !is_alive(harness)));
     document.brigade(&["runs"]);
     document.brigade(&["wait", &run]);
     document.brigade(&["wait", &run, "--json"]);
@@ -872,10 +874,7 @@ fn a_run_that_fell_back() {
     // A session on a route the run has left.
     edit_account(&sandbox, "codex", |state| *state = AccountState::default());
     edit_account(&sandbox, "claude", |state| *state = AccountState::default());
-    let codex = sandbox.root().join("bin/codex");
-    fs::remove_file(&codex).unwrap();
-    fs::write(&codex, "#!/bin/sh\ncat > /dev/null\necho 'disk full' >&2\nexit 1\n").unwrap();
-    fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
+    sandbox.stand_in("codex", "cat > /dev/null\necho 'disk full' >&2\nexit 1\n");
     document.brigade_with(&[(FAKE_LIMIT, "claude")], &["run", "planner", "go"]);
     let run = document.last_run();
     document.brigade(&["wait", &run, "--json"]);
@@ -959,7 +958,7 @@ fn a_run_that_was_cancelled() {
     let mut document = Document::new(&sandbox, "run-cancelled.txt");
     let run = document.detached(&[(FAKE_FIRST, "cut-short"), (FAKE_HOLD, "1")], &["planner", "go"]);
     let log = sandbox.run_dir(&run).join("stdout.log");
-    assert!(eventually(Duration::from_secs(10), || {
+    assert!(eventually(|| {
         fs::read_to_string(&log).is_ok_and(|text| text.contains("session_id"))
     }));
     document.brigade(&["cancel", &run]);
@@ -983,7 +982,7 @@ fn a_run_that_was_cancelled() {
     let lease = [(FAKE_HOLD, "1"), ("BRIGADE_LEASE_SECS", "1")];
     let run = document.detached(&lease, &["builder", "go"]);
     let result = sandbox.run_dir(&run).join("result.json");
-    assert!(eventually(Duration::from_secs(30), || result.exists()));
+    assert!(eventually(|| result.exists()));
     document.brigade(&["wait", &run]);
     document.brigade(&["wait", &run, "--json"]);
 
@@ -1056,7 +1055,7 @@ fn the_list_of_runs() {
     document.detached(&[], &["builder", "--wait", "go"]);
     // Runs are listed by the second they started in.
     let started = now();
-    assert!(eventually(Duration::from_secs(5), || now() > started));
+    assert!(eventually(|| now() > started));
     let run = document.held("claude", &["planner", "go"]);
     document.brigade(&["runs"]);
     document.brigade(&["runs", "--json"]);
@@ -1128,14 +1127,18 @@ fn agents_and_capacity() {
     // Its reset time has passed, and a run tries scout's limit.
     run_out_backoffs(&sandbox, "agy", Some(&filler));
     listings(&mut document);
+    // The waiting run would fall back to served-agent on its worker's next look.
+    let worker = await_pid(&sandbox.run_dir(&waiting).join("pid"));
+    unsafe { libc::kill(worker, libc::SIGSTOP) };
     sandbox.user_roster(&roster(TURNED_OFF, ""));
     document.brigade(&["capacity"]);
     document.brigade(&["capacity", "--json"]);
+    sandbox.user_roster(&usual);
+    unsafe { libc::kill(worker, libc::SIGCONT) };
     sandbox.brigade(&["cancel", &waiting]);
     sandbox.brigade(&["cancel", &filler]);
 
     // With every quota read, codex's is used up.
-    sandbox.user_roster(&usual);
     edit_account(&sandbox, "agy", |state| *state = AccountState::default());
     document.brigade(&["agents", "--refresh"]);
     document.brigade(&["agents", "--refresh", "--json"]);

@@ -58,7 +58,7 @@ from pathlib import Path
 
 os.setsid()
 Path(sys.argv[1]).write_text(str(os.getpid()))
-time.sleep(60)
+time.sleep(300)
 ' "$log/detached-child" &
 fi
 # What the harness prints before it gets on with the task, such as its session.

@@ -43,7 +43,7 @@ fn await_logged(sandbox: &Sandbox, run: &str, lines: &[&str]) {
     let mut log = Vec::new();
     for line in lines {
         assert!(
-            eventually(Duration::from_secs(20), || {
+            eventually(|| {
                 log = worker_log(sandbox, run);
                 log.iter().any(|logged| logged.starts_with(line))
             }),
@@ -155,7 +155,7 @@ fn an_mcp_server_says_what_it_couldnt_do_for_the_runs_it_holds() {
     let log = sandbox.root().join("server.stderr");
     let mut server = sandbox.command(&[]);
     server
-        .env("BRIGADE_LEASE_SECS", "3")
+        .env("BRIGADE_LEASE_SECS", MCP_LEASE_SECS)
         .env(FAKE_HOLD, "1")
         .stderr(fs::File::create(&log).unwrap());
     let mut mcp = Mcp::start(server);
@@ -169,11 +169,7 @@ fn an_mcp_server_says_what_it_couldnt_do_for_the_runs_it_holds() {
     };
     let await_said = |warning: &str| {
         let said = || fs::read_to_string(&log).unwrap();
-        assert!(
-            eventually(Duration::from_secs(20), || says(&said(), warning)),
-            "{warning}: {}",
-            said()
-        );
+        assert!(eventually(|| says(&said(), warning)), "{warning}: {}", said());
     };
 
     // Its worker can't log that it ended, and neither can the server.
@@ -186,7 +182,7 @@ fn an_mcp_server_says_what_it_couldnt_do_for_the_runs_it_holds() {
     let lost = start("astra");
     let tree = sandbox.run_dir(&lost).join("tree.json");
     assert!(
-        eventually(Duration::from_secs(5), || {
+        eventually(|| {
             // Its worker may save the tree again in between.
             let _ = fs::remove_file(&tree);
             fs::create_dir_all(&tree).is_ok()
@@ -243,7 +239,7 @@ fn a_worker_logs_a_cancel_whose_reason_it_cant_read() {
             "stopping it: ",
         ],
     );
-    assert!(eventually(Duration::from_secs(20), || run_state(&sandbox, &id) == "cancelled"));
+    assert!(eventually(|| run_state(&sandbox, &id) == "cancelled"));
 }
 
 #[test]
