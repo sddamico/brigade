@@ -3,6 +3,7 @@
 
 mod accounts;
 mod plan;
+mod roster;
 pub mod run_id;
 pub mod runs;
 mod worktree;

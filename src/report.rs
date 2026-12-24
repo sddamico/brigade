@@ -6,7 +6,7 @@ use crate::accounts::{Cause, Cleared, Lifts, Quota, Scope, Unreadable, Usage, Us
 use crate::effort::Effort;
 use crate::install::Change;
 use crate::process::signal_name;
-use crate::roster::{Benchmark, BenchmarkSource, Source, TurnOff, turned_off_by};
+use crate::roster::{Benchmark, BenchmarkSource, Source, Switch, TurnOff, turned_off_by};
 use crate::run_status::RunStatus;
 use crate::runs::{CancelReason, FollowUp, Limited, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
@@ -648,7 +648,7 @@ pub fn capacity(accounts: &[AccountView], now: u64) -> String {
                 "every agent needs a variable that isn't set or is blank".to_string()
             }
             AccountStateView::NoAgents => "no agents".to_string(),
-            AccountStateView::TurnedOff { origin } => format!("turned off by `enabled = false` in {origin}"),
+            AccountStateView::TurnedOff { origin } => format!("turned off by {} in {origin}", Switch::Enabled),
             AccountStateView::Full => "full".to_string(),
             AccountStateView::Free => "free".to_string(),
         };

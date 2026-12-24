@@ -8,7 +8,6 @@ use crate::effort::{self, Effort};
 use crate::harness::{self, BuiltIn, Harness, Host};
 use crate::names::{NAME_RULE, is_valid_name};
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, is_blank};
-use crate::wording::{Kinded, Reader};
 use crate::words::listing;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -282,19 +281,6 @@ pub enum RosterWarning {
     ChangesNothing { origin: Origin, account: String },
 }
 
-impl Kinded for RosterWarning {
-    fn kind(&self) -> &'static str {
-        match self {
-            RosterWarning::TurnsOffWhatItDoesntOffer { .. } => "turns_off_what_it_doesnt_offer",
-            RosterWarning::ChangesNothing { .. } => "changes_nothing",
-        }
-    }
-
-    fn message(&self, _: Reader<'_>) -> String {
-        self.to_string()
-    }
-}
-
 impl fmt::Display for RosterWarning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -345,15 +331,21 @@ pub enum Switch {
     DisabledAgents,
 }
 
+/// The key as a roster file has it.
+impl fmt::Display for Switch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Switch::Enabled => "`enabled = false`",
+            Switch::DisabledAgents => "`disabled_agents`",
+        })
+    }
+}
+
 /// "`disabled_agents` on account `agy`", without the file, which
 /// `turned_off_by` names once for every turn-off in it.
 impl fmt::Display for TurnOff {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let key = match self.by {
-            Switch::Enabled => "enabled = false",
-            Switch::DisabledAgents => "disabled_agents",
-        };
-        write!(f, "`{key}` on account `{}`", self.account)
+        write!(f, "{} on account `{}`", self.by, self.account)
     }
 }
 
@@ -491,19 +483,6 @@ pub enum NoAccount {
     TurnedOff { name: String, origin: Origin },
 }
 
-impl Kinded for NoAccount {
-    fn kind(&self) -> &'static str {
-        match self {
-            NoAccount::Unknown { .. } => "no_such_account",
-            NoAccount::TurnedOff { .. } => "account_turned_off",
-        }
-    }
-
-    fn message(&self, _: Reader<'_>) -> String {
-        self.to_string()
-    }
-}
-
 impl fmt::Display for NoAccount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -516,7 +495,7 @@ impl fmt::Display for NoAccount {
                 )
             }
             NoAccount::TurnedOff { name, origin } => {
-                write!(f, "account `{name}` is turned off by `enabled = false` in {origin}")
+                write!(f, "account `{name}` is turned off by {} in {origin}", Switch::Enabled)
             }
         }
     }
@@ -571,20 +550,6 @@ impl fmt::Display for Subject {
             Subject::Harness(name) => write!(f, "harness `{name}`"),
             Subject::BenchmarkSource(key) => write!(f, "benchmark source `{key}`"),
         }
-    }
-}
-
-impl Kinded for RosterError {
-    fn kind(&self) -> &'static str {
-        match self {
-            RosterError::Read { .. } => "roster_unreadable",
-            RosterError::Parse { .. } => "roster_not_toml",
-            RosterError::Invalid { .. } => "roster_invalid",
-        }
-    }
-
-    fn message(&self, _: Reader<'_>) -> String {
-        self.to_string()
     }
 }
 
