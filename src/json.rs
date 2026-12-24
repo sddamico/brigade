@@ -25,7 +25,8 @@ fn written<T>(result: serde_json::Result<T>) -> T {
 }
 
 /// What `value` holds under `path`, one key per level, or null when any level
-/// lacks its key.
+/// lacks its key. Indexing a `Value` does the same, but clippy's
+/// `indexing_slicing` can't tell it from indexing that panics.
 pub fn at<'a>(value: &'a Value, path: &[&str]) -> &'a Value {
     path.iter()
         .try_fold(value, |value, key| value.get(key))
