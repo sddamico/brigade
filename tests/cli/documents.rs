@@ -78,8 +78,8 @@ const TURNED_OFF: &str = "enabled = false\n";
 /// scout in agy.
 const USUAL: &[&str] = &[CATALOG, CLAUDE, CODEX, AGY];
 
-const LIMITED_IN_CODEX: &[(&str, &str)] = &[("FAKE_LIMIT", "codex")];
-const HELD: &[(&str, &str)] = &[("FAKE_HOLD", "1")];
+const LIMITED_IN_CODEX: &[(&str, &str)] = &[(FAKE_LIMIT, "codex")];
+const HELD: &[(&str, &str)] = &[(FAKE_HOLD, "1")];
 
 /// A time after which these documents' limits and quotas reset.
 const YEARS_AHEAD: u64 = 1_900_000_000;
@@ -788,21 +788,21 @@ fn a_run_that_is_done() {
 fn a_run_that_failed() {
     let sandbox = usual_sandbox();
     let mut document = Document::new(&sandbox, "run-failed.txt");
-    document.brigade_with(&[("FAKE_FAIL", "disk full")], &["run", "builder", "go"]);
+    document.brigade_with(&[(FAKE_FAIL, "disk full")], &["run", "builder", "go"]);
     let run = document.last_run();
     document.brigade(&["wait", &run, "--json"]);
     document.brigade(&["cancel", &run]);
     // One that named its session first, one with an answer of its own, one with none.
     document.brigade_with(
-        &[("FAKE_FIRST", "cut-short"), ("FAKE_FAIL", "disk full")],
+        &[(FAKE_FIRST, "cut-short"), (FAKE_FAIL, "disk full")],
         &["run", "planner", "go"],
     );
     let run = document.last_run();
     document.brigade(&["wait", &run, "--json"]);
-    document.brigade_with(&[("FAKE_CASE", "error")], &["run", "planner", "go"]);
-    document.brigade_with(&[("FAKE_CASE", "no-reply")], &["run", "scout", "go"]);
+    document.brigade_with(&[(FAKE_CASE, "error")], &["run", "planner", "go"]);
+    document.brigade_with(&[(FAKE_CASE, "no-reply")], &["run", "scout", "go"]);
     document.brigade_with(
-        &[("FAKE_NEW_SESSION", "1")],
+        &[(FAKE_NEW_SESSION, "1")],
         &["run", "builder", "--resume", "codex-thread", "go on"],
     );
     document.matches_checked_in();
@@ -812,7 +812,7 @@ fn a_run_that_failed() {
 fn a_run_whose_worker_died_is_lost() {
     let sandbox = usual_sandbox();
     let mut document = Document::new(&sandbox, "run-lost.txt");
-    let run = document.detached(&[("FAKE_SLEEP", "60")], &["builder", "go"]);
+    let run = document.detached(&[(FAKE_SLEEP, "60")], &["builder", "go"]);
     let harness = sandbox.harness_pid("codex");
     let sleep = await_pid(&sandbox.root().join("calls/codex/sleep"));
     kill_worker(&sandbox, &run);
@@ -837,7 +837,7 @@ fn a_run_that_hit_a_limit() {
     document.run_and_wait(&[], &["builder", "go"]);
 
     // One without, on its model alone, and then with its account limited too.
-    document.brigade_with(&[("FAKE_LIMIT", "agy")], &["run", "scout", "go"]);
+    document.brigade_with(&[(FAKE_LIMIT, "agy")], &["run", "scout", "go"]);
     let run = document.last_run();
     document.brigade(&["wait", &run, "--json"]);
     edit_account(&sandbox, "agy", |state| {
@@ -864,7 +864,7 @@ fn a_run_that_hit_a_limit() {
 fn a_run_that_fell_back() {
     let sandbox = sandbox_with(&[CATALOG, CLAUDE, CODEX, AGY, "\n[fallbacks]\nplanner = \"builder\"\n"]);
     let mut document = Document::new(&sandbox, "run-fell-back.txt");
-    document.brigade_with(&[("FAKE_LIMIT", "claude agy")], &["run", "planner", "go"]);
+    document.brigade_with(&[(FAKE_LIMIT, "claude agy")], &["run", "planner", "go"]);
     let run = document.last_run();
     document.brigade(&["wait", &run, "--json"]);
     document.run_and_wait(LIMITED_IN_CODEX, &["planner", "go"]);
@@ -875,7 +875,7 @@ fn a_run_that_fell_back() {
     fs::remove_file(&codex).unwrap();
     fs::write(&codex, "#!/bin/sh\ncat > /dev/null\necho 'disk full' >&2\nexit 1\n").unwrap();
     fs::set_permissions(&codex, fs::Permissions::from_mode(0o755)).unwrap();
-    document.brigade_with(&[("FAKE_LIMIT", "claude")], &["run", "planner", "go"]);
+    document.brigade_with(&[(FAKE_LIMIT, "claude")], &["run", "planner", "go"]);
     let run = document.last_run();
     document.brigade(&["wait", &run, "--json"]);
     document.matches_checked_in();
@@ -956,7 +956,7 @@ fn a_run_that_waits() {
 fn a_run_that_was_cancelled() {
     let sandbox = usual_sandbox();
     let mut document = Document::new(&sandbox, "run-cancelled.txt");
-    let run = document.detached(&[("FAKE_FIRST", "cut-short"), ("FAKE_HOLD", "1")], &["planner", "go"]);
+    let run = document.detached(&[(FAKE_FIRST, "cut-short"), (FAKE_HOLD, "1")], &["planner", "go"]);
     let log = sandbox.run_dir(&run).join("stdout.log");
     assert!(eventually(Duration::from_secs(10), || {
         fs::read_to_string(&log).is_ok_and(|text| text.contains("session_id"))
@@ -979,7 +979,7 @@ fn a_run_that_was_cancelled() {
     let run = document.last_run();
     document.brigade(&["wait", &run, "--json"]);
 
-    let lease = [("FAKE_HOLD", "1"), ("BRIGADE_LEASE_SECS", "1")];
+    let lease = [(FAKE_HOLD, "1"), ("BRIGADE_LEASE_SECS", "1")];
     let run = document.detached(&lease, &["builder", "go"]);
     let result = sandbox.run_dir(&run).join("result.json");
     assert!(eventually(Duration::from_secs(30), || result.exists()));
@@ -1013,29 +1013,25 @@ fn a_run_in_a_worktree() {
     // Each commits files of other names, or two made in the same second would
     // be one commit.
     ends(&[]);
-    ends(&[("FAKE_WRITE", "a.txt")]);
-    ends(&[("FAKE_FAIL", "disk full")]);
-    ends(&[("FAKE_FAIL", "disk full"), ("FAKE_WRITE", "b.txt")]);
-    ends(&[("FAKE_BRANCH", "own"), ("FAKE_COMMIT", "c.txt")]);
-    ends(&[("FAKE_BRANCH", "own-unused")]);
+    ends(&[(FAKE_WRITE, "a.txt")]);
+    ends(&[(FAKE_FAIL, "disk full")]);
+    ends(&[(FAKE_FAIL, "disk full"), (FAKE_WRITE, "b.txt")]);
+    ends(&[(FAKE_BRANCH, "own"), (FAKE_COMMIT, "c.txt")]);
+    ends(&[(FAKE_BRANCH, "own-unused")]);
     ends(&[
-        ("FAKE_COMMIT", "d.txt"),
-        ("FAKE_LEAVE", "elsewhere"),
-        ("FAKE_OTHER_COMMIT", "e.txt"),
+        (FAKE_COMMIT, "d.txt"),
+        (FAKE_LEAVE, "elsewhere"),
+        (FAKE_OTHER_COMMIT, "e.txt"),
     ]);
     ends(&[
-        ("FAKE_COMMIT", "f.txt"),
-        ("FAKE_LEAVE", "in-the-way"),
-        ("FAKE_OTHER_COMMIT", "g.txt"),
-        ("FAKE_DIRTY", "f.txt"),
+        (FAKE_COMMIT, "f.txt"),
+        (FAKE_LEAVE, "in-the-way"),
+        (FAKE_OTHER_COMMIT, "g.txt"),
+        (FAKE_DIRTY, "f.txt"),
     ]);
-    ends(&[
-        ("FAKE_COMMIT", "h.txt"),
-        ("FAKE_DETACH", "1"),
-        ("FAKE_OTHER_COMMIT", "i.txt"),
-    ]);
+    ends(&[(FAKE_COMMIT, "h.txt"), (FAKE_DETACH, "1"), (FAKE_OTHER_COMMIT, "i.txt")]);
     fs::write(work.join("draft.txt"), "draft\n").unwrap();
-    ends(&[("FAKE_WRITE", "j.txt"), ("FAKE_ESCAPE", escape)]);
+    ends(&[(FAKE_WRITE, "j.txt"), (FAKE_ESCAPE, escape)]);
     let run = document.detached(&[], &["builder", "--write", "--worktree", "go"]);
     document.brigade(&["wait", &run]);
     document.brigade(&["run", "--detach", "builder", "--write", "--worktree", "go"]);
@@ -1051,7 +1047,7 @@ fn the_list_of_runs() {
     document.brigade(&["runs"]);
     document.brigade(&["runs", "--json"]);
     done_days_ago(&mut document, &[], &["run", "planner", "go"], 5);
-    done_days_ago(&mut document, &[("FAKE_FAIL", "disk full")], &["run", "scout", "go"], 4);
+    done_days_ago(&mut document, &[(FAKE_FAIL, "disk full")], &["run", "scout", "go"], 4);
     let run = document.held("agy", &["scout", "go"]);
     document.brigade(&["cancel", &run]);
     age_run(&sandbox, &run, 3);
@@ -1122,9 +1118,9 @@ fn agents_and_capacity() {
     // builder's account is full, with a run waiting on it, and scout's limited.
     let filler = document.held("codex", &["builder", "go"]);
     let waiting = document.detached(&[], &["builder", "go"]);
-    document.brigade_with(&[("FAKE_LIMIT", "agy")], &["run", "scout", "--no-fallback", "go"]);
+    document.brigade_with(&[(FAKE_LIMIT, "agy")], &["run", "scout", "--no-fallback", "go"]);
     document.brigade_with(
-        &[("FAKE_LIMIT", "agy")],
+        &[(FAKE_LIMIT, "agy")],
         &["run", "scout", "--no-fallback", "--model", "example-model", "go"],
     );
     listings(&mut document);
@@ -1168,7 +1164,7 @@ fn an_accounts_usage_and_limits_until_they_are_cleared() {
     document.brigade(&["capacity"]);
     document.brigade(&["capacity", "--clear", "claude"]);
     document.brigade(&["capacity", "--clear", "claude"]);
-    document.brigade_with(&[("FAKE_LIMIT", "agy")], &["run", "scout", "go"]);
+    document.brigade_with(&[(FAKE_LIMIT, "agy")], &["run", "scout", "go"]);
     document.brigade(&["capacity", "--clear", "agy", "--json"]);
     for json in [&[][..], &["--json"]] {
         fs::write(sandbox.root().join("state/brigade/accounts/agy.json"), "not json").unwrap();
@@ -1612,7 +1608,7 @@ fn runs_over_mcp() {
 fn limits_over_mcp() {
     let sandbox = usual_sandbox();
     let mut document = Document::new(&sandbox, "mcp-limits.txt");
-    let mut server = document.serve(&[("FAKE_LIMIT", "agy")]);
+    let mut server = document.serve(&[(FAKE_LIMIT, "agy")]);
     let go = json!({ "agent": "scout", "task": "go", "cwd": sandbox.work() });
     let limited = document.call(&mut server, "run", go);
     document.call(&mut server, "wait", json!({ "run": limited["run"]["id"] }));

@@ -50,7 +50,7 @@ fi
 
 pwd > "$log/cwd"
 cat > "$log/stdin"
-printf '%s\n%s\n' "${BRIGADE_DEPTH:-}" "${ANTHROPIC_BASE_URL:-}" > "$log/env"
+printf 'BRIGADE_DEPTH=%s\nANTHROPIC_BASE_URL=%s\n' "${BRIGADE_DEPTH:-}" "${ANTHROPIC_BASE_URL:-}" > "$log/env"
 if [ -n "${FAKE_DETACHED_CHILD:-}" ]; then
   python3 -c '
 import os, sys, time

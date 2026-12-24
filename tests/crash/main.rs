@@ -10,37 +10,32 @@
     reason = "a test's fixtures and the processes it starts are its own"
 )]
 
-use serde_json::{Value, json};
+#[path = "../support/mod.rs"]
+#[expect(dead_code, reason = "support is shared with tests/cli")]
+mod support;
+
+use brigade::accounts::{Limit, Reset};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
+use support::{FAKE_LIMIT, FAKE_SLEEP, FAKE_WRITE, ONE_SLOT_CODEX, Sandbox, account_state, edit_account, now};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// Most of a case is waiting on brigade's polls, so more run at once than
 /// there are cores.
 const AT_ONCE: usize = 12;
 
-const ROSTER: &str = r#"
-[[account]]
-name = "codex"
-harness = "codex"
-agents = ["sol", "astra"]
-max_runs = 1
-
-[fallbacks]
-sol = "opus"
-"#;
-
 struct Scenario {
     /// The subcommand whose process is crashed; a run's worker is `__exec`.
     process: &'static str,
-    prepare: fn(&Sandbox),
+    prepare: fn(&CrashSandbox),
     /// The command that is, or starts, that process.
-    command: fn(&Sandbox) -> Command,
+    command: fn(&CrashSandbox) -> Command,
 }
 
 /// A run starting in a worktree of its own.
@@ -56,19 +51,22 @@ const WORK: Scenario = Scenario {
     process: "__exec",
     prepare: |sandbox| {
         let since = now().saturating_sub(3600);
-        let backoff = json!({ "backoff": { "retry_at": since + 1800, "secs": 1800 } });
-        let limit = json!({ "since": since, "last_hit": since, "message": "out of usage", "reset": backoff });
-        let accounts = sandbox.state().join("accounts");
-        fs::create_dir_all(&accounts).unwrap();
-        fs::write(
-            accounts.join("codex.json"),
-            json!({ "version": 2, "limit": limit }).to_string(),
-        )
-        .unwrap();
+        edit_account(sandbox, "codex", |state| {
+            state.limit = Some(Limit {
+                since,
+                last_hit: since,
+                message: "out of usage".into(),
+                reset: Reset::Backoff {
+                    retry_at: since + 1800,
+                    secs: 1800,
+                    probe: None,
+                },
+            });
+        });
     },
     command: |sandbox| {
         let mut run = sandbox.command(&["run", "--detach", "--write", "--worktree", "sol", "job"]);
-        run.env("FAKE_LIMIT", "codex").env("FAKE_WRITE", "new.txt");
+        run.env(FAKE_LIMIT, "codex").env(FAKE_WRITE, "new.txt");
         run
     },
 };
@@ -78,11 +76,11 @@ const REAP: Scenario = Scenario {
     process: "wait",
     prepare: |sandbox| {
         let mut run = sandbox.command(&["run", "--detach", "--write", "--worktree", "astra", "job"]);
-        assert!(run.env("FAKE_SLEEP", "60").output().unwrap().status.success());
+        assert!(run.env(FAKE_SLEEP, "60").output().unwrap().status.success());
         let id = sandbox.recorded_runs().remove(0);
         let dir = sandbox.runs_dir().join(&id);
         until("the harness is going", || {
-            dir.join("tree.json").exists() && sandbox.root.join("calls/codex/sleep").exists()
+            dir.join("tree.json").exists() && sandbox.root().join("calls/codex/sleep").exists()
         });
         kill(fs::read_to_string(dir.join("pid")).unwrap().parse().unwrap());
     },
@@ -95,7 +93,7 @@ const PRUNE: Scenario = Scenario {
     prepare: |sandbox| {
         for wrote in ["", "new.txt"] {
             let mut run = sandbox.command(&["run", "--write", "--worktree", "astra", "job"]);
-            assert!(run.env("FAKE_WRITE", wrote).output().unwrap().status.success());
+            assert!(run.env(FAKE_WRITE, wrote).output().unwrap().status.success());
         }
     },
     command: |sandbox| sandbox.command(&["runs", "--prune"]),
@@ -108,6 +106,13 @@ fn a_run_killed_as_it_starts_leaves_nothing_going_or_behind() {
 
 #[test]
 fn a_worker_killed_at_any_step_loses_no_outcome_event_or_work() {
+    let sandbox = CrashSandbox::new();
+    (WORK.prepare)(&sandbox);
+    let limited_since = || account_state(&sandbox, "codex").limit.unwrap().since;
+    let given = limited_since();
+    assert!((WORK.command)(&sandbox).output().unwrap().status.success());
+    sandbox.until_no_worker();
+    assert_eq!(limited_since(), given, "the worker didn't probe the limit it was given");
     crash_at_each_step(&WORK, "kill", matters);
 }
 
@@ -196,9 +201,9 @@ struct Case {
 
 impl Case {
     fn run(scenario: &Scenario, at: u32, how: &str) -> Case {
-        let sandbox = Sandbox::new();
+        let sandbox = CrashSandbox::new();
         (scenario.prepare)(&sandbox);
-        let trace = sandbox.root.join("trace");
+        let trace = sandbox.root().join("trace");
         (scenario.command)(&sandbox)
             .env("LD_PRELOAD", shim())
             .env("CRASH_IN", scenario.process)
@@ -217,86 +222,32 @@ impl Case {
     }
 }
 
-struct Sandbox {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
+struct CrashSandbox(Sandbox);
+
+impl Deref for CrashSandbox {
+    type Target = Sandbox;
+
+    fn deref(&self) -> &Sandbox {
+        &self.0
+    }
 }
 
-impl Sandbox {
-    fn new() -> Sandbox {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let bin = root.join("bin");
-        for made in [&bin, &root.join("work"), &root.join("config/brigade")] {
-            fs::create_dir_all(made).unwrap();
-        }
-        // Linked, since a fake written here could still be open for writing in
-        // a process another case forks, and then wouldn't run.
-        let fake = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fake-cli.sh");
-        assert_ne!(
-            fs::metadata(fake).unwrap().permissions().mode() & 0o111,
-            0,
-            "{fake} has to be executable"
-        );
-        for name in ["claude", "codex", "agy"] {
-            symlink(fake, bin.join(name)).unwrap();
-        }
-        fs::write(root.join("config/brigade/roster.toml"), ROSTER).unwrap();
-        let sandbox = Sandbox { _dir: dir, root };
+impl CrashSandbox {
+    fn new() -> CrashSandbox {
+        let sandbox = Sandbox::new();
+        sandbox.user_roster(&format!("{ONE_SLOT_CODEX}\n[fallbacks]\nsol = \"opus\"\n"));
         for args in [
             &["init", "-qb", "main"][..],
             &["commit", "-q", "--allow-empty", "-m", "start"],
         ] {
             sandbox.git(args);
         }
-        sandbox
-    }
-
-    fn process(&self, program: &str) -> Command {
-        let mut command = Command::new(program);
-        let path = format!("{}:{}", self.root.join("bin").display(), std::env::var("PATH").unwrap());
-        command
-            .current_dir(self.root.join("work"))
-            .env_clear()
-            .envs([("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")])
-            .envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@example.com")])
-            .envs([("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@example.com")])
-            .env("PATH", path)
-            .env("HOME", &self.root)
-            .env("XDG_CONFIG_HOME", self.root.join("config"))
-            .env("XDG_STATE_HOME", self.root.join("state"))
-            .env("FAKE_LOG", self.root.join("calls"))
-            .env("FAKE_FIXTURES", concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
-            .stdin(Stdio::null());
-        command
-    }
-
-    fn command(&self, args: &[&str]) -> Command {
-        let mut command = self.process(env!("CARGO_BIN_EXE_brigade"));
-        command.args(args);
-        command
-    }
-
-    fn brigade(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
+        CrashSandbox(sandbox)
     }
 
     fn json(&self, args: &[&str]) -> Value {
         let output = self.brigade(args);
         serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{args:?}: {output:?}"))
-    }
-
-    fn git(&self, args: &[&str]) -> String {
-        let output = self.process("git").args(args).output().unwrap();
-        String::from_utf8(output.stdout).unwrap()
-    }
-
-    fn state(&self) -> PathBuf {
-        self.root.join("state/brigade")
-    }
-
-    fn runs_dir(&self) -> PathBuf {
-        self.state().join("runs")
     }
 
     /// Every run directory, with a record or without.
@@ -321,7 +272,7 @@ impl Sandbox {
 
     /// The processes still going that were started from this sandbox.
     fn processes(&self) -> Vec<(i32, String)> {
-        let home = format!("HOME={}\0", self.root.display());
+        let home = format!("HOME={}\0", self.root().display());
         let mut found = Vec::new();
         for entry in fs::read_dir("/proc").unwrap().flatten() {
             let Ok(pid) = entry.file_name().to_string_lossy().parse() else {
@@ -433,7 +384,7 @@ impl Sandbox {
     }
 }
 
-impl Drop for Sandbox {
+impl Drop for CrashSandbox {
     fn drop(&mut self) {
         for (pid, _) in self.processes() {
             kill(pid);
@@ -449,11 +400,6 @@ fn shim() -> PathBuf {
         "run `cargo build --example crash_shim`: `--test crash` alone doesn't build it"
     );
     shim
-}
-
-fn now() -> u64 {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    now.unwrap().as_secs()
 }
 
 fn kill(pid: i32) {
