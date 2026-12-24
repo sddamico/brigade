@@ -83,7 +83,12 @@ fn between_runs() -> impl Strategy<Value = Vec<Act>> {
 }
 
 fn try_git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git").arg("-C").arg(dir).args(args).output().unwrap();
+    let output = worktree::without_repo_vars(&mut Command::new("git"))
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
     let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).trim_end().to_string();
     match output.status.success() {
         true => Ok(text(&output.stdout)),
@@ -289,6 +294,36 @@ fn is_true(state: &WorktreeState, worktree: &Worktree) -> Result<(), TestCaseErr
         WorktreeState::Removed => {}
     }
     Ok(())
+}
+
+/// The repo a hook runs these in reaches them only as variables, so this runs
+/// a case of the property as its own process.
+#[test]
+fn these_tests_leave_the_repo_a_git_hook_runs_them_from_alone() {
+    let home = tempfile::tempdir().unwrap();
+    let hooked = repo(home.path(), None);
+    let state = || {
+        (
+            git(&hooked, &["for-each-ref"]),
+            git(&hooked, &["config", "--local", "--list"]),
+            uncommitted(&hooked),
+        )
+    };
+    let before = state();
+    let tests = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "worktrees::putting_a_worktree_away_loses_none_of_the_agents_work",
+        ])
+        .env("PROPTEST_CASES", "8")
+        .env("PROPTEST_DISABLE_FAILURE_PERSISTENCE", "1")
+        .env("GIT_DIR", hooked.join(".git"))
+        .env("GIT_INDEX_FILE", hooked.join(".git/index"))
+        .output()
+        .unwrap();
+    assert_eq!(state(), before, "the hook's repo changed");
+    let said = String::from_utf8_lossy(&tests.stdout);
+    assert!(said.contains("1 passed"), "{said}");
 }
 
 proptest! {

@@ -11,6 +11,7 @@ use crate::runs::{RUN_RECORD_VERSION, RunDir, RunRecord, StoredRoute};
 use crate::settings::{Probes, Settings};
 use crate::time::Clock;
 use crate::vars::Env;
+use crate::worktree::without_repo_vars;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -141,7 +142,7 @@ pub(crate) fn muse(output: OutputSpec) -> CustomHarness {
 /// What git prints for `args` in `dir`, trimmed. It commits as someone made
 /// up, whatever the machine's own git config says.
 pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
+    let output = without_repo_vars(&mut Command::new("git"))
         .arg("-C")
         .arg(dir)
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])

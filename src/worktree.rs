@@ -617,7 +617,37 @@ fn ask(dir: &Path, args: &[&str]) -> Result<Option<String>, String> {
 
 fn command(dir: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
-    command.arg("-C").arg(dir).args(args);
+    without_repo_vars(&mut command).arg("-C").arg(dir).args(args);
+    command
+}
+
+/// The variables that say which repo git is in and how it reads it, as
+/// `git rev-parse --local-env-vars` lists them.
+const REPO_VARS: [&str; 13] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_CONFIG",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
+/// Has the git that `command` is, or runs, find its repo by its directory. git
+/// sets these variables for the hooks it runs, so a brigade started from one
+/// has them for the hook's repo. git lists the variables its config can come
+/// in too, and those stay: they can't name a repo, and may be the user's own,
+/// such as a `safe.directory` without which git refuses the repo.
+pub fn without_repo_vars(command: &mut Command) -> &mut Command {
+    for name in REPO_VARS {
+        command.env_remove(name);
+    }
     command
 }
 
@@ -726,6 +756,51 @@ mod tests {
             detached,
             "checking out the run's branch would lose it"
         );
+    }
+
+    #[test]
+    fn every_variable_git_knows_a_repo_by_is_kept_from_it() {
+        let listed = Command::new("git")
+            .args(["rev-parse", "--local-env-vars"])
+            .output()
+            .unwrap();
+        let config = ["GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"];
+        let missed: Vec<String> = String::from_utf8(listed.stdout)
+            .unwrap()
+            .lines()
+            .filter(|name| !REPO_VARS.contains(name) && !config.contains(name))
+            .map(String::from)
+            .collect();
+        assert_eq!(missed, Vec::<String>::new());
+    }
+
+    /// The repo a hook starts brigade in reaches it only as variables, so this
+    /// runs another of these tests as its own process.
+    #[test]
+    fn these_tests_leave_the_repo_a_git_hook_runs_them_from_alone() {
+        let hooked = tempfile::tempdir().unwrap();
+        on_a_runs_branch(hooked.path());
+        let state = || {
+            [
+                &["for-each-ref"][..],
+                &["config", "--local", "--list"],
+                &["status", "--short"],
+            ]
+            .map(|args| run_git(hooked.path(), args))
+        };
+        let before = state();
+        let tests = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "worktree::tests::work_left_in_an_unfinished_rebase_is_committed_on_the_runs_branch",
+            ])
+            .env("GIT_DIR", hooked.path().join(".git"))
+            .env("GIT_INDEX_FILE", hooked.path().join(".git/index"))
+            .output()
+            .unwrap();
+        assert_eq!(state(), before, "the hook's repo changed");
+        let said = String::from_utf8_lossy(&tests.stdout);
+        assert!(said.contains("1 passed"), "{said}");
     }
 
     /// A worktree a run made, in a repo of its own.

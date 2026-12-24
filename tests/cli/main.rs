@@ -33,6 +33,7 @@ mod documents;
 mod events;
 mod failures;
 mod fallback;
+mod git_hooks;
 mod install;
 mod leases;
 mod limits;

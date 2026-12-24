@@ -605,7 +605,9 @@ fn run_harness_once(
         (Err(e), _) | (_, Err(e)) => return failed(RunError::Logs { error: e.to_string() }),
     };
     let mut command = Command::new(&invocation.program);
-    command
+    // The agent's git commands are for the run's directory. A route's own env,
+    // set after this, can still name a repo.
+    worktree::without_repo_vars(&mut command)
         .args(&invocation.args)
         .envs(invocation.env.iter().map(|(k, v)| (k, v)))
         .env(DEPTH_VAR, record.depth.to_string())
