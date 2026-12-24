@@ -660,18 +660,15 @@ fn run_harness_once(
         });
     }
 
-    let mut saved = Vec::new();
+    let mut tree = Tree::default();
     let mut last_save: Option<Instant> = None;
     let exit = loop {
         if last_save.is_none_or(|at| at.elapsed() >= TREE_SAVE) {
-            saved = match Tree::of(pid(child.id())) {
-                Ok(tree) => tree.saved(),
-                Err(error) => {
-                    note_unlisted(&error, log);
-                    Vec::new()
-                }
-            };
-            if let Err(error) = dir.save_tree(&saved) {
+            match tree.relisted(pid(child.id())) {
+                Ok(relisted) => tree = relisted,
+                Err(error) => note_unlisted(&error, log),
+            }
+            if let Err(error) = dir.save_tree(&tree.saved()) {
                 log.note(&format!("couldn't save the harness's process tree: {error}"));
             }
             last_save = Some(Instant::now());
@@ -715,7 +712,7 @@ fn run_harness_once(
     // running. One that exits by itself chose what to leave, such as a server
     // the task asked it to start.
     if status.signal().is_some()
-        && let Err(error) = Tree::kill_left(&saved, pid(child.id()), None)
+        && let Err(error) = Tree::kill_left(&tree.saved(), pid(child.id()), None)
     {
         log.note(&format!("couldn't stop what it left running: {error}"));
     }

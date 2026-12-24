@@ -297,6 +297,44 @@ fn a_harness_that_is_killed_has_what_it_started_stopped() {
     );
 }
 
+/// The worker lists the harness's processes every so often, and the harness can
+/// be killed right before it does: what the harness started then has no parent
+/// to be found by.
+#[test]
+fn a_harness_killed_just_before_its_processes_are_listed_has_what_it_started_stopped() {
+    let sandbox = Sandbox::new();
+    let kill_harness = sandbox.root().join("kill-harness");
+    sandbox.stand_in(
+        "ps",
+        &format!(
+            "PATH=${{PATH#*:}}\nif [ -e '{0}' ]; then kill -9 \"$(cat '{0}')\" && rm '{0}'; fi\nexec ps \"$@\"\n",
+            kill_harness.display()
+        ),
+    );
+    let id = detach_with(
+        &sandbox,
+        &["astra", "job"],
+        &[(FAKE_SLEEP, LONG_SLEEP), (FAKE_DETACHED_CHILD, "1")],
+    )
+    .id;
+    let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
+    await_in_saved_tree(&sandbox, &id, detached);
+    let harness = sandbox.harness_pid("codex");
+    write_atomic(&kill_harness, harness.to_string().as_bytes()).unwrap();
+    // Only the worker runs `ps` until then.
+    assert!(
+        eventually(|| !kill_harness.exists()),
+        "the worker never listed the harness's processes again"
+    );
+
+    let waited = sandbox.brigade(&["wait", &id]);
+    assert!(stderr(&waited).contains("was killed by SIGKILL"), "{}", stderr(&waited));
+    assert!(
+        eventually(|| !is_alive(detached)),
+        "a command in its own session outlived the killed harness"
+    );
+}
+
 #[test]
 fn a_harness_that_exits_by_itself_leaves_what_it_detached() {
     let sandbox = Sandbox::new();

@@ -47,7 +47,7 @@ impl Tree {
     /// `root`, the processes of this tree that are still running, and the
     /// descendants of each, as `ps` sees them now. A process whose parent has
     /// exited is found only through this tree.
-    fn relisted(&self, root: i32) -> Result<Tree, String> {
+    pub fn relisted(&self, root: i32) -> Result<Tree, String> {
         let table = process_table()?;
         let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
         let mut group_of = HashMap::new();
