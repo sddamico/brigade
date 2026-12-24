@@ -1370,10 +1370,10 @@ mod tests {
             }
         }
 
-        fn held_by(run: &RunRecord, limit: LimitInEffect) -> Hold<'_> {
+        fn held_by(run: &RunRecord, limit: LimitInEffect) -> Hold {
             Hold {
-                route: &run.routes[0],
-                model: run.model(),
+                route: run.routes[0].clone(),
+                model: run.model().to_string(),
                 held: Held::Limited(limit),
             }
         }

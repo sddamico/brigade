@@ -20,9 +20,10 @@ use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::runs::{self, CancelReason, KeepError, RunDir, State, Warned, Warning};
 use crate::settings::Settings;
+use crate::standing::{self, Standing, standing};
 use crate::time::{DAY_SECS, utc_timestamp};
 use crate::views;
-use crate::views::run::{CancelStatus, CancelView};
+use crate::views::run::{CancelStatus, CancelView, RunView};
 use crate::wording::{Kinded, Reader};
 use serde::de::value::StrDeserializer;
 use serde::de::{DeserializeOwned, Error as _, Unexpected, Visitor};
@@ -621,9 +622,8 @@ impl Server {
         let (record, dir) = heed(runs::start(&self.settings, new_run, &task))?;
         lock(&self.held).insert(record.id.clone());
         let host = self.host();
-        let mut started = views::run::started(&self.settings, &record, &dir, |run| {
-            json::value(&run.view(Reader::Session { host: &host }))
-        });
+        let run = standing::started(&self.settings, record, &dir);
+        let mut started = json::value(&RunView::new(&run, Reader::Session { host: &host }));
         if let Some(cursor) = cursor {
             json::set(&mut started, "cursor", cursor.to_string());
         }
@@ -682,8 +682,9 @@ impl Server {
     fn wait(&self, args: WaitToolArgs, id: &Value) -> Result<Value, ToolError> {
         let (_, dir) = RunDir::open(&self.settings, &self.run_id(&args.run)?)?;
         let timeout = Duration::from_secs(wait_secs(args.timeout));
-        let state = heed(dir.wait(Some(timeout), &|| self.should_stop(id)));
-        self.run_view(&dir, &state, None)
+        heed(dir.wait(Some(timeout), &|| self.should_stop(id)));
+        let run = self.standing(&dir)?;
+        Ok(json::value(&RunView::new(&run, Reader::Session { host: &self.host() })))
     }
 
     fn cancel(&self, args: CancelToolArgs) -> Result<Value, ToolError> {
@@ -691,30 +692,22 @@ impl Server {
         lock(&self.held).remove(&run);
         let (_, dir) = RunDir::open(&self.settings, &run)?;
         let cancelled = heed(dir.cancel(CancelReason::User, runs::CANCEL_GRACE))?;
-        let status = CancelStatus::of(&cancelled);
-        self.run_view(&dir, &cancelled.state(&dir), Some(status))
+        let run = self.standing(&dir)?;
+        Ok(json::value(&CancelView {
+            run: RunView::new(&run, Reader::Session { host: &self.host() }),
+            cancel: CancelStatus::of(&cancelled, &run.state),
+        }))
     }
 
     fn runs(&self, args: RunsToolArgs) -> Result<Value, ToolError> {
-        let runs = runs::list_in(&self.settings, args.state);
-        let rows = views::run::rows(&self.settings, &runs)?;
-        Ok(json::value(&rows))
+        let runs = standing::list_in(&self.settings, args.state)?;
+        Ok(json::value(&views::run::rows(&runs)))
     }
 
-    fn run_view(&self, dir: &RunDir, state: &State, cancel: Option<CancelStatus>) -> Result<Value, ToolError> {
-        let host = self.host();
-        let reader = Reader::Session { host: &host };
-        let view = views::run::standing(&self.settings, dir, state, |run| {
-            run.warning.into_iter().for_each(warn);
-            match cancel {
-                Some(cancel) => json::value(&CancelView {
-                    run: run.view(reader),
-                    cancel,
-                }),
-                None => json::value(&run.view(reader)),
-            }
-        });
-        Ok(view?)
+    fn standing(&self, dir: &RunDir) -> Result<Standing, ToolError> {
+        let run = standing(&self.settings, dir)?;
+        run.warning.iter().for_each(warn);
+        Ok(run)
     }
 
     fn hold_leases(&self) {

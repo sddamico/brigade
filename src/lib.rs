@@ -26,6 +26,7 @@ pub mod run_id;
 pub mod run_status;
 pub mod runs;
 pub mod settings;
+pub mod standing;
 #[cfg(test)]
 mod stored_fixtures;
 #[cfg(test)]

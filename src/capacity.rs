@@ -8,8 +8,10 @@ use crate::accounts::{
 };
 use crate::roster::{Account, Agent, Benchmark, NoAccount, Origin, Roster, Route, Routes};
 use crate::run_id::RunId;
-use crate::runs::{self, State};
+use crate::run_status::RunStatus;
+use crate::runs;
 use crate::settings::Settings;
+use crate::standing;
 use crate::usage::{self, ReadError};
 use crate::vars::VarGap;
 use crate::worker::{self, Holds, Look};
@@ -254,10 +256,8 @@ pub struct ListedRoute<'a> {
 /// The waiting runs on each account, each on the route holding it.
 fn waiting(settings: &Settings) -> Result<BTreeMap<String, usize>, Unreadable> {
     let mut waiting: BTreeMap<String, usize> = BTreeMap::new();
-    for run in runs::list(settings).iter().filter(|run| run.state == State::Waiting) {
-        let on_account = waiting
-            .entry(worker::listed_on(settings, run)?.account.clone())
-            .or_default();
+    for run in standing::list_in(settings, Some(RunStatus::Waiting))? {
+        let on_account = waiting.entry(run.route.account).or_default();
         *on_account = on_account.saturating_add(1);
     }
     Ok(waiting)

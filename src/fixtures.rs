@@ -11,29 +11,55 @@ use crate::runs::{RUN_RECORD_VERSION, RunDir, RunRecord, StoredRoute};
 use crate::settings::{Probes, Settings};
 use crate::time::Clock;
 use crate::vars::Env;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
-pub(crate) struct FixedClock(AtomicU64);
+pub(crate) struct FixedClock {
+    now: AtomicU64,
+    next_reading: Mutex<Option<Meanwhile>>,
+}
+
+/// What a test has happen in the middle of what it calls.
+struct Meanwhile(Box<dyn FnOnce() + Send>);
+
+impl fmt::Debug for Meanwhile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Meanwhile")
+    }
+}
 
 impl FixedClock {
     pub(crate) fn set(&self, now: u64) {
-        self.0.store(now, Ordering::SeqCst);
+        self.now.store(now, Ordering::SeqCst);
+    }
+
+    /// Has `happens` happen the next time anything reads this clock, as when
+    /// another process acts partway through a rule that reads the time.
+    pub(crate) fn when_next_read(&self, happens: impl FnOnce() + Send + 'static) {
+        *self.next_reading.lock().unwrap() = Some(Meanwhile(Box::new(happens)));
     }
 }
 
 impl Clock for FixedClock {
     fn now(&self) -> u64 {
-        self.0.load(Ordering::SeqCst)
+        let meanwhile = self.next_reading.lock().unwrap().take();
+        if let Some(Meanwhile(happens)) = meanwhile {
+            happens();
+        }
+        self.now.load(Ordering::SeqCst)
     }
 }
 
 /// Settings under `dir`, on a clock at 1,000 that the test can set.
 pub(crate) fn settings(dir: &Path) -> (Settings, Arc<FixedClock>) {
-    let clock = Arc::new(FixedClock(AtomicU64::new(1_000)));
+    let clock = Arc::new(FixedClock {
+        now: AtomicU64::new(1_000),
+        next_reading: Mutex::new(None),
+    });
     let env = Env::from_pairs([("HOME", dir.to_str().unwrap())]);
     let settings = Settings::new(env, Probes::default(), clock.clone()).unwrap();
     (settings, clock)

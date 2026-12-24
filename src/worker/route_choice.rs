@@ -5,6 +5,7 @@
 use super::*;
 use crate::fixtures::{neon, settings, waiting_run, waiting_run_on};
 use crate::lock::write_atomic;
+use crate::runs::State;
 use proptest::prelude::*;
 use std::fmt::Write as _;
 
@@ -204,7 +205,7 @@ proptest! {
             let mut record = RunRecord { wait: plan.wait, ..dir.record().unwrap() };
 
             // What brigade tells the caller holds the run, before its worker looks.
-            let waits_on = waiting_for(&settings, &record).unwrap().map(|hold| hold.route.clone());
+            let waits_on = waiting_for(&settings, &record).unwrap().map(|hold| hold.route);
             let will_wait = will_wait_for(&settings, &record).unwrap().is_some();
             let looked = look(&settings, &mut record, None, &dir, None).unwrap();
 

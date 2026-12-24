@@ -8,6 +8,7 @@ mod plan;
 mod roster;
 pub mod run_id;
 pub mod runs;
+mod standing;
 mod usage;
 mod vars;
 mod worktree;

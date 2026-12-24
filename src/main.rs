@@ -14,11 +14,12 @@ use brigade::run_id::RunId;
 use brigade::run_status::RunStatus;
 use brigade::runs::{self, CancelReason, Outcome, RunDir, State};
 use brigade::settings::{DEFAULT_LEASE_SECS, LEASE_VAR, Probes, Settings};
+use brigade::standing::{self, Standing, standing};
 use brigade::time::{DAY_SECS, SystemClock, system_zone};
 use brigade::vars::Env;
 use brigade::views;
 use brigade::views::capacity::RefreshFailureView;
-use brigade::views::run::{CancelStatus, CancelView, Standing};
+use brigade::views::run::{CancelStatus, CancelView, RunView};
 use brigade::wording::{Kinded, Reader};
 use brigade::worker;
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
@@ -242,38 +243,35 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         Command::Wait { run, timeout, json } => {
             let (_, dir) = RunDir::open(&settings, &run).map_err(message)?;
             let started = Instant::now();
-            let state = heed(dir.wait(timeout.map(Duration::from_secs), &orphan_check()));
-            print_state(&settings, &dir, &state, json, started.elapsed().as_secs())?;
-            Ok(exit_code(&state))
+            heed(dir.wait(timeout.map(Duration::from_secs), &orphan_check()));
+            let run = standing(&settings, &dir).map_err(message)?;
+            print_standing(&run, json, started.elapsed().as_secs())?;
+            Ok(exit_code(&run.state))
         }
         Command::Cancel { run, json } => {
             let (_, dir) = RunDir::open(&settings, &run).map_err(message)?;
             let cancelled = heed(dir.cancel(CancelReason::User, runs::CANCEL_GRACE)).map_err(message)?;
-            let status = CancelStatus::of(&cancelled);
-            let state = cancelled.state(&dir);
-            let code = match status {
+            let run = standing(&settings, &dir).map_err(message)?;
+            let status = CancelStatus::of(&cancelled, &run.state);
+            run.warning.iter().for_each(warn);
+            match status {
+                _ if json => print_json(&CancelView {
+                    run: RunView::new(&run, Reader::CommandLine),
+                    cancel: status,
+                }),
+                CancelStatus::Stopped => print_text(&run, 0),
+                CancelStatus::AlreadyFinished => {
+                    say(report::already_finished(&run.record));
+                    print_text(&run, 0)
+                }
+                CancelStatus::StillStopping => print(report::still_stopping(&run.record)),
+            }?;
+            Ok(match status {
                 // The run ended as the caller wanted.
                 CancelStatus::Stopped => ExitCode::SUCCESS,
-                CancelStatus::AlreadyFinished => exit_code(&state),
+                CancelStatus::AlreadyFinished => exit_code(&run.state),
                 CancelStatus::StillStopping => ExitCode::from(EXIT_STILL_RUNNING),
-            };
-            views::run::standing(&settings, &dir, &state, |run| {
-                run.warning.into_iter().for_each(warn);
-                match status {
-                    _ if json => print_json(&CancelView {
-                        run: run.view(Reader::CommandLine),
-                        cancel: status,
-                    }),
-                    CancelStatus::Stopped => print_text(run, 0),
-                    CancelStatus::AlreadyFinished => {
-                        say(report::already_finished(run.record));
-                        print_text(run, 0)
-                    }
-                    CancelStatus::StillStopping => print(report::still_stopping(run.record)),
-                }
             })
-            .map_err(message)??;
-            Ok(code)
         }
         Command::Capacity { clear, refresh, json } => {
             let roster = load_roster(&settings)?;
@@ -305,8 +303,8 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Runs { state, json, .. } => {
-            let runs = runs::list_in(&settings, state);
-            let rows = views::run::rows(&settings, &runs).map_err(message)?;
+            let runs = standing::list_in(&settings, state).map_err(message)?;
+            let rows = views::run::rows(&runs);
             if json {
                 print_json(&rows)?;
             } else {
@@ -376,13 +374,12 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     let task = plan::task(&read_task(&args.task)?).map_err(message)?;
     if args.detach {
         let (record, dir) = heed(runs::start(settings, new_run, &task)).map_err(message)?;
-        views::run::started(settings, &record, &dir, |run| {
-            if args.json {
-                print_json(&run.view(Reader::CommandLine))
-            } else {
-                print(report::started(run.record, run.hold))
-            }
-        })?;
+        let run = standing::started(settings, record, &dir);
+        if args.json {
+            print_json(&RunView::new(&run, Reader::CommandLine))?;
+        } else {
+            print(report::started(&run.record, run.hold.as_ref()))?;
+        }
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -399,32 +396,29 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // limit, so it says what holds it, and again whenever that changes.
     const SAY_WHAT_HOLDS_EVERY: Duration = Duration::from_secs(2);
     let mut said = None;
-    let state = loop {
+    loop {
         let state = heed(dir.wait(Some(SAY_WHAT_HOLDS_EVERY), &interrupted));
         if !matches!(state, State::Running | State::Waiting) {
-            break state;
+            break;
         }
         if let Some(signal) = signals.signal() {
-            let cancelled =
-                heed(dir.cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE)).map_err(message)?;
-            break cancelled.state(&dir);
+            heed(dir.cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE)).map_err(message)?;
+            break;
         }
         if orphaned() {
-            break state;
+            break;
         }
-        if state == State::Waiting
-            && let Ok(Some(line)) = views::run::standing(settings, &dir, &state, |run| report::waiting(run.record, run.hold))
+        if let Ok(run) = standing(settings, &dir)
+            && let Some(line) = report::waiting(&run.record, run.hold.as_ref())
             && said.as_ref() != Some(&line)
-            // The worker may take its slot while the hold is read, and its
-            // own run would then fill the account.
-            && dir.state() == State::Waiting
         {
             say(&line);
             said = Some(line);
         }
-    };
-    print_state(settings, &dir, &state, args.json, started.elapsed().as_secs())?;
-    let code = exit_code(&state);
+    }
+    let run = standing(settings, &dir).map_err(message)?;
+    print_standing(&run, args.json, started.elapsed().as_secs())?;
+    let code = exit_code(&run.state);
     // A shell's own convention: 128 plus the signal's number.
     Ok(match signals.signal() {
         None => code,
@@ -490,26 +484,22 @@ fn orphan_check() -> impl Fn() -> bool {
     }
 }
 
-fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, waited: u64) -> Result<(), String> {
-    views::run::standing(settings, dir, state, |run| {
-        run.warning.into_iter().for_each(warn);
-        if json {
-            print_json(&run.view(Reader::CommandLine))
-        } else {
-            print_text(run, waited)
-        }
-    })
-    .map_err(message)?
+/// `waited` is how long the caller has waited on the run, in seconds.
+fn print_standing(run: &Standing, json: bool, waited: u64) -> Result<(), String> {
+    run.warning.iter().for_each(warn);
+    if json {
+        print_json(&RunView::new(run, Reader::CommandLine))
+    } else {
+        print_text(run, waited)
+    }
 }
 
-/// `waited` is how long the caller has waited on the run, in seconds.
 fn print_text(run: &Standing, waited: u64) -> Result<(), String> {
-    let Standing {
-        record, logs, worktree, ..
-    } = *run;
-    let ended = match run.state {
+    let Standing { record, logs, .. } = run;
+    let worktree = run.worktree.as_ref();
+    let ended = match &run.state {
         State::Finished(Outcome::Done { message, .. }) => {
-            let follow_up = record.follow_up(run.state);
+            let follow_up = record.follow_up(&run.state);
             return print(report::done(record, follow_up.as_ref(), message, worktree));
         }
         State::Finished(Outcome::Failed { error }) => report::failed(record, &error.to_string(), logs, worktree),
@@ -518,7 +508,7 @@ fn print_text(run: &Standing, waited: u64) -> Result<(), String> {
         }
         State::Finished(Outcome::Cancelled { reason }) => report::cancelled(record, reason, logs, worktree),
         State::Running => return print(report::still_running(record, waited)),
-        State::Waiting => return print(report::still_waiting(record, run.hold, waited)),
+        State::Waiting => return print(report::still_waiting(record, run.hold.as_ref(), waited)),
         State::Lost => report::lost(record, logs),
     };
     say(ended);

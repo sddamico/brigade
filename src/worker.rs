@@ -10,8 +10,8 @@ use crate::process::{SignalTrap, Tree, pid, signal_name, stop};
 use crate::roster::{Roster, TurnOff};
 use crate::run_id::RunId;
 use crate::runs::{
-    CancelReason, HarnessSession, LeftBehind, Limited, Outcome, POLL, Run, RunDir, RunError, RunRecord, State,
-    StoredRoute, TERM_GRACE, TurnedOffRoute, Waited, WaitedOn, Warned, Why, is_going, running,
+    CancelReason, HarnessSession, LeftBehind, Limited, Outcome, POLL, RunDir, RunError, RunRecord, StoredRoute,
+    TERM_GRACE, TurnedOffRoute, Waited, WaitedOn, Warned, Why, is_going, running,
 };
 use crate::settings::{DEPTH_VAR, Settings};
 use crate::usage;
@@ -299,17 +299,17 @@ fn turned_off(settings: &Settings, routes: &[StoredRoute]) -> Vec<Option<TurnOff
 
 /// The route a waiting run waits on, and what holds it there.
 #[derive(Debug, PartialEq)]
-pub struct Hold<'a> {
-    pub route: &'a StoredRoute,
+pub struct Hold {
+    pub route: StoredRoute,
     /// The model the run would use there.
-    pub model: &'a str,
+    pub model: String,
     pub held: Held,
 }
 
 /// What a waiting run waits on now, by the rule its worker looks by; None when
 /// its worker's next look takes a free route, or ends the run because every
 /// route is limited and it won't wait them out.
-pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, Unreadable> {
+pub fn waiting_for(settings: &Settings, record: &RunRecord) -> Result<Option<Hold>, Unreadable> {
     Ok(holding_now(settings, record)?
         .filter(|holding| match holding {
             Holding::Slot { .. } | Holding::TurnedOff(_) => true,
@@ -321,7 +321,7 @@ pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Opt
 /// What a run that hasn't taken a slot yet will wait on: None when a route is
 /// free, and also when every route is limited and the run won't wait them out,
 /// since its worker then ends it as limited.
-pub fn will_wait_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, Unreadable> {
+pub fn will_wait_for(settings: &Settings, record: &RunRecord) -> Result<Option<Hold>, Unreadable> {
     Ok(holding_now(settings, record)?
         .filter(|holding| holding.waits(record.wait))
         .map(|holding| hold_on(record, holding)))
@@ -343,7 +343,7 @@ fn holding_now(settings: &Settings, record: &RunRecord) -> Result<Option<Holding
     })
 }
 
-fn hold_on(record: &RunRecord, holding: Holding) -> Hold<'_> {
+fn hold_on(record: &RunRecord, holding: Holding) -> Hold {
     let (route, held) = match holding {
         Holding::Slot { route, max_runs } => (route, Held::Full { max_runs }),
         // A run that waits out its limits waits on its first limited route's.
@@ -358,25 +358,10 @@ fn hold_on(record: &RunRecord, holding: Holding) -> Hold<'_> {
         }
     };
     Hold {
-        route: record.route_at(route),
-        model: record.model_on(route),
+        route: record.route_at(route).clone(),
+        model: record.model_on(route).to_string(),
         held,
     }
-}
-
-/// What holds a run in `state` back now: nothing, unless it's waiting.
-pub fn hold<'a>(settings: &Settings, record: &'a RunRecord, state: &State) -> Result<Option<Hold<'a>>, Unreadable> {
-    match state {
-        State::Waiting => waiting_for(settings, record),
-        State::Running | State::Finished(_) | State::Lost => Ok(None),
-    }
-}
-
-/// The route a run is counted and listed under: the one holding it while it
-/// waits, otherwise the one it's on.
-pub fn listed_on<'a>(settings: &Settings, run: &'a Run) -> Result<&'a StoredRoute, Unreadable> {
-    let hold = hold(settings, &run.record, &run.state)?;
-    Ok(hold.map_or(run.record.route(), |hold| hold.route))
 }
 
 /// Takes a slot on the first route that has capacity, looking at the run's

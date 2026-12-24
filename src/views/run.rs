@@ -3,142 +3,23 @@
 //! (which may hold credentials) and the worker's bookkeeping stay out of them.
 
 use crate::access::Access;
-use crate::accounts::{self, At, Scope, Unreadable};
 use crate::effort::Effort;
 use crate::roster::{Origin, Switch};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
-use crate::runs::{
-    self, CancelOutcome, FollowUp, LeftBehind, Limited, OpenError, Outcome, Run, RunDir, RunRecord, State, StoredRoute,
-    Waited, Warning, Why,
-};
-use crate::settings::Settings;
+use crate::runs::{CancelOutcome, FollowUp, LeftBehind, Outcome, RunRecord, State, Waited, Why};
+use crate::standing::{Listed, Standing};
 use crate::views::capacity::LimitHold;
-use crate::wording::{self, Kinded, Reader};
-use crate::worker::{self, Held, Hold};
-use crate::worktree::{AgentBranch, CheckoutChange, WorktreeReport, WorktreeState};
+use crate::wording::{self, Reader};
+use crate::worker::Held;
+use crate::worktree::{AgentBranch, CheckoutChange, WorktreeState};
 use serde::Serialize;
 use std::ops::Not;
 use std::path::Path;
 
-/// A run where it stands, with everything there is to say about it.
-pub struct Standing<'a> {
-    pub record: &'a RunRecord,
-    pub state: &'a State,
-    /// The run's directory, with the harness's logs.
-    pub logs: &'a Path,
-    /// What became of its worktree, once it ended.
-    pub worktree: Option<&'a WorktreeReport>,
-    /// Why `worktree` is missing, when what became of it can't be read.
-    pub warning: Option<&'a Warning>,
-    /// What holds it back, while it waits.
-    pub hold: Option<&'a Hold<'a>>,
-    /// For a run a limit on its model ended: whether its whole account is
-    /// limited now too.
-    pub account_limited: bool,
-}
-
-impl<'a> Standing<'a> {
-    pub fn view(&self, reader: Reader<'_>) -> RunView<'a> {
-        RunView::new(self, reader)
-    }
-}
-
-/// Why a run's standing couldn't be read.
-#[derive(Debug)]
-pub enum StandingError {
-    Record(OpenError),
-    /// The state of an account holding a waiting run back.
-    Account(Unreadable),
-}
-
-impl Kinded for StandingError {
-    fn kind(&self) -> &'static str {
-        match self {
-            StandingError::Record(error) => error.kind(),
-            StandingError::Account(error) => error.kind(),
-        }
-    }
-
-    fn message(&self, reader: Reader<'_>) -> String {
-        match self {
-            StandingError::Record(error) => error.message(reader),
-            StandingError::Account(error) => error.message(reader),
-        }
-    }
-}
-
-/// Shows `then` the run in `dir` as it stands in `state`. The record is read
-/// afresh, since a run that fell back now names its fallback's route.
-pub fn standing<T>(
-    settings: &Settings,
-    dir: &RunDir,
-    state: &State,
-    then: impl FnOnce(&Standing) -> T,
-) -> Result<T, StandingError> {
-    let record = dir.record().map_err(StandingError::Record)?;
-    let (worktree, warning) = match dir.worktree_report() {
-        Ok(worktree) => (worktree, None),
-        Err(error) => (None, Some(Warning::WorktreeUnknown(error))),
-    };
-    let hold = worker::hold(settings, &record, state).map_err(StandingError::Account)?;
-    Ok(then(&Standing {
-        record: &record,
-        state,
-        logs: dir.path(),
-        worktree: worktree.as_ref(),
-        warning: warning.as_ref(),
-        hold: hold.as_ref(),
-        account_limited: account_limited_too(settings, &record, state),
-    }))
-}
-
-fn account_limited_too(settings: &Settings, record: &RunRecord, state: &State) -> bool {
-    let State::Finished(Outcome::Limited(Limited {
-        scope: Scope::Model(_), ..
-    })) = state
-    else {
-        return false;
-    };
-    // An account state brigade can't read leaves the reply as it would be
-    // without it, rather than keeping the reply from printing.
-    accounts::load(settings, &record.route().account).is_ok_and(|account| {
-        account
-            .account_limit(At::new(settings.now(), &|id| runs::is_going(settings, id)))
-            .is_some()
-    })
-}
-
-/// Shows `then` a run `runs::start` just started in `dir`: waiting, with what
-/// holds it, when it will wait for a route, and otherwise running, since its
-/// worker takes a free route on its first look, or ends it as limited.
-pub fn started<T>(settings: &Settings, record: &RunRecord, dir: &RunDir, then: impl FnOnce(&Standing) -> T) -> T {
-    // An account state that can't be read leaves the hold out rather than
-    // the run's id: the run has started, and a caller without its id can only
-    // start it again.
-    let hold = worker::will_wait_for(settings, record).unwrap_or_default();
-    // Read after the hold: a worker that has taken its slot by now counts its
-    // run on the account, which can read as the run holding itself.
-    let (state, hold) = match (dir.state(), hold) {
-        (State::Waiting, Some(hold)) => (State::Waiting, Some(hold)),
-        _ => (State::Running, None),
-    };
-    then(&Standing {
-        record,
-        state: &state,
-        logs: dir.path(),
-        worktree: None,
-        warning: None,
-        hold: hold.as_ref(),
-        account_limited: false,
-    })
-}
-
-/// Each run as a listing shows it, on the route it's listed under.
-pub fn rows<'a>(settings: &Settings, runs: &'a [Run]) -> Result<Vec<RunRow<'a>>, Unreadable> {
-    runs.iter()
-        .map(|run| Ok(RunRow::new(run, worker::listed_on(settings, run)?)))
-        .collect()
+/// Each run of a listing.
+pub fn rows(runs: &[Listed]) -> Vec<RunRow<'_>> {
+    runs.iter().map(RunRow::new).collect()
 }
 
 /// A run and where it stands: `run --json`, `wait --json` and the MCP `run`
@@ -320,11 +201,17 @@ pub enum CancelStatus {
 }
 
 impl CancelStatus {
-    pub fn of(outcome: &CancelOutcome) -> CancelStatus {
-        match outcome {
-            CancelOutcome::Stopped(_) => CancelStatus::Stopped,
-            CancelOutcome::AlreadyFinished(_) => CancelStatus::AlreadyFinished,
-            CancelOutcome::StillStopping => CancelStatus::StillStopping,
+    /// `state` is where the run stands after the cancel. One still stopping
+    /// when the cancel gave up on it may have stopped since.
+    pub fn of(outcome: &CancelOutcome, state: &State) -> CancelStatus {
+        match (outcome, state) {
+            (CancelOutcome::AlreadyFinished(_), _) => CancelStatus::AlreadyFinished,
+            (CancelOutcome::Stopped(_), _) | (CancelOutcome::StillStopping, State::Finished(_)) => {
+                CancelStatus::Stopped
+            }
+            (CancelOutcome::StillStopping, State::Waiting | State::Running | State::Lost) => {
+                CancelStatus::StillStopping
+            }
         }
     }
 }
@@ -341,7 +228,7 @@ pub struct RunRow<'a> {
 }
 
 impl<'a> RunView<'a> {
-    fn new(standing: &Standing<'a>, reader: Reader<'_>) -> RunView<'a> {
+    pub fn new(standing: &'a Standing, reader: Reader<'_>) -> RunView<'a> {
         let Standing {
             record,
             state,
@@ -350,7 +237,8 @@ impl<'a> RunView<'a> {
             warning: _,
             hold,
             account_limited,
-        } = *standing;
+        } = standing;
+        let worktree = worktree.as_ref();
         RunView {
             run: RunSummary::new(record),
             state: match state {
@@ -361,15 +249,15 @@ impl<'a> RunView<'a> {
                 State::Finished(outcome) => StateView::Finished(outcome),
                 unfinished @ (State::Running | State::Waiting | State::Lost) => StateView::Unfinished {
                     status: unfinished.status(),
-                    waiting_for: hold.map(|hold| WaitingView {
+                    waiting_for: hold.as_ref().map(|hold| WaitingView {
                         agent: &hold.route.agent,
                         account: &hold.route.account,
-                        model: hold.model,
+                        model: &hold.model,
                         held: HeldView::new(&hold.held),
                     }),
                 },
             },
-            account_limited,
+            account_limited: *account_limited,
             follow_up: record.follow_up(state).map(FollowUpView::from),
             logs,
             worktree: worktree.map(|report| WorktreeView {
@@ -448,15 +336,29 @@ impl<'a> HopView<'a> {
 }
 
 impl<'a> RunRow<'a> {
-    /// `route` is the one the run is listed under.
-    pub fn new(run: &'a Run, route: &'a StoredRoute) -> RunRow<'a> {
+    fn new(run: &'a Listed) -> RunRow<'a> {
         RunRow {
             id: &run.record.id,
-            agent: &route.agent,
-            account: &route.account,
+            agent: &run.route.agent,
+            account: &run.route.account,
             state: run.state.status(),
             started_at: run.record.started_at,
             cwd: &run.record.cwd,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancel_that_gave_up_on_a_run_that_has_ended_since_says_it_stopped() {
+        let ended = State::Finished(Outcome::Failed {
+            error: "it broke".to_string().into(),
+        });
+        let still = CancelOutcome::StillStopping;
+        assert_eq!(CancelStatus::of(&still, &ended), CancelStatus::Stopped);
+        assert_eq!(CancelStatus::of(&still, &State::Running), CancelStatus::StillStopping);
     }
 }

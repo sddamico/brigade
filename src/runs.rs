@@ -629,16 +629,6 @@ pub enum CancelOutcome {
     StillStopping,
 }
 
-impl CancelOutcome {
-    /// Where the run in `dir` stands after the cancel.
-    pub fn state(self, dir: &RunDir) -> State {
-        match self {
-            CancelOutcome::Stopped(outcome) | CancelOutcome::AlreadyFinished(outcome) => State::Finished(outcome),
-            CancelOutcome::StillStopping => dir.state(),
-        }
-    }
-}
-
 /// Why a run couldn't be cancelled. Each holds what went wrong, as the system
 /// said it.
 #[derive(Debug, PartialEq)]
