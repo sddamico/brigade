@@ -195,6 +195,18 @@ impl Sandbox {
     fn harness_pid(&self, cli: &str) -> i32 {
         await_pid(&self.root().join("calls").join(cli).join("pid"))
     }
+
+    /// Lets the runs of `cli` that `FAKE_HOLD` keeps working finish.
+    fn release(&self, cli: &str) {
+        let log = self.root().join("calls").join(cli);
+        fs::create_dir_all(&log).unwrap();
+        fs::write(log.join("released"), "").unwrap();
+    }
+
+    /// Has the next runs of `cli` under `FAKE_HOLD` wait for a release again.
+    fn hold_again(&self, cli: &str) {
+        fs::remove_file(self.root().join("calls").join(cli).join("released")).unwrap();
+    }
 }
 
 #[derive(Deserialize)]
@@ -404,13 +416,14 @@ fn a_blank_model_or_session_is_refused_on_the_call() {
 #[test]
 fn detached_runs_report_running_until_they_finish() {
     let sandbox = Sandbox::new();
-    let id = detach_with(&sandbox, &["neon", "research", "it"], &[("FAKE_SLEEP", "2")]).id;
+    let id = detach_with(&sandbox, &["neon", "research", "it"], &[("FAKE_HOLD", "1")]).id;
     sandbox.harness_pid("agy");
 
     let early = sandbox.brigade(&["wait", &id, "--timeout", "0"]);
     assert_eq!(early.status.code(), Some(3));
     assert!(stdout(&early).contains("is still running"), "{}", stdout(&early));
 
+    sandbox.release("agy");
     let done = sandbox.brigade(&["wait", &id]);
     assert!(done.status.success(), "{}", stderr(&done));
     assert!(stdout(&done).starts_with("agy reply\n"), "{}", stdout(&done));
@@ -627,7 +640,7 @@ fn a_run_whose_routes_are_only_full_waits_rather_than_falling_back() {
         "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n\n\
          [fallbacks]\nsol = \"opus\"\n",
     );
-    let filler = detach_with(&sandbox, &["astra", "go"], &[("FAKE_SLEEP", "3")]).id;
+    let filler = detach_with(&sandbox, &["astra", "go"], &[("FAKE_HOLD", "1")]).id;
     sandbox.harness_pid("codex");
 
     let run = detach(&sandbox, &["sol", "go"]).id;
@@ -635,6 +648,7 @@ fn a_run_whose_routes_are_only_full_waits_rather_than_falling_back() {
     assert_eq!(view["waiting_for"]["account"], "codex", "{view}");
     assert_eq!(view["waiting_for"]["state"], "full", "{view}");
 
+    sandbox.release("codex");
     assert!(sandbox.brigade(&["wait", &filler]).status.success());
     let done = sandbox.brigade(&["wait", &run]);
     assert!(stdout(&done).starts_with("codex reply\n"), "{}", stderr(&done));
@@ -658,7 +672,7 @@ fn a_run_with_a_full_route_and_a_limited_one_waits_for_the_slot_rather_than_fall
         .output()
         .unwrap();
     assert_eq!(limited.status.code(), Some(4), "{}", stderr(&limited));
-    let filler = detach_with(&sandbox, &["neon", "go"], &[("FAKE_SLEEP", "3")]).id;
+    let filler = detach_with(&sandbox, &["neon", "go"], &[("FAKE_HOLD", "1")]).id;
     sandbox.harness_pid("agy");
 
     // opus's route on claude is limited, and its route on agy only full.
@@ -667,6 +681,7 @@ fn a_run_with_a_full_route_and_a_limited_one_waits_for_the_slot_rather_than_fall
     assert_eq!(view["waiting_for"]["account"], "agy", "{view}");
     assert_eq!(view["waiting_for"]["state"], "full", "{view}");
 
+    sandbox.release("agy");
     assert!(sandbox.brigade(&["wait", &filler]).status.success());
     let done = sandbox.brigade(&["wait", &run]);
     assert!(stdout(&done).starts_with("agy reply\n"), "{}", stderr(&done));
@@ -688,12 +703,13 @@ fn a_run_waiting_for_a_slot_falls_back_once_its_route_is_limited() {
     detach_with(
         &sandbox,
         &["astra", "go"],
-        &[("FAKE_SLEEP", "3"), ("FAKE_LIMIT", "codex")],
+        &[("FAKE_HOLD", "1"), ("FAKE_LIMIT", "codex")],
     );
     sandbox.harness_pid("codex");
 
     let run = detach(&sandbox, &["sol", "go"]).id;
     view_once(&sandbox, &run, |view| view["waiting_for"]["state"] == "full");
+    sandbox.release("codex");
     let done = sandbox.brigade(&["wait", &run, "--json"]);
     let view = json_of(&done);
     assert_eq!(view["message"], "claude reply", "{view}");
@@ -707,7 +723,7 @@ fn a_run_waiting_for_a_slot_falls_back_once_the_roster_turns_its_agent_off() {
     let sandbox = Sandbox::new();
     let roster = "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n";
     sandbox.user_roster(roster);
-    detach_with(&sandbox, &["astra", "go"], &[("FAKE_SLEEP", "3")]);
+    detach_with(&sandbox, &["astra", "go"], &[("FAKE_HOLD", "1")]);
     sandbox.harness_pid("codex");
 
     let run = detach(&sandbox, &["--fallback", "opus", "sol", "go"]).id;
@@ -2824,7 +2840,7 @@ fn claude_reports_usage_and_the_reset_in_its_stream() {
 #[test]
 fn a_run_that_started_before_a_limit_leaves_the_limit_and_its_usage_reading() {
     let sandbox = Sandbox::new();
-    let early = detach_with(&sandbox, &["opus", "go"], &[("FAKE_SLEEP", "3")]).id;
+    let early = detach_with(&sandbox, &["opus", "go"], &[("FAKE_HOLD", "1")]).id;
     sandbox.harness_pid("claude");
     let limited = sandbox
         .command(&["run", "sonnet", "go"])
@@ -2836,6 +2852,7 @@ fn a_run_that_started_before_a_limit_leaves_the_limit_and_its_usage_reading() {
     assert!(hit.limit.is_some(), "{hit:?}");
 
     // The opus run was let through before the limit hit, and gets through.
+    sandbox.release("claude");
     let done = sandbox.brigade(&["wait", &early]);
     assert!(done.status.success(), "{}", stderr(&done));
     assert_eq!(
@@ -2879,7 +2896,7 @@ fn a_full_account_holds_runs_until_a_slot_frees() {
     sandbox.user_roster(
         "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n",
     );
-    let first = detach_with(&sandbox, &["sol", "go"], &[("FAKE_SLEEP", "3")]).id;
+    let first = detach_with(&sandbox, &["sol", "go"], &[("FAKE_HOLD", "1")]).id;
     sandbox.harness_pid("codex");
     let second = detach(&sandbox, &["astra", "go"]).id;
 
@@ -2925,6 +2942,7 @@ fn a_full_account_holds_runs_until_a_slot_frees() {
     assert_eq!(sol["routes"][0]["state"], "full");
     assert_eq!(sol["routes"][0]["running"], 1);
 
+    sandbox.release("codex");
     assert!(sandbox.brigade(&["wait", &first]).status.success());
     let done = sandbox.brigade(&["wait", &second]);
     assert!(done.status.success(), "{}", stderr(&done));
@@ -2936,7 +2954,7 @@ fn a_run_waiting_for_a_slot_is_cancelled_once_the_roster_turns_off_all_it_could_
     let sandbox = Sandbox::new();
     let roster = "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n";
     sandbox.user_roster(roster);
-    let first = detach_with(&sandbox, &["sol", "go"], &[("FAKE_SLEEP", "3")]).id;
+    let first = detach_with(&sandbox, &["sol", "go"], &[("FAKE_HOLD", "1")]).id;
     sandbox.harness_pid("codex");
     let second = detach(&sandbox, &["astra", "go"]).id;
     view_once(&sandbox, &second, |view| view["waiting_for"]["state"] == "full");
@@ -2962,6 +2980,7 @@ fn a_run_waiting_for_a_slot_is_cancelled_once_the_roster_turns_off_all_it_could_
         )),
         "{waited}"
     );
+    sandbox.release("codex");
     let done = sandbox.brigade(&["wait", &first]);
     assert!(
         done.status.success(),
@@ -2978,11 +2997,7 @@ fn a_foreground_run_that_waits_says_what_holds_it() {
         "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n",
     );
     // sol takes the only slot, then hits a limit on the account.
-    detach_with(
-        &sandbox,
-        &["sol", "go"],
-        &[("FAKE_SLEEP", "3"), ("FAKE_LIMIT", "codex")],
-    );
+    detach_with(&sandbox, &["sol", "go"], &[("FAKE_HOLD", "1"), ("FAKE_LIMIT", "codex")]);
     sandbox.harness_pid("codex");
     let mut child = sandbox
         .command(&["run", "astra", "--wait", "go"])
@@ -3005,6 +3020,7 @@ fn a_foreground_run_that_waits_says_what_holds_it() {
         lines
             .recv_timeout(Duration::from_secs(15))
             .expect("a line on what holds the run");
+        sandbox.release("codex");
     }
     unsafe {
         libc::kill(child.id() as i32, libc::SIGINT);
@@ -3301,7 +3317,7 @@ fn an_account_the_roster_turned_off_is_listed_as_turned_off_while_runs_are_going
     let sandbox = Sandbox::new();
     let roster = "[[account]]\nname = \"codex\"\nharness = \"codex\"\nagents = [\"sol\", \"astra\"]\nmax_runs = 1\n";
     sandbox.user_roster(roster);
-    let running = detach_with(&sandbox, &["sol", "go"], &[("FAKE_SLEEP", "3")]).id;
+    let running = detach_with(&sandbox, &["sol", "go"], &[("FAKE_HOLD", "1")]).id;
     sandbox.harness_pid("codex");
     sandbox.user_roster(&format!("{roster}enabled = false\n"));
 
@@ -3319,6 +3335,7 @@ fn an_account_the_roster_turned_off_is_listed_as_turned_off_while_runs_are_going
     assert_eq!(codex["file"], file.to_str().unwrap(), "{codex}");
     assert_eq!(codex["running"], 1, "{codex}");
 
+    sandbox.release("codex");
     assert!(sandbox.brigade(&["wait", &running]).status.success());
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(!capacity.contains("codex"), "gone once nothing is on it: {capacity}");
@@ -4903,12 +4920,13 @@ fn a_harness_that_exits_by_itself_leaves_what_it_detached() {
     let id = detach_with(
         &sandbox,
         &["astra", "job"],
-        &[("FAKE_SLEEP", "3"), ("FAKE_DETACHED_CHILD", "1")],
+        &[("FAKE_HOLD", "1"), ("FAKE_DETACHED_CHILD", "1")],
     )
     .id;
     let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
     await_in_saved_tree(&sandbox, &id, detached);
 
+    sandbox.release("codex");
     assert!(sandbox.brigade(&["wait", &id]).status.success());
     std::thread::sleep(Duration::from_millis(300));
     assert!(
@@ -5120,11 +5138,12 @@ fn an_outcome_that_cant_be_written_is_logged_and_the_reply_still_names_the_commi
     let started = detach_with(
         &sandbox,
         &["helium", "--write", "--worktree", "job"],
-        &[("FAKE_SLEEP", "2"), ("FAKE_WRITE", "made.txt")],
+        &[("FAKE_HOLD", "1"), ("FAKE_WRITE", "made.txt")],
     );
     let run_dir = sandbox.run_dir(&started.id);
     sandbox.harness_pid("agy");
     fs::create_dir_all(run_dir.join("result.json")).unwrap();
+    sandbox.release("agy");
 
     let log = || fs::read_to_string(run_dir.join("worker.log")).unwrap();
     assert!(
@@ -5221,7 +5240,7 @@ fn no_run_output_carries_a_routes_env_or_args() {
     // A run going on sol still has its fallback among its routes.
     let detached = sandbox
         .command(&["run", "--detach", "--json", "sol", "go"])
-        .env("FAKE_SLEEP", "5")
+        .env("FAKE_SLEEP", "30")
         .output()
         .unwrap();
     assert!(detached.status.success(), "{}", stderr(&detached));
@@ -5271,7 +5290,7 @@ fn no_mcp_result_or_event_carries_a_routes_env_or_args() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(SECRET_ROSTER);
     let mut server = sandbox.command(&[]);
-    server.env("FAKE_LIMIT", "codex").env("FAKE_SLEEP", "3");
+    server.env("FAKE_LIMIT", "codex").env("FAKE_HOLD", "1");
     let mut mcp = Mcp::start(server);
 
     let (started, failed) = mcp.call(
@@ -5287,6 +5306,8 @@ fn no_mcp_result_or_event_carries_a_routes_env_or_args() {
     let fell_back = started["run"]["id"].as_str().unwrap().to_string();
     let cursor = started["cursor"].as_str().unwrap().to_string();
 
+    sandbox.release("codex");
+    sandbox.release("claude");
     let (reply, failed) = mcp.call("wait", serde_json::json!({ "run": fell_back, "timeout": 30 }));
     assert!(!failed, "{reply}");
     assert_eq!(
@@ -5295,6 +5316,8 @@ fn no_mcp_result_or_event_carries_a_routes_env_or_args() {
     );
     assert_eq!(reply["run"]["agent"], "local-claude", "it took the fallback: {reply}");
     carries_no_secret("the wait tool", &reply.to_string());
+    sandbox.hold_again("codex");
+    sandbox.hold_again("claude");
 
     let (started, failed) = mcp.call(
         "run",
@@ -5835,7 +5858,7 @@ fn a_roster_that_stops_loading_is_logged_by_the_server() {
 fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
     let sandbox = Sandbox::new();
     let mut server = sandbox.command(&[]);
-    server.env("BRIGADE_LEASE_SECS", "2").env("FAKE_SLEEP", "4");
+    server.env("BRIGADE_LEASE_SECS", "2").env("FAKE_HOLD", "1");
     let mut mcp = Mcp::start(server);
     let discovered = mcp.request(
         "server/discover",
@@ -5854,6 +5877,8 @@ fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
     let run = started["run"]["id"].as_str().unwrap().to_string();
     let cursor = started["cursor"].as_str().unwrap().to_string();
     // Nobody waits on the run, yet it outlives its 2s lease: the server holds it.
+    std::thread::sleep(Duration::from_secs(4));
+    sandbox.release("codex");
     let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": cursor, "timeout": 20 }));
     let event = &next["events"][0];
     assert_eq!(event["name"], "run_finished", "{next}");
@@ -5864,13 +5889,14 @@ fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
     assert_eq!(reply["status"], "done");
     assert_eq!(reply["message"], "codex reply");
 
+    sandbox.hold_again("codex");
     let (later, _) = mcp.call(
         "run",
         serde_json::json!({ "agent": "sol", "task": "go", "cwd": sandbox.work().display().to_string() }),
     );
     let later = later["run"]["id"].as_str().unwrap().to_string();
     assert!(
-        eventually(Duration::from_secs(5), || run_state(&sandbox, &later) == "running"),
+        eventually(Duration::from_secs(15), || run_state(&sandbox, &later) == "running"),
         "the second run never started"
     );
     mcp.close();

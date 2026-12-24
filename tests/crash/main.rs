@@ -337,15 +337,19 @@ impl Sandbox {
         found
     }
 
-    /// Runs the commands that come next, and adds what's wrong to `problems`.
-    fn judge(&self, problems: &mut Vec<String>) {
-        // The worker, when it wasn't the one killed.
-        until("brigade is gone", || {
+    fn until_no_worker(&self) {
+        until("the worker is gone", || {
             !self
                 .processes()
                 .iter()
                 .any(|(_, command)| command.contains("brigade __exec"))
         });
+    }
+
+    /// Runs the commands that come next, and adds what's wrong to `problems`.
+    fn judge(&self, problems: &mut Vec<String>) {
+        // The worker, when it wasn't the one killed.
+        self.until_no_worker();
         let recorded: Vec<_> = self
             .recorded_runs()
             .into_iter()
@@ -367,6 +371,8 @@ impl Sandbox {
         if !next.status.success() {
             problems.push(format!("the next run on the account: {next:?}"));
         }
+        // It records the outcome the run command waits for before it logs it.
+        self.until_no_worker();
         self.check_events(problems);
         if !self.processes().is_empty() {
             problems.push(format!("still running: {:?}", self.processes()));

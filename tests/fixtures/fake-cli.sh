@@ -68,6 +68,11 @@ if [ -n "${FAKE_SLEEP:-}" ]; then
   printf '%s\n' "$!" > "$log/sleep"
   wait "$!"
 fi
+# Works until the test releases it, so what the test looks at meanwhile doesn't
+# depend on how fast the machine is. It gives up once the sandbox is gone.
+if [ -n "${FAKE_HOLD:-}" ]; then
+  while [ ! -e "$log/released" ] && [ -d "$log" ]; do sleep 0.05; done
+fi
 [ -n "${FAKE_WRITE:-}" ] && printf 'changed\n' > "$FAKE_WRITE"
 [ -n "${FAKE_BRANCH:-}" ] && git checkout -qb "$FAKE_BRANCH"
 [ -n "${FAKE_RENAME_BRANCH:-}" ] && git branch -m "$FAKE_RENAME_BRANCH"
