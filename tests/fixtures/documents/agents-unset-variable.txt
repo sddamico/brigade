@@ -1,0 +1,840 @@
+$ brigade agents
+exit 0
+--- stdout
+on-first: Example on-first. A run is refused while its route on the home account needs $LAB_MODEL, which isn't set.
+  home account: Claude Code ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which isn't set
+  lab account: Codex (example-model-70b, the harness's default effort, from your roster): free
+on-later: Example on-later. A run is refused while its route on the lab account needs $LAB_MODEL, which isn't set: --account home runs without it.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+  lab account: Codex ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which isn't set
+on-fallback: Example on-fallback. Falls back to on-only on a usage limit. A run is refused while on-only on the lab account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+on-fallbacks-later: Example on-fallbacks-later. Falls back to on-later on a usage limit. A run is refused while on-later on the lab account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+on-both: Example on-both. Falls back to on-only on a usage limit. A run is refused while its route on the lab account needs $LAB_MODEL, which isn't set: --account home runs without it.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+  lab account: Codex ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which isn't set
+on-every: Example on-every. A run is refused while its route on the home account needs $LAB_MODEL, which isn't set.
+  home account: Claude Code ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which isn't set
+  proxy account: Claude Code ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which isn't set
+on-none: Example on-none. Falls back to on-fallback on a usage limit.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+on-only: Example on-only. Falls back to on-first on a usage limit.
+  lab account: Codex ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which isn't set
+
+$ brigade agents --json
+exit 0
+--- stdout
+{
+  "agents": [
+    {
+      "name": "on-first",
+      "description": "Example on-first",
+      "free": false,
+      "routes": [
+        {
+          "account": "home",
+          "harness": "claude",
+          "product": "Claude Code",
+          "model": "$LAB_MODEL",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_MODEL",
+          "running": 0
+        },
+        {
+          "account": "lab",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-model-70b",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "on-later",
+      "description": "Example on-later",
+      "free": false,
+      "routes": [
+        {
+          "account": "home",
+          "harness": "claude",
+          "product": "Claude Code",
+          "model": "example-model-30b",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        },
+        {
+          "account": "lab",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "$LAB_MODEL",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_MODEL",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "on-fallback",
+      "description": "Example on-fallback",
+      "fallback": "on-only",
+      "free": false,
+      "routes": [
+        {
+          "account": "home",
+          "harness": "claude",
+          "product": "Claude Code",
+          "model": "example-model-30b",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "on-fallbacks-later",
+      "description": "Example on-fallbacks-later",
+      "fallback": "on-later",
+      "free": false,
+      "routes": [
+        {
+          "account": "home",
+          "harness": "claude",
+          "product": "Claude Code",
+          "model": "example-model-30b",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "on-both",
+      "description": "Example on-both",
+      "fallback": "on-only",
+      "free": false,
+      "routes": [
+        {
+          "account": "home",
+          "harness": "claude",
+          "product": "Claude Code",
+          "model": "example-model-30b",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        },
+        {
+          "account": "lab",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "$LAB_MODEL",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_MODEL",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "on-every",
+      "description": "Example on-every",
+      "free": false,
+      "routes": [
+        {
+          "account": "home",
+          "harness": "claude",
+          "product": "Claude Code",
+          "model": "$LAB_MODEL",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_MODEL",
+          "running": 0
+        },
+        {
+          "account": "proxy",
+          "harness": "claude",
+          "product": "Claude Code",
+          "model": "$LAB_MODEL",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_MODEL",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "on-none",
+      "description": "Example on-none",
+      "fallback": "on-fallback",
+      "free": true,
+      "routes": [
+        {
+          "account": "home",
+          "harness": "claude",
+          "product": "Claude Code",
+          "model": "example-model-30b",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "on-only",
+      "description": "Example on-only",
+      "fallback": "on-first",
+      "free": false,
+      "routes": [
+        {
+          "account": "lab",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "$LAB_MODEL",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_MODEL",
+          "running": 0
+        }
+      ]
+    }
+  ],
+  "refresh_failures": [],
+  "roster_warnings": []
+}
+
+$ brigade capacity
+exit 0
+--- stdout
+home (on-first, on-later, on-fallback, on-fallbacks-later, on-both, on-every, on-none): free, 0 running
+  on-first ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+  on-every ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+lab (on-first, on-later, on-both, on-only): free, 0 running
+  on-later ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+  on-both ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+  on-only ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+proxy (on-every): every agent needs a variable that isn't set or is blank, 0 running
+  on-every ($LAB_MODEL): needs $LAB_MODEL, which isn't set
+
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"agents"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "agents": [
+              {
+                "description": "Example on-first",
+                "free": false,
+                "name": "on-first",
+                "routes": [
+                  {
+                    "account": "home",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "harness": "claude",
+                    "model": "$LAB_MODEL",
+                    "product": "Claude Code",
+                    "running": 0,
+                    "source": "user",
+                    "state": "unset_var",
+                    "var": "LAB_MODEL"
+                  },
+                  {
+                    "account": "lab",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                      "ultra"
+                    ],
+                    "harness": "codex",
+                    "model": "example-model-70b",
+                    "product": "Codex",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  }
+                ]
+              },
+              {
+                "description": "Example on-later",
+                "free": false,
+                "name": "on-later",
+                "routes": [
+                  {
+                    "account": "home",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "harness": "claude",
+                    "model": "example-model-30b",
+                    "product": "Claude Code",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  },
+                  {
+                    "account": "lab",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                      "ultra"
+                    ],
+                    "harness": "codex",
+                    "model": "$LAB_MODEL",
+                    "product": "Codex",
+                    "running": 0,
+                    "source": "user",
+                    "state": "unset_var",
+                    "var": "LAB_MODEL"
+                  }
+                ]
+              },
+              {
+                "description": "Example on-fallback",
+                "fallback": "on-only",
+                "free": false,
+                "name": "on-fallback",
+                "routes": [
+                  {
+                    "account": "home",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "harness": "claude",
+                    "model": "example-model-30b",
+                    "product": "Claude Code",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  }
+                ]
+              },
+              {
+                "description": "Example on-fallbacks-later",
+                "fallback": "on-later",
+                "free": false,
+                "name": "on-fallbacks-later",
+                "routes": [
+                  {
+                    "account": "home",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "harness": "claude",
+                    "model": "example-model-30b",
+                    "product": "Claude Code",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  }
+                ]
+              },
+              {
+                "description": "Example on-both",
+                "fallback": "on-only",
+                "free": false,
+                "name": "on-both",
+                "routes": [
+                  {
+                    "account": "home",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "harness": "claude",
+                    "model": "example-model-30b",
+                    "product": "Claude Code",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  },
+                  {
+                    "account": "lab",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                      "ultra"
+                    ],
+                    "harness": "codex",
+                    "model": "$LAB_MODEL",
+                    "product": "Codex",
+                    "running": 0,
+                    "source": "user",
+                    "state": "unset_var",
+                    "var": "LAB_MODEL"
+                  }
+                ]
+              },
+              {
+                "description": "Example on-every",
+                "free": false,
+                "name": "on-every",
+                "routes": [
+                  {
+                    "account": "home",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "harness": "claude",
+                    "model": "$LAB_MODEL",
+                    "product": "Claude Code",
+                    "running": 0,
+                    "source": "user",
+                    "state": "unset_var",
+                    "var": "LAB_MODEL"
+                  },
+                  {
+                    "account": "proxy",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "harness": "claude",
+                    "model": "$LAB_MODEL",
+                    "product": "Claude Code",
+                    "running": 0,
+                    "source": "user",
+                    "state": "unset_var",
+                    "var": "LAB_MODEL"
+                  }
+                ]
+              },
+              {
+                "description": "Example on-none",
+                "fallback": "on-fallback",
+                "free": true,
+                "name": "on-none",
+                "routes": [
+                  {
+                    "account": "home",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "harness": "claude",
+                    "model": "example-model-30b",
+                    "product": "Claude Code",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  }
+                ]
+              },
+              {
+                "description": "Example on-only",
+                "fallback": "on-first",
+                "free": false,
+                "name": "on-only",
+                "routes": [
+                  {
+                    "account": "lab",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                      "ultra"
+                    ],
+                    "harness": "codex",
+                    "model": "$LAB_MODEL",
+                    "product": "Codex",
+                    "running": 0,
+                    "source": "user",
+                    "state": "unset_var",
+                    "var": "LAB_MODEL"
+                  }
+                ]
+              }
+            ],
+            "refresh_failures": [],
+            "roster_warnings": []
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run on-first go
+exit 1
+--- stderr
+brigade: `on-first` on the home account needs $LAB_MODEL, which isn't set
+
+> {"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"on-first","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`on-first` on the home account needs $LAB_MODEL, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run on-later go
+exit 1
+--- stderr
+brigade: `on-later` on the lab account needs $LAB_MODEL, which isn't set; --account home runs without that route
+
+> {"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"on-later","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`on-later` on the lab account needs $LAB_MODEL, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster; `\"account\": \"home\"` runs without that route"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run on-fallback go
+exit 1
+--- stderr
+brigade: `on-only` on the lab account needs $LAB_MODEL, which isn't set; it's on-fallback's fallback, so --no-fallback runs without it
+
+> {"id":4,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"on-fallback","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 4,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`on-only` on the lab account needs $LAB_MODEL, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster; it's on-fallback's fallback, so `no_fallback` runs without it"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run on-fallbacks-later go
+exit 1
+--- stderr
+brigade: `on-later` on the lab account needs $LAB_MODEL, which isn't set; it's on-fallbacks-later's fallback, so --no-fallback runs without it
+
+> {"id":5,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"on-fallbacks-later","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 5,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`on-later` on the lab account needs $LAB_MODEL, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster; it's on-fallbacks-later's fallback, so `no_fallback` runs without it"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run on-both go
+exit 1
+--- stderr
+brigade: `on-both` on the lab account needs $LAB_MODEL, which isn't set; --account home runs without that route
+
+> {"id":6,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"on-both","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 6,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`on-both` on the lab account needs $LAB_MODEL, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster; `\"account\": \"home\"` runs without that route"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run on-every go
+exit 1
+--- stderr
+brigade: `on-every` on the home account needs $LAB_MODEL, which isn't set
+
+> {"id":7,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"on-every","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 7,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`on-every` on the home account needs $LAB_MODEL, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ brigade run on-only go
+exit 1
+--- stderr
+brigade: `on-only` on the lab account needs $LAB_MODEL, which isn't set
+
+> {"id":8,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"on-only","cwd":"<root>/work","task":"go"},"name":"run"}}
+{
+  "id": 8,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "unset_var",
+              "message": "`on-only` on the lab account needs $LAB_MODEL, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+
+$ LAB_MODEL=' ' brigade agents
+exit 0
+--- stdout
+on-first: Example on-first. A run is refused while its route on the home account needs $LAB_MODEL, which is blank.
+  home account: Claude Code ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which is blank
+  lab account: Codex (example-model-70b, the harness's default effort, from your roster): free
+on-later: Example on-later. A run is refused while its route on the lab account needs $LAB_MODEL, which is blank: --account home runs without it.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+  lab account: Codex ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which is blank
+on-fallback: Example on-fallback. Falls back to on-only on a usage limit. A run is refused while on-only on the lab account needs $LAB_MODEL, which is blank: --no-fallback runs without it.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+on-fallbacks-later: Example on-fallbacks-later. Falls back to on-later on a usage limit. A run is refused while on-later on the lab account needs $LAB_MODEL, which is blank: --no-fallback runs without it.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+on-both: Example on-both. Falls back to on-only on a usage limit. A run is refused while its route on the lab account needs $LAB_MODEL, which is blank: --account home runs without it.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+  lab account: Codex ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which is blank
+on-every: Example on-every. A run is refused while its route on the home account needs $LAB_MODEL, which is blank.
+  home account: Claude Code ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which is blank
+  proxy account: Claude Code ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which is blank
+on-none: Example on-none. Falls back to on-fallback on a usage limit.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+on-only: Example on-only. Falls back to on-first on a usage limit.
+  lab account: Codex ($LAB_MODEL, the harness's default effort, from your roster): needs $LAB_MODEL, which is blank
+
+$ LAB_MODEL=example-model-9b brigade agents
+exit 0
+--- stdout
+on-first: Example on-first.
+  home account: Claude Code (example-model-9b, the harness's default effort, from your roster): free
+  lab account: Codex (example-model-70b, the harness's default effort, from your roster): free
+on-later: Example on-later.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+  lab account: Codex (example-model-9b, the harness's default effort, from your roster): free
+on-fallback: Example on-fallback. Falls back to on-only on a usage limit.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+on-fallbacks-later: Example on-fallbacks-later. Falls back to on-later on a usage limit.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+on-both: Example on-both. Falls back to on-only on a usage limit.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+  lab account: Codex (example-model-9b, the harness's default effort, from your roster): free
+on-every: Example on-every. A run is refused while its route on the proxy account needs $LAB_SERVER, which isn't set: --account home runs without it.
+  home account: Claude Code (example-model-9b, the harness's default effort, from your roster): free
+  proxy account: Claude Code (example-model-9b, the harness's default effort, from your roster): needs $LAB_SERVER, which isn't set
+on-none: Example on-none. Falls back to on-fallback on a usage limit.
+  home account: Claude Code (example-model-30b, the harness's default effort, from your roster): free
+on-only: Example on-only. Falls back to on-first on a usage limit.
+  lab account: Codex (example-model-9b, the harness's default effort, from your roster): free
+

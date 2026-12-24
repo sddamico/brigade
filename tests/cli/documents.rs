@@ -1147,6 +1147,61 @@ fn agents_and_capacity() {
     document.matches_checked_in();
 }
 
+/// A run with no options is refused when any route it would try needs an unset
+/// variable: its agent's first, a later one, or its fallback's. The listings
+/// and the refusal name the same route.
+#[test]
+fn agents_whose_runs_need_a_variable() {
+    let agent = |name: &str, model: &str| {
+        format!("[[account.agent]]\nname = \"{name}\"\nmodel = \"{model}\"\ndescription = \"Example {name}\"\n")
+    };
+    // The built-in accounts, whose agents would change this with every new model.
+    let turned_off = |account: &str| format!("[[account]]\nname = \"{account}\"\n{TURNED_OFF}");
+    let sandbox = sandbox_with(&[
+        &turned_off("claude"),
+        &turned_off("codex"),
+        &turned_off("agy"),
+        "[[account]]\nname = \"home\"\nharness = \"claude\"\n",
+        &agent("on-first", "$LAB_MODEL"),
+        &agent("on-later", "example-model-30b"),
+        &agent("on-fallback", "example-model-30b"),
+        &agent("on-fallbacks-later", "example-model-30b"),
+        &agent("on-both", "example-model-30b"),
+        &agent("on-every", "$LAB_MODEL"),
+        &agent("on-none", "example-model-30b"),
+        "[[account]]\nname = \"lab\"\nharness = \"codex\"\n",
+        &agent("on-first", "example-model-70b"),
+        &agent("on-later", "$LAB_MODEL"),
+        &agent("on-both", "$LAB_MODEL"),
+        &agent("on-only", "$LAB_MODEL"),
+        "[[account]]\nname = \"proxy\"\nharness = \"claude\"\nenv = { ANTHROPIC_BASE_URL = \"$LAB_SERVER\" }\n",
+        &agent("on-every", "$LAB_MODEL"),
+        "[fallbacks]\non-fallback = \"on-only\"\non-fallbacks-later = \"on-later\"\non-both = \"on-only\"\n\
+         on-only = \"on-first\"\non-none = \"on-fallback\"\n",
+    ]);
+    let mut document = Document::new(&sandbox, "agents-unset-variable.txt");
+    let mut server = document.serve(&[]);
+    document.brigade(&["agents"]);
+    document.brigade(&["agents", "--json"]);
+    document.brigade(&["capacity"]);
+    document.call(&mut server, "agents", json!({}));
+    for agent in [
+        "on-first",
+        "on-later",
+        "on-fallback",
+        "on-fallbacks-later",
+        "on-both",
+        "on-every",
+        "on-only",
+    ] {
+        document.refused(&mut server, &[], json!({ "agent": agent, "task": "go" }));
+    }
+    document.brigade_with(&[("LAB_MODEL", " ")], &["agents"]);
+    document.brigade_with(&[("LAB_MODEL", "example-model-9b")], &["agents"]);
+    assert!(document.runs.is_empty(), "a refused run started: {:?}", document.runs);
+    document.matches_checked_in();
+}
+
 #[test]
 fn an_accounts_usage_and_limits_until_they_are_cleared() {
     let sandbox = usual_sandbox();
