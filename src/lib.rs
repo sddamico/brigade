@@ -1,5 +1,5 @@
 pub(crate) use brigade_backend::stored;
-pub use brigade_backend::{json, lock};
+pub use brigade_backend::{json, lock, process, settings, time};
 pub use brigade_domain::{access, custom, effort, harness, names, run_id, run_status, vars, words};
 
 pub mod accounts;
@@ -16,17 +16,14 @@ pub mod output;
 pub mod plan;
 #[cfg(test)]
 mod plugin;
-pub mod process;
 pub mod report;
 pub mod roster;
 pub mod runs;
-pub mod settings;
 pub mod standing;
 #[cfg(test)]
 mod stored_fixtures;
 #[cfg(test)]
 mod testing;
-pub mod time;
 pub mod usage;
 pub mod views;
 pub mod wording;

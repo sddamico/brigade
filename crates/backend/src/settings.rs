@@ -1,6 +1,6 @@
-use crate::harness::{BuiltIn, Host};
 use crate::time::Clock;
-use crate::vars::{Env, NeededBy, UnsetVar};
+use brigade_domain::harness::{BuiltIn, Host};
+use brigade_domain::vars::{Env, NeededBy, UnsetVar};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;

@@ -1,4 +1,4 @@
-use crate::vars::Env;
+use brigade_domain::vars::Env;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,7 +22,7 @@ impl Clock for SystemClock {
 }
 
 /// The local (year, 0-based month, day) of an epoch time.
-pub(crate) fn local_date(epoch: u64) -> (i32, i32, i32) {
+pub fn local_date(epoch: u64) -> (i32, i32, i32) {
     let tm = broken_down(epoch, false);
     (tm.tm_year.saturating_add(1900), tm.tm_mon, tm.tm_mday)
 }
@@ -61,11 +61,6 @@ pub fn utc_epoch(text: &str) -> Option<u64> {
     u64::try_from(unsafe { libc::timegm(&mut tm) }).ok()
 }
 
-#[cfg(test)]
-pub fn local_epoch_for_tests(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> u64 {
-    local_epoch(year, month, day, hour, minute).unwrap()
-}
-
 /// The next time the local clock reads `hour:minute`, at `now` or after. The
 /// next day's comes from the calendar, since adding a day's seconds lands an
 /// hour off across a DST change.
@@ -79,7 +74,8 @@ pub fn next_local(hour: i32, minute: i32, now: u64) -> Option<u64> {
     }
 }
 
-pub(crate) fn local_epoch(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> Option<u64> {
+/// The epoch time of a local one, whose `month` counts from 0.
+pub fn local_epoch(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> Option<u64> {
     // SAFETY: an all-zero tm is valid.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     tm.tm_year = year.checked_sub(1900)?;
@@ -134,7 +130,7 @@ mod tests {
 
     #[test]
     fn a_clock_time_comes_round_at_that_very_second_not_a_day_later() {
-        let nine = local_epoch_for_tests(2026, 10, 27, 9, 0);
+        let nine = local_epoch(2026, 10, 27, 9, 0).unwrap();
         assert_eq!(next_local(9, 0, nine), Some(nine));
         assert_eq!(next_local(9, 0, nine + 1), local_epoch(2026, 10, 28, 9, 0));
     }

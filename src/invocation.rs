@@ -653,7 +653,7 @@ mod tests {
     use super::*;
     use crate::custom::OutputSpec;
     use crate::fixtures::{muse, pointers};
-    use crate::time::{local_epoch_for_tests, local_time};
+    use crate::time::{local_epoch, local_time};
 
     /// Before every reset time the fixtures give.
     const NOW: u64 = 1_800_000_000;
@@ -1030,7 +1030,7 @@ mod tests {
         let codex = include_str!("../tests/fixtures/codex/limited.stdout");
         assert_eq!(
             limit(&CODEX, codex).resets_at,
-            Some(local_epoch_for_tests(2030, 10, 14, 7, 50))
+            Some(local_epoch(2030, 10, 14, 7, 50).unwrap())
         );
 
         let zone = Some("America/New_York");
@@ -1056,7 +1056,7 @@ mod tests {
             "the window's own time is past, so its message's is no better"
         );
         let codex = include_str!("../tests/fixtures/codex/limited.stdout");
-        let after = local_epoch_for_tests(2030, 10, 14, 7, 51);
+        let after = local_epoch(2030, 10, 14, 7, 51).unwrap();
         assert_eq!(limit_at(&CODEX, codex, after, None).resets_at, None);
     }
 
@@ -1168,7 +1168,7 @@ mod tests {
     #[test]
     fn reads_codexs_reset_time_as_local_time() {
         let message = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 27th, 2026 12:09 AM.";
-        let now = local_epoch_for_tests(2026, 10, 26, 23, 0);
+        let now = local_epoch(2026, 10, 26, 23, 0).unwrap();
         let at = codex_reset(message, now).unwrap();
         assert_eq!(local_time(at).get(..16), Some("2026-11-27 00:09"));
         let pm = codex_reset("try again at Mar 3rd, 2027 1:05 PM.", now).unwrap();
@@ -1183,7 +1183,7 @@ mod tests {
 
     #[test]
     fn reads_claudes_reset_times() {
-        let now = local_epoch_for_tests(2026, 10, 27, 22, 0);
+        let now = local_epoch(2026, 10, 27, 22, 0).unwrap();
         assert_eq!(
             local_time(claude_reset("Dec 2, 2am", now, None).unwrap()).get(..16),
             Some("2026-12-02 02:00")
@@ -1201,7 +1201,7 @@ mod tests {
             Some("2026-11-27 21:00"),
             "an hour ago, not next year"
         );
-        let new_year = local_epoch_for_tests(2027, 0, 1, 0, 5);
+        let new_year = local_epoch(2027, 0, 1, 0, 5).unwrap();
         assert_eq!(
             local_time(claude_reset("Dec 31, 11pm", new_year, None).unwrap()).get(..16),
             Some("2026-12-31 23:00")
@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn a_claude_reset_in_another_zone_isnt_read_as_this_ones() {
-        let now = local_epoch_for_tests(2026, 10, 27, 22, 0);
+        let now = local_epoch(2026, 10, 27, 22, 0).unwrap();
         let zone = Some("America/New_York");
         assert!(claude_reset("1am (America/New_York)", now, zone).is_some());
         assert_eq!(claude_reset("1am (Mars/Olympus_Mons)", now, zone), None);

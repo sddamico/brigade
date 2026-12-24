@@ -396,7 +396,7 @@ fn codex_quotas(result: &Value) -> Result<Vec<Quota>, ReadError> {
 mod tests {
     use super::*;
     use crate::process::is_alive;
-    use crate::time::{local_epoch_for_tests, local_time};
+    use crate::time::{local_epoch, local_time};
     use std::fs;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -423,7 +423,7 @@ mod tests {
     #[test]
     fn reads_claudes_usage_text() {
         let text = include_str!("../tests/fixtures/claude/usage.stdout");
-        let now = local_epoch_for_tests(2026, 10, 27, 22, 0);
+        let now = local_epoch(2026, 10, 27, 22, 0).unwrap();
         let quotas = claude_quotas(text, None, now);
         assert_eq!(quotas.len(), 2);
         assert_eq!(
