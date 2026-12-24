@@ -3,7 +3,7 @@ members = ["crates/domain", "crates/backend"]
 default-members = [".", "crates/domain", "crates/backend"]
 
 [workspace.package]
-version = "0.21.9"
+version = "0.22.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/sddamico/brigade"
