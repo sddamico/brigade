@@ -7,6 +7,7 @@ use crate::settings::{Probes, Settings};
 use crate::time::Clock;
 use crate::vars::Env;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -59,4 +60,14 @@ pub(crate) fn run(fields: Value) -> RunRecord {
     };
     record.as_object_mut().unwrap().extend(fields);
     serde_json::from_value(record).unwrap()
+}
+
+/// The names of `object`'s fields.
+pub(crate) fn keys(object: &Value) -> BTreeSet<&str> {
+    object
+        .as_object()
+        .unwrap_or_else(|| panic!("not an object: {object}"))
+        .keys()
+        .map(String::as_str)
+        .collect()
 }
