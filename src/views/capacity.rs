@@ -1,20 +1,18 @@
 //! What `--json` output and the MCP tools say about what each account and
-//! agent can take, as `capacity.rs` finds it, and what a refresh or a clear
-//! couldn't do. `report.rs` writes the same views as text.
+//! agent can take, as `capacity.rs` finds it. `report.rs` writes the same
+//! views as text.
 
 use crate::accounts::{Cause, Cleared, Lifts, LimitInEffect, Quota, Scope, Unreadable, Usage};
 use crate::capacity::{
-    self, AccountAvailability, AccountCapacity, AgentCapacity, ClearError, ListedAgent, ListedRoute, RefreshError,
-    RefreshFailure, Refreshed, RouteState,
+    self, AccountAvailability, AccountCapacity, AgentCapacity, ListedAgent, ListedRoute, RefreshFailure, Refreshed,
+    RouteState,
 };
 use crate::effort::Effort;
 use crate::roster::{Benchmark, Origin, Roster, Source};
 use crate::settings::Settings;
-use crate::usage::ReadError;
 use crate::vars::VarGap;
 use crate::wording::{Kinded, Reader};
 use serde::Serialize;
-use std::fmt;
 
 /// A limit or used-up quota holding runs back.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -327,37 +325,6 @@ impl RefreshFailureView {
     }
 }
 
-impl Kinded for RefreshFailure {
-    fn kind(&self) -> &'static str {
-        match self.error {
-            RefreshError::Unread(ReadError::Unset(_)) => "unset_var",
-            RefreshError::Unread(_) => "unread",
-            RefreshError::Unrecorded(_) => "unrecorded",
-        }
-    }
-
-    fn message(&self, reader: Reader<'_>) -> String {
-        let account = &self.account;
-        let what = match self.what {
-            Refreshed::Usage => format!("the {account} account's usage"),
-            Refreshed::ServedModels => format!("which models the {account} account serves"),
-        };
-        match &self.error {
-            RefreshError::Unread(ReadError::Unset(unset)) => {
-                format!("couldn't read {what}: {}", unset.message(reader))
-            }
-            RefreshError::Unread(error) => format!("couldn't read {what}: {error}"),
-            RefreshError::Unrecorded(error) => format!("read {what} but couldn't record it: {error}"),
-        }
-    }
-}
-
-impl fmt::Display for RefreshFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message(Reader::CommandLine))
-    }
-}
-
 /// A roster warning, with the `message` the command line prints.
 #[derive(Debug, Serialize)]
 pub struct RosterWarningView {
@@ -468,35 +435,12 @@ fn refreshed(settings: &Settings, roster: &Roster, refresh: bool, reader: Reader
         .collect()
 }
 
-impl Kinded for ClearError {
-    fn kind(&self) -> &'static str {
-        match self {
-            ClearError::NoAccount(no_account) => no_account.kind(),
-            ClearError::State(_) => "state",
-        }
-    }
-
-    fn message(&self, _: Reader<'_>) -> String {
-        self.to_string()
-    }
-}
-
-impl fmt::Display for ClearError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ClearError::NoAccount(no_account) => write!(f, "{no_account}"),
-            ClearError::State(error) => f.write_str(error),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{self, ChangeError, Covers, UsedUp, Window};
+    use crate::accounts::{self, Covers, UsedUp, Window};
     use crate::run_id::RunId;
     use crate::testing::settings;
-    use crate::vars::{NeededBy, UnsetVar};
     use serde_json::{json, to_value};
 
     /// One account, `lab`, with one agent, `reader`.
@@ -645,56 +589,6 @@ mod tests {
             to_value(RouteStateView::of(RouteState::Limited(limit))).unwrap(),
             json!({"state": "limited",
                 "limit": {"since": 1_000, "quota": {"name": "codex", "window": {"minutes": 300}}, "until": 9_000}})
-        );
-    }
-
-    #[test]
-    fn a_refresh_that_read_but_couldnt_record_says_so() {
-        let failure = |what, error| {
-            RefreshFailure {
-                account: "agy".into(),
-                what,
-                error,
-            }
-            .to_string()
-        };
-        assert_eq!(
-            failure(
-                Refreshed::Usage,
-                RefreshError::Unrecorded(ChangeError::File("can't write the file".into()))
-            ),
-            "read the agy account's usage but couldn't record it: can't write the file"
-        );
-        assert_eq!(
-            failure(
-                Refreshed::ServedModels,
-                RefreshError::Unread(ReadError::NoModels {
-                    url: "http://models.invalid".into()
-                })
-            ),
-            "couldn't read which models the agy account serves: http://models.invalid listed no models"
-        );
-    }
-
-    #[test]
-    fn a_refresh_an_unset_variable_stops_says_what_it_didnt_read() {
-        let failure = RefreshFailure {
-            account: "agy".into(),
-            what: Refreshed::Usage,
-            error: RefreshError::Unread(ReadError::Unset(UnsetVar {
-                name: "AGY_HOME".into(),
-                needed_by: NeededBy::Account("agy".into()),
-                gap: VarGap::Unset,
-            })),
-        };
-        assert_eq!(
-            failure.to_string(),
-            "couldn't read the agy account's usage: the agy account needs $AGY_HOME, which isn't set"
-        );
-        assert_eq!(
-            failure.message(Reader::Session { host: "Codex" }),
-            "couldn't read the agy account's usage: the agy account needs $AGY_HOME, which isn't set in the \
-             environment Codex gave brigade's MCP server, so write the value into the roster"
         );
     }
 }

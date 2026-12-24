@@ -2,6 +2,7 @@
 //! kind a caller can branch on, and a sentence for whoever reads it.
 
 mod accounts;
+mod capacity;
 mod plan;
 mod roster;
 pub mod run_id;
