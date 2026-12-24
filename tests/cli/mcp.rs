@@ -1,6 +1,7 @@
 //! `brigade mcp`: server lifecycle, roots, tool options, errors and protocol versions.
 
 use super::*;
+use std::os::unix::process::CommandExt;
 
 #[test]
 fn an_mcp_server_given_only_the_passed_variables_still_refuses_a_run_at_the_depth_cap() {
@@ -271,6 +272,14 @@ fn an_mcp_run_ends_with_its_server_whatever_ended_that() {
         let sandbox = Sandbox::new();
         let mut server = sandbox.command(&[]);
         server.env(FAKE_SLEEP, LONG_SLEEP);
+        // A shell has its background jobs ignore SIGINT, and so would a server
+        // of tests that run in one.
+        unsafe {
+            server.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
         let mut mcp = Mcp::start(server);
         let (started, failed) = mcp.call(
             "run",
@@ -280,7 +289,10 @@ fn an_mcp_run_ends_with_its_server_whatever_ended_that() {
         let id = started["run"]["id"].as_str().unwrap();
         let harness = sandbox.harness_pid("codex");
         assert_eq!(unsafe { libc::kill(mcp.child.id() as i32, signal) }, 0);
-        mcp.child.wait().unwrap();
+        assert!(
+            eventually(|| mcp.child.try_wait().unwrap().is_some()),
+            "the server outlived signal {signal}"
+        );
         sandbox.lapse_lease(id);
         assert!(
             eventually(|| run_state(&sandbox, id) == "cancelled"),
