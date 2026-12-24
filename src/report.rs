@@ -20,6 +20,7 @@ use brigade_backend::worktree::{
 use brigade_domain::access::Access;
 use brigade_domain::effort::Effort;
 use brigade_domain::limits::{Lifts, Scope, WEEK_MINS};
+use brigade_domain::names::AccountName;
 use brigade_domain::roster::{Origin, Switch, TurnOff, turned_off_by};
 use brigade_domain::routing::Held;
 use brigade_domain::run_status::RunStatus;
@@ -83,8 +84,8 @@ fn continue_with(follow_up: &FollowUp) -> String {
     }
     format!(
         "[brigade] continue it with: brigade run {} --account {} --resume {} --cwd {}{choices}\n",
-        shell_quote(agent),
-        shell_quote(account),
+        shell_quote(agent.as_str()),
+        shell_quote(account.as_str()),
         shell_quote(session),
         shell_quote(&cwd.to_string_lossy()),
     )
@@ -216,7 +217,7 @@ fn fell_back(record: &RunRecord) -> String {
             ),
             Why::TurnedOff { by, origin } => {
                 let turn_off = TurnOff {
-                    account: account.clone(),
+                    account: account.to_string(),
                     by: *by,
                     origin: origin.clone(),
                 };
@@ -478,7 +479,7 @@ fn what_holds(hold: Option<&Hold>) -> String {
 }
 
 /// What a limit covers, as replies name it.
-fn limited_on(scope: &Scope, account: &str) -> String {
+fn limited_on(scope: &Scope, account: &AccountName) -> String {
     match scope {
         Scope::Model(model) => format!("{model} on the {account} account"),
         Scope::Account => format!("the {account} account"),
@@ -909,7 +910,7 @@ mod tests {
         age, agents, capacity, cleared, listing, percent_used, quota_label, quota_used, route_line, said, shell_quote,
         usage_line,
     };
-    use crate::testing::settings;
+    use crate::testing::{named, settings};
     use crate::views::capacity::{AccountAgentView, LimitHold, UsedUpView, agents_report};
     use crate::wording::Reader;
     use brigade_backend::accounts;
@@ -1141,7 +1142,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = settings(dir.path());
         settings.env = Env::from_pairs(lab_model.map(|model| ("LAB_MODEL", model)));
-        accounts::update(&settings, "spare", |state| {
+        accounts::update(&settings, &named("spare"), |state| {
             state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_000);
         })
         .saved()
@@ -1332,7 +1333,7 @@ mod tests {
     #[test]
     fn clear_says_when_it_replaced_state_it_couldnt_read() {
         let replaced = Cleared::Replaced(Unreadable {
-            account: "agy".into(),
+            account: named("agy"),
             file: "/state/accounts/agy.json".into(),
             error: "missing field `message`".into(),
         });

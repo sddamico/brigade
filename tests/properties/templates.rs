@@ -6,6 +6,7 @@ use brigade_backend::invocation::{Request, build};
 use brigade_domain::access::Access;
 use brigade_domain::custom::{CustomHarness, OutputSpec, fill, placeholders};
 use brigade_domain::harness::Harness;
+use brigade_domain::names::{AccountName, AgentName};
 use brigade_domain::vars::{Env, NeededBy, Resolved, UnsetVar, VarGap, is_blank};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -147,7 +148,7 @@ proptest! {
     #[test]
     fn a_template_expands_to_what_its_author_wrote_with_each_variables_value(parts in parts(), vars in vars()) {
         let template = written(&parts);
-        let needed_by = NeededBy::Account("lab".into());
+        let needed_by = NeededBy::Account(AccountName::parse("lab").unwrap());
         let read = needed_by.expand(&template, &env(&vars));
         let unset = parts.iter().find_map(|part| match part {
             Part::Var { name, .. } if !vars.contains_key(name) => Some(*name),
@@ -172,7 +173,8 @@ proptest! {
             .prop_filter("the roster refuses a model that's blank as written", |template| !is_blank(template)),
         vars in vars(),
     ) {
-        match NeededBy::route("reader", "lab").expand_model(&template, &env(&vars)) {
+        let route = NeededBy::route(&AgentName::parse("reader").unwrap(), &AccountName::parse("lab").unwrap());
+        match route.expand_model(&template, &env(&vars)) {
             Ok(model) => prop_assert!(!is_blank(&model)),
             Err(UnsetVar { name, gap, .. }) => {
                 prop_assert!(template.contains(&name), "{} isn't in {}", name, template);

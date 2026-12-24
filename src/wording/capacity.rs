@@ -43,6 +43,7 @@ impl Kinded for ClearError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::named;
     use brigade_backend::accounts::{ChangeError, Unreadable};
     use brigade_backend::usage::ReadError;
     use brigade_domain::vars::{NeededBy, UnsetVar, VarGap};
@@ -51,7 +52,7 @@ mod tests {
     fn a_refresh_that_read_but_couldnt_record_says_so() {
         let failure = |what, error| {
             RefreshFailure {
-                account: "agy".into(),
+                account: named("agy"),
                 what,
                 error,
             }
@@ -78,11 +79,11 @@ mod tests {
     #[test]
     fn a_refresh_an_unset_variable_stops_says_what_it_didnt_read() {
         let failure = RefreshFailure {
-            account: "agy".into(),
+            account: named("agy"),
             what: Refreshed::Usage,
             error: RefreshError::Unread(ReadError::Unset(UnsetVar {
                 name: "AGY_HOME".into(),
-                needed_by: NeededBy::Account("agy".into()),
+                needed_by: NeededBy::Account(named("agy")),
                 gap: VarGap::Unset,
             })),
         };
@@ -100,10 +101,10 @@ mod tests {
     #[test]
     fn an_unrecorded_refresh_over_an_unreadable_state_names_the_readers_clear() {
         let failure = RefreshFailure {
-            account: "agy".into(),
+            account: named("agy"),
             what: Refreshed::Usage,
             error: RefreshError::Unrecorded(ChangeError::Unreadable(Unreadable {
-                account: "agy".into(),
+                account: named("agy"),
                 file: "/state/agy.json".into(),
                 error: "expected value".into(),
             })),

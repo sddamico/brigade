@@ -150,7 +150,7 @@ pub(crate) struct Listed<'a> {
 
 impl<'a> Listed<'a> {
     pub(crate) fn name(&self) -> &'a str {
-        &self.agent.name
+        self.agent.name.as_str()
     }
 
     pub(crate) fn family_route(&self) -> &'a Route {
@@ -218,7 +218,7 @@ pub fn installed_forwarders(roster: &Roster, built_in_roster: &Roster) -> Vec<(H
     // The plugin ships a forwarder for every agent of the built-in roster.
     let own: Vec<&Listed> = agents
         .iter()
-        .filter(|listed| built_in_roster.agent(listed.name()).is_none())
+        .filter(|listed| built_in_roster.agent(&listed.agent.name).is_none())
         .collect();
     roster
         .hosts()
@@ -292,7 +292,7 @@ fn forwarder_description(listed: &Listed, host: &Host) -> String {
          which model or effort to use, which session to continue, or which agent to fall back to on a usage limit.{}",
         agent.description,
         listed.products(),
-        asks_for(&agent.name),
+        asks_for(listed.name()),
         worktree_hint(host),
     )
 }

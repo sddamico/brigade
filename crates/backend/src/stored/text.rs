@@ -5,6 +5,7 @@
 use brigade_domain::access::Access;
 use brigade_domain::effort::Effort;
 use brigade_domain::harness::BuiltIn;
+use brigade_domain::names;
 use brigade_domain::run_id::RunId;
 use brigade_domain::run_status::RunStatus;
 use serde::de::{DeserializeSeed, EnumAccess, Error, VariantAccess, Visitor};
@@ -34,6 +35,16 @@ impl Text for RunId {
 
     fn read<'de, D: Deserializer<'de>>(deserializer: D) -> Result<RunId, D::Error> {
         RunId::parse(&String::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+}
+
+impl<Of> Text for names::Name<Of> {
+    fn write<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+
+    fn read<'de, D: Deserializer<'de>>(deserializer: D) -> Result<names::Name<Of>, D::Error> {
+        names::Name::parse(&String::deserialize(deserializer)?).map_err(D::Error::custom)
     }
 }
 

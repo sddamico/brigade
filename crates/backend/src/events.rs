@@ -12,6 +12,7 @@ use crate::settings::Settings;
 use crate::stored::event::{self, Stamp};
 use brigade_domain::events::{Event, EventName, Kind, LimitKey, Log, Page, limit_changes, page};
 use brigade_domain::limits::{At, LimitInEffect};
+use brigade_domain::names::AccountName;
 use brigade_domain::roster::Roster;
 use brigade_domain::run_id::RunId;
 use std::collections::{BTreeMap, BTreeSet};
@@ -168,7 +169,8 @@ pub fn reconcile(settings: &Settings, roster: &Roster, at: At<'_>) -> Result<Vec
     // brigade no longer reads an account that left the roster, or one whose
     // state it couldn't read, so it can't tell whether its limit lifted, and
     // says nothing.
-    let watched = |account: &str| roster.account(account).is_some() && !unreadable.iter().any(|u| u.account == account);
+    let watched =
+        |account: &AccountName| roster.account(account).is_some() && !unreadable.iter().any(|u| u.account == *account);
     let kinds = limit_changes(&file.log.events, &current, watched);
     append(&settings.state_dir, &file, kinds, at.now)?;
     Ok(unreadable)
@@ -226,7 +228,7 @@ pub(crate) fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::settings;
+    use crate::fixtures::{named, settings};
     use crate::roster_file;
     use brigade_domain::limits::{AccountState, Covers, Lifts, Quota, Scope, Window};
     use brigade_domain::run_status::RunStatus;
@@ -261,8 +263,8 @@ mod tests {
     ) -> Result<(), LogError> {
         let kind = Kind::RunFinished {
             run: run.clone(),
-            agent: agent.into(),
-            account: account.into(),
+            agent: named(agent),
+            account: named(account),
             state,
         };
         runs_finished(settings, vec![kind])
@@ -300,7 +302,7 @@ mod tests {
     const NEON: &str = "gemini-4-neon";
 
     fn change(settings: &Settings, f: impl FnOnce(&mut AccountState)) {
-        accounts::update(settings, "agy", f).saved().unwrap();
+        accounts::update(settings, &named("agy"), f).saved().unwrap();
     }
 
     /// A backoff limit on agy's gemini-4-neon recorded at 1000; returns when
@@ -428,7 +430,7 @@ mod tests {
         )
         .unwrap();
         let with_it = roster_file::load(file.path()).unwrap();
-        accounts::update(&settings, "a-second-agy", |state| {
+        accounts::update(&settings, &named("a-second-agy"), |state| {
             state.record_limit(&Scope::Account, "credits too low", Some(90_000), 1_000);
         })
         .saved()
@@ -475,7 +477,7 @@ mod tests {
         let roster = roster_file::built_in();
         let ran_out = probed_limit(&settings);
         reconcile(&settings, &roster, at_going(ran_out + 60)).unwrap();
-        let doubled = accounts::update(&settings, "agy", |state| {
+        let doubled = accounts::update(&settings, &named("agy"), |state| {
             state
                 .record_limit(&Scope::Model(NEON.into()), "credits too low", None, ran_out + 120)
                 .lifts
@@ -536,8 +538,8 @@ mod tests {
     fn finished(run: &str) -> Kind {
         Kind::RunFinished {
             run: self::run(run),
-            agent: "sol".into(),
-            account: "codex".into(),
+            agent: named("sol"),
+            account: named("codex"),
             state: RunStatus::Done,
         }
     }
@@ -710,7 +712,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         let roster = roster_file::built_in();
-        accounts::update(&settings, "claude", |state| {
+        accounts::update(&settings, &named("claude"), |state| {
             state.record_limit(&Scope::Account, "weekly limit", Some(9_000), 1_000);
         })
         .saved()
@@ -719,13 +721,13 @@ mod tests {
         assert_eq!(limit_events(&settings), [EventName::LimitHit]);
 
         write_atomic(&settings.state_dir.join("accounts/claude.json"), b"{broken").unwrap();
-        accounts::update(&settings, "codex", |state| {
+        accounts::update(&settings, &named("codex"), |state| {
             state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_100);
         })
         .saved()
         .unwrap();
 
-        let logged = || -> Vec<(String, EventName)> {
+        let logged = || -> Vec<(AccountName, EventName)> {
             all(&settings)
                 .into_iter()
                 .filter_map(|event| match event.kind {
@@ -736,17 +738,17 @@ mod tests {
                 .collect()
         };
         let mut expected = vec![
-            ("claude".to_string(), EventName::LimitHit),
-            ("codex".to_string(), EventName::LimitHit),
+            (named("claude"), EventName::LimitHit),
+            (named("codex"), EventName::LimitHit),
         ];
         let unreadable = reconcile(&settings, &roster, at_going(1_100)).unwrap();
         let accounts: Vec<&str> = unreadable.iter().map(|error| error.account.as_str()).collect();
         assert_eq!(accounts, ["claude"]);
         assert_eq!(logged(), expected, "whether claude's limit lifted isn't known");
 
-        accounts::clear(&settings, "claude", at_going(1_200)).unwrap();
+        accounts::clear(&settings, &named("claude"), at_going(1_200)).unwrap();
         assert!(reconcile(&settings, &roster, at_going(1_200)).unwrap().is_empty());
-        expected.push(("claude".to_string(), EventName::LimitLifted));
+        expected.push((named("claude"), EventName::LimitLifted));
         assert_eq!(logged(), expected);
     }
 

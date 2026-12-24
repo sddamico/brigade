@@ -343,7 +343,9 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 Ok(Installed::Changed(changes)) => print_changes(changes)?,
                 Ok(Installed::UpToDate) => print(report::installs_up_to_date())?,
                 Ok(Installed::NoneToInstall) => {
-                    let turned_off = roster.turned_off_agents().any(|name| built_in.agent(name).is_none());
+                    let turned_off = roster
+                        .turned_off_agents()
+                        .any(|name| built_in.find_agent(name).is_err());
                     print(report::none_to_install(turned_off))?
                 }
                 Err(Failed { done, error }) => {

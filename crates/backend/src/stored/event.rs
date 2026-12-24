@@ -6,6 +6,7 @@ use super::text;
 use crate::json;
 use brigade_domain::events::{Event, Kind};
 use brigade_domain::limits::{Cause, Lifts, Scope};
+use brigade_domain::names::{AccountName, AgentName};
 use brigade_domain::run_id::RunId;
 use brigade_domain::run_status::RunStatus;
 use serde::{Deserialize, Serialize};
@@ -55,13 +56,16 @@ enum StoredKind {
     RunFinished {
         #[serde(with = "text")]
         run: RunId,
-        agent: String,
-        account: String,
+        #[serde(with = "text")]
+        agent: AgentName,
+        #[serde(with = "text")]
+        account: AccountName,
         #[serde(with = "text")]
         state: RunStatus,
     },
     LimitHit {
-        account: String,
+        #[serde(with = "text")]
+        account: AccountName,
         #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account", with = "scope")]
         scope: Scope,
         /// One of `until`, `retry_at` and `probe`.
@@ -72,7 +76,8 @@ enum StoredKind {
         cause: Cause,
     },
     LimitLifted {
-        account: String,
+        #[serde(with = "text")]
+        account: AccountName,
         #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account", with = "scope")]
         scope: Scope,
     },
@@ -81,6 +86,7 @@ enum StoredKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::named;
     use brigade_domain::events::EventName;
     use brigade_domain::limits::{UsedUp, Window};
     use serde_json::Value;
@@ -100,7 +106,7 @@ mod tests {
     fn a_limit_event_names_its_model_or_none_for_the_account() {
         let hit = |scope: Scope| {
             event(Kind::LimitHit {
-                account: "agy".into(),
+                account: named("agy"),
                 scope,
                 lifts: Lifts::RetryAt(2_800),
                 cause: Cause::Message("credits too low".into()),
@@ -121,7 +127,7 @@ mod tests {
     fn a_limit_event_carries_the_harnesss_message_or_the_used_up_quota() {
         let hit = |cause: Cause| {
             event(Kind::LimitHit {
-                account: "codex".into(),
+                account: named("codex"),
                 scope: Scope::Account,
                 lifts: Lifts::Until(9_000),
                 cause,
@@ -152,18 +158,18 @@ mod tests {
         let kinds = [
             Kind::RunFinished {
                 run: RunId::parse("sol-00000a").unwrap(),
-                agent: "sol".into(),
-                account: "codex".into(),
+                agent: named("sol"),
+                account: named("codex"),
                 state: RunStatus::Done,
             },
             Kind::LimitHit {
-                account: "agy".into(),
+                account: named("agy"),
                 scope: Scope::Account,
                 lifts: Lifts::RetryAt(2_800),
                 cause: Cause::Message("credits too low".into()),
             },
             Kind::LimitLifted {
-                account: "agy".into(),
+                account: named("agy"),
                 scope: Scope::Account,
             },
         ];

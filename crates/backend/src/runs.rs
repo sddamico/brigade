@@ -26,6 +26,7 @@ use brigade_domain::effort::Effort;
 use brigade_domain::events::Kind as EventKind;
 use brigade_domain::harness::{self, Harness};
 use brigade_domain::limits::{Cause, Lifts, LimitInEffect, Scope};
+use brigade_domain::names::{AccountName, AgentName};
 use brigade_domain::roster;
 use brigade_domain::run_id::RunId;
 use brigade_domain::run_status::RunStatus;
@@ -110,8 +111,10 @@ pub struct RunRecord {
 /// to take a slot on the account.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoredRoute {
-    pub agent: String,
-    pub account: String,
+    #[serde(with = "text")]
+    pub agent: AgentName,
+    #[serde(with = "text")]
+    pub account: AccountName,
     /// How many runs the account serves at once; no cap when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_runs: Option<u32>,
@@ -169,8 +172,10 @@ impl From<(&roster::Route, &roster::Account)> for StoredRoute {
 /// A route the run didn't take, or left after hitting a limit there.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LeftBehind {
-    pub agent: String,
-    pub account: String,
+    #[serde(with = "text")]
+    pub agent: AgentName,
+    #[serde(with = "text")]
+    pub account: AccountName,
     #[serde(with = "crate::stored::harness")]
     pub harness: Harness,
     #[serde(flatten)]
@@ -207,8 +212,8 @@ impl LeftBehind {
         }
     }
 
-    fn is_on(&self, agent: &str, account: &str) -> bool {
-        self.agent == agent && self.account == account
+    fn is_on(&self, agent: &AgentName, account: &AccountName) -> bool {
+        self.agent == *agent && self.account == *account
     }
 }
 
@@ -262,7 +267,8 @@ pub enum CancelReason {
 /// A route of a run's agent the roster turned off, and what turned it off.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TurnedOffRoute {
-    pub agent: String,
+    #[serde(with = "text")]
+    pub agent: AgentName,
     #[serde(flatten, with = "StoredTurnOff")]
     pub by: roster::TurnOff,
 }
@@ -272,8 +278,8 @@ pub struct TurnedOffRoute {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FollowUp<'a> {
     /// The route that has the session.
-    pub agent: &'a str,
-    pub account: &'a str,
+    pub agent: &'a AgentName,
+    pub account: &'a AccountName,
     pub session: &'a str,
     pub cwd: &'a Path,
     /// The model and effort, where the run's weren't its route's own.
@@ -701,7 +707,8 @@ mod stored_error {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Unreadable")]
 struct StoredUnreadable {
-    account: String,
+    #[serde(with = "text")]
+    account: AccountName,
     file: PathBuf,
     error: String,
 }
@@ -719,10 +726,15 @@ struct StoredUnsetVar {
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "NeededBy", rename_all = "snake_case")]
 enum StoredNeededBy {
-    Route { agent: String, account: String },
-    Account(String),
+    Route {
+        #[serde(with = "text")]
+        agent: AgentName,
+        #[serde(with = "text")]
+        account: AccountName,
+    },
+    Account(#[serde(with = "text")] AccountName),
     Harness(String),
-    ModelsUrl(String),
+    ModelsUrl(#[serde(with = "text")] AccountName),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -990,7 +1002,7 @@ impl RunDir {
     /// Claims a fresh run id for `agent` and creates its directory.
     /// Run dirs hold the task and the harness's whole transcript, so only the
     /// user can read them.
-    pub(crate) fn allocate(settings: &Settings, agent: &str) -> Result<(RunId, RunDir), String> {
+    pub(crate) fn allocate(settings: &Settings, agent: &AgentName) -> Result<(RunId, RunDir), String> {
         let runs = settings.runs_dir();
         fs::create_dir_all(&runs).map_err(|e| format!("can't create {}: {e}", runs.display()))?;
         #[expect(
@@ -1416,7 +1428,7 @@ impl RunDir {
 /// outside the crate; `start` adds its id, its worktree and when it started.
 #[derive(Debug)]
 pub struct NewRun {
-    pub(crate) agent: String,
+    pub(crate) agent: AgentName,
     /// Every route the run may take, in the order it tries them.
     pub(crate) routes: Vec<StoredRoute>,
     pub(crate) asked_model: Option<String>,
@@ -1583,8 +1595,8 @@ fn finished(record: &RunRecord, outcome: &Outcome) -> EventKind {
 }
 
 /// How many runs are running on each account, each on its current route.
-pub(crate) fn running(settings: &Settings) -> BTreeMap<String, usize> {
-    let mut running: BTreeMap<String, usize> = BTreeMap::new();
+pub(crate) fn running(settings: &Settings) -> BTreeMap<AccountName, usize> {
+    let mut running: BTreeMap<AccountName, usize> = BTreeMap::new();
     for run in list(settings).iter().filter(|run| run.state == State::Running) {
         let on_account = running.entry(run.record.route().account.clone()).or_default();
         *on_account = on_account.saturating_add(1);
@@ -1732,10 +1744,11 @@ fn short_token() -> u32 {
 )]
 mod tests {
     use super::*;
-    use crate::fixtures::{git, neon, record, settings, waiting_run, waiting_run_on};
+    use crate::fixtures::{git, named, neon, record, settings, waiting_run, waiting_run_on};
     use crate::process::pid;
     use crate::stored_fixtures;
     use brigade_domain::limits::{UsedUp, Window};
+    use brigade_domain::names::NAME_RULE;
     use serde_json::json;
 
     #[test]
@@ -1749,7 +1762,7 @@ mod tests {
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-q", "-m", "start"]);
         let run = NewRun {
-            agent: "neon".into(),
+            agent: named("neon"),
             routes: vec![neon()],
             asked_model: None,
             asked_effort: None,
@@ -1781,7 +1794,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         let run = NewRun {
-            agent: "neon".into(),
+            agent: named("neon"),
             routes: vec![neon()],
             asked_model: None,
             asked_effort: None,
@@ -1834,7 +1847,7 @@ mod tests {
     /// A write run in a worktree at `path` that isn't there, whose worker is
     /// gone.
     fn worktree_run(settings: &Settings, path: &Path) -> (RunId, RunDir) {
-        let (id, run) = RunDir::allocate(settings, "neon").unwrap();
+        let (id, run) = RunDir::allocate(settings, &named("neon")).unwrap();
         let worktree = Worktree {
             path: path.to_path_buf(),
             branch: format!("brigade/{id}"),
@@ -1985,7 +1998,7 @@ mod tests {
                         panic!("one run: {}", listed.len());
                     };
                     if listed.state == State::Running {
-                        assert_eq!(listed.record.route().account, "claude-work");
+                        assert_eq!(listed.record.route().account, named("claude-work"));
                         break;
                     }
                 }
@@ -2018,8 +2031,8 @@ mod tests {
     /// `agent` on `account`, taking `efforts` and set to `effort`.
     fn route(agent: &str, account: &str, efforts: &[Effort], effort: Option<Effort>) -> StoredRoute {
         StoredRoute {
-            agent: agent.into(),
-            account: account.into(),
+            agent: named(agent),
+            account: named(account),
             model: format!("{agent}-model"),
             efforts: efforts.to_vec(),
             effort,
@@ -2087,7 +2100,7 @@ mod tests {
         let mut run = record("opus-000001", routes.clone());
         run.switch(2, vec![left(0, limited()), left(1, Why::Full)]);
         run.switch(1, vec![left(2, limited()), left(0, limited())]);
-        assert_eq!(run.route().account, "agy");
+        assert_eq!(run.route().account, named("agy"));
         let once_each = [left(0, limited()), left(1, Why::Full), left(2, limited())];
         assert_eq!(run.fell_back_from, once_each);
         run.switch(2, vec![left(1, limited()), left(0, limited())]);
@@ -2116,11 +2129,11 @@ mod tests {
 
         let mut stayed = run.clone();
         stayed.end_on(1, every_route());
-        assert_eq!(stayed.route().account, "claude");
+        assert_eq!(stayed.route().account, named("claude"));
         assert_eq!(stayed.fell_back_from, [left(0), left(2)]);
 
         run.end_on(2, every_route());
-        assert_eq!(run.route().account, "agy");
+        assert_eq!(run.route().account, named("agy"));
         assert_eq!(
             run.fell_back_from,
             [left(0), left(1)],
@@ -2218,7 +2231,7 @@ mod tests {
         // Brigades from before `cause` know this one, and give its advice.
         assert_eq!(
             stored_failure(RunError::State(Unreadable {
-                account: "agy".into(),
+                account: named("agy"),
                 file: "/state/agy.json".into(),
                 error: "expected value".into(),
             })),
@@ -2414,7 +2427,7 @@ mod tests {
     fn prune_drops_a_run_dir_left_without_a_record_once_a_finished_run_would_go() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, clock) = settings(dir.path());
-        let (_, starting) = RunDir::allocate(&settings, "neon").unwrap();
+        let (_, starting) = RunDir::allocate(&settings, &named("neon")).unwrap();
         let made = fs::metadata(starting.path())
             .unwrap()
             .modified()
@@ -2477,6 +2490,17 @@ mod tests {
             let error = error.to_string();
             error.split(" at line ").next().unwrap().to_string()
         })
+    }
+
+    #[test]
+    fn a_record_whose_agent_or_account_breaks_the_rule_for_names_is_refused() {
+        for field in ["/routes/0/agent", "/routes/0/account"] {
+            assert_eq!(
+                read_with(field, Some(json!("Foo Bar"))).unwrap_err(),
+                format!("`Foo Bar` isn't a name: one {NAME_RULE}"),
+                "{field}"
+            );
+        }
     }
 
     #[test]
@@ -2577,7 +2601,7 @@ mod tests {
         };
         let finished = other_version(dead_pid());
         let going = other_version(std::process::id());
-        let (_, starting) = RunDir::allocate(&settings, "neon").unwrap();
+        let (_, starting) = RunDir::allocate(&settings, &named("neon")).unwrap();
 
         assert_eq!(prune(&settings, KEEP_RUNS, None).value, 1);
         assert!(!finished.path().exists());
@@ -2589,7 +2613,7 @@ mod tests {
     fn a_run_directory_that_cant_be_made_is_an_error_not_an_id_to_try_again() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        assert!(RunDir::allocate(&settings, "no/such").is_err());
+        assert!(RunDir::allocate(&settings, &named(&"n".repeat(300))).is_err());
     }
 
     #[test]
@@ -2627,7 +2651,7 @@ mod tests {
 
     /// Two run directories to read a stored file in and write it back in.
     fn two_runs(settings: &Settings) -> [RunDir; 2] {
-        ["neon", "neon"].map(|agent| RunDir::allocate(settings, agent).unwrap().1)
+        ["neon", "neon"].map(|agent| RunDir::allocate(settings, &named(agent)).unwrap().1)
     }
 
     #[test]

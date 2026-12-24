@@ -9,6 +9,7 @@ use crate::settings::Settings;
 use crate::time::utc_epoch;
 use brigade_domain::harness::{BuiltIn, Harness};
 use brigade_domain::limits::{Covers, Quota, Window};
+use brigade_domain::names::AccountName;
 use brigade_domain::roster::{Account, Roster};
 use brigade_domain::vars::{Env, NeededBy, Resolved, UnsetVar};
 use serde_json::{Value, json};
@@ -190,8 +191,8 @@ fn harness_quotas(
 
 /// The models an OpenAI-compatible server lists at `url` (`/v1/models`), which
 /// for a local server is what it has loaded.
-pub(crate) fn served_models(account: &str, url: &str, env: &Env) -> Result<Vec<String>, ReadError> {
-    let url = NeededBy::ModelsUrl(account.to_owned())
+pub(crate) fn served_models(account: &AccountName, url: &str, env: &Env) -> Result<Vec<String>, ReadError> {
+    let url = NeededBy::ModelsUrl(account.clone())
         .expand(url, env)
         .map_err(ReadError::Unset)?;
     listed_models(url)

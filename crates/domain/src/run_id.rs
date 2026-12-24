@@ -3,7 +3,7 @@
 //! file) is parsed into a `RunId`, so it can only ever name a directory inside
 //! the runs directory.
 
-use crate::names::is_valid_name;
+use crate::names::{AgentName, is_valid_name};
 use crate::prelude::*;
 use core::fmt;
 
@@ -29,9 +29,9 @@ impl RunId {
         }
     }
 
-    /// The id of a run of `agent`, a name the roster accepted, told apart
-    /// from the agent's other runs by `token`'s low 24 bits.
-    pub fn new(agent: &str, token: u32) -> RunId {
+    /// The id of a run of `agent`, told apart from the agent's other runs by
+    /// `token`'s low 24 bits.
+    pub fn new(agent: &AgentName, token: u32) -> RunId {
         RunId(format!("{agent}-{:06x}", token & 0xff_ffff))
     }
 

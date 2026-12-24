@@ -134,7 +134,7 @@ impl Events {
             if !unreadable.is_empty() {
                 let accounts: Vec<Value> = unreadable
                     .iter()
-                    .map(|u| json!({ "account": u.account, "message": u.message(reader) }))
+                    .map(|u| json!({ "account": u.account.as_str(), "message": u.message(reader) }))
                     .collect();
                 json::set(&mut reply, "unreadable_accounts", json!(accounts));
             }
@@ -363,7 +363,7 @@ fn event_type(name: EventName) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::keys;
+    use crate::testing::{keys, named};
     use crate::views::event::EventDataView;
     use brigade_domain::events::Kind;
     use brigade_domain::limits::{Cause, Lifts, Scope, UsedUp, Window};
@@ -375,25 +375,25 @@ mod tests {
         match name {
             EventName::RunFinished => vec![Kind::RunFinished {
                 run: RunId::parse("sol-000001").unwrap(),
-                agent: "sol".into(),
-                account: "codex".into(),
+                agent: named("sol"),
+                account: named("codex"),
                 state: RunStatus::Done,
             }],
             EventName::LimitHit => vec![
                 Kind::LimitHit {
-                    account: "agy".into(),
+                    account: named("agy"),
                     scope: on_a_model(),
                     lifts: Lifts::Until(9_000),
                     cause: Cause::Message("out of usage".into()),
                 },
                 Kind::LimitHit {
-                    account: "agy".into(),
+                    account: named("agy"),
                     scope: on_a_model(),
                     lifts: Lifts::Probe(RunId::parse("neon-000001").unwrap()),
                     cause: Cause::Message("out of usage".into()),
                 },
                 Kind::LimitHit {
-                    account: "agy".into(),
+                    account: named("agy"),
                     scope: Scope::Account,
                     lifts: Lifts::RetryAt(2_800),
                     cause: Cause::Quota(UsedUp {
@@ -404,11 +404,11 @@ mod tests {
             ],
             EventName::LimitLifted => vec![
                 Kind::LimitLifted {
-                    account: "agy".into(),
+                    account: named("agy"),
                     scope: on_a_model(),
                 },
                 Kind::LimitLifted {
-                    account: "agy".into(),
+                    account: named("agy"),
                     scope: Scope::Account,
                 },
             ],

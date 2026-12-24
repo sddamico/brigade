@@ -35,11 +35,12 @@ impl Kinded for ChangeError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::named;
 
     #[test]
     fn an_unreadable_state_names_the_clear_its_reader_can_make() {
         let unreadable = Unreadable {
-            account: "agy".into(),
+            account: named("agy"),
             file: "/state/agy.json".into(),
             error: "expected value".into(),
         };

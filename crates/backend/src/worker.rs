@@ -17,6 +17,7 @@ use crate::worktree::{self, Finish};
 use brigade_domain::limits::{
     AccountState, At, Cause, FIVE_HOURS_MINS, LimitInEffect, Scope, Usage, WEEK_MINS, Window,
 };
+use brigade_domain::names::AccountName;
 use brigade_domain::run_id::RunId;
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -478,7 +479,12 @@ fn stored_usage(reported: RunUsage, at: u64) -> Usage {
 /// outcome doesn't wait on the change reaching the file: a failure goes to
 /// the worker's log, and the caller still gets what `f` made of the attempt,
 /// worked out against no earlier state when the account's can't be read.
-fn record_on_account<T>(settings: &Settings, account: &str, log: &WorkerLog, f: impl Fn(&mut AccountState) -> T) -> T {
+fn record_on_account<T>(
+    settings: &Settings,
+    account: &AccountName,
+    log: &WorkerLog,
+    f: impl Fn(&mut AccountState) -> T,
+) -> T {
     match accounts::update(settings, account, &f) {
         Update::Saved(recorded) => recorded,
         Update::Unsaved { value, error } => {

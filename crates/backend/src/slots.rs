@@ -284,7 +284,7 @@ mod route_choice;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{neon, settings, waiting_run, waiting_run_on};
+    use crate::fixtures::{named, neon, settings, waiting_run, waiting_run_on};
     use crate::runs::State;
     use brigade_domain::limits::{Reset, Scope};
     use std::process::Command;
@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn runs_looking_at_an_accounts_last_slot_at_once_take_it_once() {
         let one_at_a_time = |account: &str| StoredRoute {
-            account: account.into(),
+            account: named(account),
             max_runs: Some(1),
             ..neon()
         };

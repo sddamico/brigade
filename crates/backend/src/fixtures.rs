@@ -8,6 +8,7 @@ use crate::settings::{Probes, Settings};
 use crate::time::Clock;
 use crate::worktree::without_repo_vars;
 use brigade_domain::access::Access;
+use brigade_domain::names::Name;
 use brigade_domain::run_id::RunId;
 use brigade_domain::vars::Env;
 use std::fmt;
@@ -64,10 +65,15 @@ pub(crate) fn settings(dir: &Path) -> (Settings, Arc<FixedClock>) {
     (settings, clock)
 }
 
+/// An agent's or an account's name, as a test writes it.
+pub(crate) fn named<Of>(text: &str) -> Name<Of> {
+    Name::parse(text).unwrap()
+}
+
 /// The built-in roster's route for neon.
 pub(crate) fn neon() -> StoredRoute {
     let roster = roster_file::built_in();
-    let neon = &roster.agent("neon").unwrap().routes.first;
+    let neon = &roster.find_agent("neon").unwrap().routes.first;
     StoredRoute::from((neon, roster.account_of(neon)))
 }
 

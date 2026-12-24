@@ -89,6 +89,7 @@ pub fn failure(error: &RunError, reader: Reader<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::named;
     use brigade_backend::accounts::Unreadable;
     use brigade_backend::runs::{HarnessEnd, LeftRunning};
     use brigade_domain::vars::{NeededBy, UnsetVar, VarGap};
@@ -98,7 +99,7 @@ mod tests {
     #[test]
     fn a_failure_with_a_way_out_gives_its_reader_theirs() {
         let unreadable = || Unreadable {
-            account: "codex".into(),
+            account: named("codex"),
             file: "/state/codex.json".into(),
             error: "EOF".into(),
         };
@@ -120,7 +121,7 @@ mod tests {
 
         let unset = RunError::UnsetVar(UnsetVar {
             name: "LAB_TOKEN".into(),
-            needed_by: NeededBy::route("lab", "lab"),
+            needed_by: NeededBy::route(&named("lab"), &named("lab")),
             gap: VarGap::Unset,
         });
         assert_eq!(

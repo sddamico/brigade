@@ -15,6 +15,7 @@ use std::path::PathBuf;
 /// What a caller asks for when it starts a run, but for the task, which
 /// `task` checks: a caller may only read it once it knows the run can start.
 pub struct RunRequest {
+    /// As the caller typed it, like `account` and the fallback.
     pub agent: String,
     pub cwd: PathBuf,
     /// A model to use instead of the agent's own, taken as the caller wrote
@@ -83,11 +84,8 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
     if settings.depth >= MAX_DEPTH {
         return Err(PlanError::TooDeep { depth: settings.depth });
     }
-    let routes = routes(roster, &settings.env, &request.options())
-        .map_err(PlanError::Refused)?
-        .into_iter()
-        .map(|planned| stored(roster, planned))
-        .collect();
+    let (agent, planned) = routes(roster, &settings.env, &request.options()).map_err(PlanError::Refused)?;
+    let routes = planned.into_iter().map(|planned| stored(roster, planned)).collect();
 
     let cwd = request.cwd.canonicalize().map_err(|e| PlanError::BadCwd {
         cwd: request.cwd.clone(),
@@ -103,7 +101,7 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
         worktree::branchable(&cwd).map_err(PlanError::Worktree)?;
     }
     Ok(NewRun {
-        agent: request.agent,
+        agent: agent.name.clone(),
         routes,
         asked_model: request.model,
         asked_effort: request.effort,
@@ -131,7 +129,7 @@ fn stored(roster: &Roster, PlannedRoute { route, model }: PlannedRoute<'_>) -> S
 )]
 mod tests {
     use super::*;
-    use crate::fixtures::{git, settings};
+    use crate::fixtures::{git, named, settings};
     use crate::roster_file;
     use brigade_domain::harness::BuiltIn;
     use brigade_domain::plan::{Blank, NamedBy, RouteEfforts, RouteRole, bare};
@@ -262,15 +260,15 @@ mod tests {
         assert_eq!(
             asking(Ultra).unwrap_err(),
             PlanError::Refused(Refusal::EffortNotTaken {
-                agent: "reader".into(),
+                agent: named("reader"),
                 routes: vec![
                     RouteEfforts {
-                        account: "work".into(),
+                        account: named("work"),
                         harness: BuiltIn::Claude.into(),
                         takes: vec![Low, Medium, High, Xhigh, Max],
                     },
                     RouteEfforts {
-                        account: "home".into(),
+                        account: named("home"),
                         harness: BuiltIn::Agy.into(),
                         takes: vec![Low, Medium, High],
                     },
@@ -357,17 +355,17 @@ mod tests {
         assert_eq!(
             resuming(None).unwrap_err(),
             PlanError::Refused(Refusal::ResumeNeedsAccount {
-                agent: "reader".into(),
-                accounts: vec!["work".into(), "home".into()],
+                agent: named("reader"),
+                accounts: vec![named("work"), named("home")],
             })
         );
         assert_eq!(routes(&resuming(Some("home")).unwrap()), [("reader", "home")]);
         assert_eq!(
             resuming(Some("side")).unwrap_err(),
             PlanError::Refused(Refusal::AccountDoesntOffer {
-                account: "side".into(),
-                agent: "reader".into(),
-                offered_by: vec!["work".into(), "home".into()],
+                account: named("side"),
+                agent: named("reader"),
+                offered_by: vec![named("work"), named("home")],
                 turned_off: None,
             })
         );
@@ -389,15 +387,15 @@ mod tests {
             on("reader", "nope"),
             PlanError::Refused(Refusal::NoAccount(NoAccount::Unknown {
                 name: "nope".into(),
-                known: vec!["work".into(), "home".into(), "side".into()],
+                known: vec![named("work"), named("home"), named("side")],
             }))
         );
         assert_eq!(
             on("writer", "work"),
             PlanError::Refused(Refusal::AccountDoesntOffer {
-                account: "work".into(),
-                agent: "writer".into(),
-                offered_by: vec!["side".into()],
+                account: named("work"),
+                agent: named("writer"),
+                offered_by: vec![named("side")],
                 turned_off: None,
             })
         );
@@ -443,18 +441,18 @@ mod tests {
         };
         assert_eq!(
             falling_back_to("reader"),
-            ("reader".into(), roster.check_fallback("reader", "reader").unwrap_err())
+            (named("reader"), roster.check_fallback("reader", "reader").unwrap_err())
         );
         assert_eq!(roster.check_fallback("reader", "reader"), Err(FallbackError::ItSelf));
         assert_eq!(
             falling_back_to("nope"),
-            ("reader".into(), roster.check_fallback("reader", "nope").unwrap_err())
+            (named("reader"), roster.check_fallback("reader", "nope").unwrap_err())
         );
         assert_eq!(
             roster.check_fallback("reader", "nope"),
             Err(FallbackError::NoAgent(NoAgent::Unknown {
                 name: "nope".into(),
-                known: vec!["reader".into(), "checker".into(), "writer".into()],
+                known: vec![named("reader"), named("checker"), named("writer")],
             }))
         );
     }
@@ -484,7 +482,7 @@ mod tests {
         assert_eq!(
             refused,
             PlanError::Refused(Refusal::Fallback {
-                agent: "reader".into(),
+                agent: named("reader"),
                 error: FallbackError::NoAgent(not_offered),
             })
         );
@@ -556,7 +554,7 @@ mod tests {
                 ..request("reader", dir.path())
             }),
             PlanError::Refused(Refusal::Fallback {
-                agent: "reader".into(),
+                agent: named("reader"),
                 error: FallbackError::NoAgent(NoAgent::TurnedOff {
                     name: "writer".into(),
                     by: vec![on("side", Switch::DisabledAgents)],
@@ -579,9 +577,9 @@ mod tests {
                 ..request("reader", dir.path())
             }),
             PlanError::Refused(Refusal::AccountDoesntOffer {
-                account: "lab".into(),
-                agent: "reader".into(),
-                offered_by: vec!["work".into()],
+                account: named("lab"),
+                agent: named("reader"),
+                offered_by: vec![named("work")],
                 turned_off: Some(Box::new(on("lab", Switch::DisabledAgents))),
             })
         );
@@ -696,13 +694,13 @@ mod tests {
             (
                 "SECOND_MODEL".into(),
                 RouteRole::Later {
-                    first_account: "first".into(),
+                    first_account: named("first"),
                 }
             )
         );
         let own = ["FIRST_MODEL", "SECOND_MODEL"];
         let labs_fallback = |named_by| RouteRole::Fallback {
-            of: "lab".into(),
+            of: named("lab"),
             named_by,
         };
         assert_eq!(
@@ -738,7 +736,7 @@ mod tests {
             let (mut settings, _) = settings(dir.path());
             settings.env = Env::from_pairs(set.map(|name| (name, "example-model-30b")));
             for agent in roster.agents() {
-                let called = plan(&roster, &settings, request(&agent.name, dir.path()));
+                let called = plan(&roster, &settings, request(agent.name.as_str(), dir.path()));
                 assert_eq!(
                     bare(&roster, agent, &settings.env)
                         .map(|routes| routes.into_iter().map(|planned| stored(&roster, planned)).collect())
@@ -1086,8 +1084,8 @@ mod tests {
             assert_eq!(
                 plan(&roster, &settings, request).unwrap_err(),
                 PlanError::Refused(Refusal::ResumeNeedsAccount {
-                    agent: "reader".into(),
-                    accounts: vec!["work".into(), "home".into()],
+                    agent: named("reader"),
+                    accounts: vec![named("work"), named("home")],
                 }),
                 "the session may be on either account"
             );

@@ -4,6 +4,7 @@
 use crate::access::Access;
 use crate::effort::Effort;
 use crate::harness::Harness;
+use crate::names::{AccountName, AgentName};
 use crate::prelude::*;
 use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route, Routes, TurnOff};
 use crate::vars::{Env, UnsetVar, is_blank};
@@ -12,6 +13,7 @@ use alloc::vec;
 /// The options of a call that decide which routes its run may take, or that
 /// it's refused.
 pub struct Request<'a> {
+    /// As the caller typed it, like `account` and the fallback.
     pub agent: &'a str,
     pub model: Option<&'a str>,
     pub effort: Option<Effort>,
@@ -37,29 +39,29 @@ pub enum Refusal {
     NoAgent(NoAgent),
     NoAccount(NoAccount),
     AccountDoesntOffer {
-        account: String,
-        agent: String,
+        account: AccountName,
+        agent: AgentName,
         /// The accounts that do, in account order.
-        offered_by: Vec<String>,
+        offered_by: Vec<AccountName>,
         /// Set when the account offers it but turned it off.
         turned_off: Option<Box<TurnOff>>,
     },
     /// A session is on one account, and the agent has routes through several.
     ResumeNeedsAccount {
-        agent: String,
-        accounts: Vec<String>,
+        agent: AgentName,
+        accounts: Vec<AccountName>,
     },
     /// None of the routes the run could take takes the effort asked for.
     EffortNotTaken {
-        agent: String,
+        agent: AgentName,
         routes: Vec<RouteEfforts>,
     },
     CantResume {
-        agent: String,
+        agent: AgentName,
         harness: Harness,
     },
     Fallback {
-        agent: String,
+        agent: AgentName,
         error: FallbackError,
     },
     UnsetVar(Box<Unset>),
@@ -86,8 +88,8 @@ pub enum Blank {
 /// A variable the route of `agent` on `account` needs that isn't set.
 #[derive(Debug, PartialEq)]
 pub struct Unset {
-    pub agent: String,
-    pub account: String,
+    pub agent: AgentName,
+    pub account: AccountName,
     pub var: UnsetVar,
     /// What the route is to the run.
     pub role: RouteRole,
@@ -96,7 +98,7 @@ pub struct Unset {
 /// The efforts one route takes.
 #[derive(Debug, PartialEq)]
 pub struct RouteEfforts {
-    pub account: String,
+    pub account: AccountName,
     pub harness: Harness,
     pub takes: Vec<Effort>,
 }
@@ -109,9 +111,9 @@ pub enum RouteRole {
     First,
     /// Another route of the agent, which a run pinned to `first_account`
     /// leaves out.
-    Later { first_account: String },
+    Later { first_account: AccountName },
     /// A route of the fallback of agent `of`.
-    Fallback { of: String, named_by: NamedBy },
+    Fallback { of: AgentName, named_by: NamedBy },
 }
 
 /// Where a run's fallback was named, which decides what runs without it.
@@ -148,9 +150,13 @@ impl<'a> PlannedRoute<'a> {
     }
 }
 
-/// The routes the run `request` asks for may take, in the order it tries
-/// them.
-pub fn routes<'a>(roster: &'a Roster, env: &Env, request: &Request<'_>) -> Result<Vec<PlannedRoute<'a>>, Refusal> {
+/// The agent of the run `request` asks for, and the routes the run may take,
+/// in the order it tries them.
+pub fn routes<'a>(
+    roster: &'a Roster,
+    env: &Env,
+    request: &Request<'_>,
+) -> Result<(&'a Agent, Vec<PlannedRoute<'a>>), Refusal> {
     for (blank, value) in [(Blank::Model, request.model), (Blank::Resume, request.resume)] {
         if value.is_some_and(is_blank) {
             return Err(Refusal::Blank(blank));
@@ -170,7 +176,7 @@ pub fn routes<'a>(roster: &'a Roster, env: &Env, request: &Request<'_>) -> Resul
     let agent = roster.find_agent(request.agent).map_err(Refusal::NoAgent)?;
     let own = own_routes(roster, agent, request)?;
     let harness = &own.first.harness;
-    planned(agent, env, own, || {
+    let routes = planned(agent, env, own, || {
         if request.resume.is_some() && !harness.can_resume() {
             return Err(Refusal::CantResume {
                 agent: agent.name.clone(),
@@ -178,7 +184,8 @@ pub fn routes<'a>(roster: &'a Roster, env: &Env, request: &Request<'_>) -> Resul
             });
         }
         asked_fallback(roster, agent, request)
-    })
+    })?;
+    Ok((agent, routes))
 }
 
 /// The routes a run of `agent`, one of the roster's, tries when the call gives
@@ -219,7 +226,7 @@ fn planned<'a, E: From<Box<Unset>>>(
 }
 
 fn roster_fallback<'a>(roster: &'a Roster, agent: &Agent) -> Option<(&'a Agent, NamedBy)> {
-    let fallback = roster.agent(agent.fallback.as_deref()?)?;
+    let fallback = roster.agent(agent.fallback.as_ref()?)?;
     Some((fallback, NamedBy::Roster))
 }
 
@@ -232,13 +239,13 @@ fn asked_fallback<'a>(
     match request.fallback {
         FallbackChoice::Agent(name) => {
             let fallback = roster
-                .check_fallback(&agent.name, name)
+                .check_fallback(agent.name.as_str(), name)
                 .map_err(|error| Refusal::Fallback {
                     agent: agent.name.clone(),
                     error,
                 })?;
-            let named_by = match agent.fallback.as_deref() {
-                Some(roster_fallback) if roster_fallback == name => NamedBy::Roster,
+            let named_by = match &agent.fallback {
+                Some(roster_fallback) if *roster_fallback == fallback.name => NamedBy::Roster,
                 _ => NamedBy::Call,
             };
             Ok(Some((fallback, named_by)))
@@ -253,11 +260,11 @@ fn asked_fallback<'a>(
 fn own_routes<'a>(roster: &Roster, agent: &'a Agent, request: &Request<'_>) -> Result<Routes<&'a Route>, Refusal> {
     let mut routes = agent.routes.as_ref();
     if let Some(account) = request.account {
-        roster.find_account(account).map_err(Refusal::NoAccount)?;
+        let account = &roster.find_account(account).map_err(Refusal::NoAccount)?.name;
         routes = routes
-            .filter(|route| route.account == account)
+            .filter(|route| route.account == *account)
             .ok_or_else(|| Refusal::AccountDoesntOffer {
-                account: account.to_string(),
+                account: account.clone(),
                 agent: agent.name.clone(),
                 offered_by: agent.routes.iter().map(|route| route.account.clone()).collect(),
                 turned_off: roster.turned_off_on(account, &agent.name).cloned().map(Box::new),

@@ -436,7 +436,7 @@ impl<'a> TurnedOffRouteView<'a> {
             by: TurnOff { account, by, origin },
         } = route;
         TurnedOffRouteView {
-            agent,
+            agent: agent.as_str(),
             account,
             key: roster_key(*by),
             file: roster_file(origin),
@@ -458,8 +458,8 @@ impl<'a> WaitingView<'a> {
     fn new(hold: &'a Hold) -> WaitingView<'a> {
         let Hold { route, model, held } = hold;
         WaitingView {
-            agent: &route.agent,
-            account: &route.account,
+            agent: route.agent.as_str(),
+            account: route.account.as_str(),
             model,
             held: HeldView::of(held),
         }
@@ -599,8 +599,8 @@ impl<'a> From<FollowUp<'a>> for FollowUpView<'a> {
             access,
         } = follow_up;
         FollowUpView {
-            agent,
-            account,
+            agent: agent.as_str(),
+            account: account.as_str(),
             resume: session,
             cwd,
             model,
@@ -633,8 +633,8 @@ impl<'a> RunSummary<'a> {
         let route = record.route();
         RunSummary {
             id: id.as_str(),
-            agent: &route.agent,
-            account: &route.account,
+            agent: route.agent.as_str(),
+            account: route.account.as_str(),
             harness: route.harness.name(),
             model: record.model(),
             effort: record.runs_at().map(Effort::as_str),
@@ -649,8 +649,8 @@ impl<'a> RunSummary<'a> {
                 let route = record.route_at(*route);
                 SessionView {
                     id,
-                    agent: &route.agent,
-                    account: &route.account,
+                    agent: route.agent.as_str(),
+                    account: route.account.as_str(),
                 }
             }),
         }
@@ -689,8 +689,8 @@ impl<'a> HopView<'a> {
             why,
         } = hop;
         HopView {
-            agent,
-            account,
+            agent: agent.as_str(),
+            account: account.as_str(),
             harness: harness.name(),
             why: WhyView::of(why),
         }
@@ -702,8 +702,8 @@ impl<'a> RunRow<'a> {
         let Listed { record, state, route } = run;
         RunRow {
             id: record.id.as_str(),
-            agent: &route.agent,
-            account: &route.account,
+            agent: route.agent.as_str(),
+            account: route.account.as_str(),
             state: state.status().as_str(),
             started_at: record.started_at,
             cwd: &record.cwd,
@@ -714,7 +714,7 @@ impl<'a> RunRow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing;
+    use crate::testing::{self, named};
     use brigade_backend::json;
     use brigade_backend::runs::RunError;
     use brigade_domain::limits::{Lifts, LimitInEffect, Scope, UsedUp, Window};
@@ -836,11 +836,11 @@ mod tests {
         let turned_off = CancelReason::TurnedOff {
             routes: vec![
                 TurnedOffRoute {
-                    agent: "neon".into(),
+                    agent: named("neon"),
                     by: turn_off("agy", Switch::Enabled, Origin::User("/roster.toml".into())),
                 },
                 TurnedOffRoute {
-                    agent: "sol".into(),
+                    agent: named("sol"),
                     by: turn_off("codex", Switch::DisabledAgents, Origin::BuiltIn),
                 },
             ],
@@ -1038,8 +1038,8 @@ mod tests {
         ] {
             let mut record = testing::run(json!({}));
             record.fell_back_from = vec![LeftBehind {
-                agent: "opus".into(),
-                account: "claude".into(),
+                agent: named("opus"),
+                account: named("claude"),
                 harness: record.route().harness.clone(),
                 why,
             }];

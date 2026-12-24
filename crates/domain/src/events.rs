@@ -3,6 +3,7 @@
 //! change to the limits in effect calls for.
 
 use crate::limits::{Cause, Lifts, LimitInEffect, Scope};
+use crate::names::{AccountName, AgentName};
 use crate::prelude::*;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
@@ -22,20 +23,20 @@ pub enum Kind {
     /// A run recorded its outcome: done, failed, limited or cancelled.
     RunFinished {
         run: RunId,
-        agent: String,
-        account: String,
+        agent: AgentName,
+        account: AccountName,
         state: RunStatus,
     },
     /// A usage limit took effect, on one model or with no model on the whole
     /// account, or changed while in effect.
     LimitHit {
-        account: String,
+        account: AccountName,
         scope: Scope,
         lifts: Lifts,
         cause: Cause,
     },
     /// A limit reset, was cleared, or ended with a run that got through.
-    LimitLifted { account: String, scope: Scope },
+    LimitLifted { account: AccountName, scope: Scope },
 }
 
 /// What each kind of event is called, in the log and over MCP.
@@ -74,7 +75,7 @@ impl Kind {
 }
 
 /// The limit an event is about: its account, and what on it the limit covers.
-pub type LimitKey = (String, Scope);
+pub type LimitKey = (AccountName, Scope);
 
 /// The event log as this brigade reads it.
 #[derive(Debug, Default)]
@@ -143,7 +144,7 @@ pub fn page(
 pub fn limit_changes(
     logged: &[Event],
     current: &BTreeMap<LimitKey, LimitInEffect>,
-    watched: impl Fn(&str) -> bool,
+    watched: impl Fn(&AccountName) -> bool,
 ) -> Vec<Kind> {
     let mut latest: BTreeMap<LimitKey, &Kind> = BTreeMap::new();
     for event in logged {
@@ -179,6 +180,7 @@ pub fn limit_changes(
 mod tests {
     use super::*;
     use crate::limits::{UsedUp, Window};
+    use crate::names::named;
     use alloc::vec;
 
     fn logged(events: impl Into<Vec<Event>>) -> Log {
@@ -194,7 +196,7 @@ mod tests {
 
     fn lift(id: u64, at: u64) -> Event {
         let kind = Kind::LimitLifted {
-            account: "agy".into(),
+            account: named("agy"),
             scope: Scope::Account,
         };
         Event { id, at, kind }
@@ -203,8 +205,8 @@ mod tests {
     fn finished(run: &str) -> Kind {
         Kind::RunFinished {
             run: RunId::parse(run).unwrap(),
-            agent: "sol".into(),
-            account: "codex".into(),
+            agent: named("sol"),
+            account: named("codex"),
             state: RunStatus::Done,
         }
     }
@@ -295,7 +297,7 @@ mod tests {
 
     fn hit(account: &str, scope: Scope, lifts: Lifts, cause: Cause) -> Kind {
         Kind::LimitHit {
-            account: account.into(),
+            account: named(account),
             scope,
             lifts,
             cause,
@@ -304,7 +306,7 @@ mod tests {
 
     fn lifted(account: &str, scope: Scope) -> Kind {
         Kind::LimitLifted {
-            account: account.into(),
+            account: named(account),
             scope,
         }
     }
@@ -420,7 +422,7 @@ mod tests {
         let on = |account: &str| hit(account, Scope::Account, Lifts::Until(5_000), message("out of usage"));
         let logged = events(&[&on("agy"), &on("codex")]);
         assert_eq!(
-            limit_changes(&logged, &BTreeMap::new(), |account| account != "agy"),
+            limit_changes(&logged, &BTreeMap::new(), |account| account.as_str() != "agy"),
             [lifted("codex", Scope::Account)]
         );
     }

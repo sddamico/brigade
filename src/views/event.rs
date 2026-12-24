@@ -66,8 +66,8 @@ impl<'a> EventDataView<'a> {
                 state,
             } => EventDataView::RunFinished {
                 run: run.as_str(),
-                agent,
-                account,
+                agent: agent.as_str(),
+                account: account.as_str(),
                 state: state.as_str(),
             },
             Kind::LimitHit {
@@ -76,13 +76,13 @@ impl<'a> EventDataView<'a> {
                 lifts,
                 cause,
             } => EventDataView::LimitHit {
-                account,
+                account: account.as_str(),
                 model: limited_model(scope.clone()),
                 lifts: LiftsView::of(lifts.clone()),
                 cause: CauseView::of(cause.clone()),
             },
             Kind::LimitLifted { account, scope } => EventDataView::LimitLifted {
-                account,
+                account: account.as_str(),
                 model: limited_model(scope.clone()),
             },
         }
@@ -92,6 +92,7 @@ impl<'a> EventDataView<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::named;
     use brigade_backend::json;
     use brigade_domain::limits::{Cause, Lifts, Scope, UsedUp, Window};
     use brigade_domain::run_id::RunId;
@@ -110,7 +111,7 @@ mod tests {
             })
         };
         let limit = |scope, lifts, cause| Kind::LimitHit {
-            account: "agy".into(),
+            account: named("agy"),
             scope,
             lifts,
             cause,
@@ -121,8 +122,8 @@ mod tests {
             (
                 Kind::RunFinished {
                     run: RunId::parse("neon-000001").unwrap(),
-                    agent: "neon".into(),
-                    account: "agy".into(),
+                    agent: named("neon"),
+                    account: named("agy"),
                     state: RunStatus::Cancelled,
                 },
                 event(
@@ -174,7 +175,7 @@ mod tests {
             ),
             (
                 Kind::LimitLifted {
-                    account: "agy".into(),
+                    account: named("agy"),
                     scope: on_a_model(),
                 },
                 event(
@@ -184,7 +185,7 @@ mod tests {
             ),
             (
                 Kind::LimitLifted {
-                    account: "agy".into(),
+                    account: named("agy"),
                     scope: Scope::Account,
                 },
                 event("limit_lifted", json!({ "account": "agy" })),

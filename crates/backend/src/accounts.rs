@@ -5,6 +5,7 @@ use crate::lock::{FileLock, write_atomic};
 use crate::settings::Settings;
 pub use crate::stored::account::{read, written};
 use brigade_domain::limits::{AccountState, At, Forgot};
+use brigade_domain::names::AccountName;
 use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
@@ -21,7 +22,7 @@ pub enum Cleared {
 /// An account's state file that can't be used as it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unreadable {
-    pub account: String,
+    pub account: AccountName,
     pub file: PathBuf,
     pub error: String,
 }
@@ -40,16 +41,16 @@ impl fmt::Display for Unreadable {
 
 /// Only one brigade process at a time reads and changes an account's state
 /// or claims one of its slots.
-fn lock(settings: &Settings, account: &str) -> Result<FileLock, String> {
+fn lock(settings: &Settings, account: &AccountName) -> Result<FileLock, String> {
     crate::lock::lock(&accounts_dir(settings).join(format!("{account}.lock")))
 }
 
 /// The account's state as stored. An account with no file has the default
 /// state, and so does one whose file another brigade version wrote.
-pub(crate) fn load(settings: &Settings, account: &str) -> Result<AccountState, Unreadable> {
+pub(crate) fn load(settings: &Settings, account: &AccountName) -> Result<AccountState, Unreadable> {
     let file = state_file(settings, account);
     let unreadable = |error: &dyn fmt::Display| Unreadable {
-        account: account.to_string(),
+        account: account.clone(),
         file: file.clone(),
         error: error.to_string(),
     };
@@ -61,7 +62,7 @@ pub(crate) fn load(settings: &Settings, account: &str) -> Result<AccountState, U
     read(&text).map_err(|e| unreadable(&e))
 }
 
-fn save(settings: &Settings, account: &str, state: &AccountState) -> Result<(), String> {
+fn save(settings: &Settings, account: &AccountName, state: &AccountState) -> Result<(), String> {
     write_atomic(&state_file(settings, account), written(state).as_bytes())
 }
 
@@ -110,7 +111,7 @@ impl<T> Update<T> {
 /// loads it, runs `f` on it, and saves it if `f` changed it. Whatever must
 /// not interleave with another process's change to the account, such as
 /// taking one of its slots, goes in `f`.
-pub fn update<T>(settings: &Settings, account: &str, f: impl FnOnce(&mut AccountState) -> T) -> Update<T> {
+pub fn update<T>(settings: &Settings, account: &AccountName, f: impl FnOnce(&mut AccountState) -> T) -> Update<T> {
     let locked = lock(settings, account)
         .map_err(ChangeError::File)
         .and_then(|lock| Ok((lock, load(settings, account).map_err(ChangeError::Unreadable)?)));
@@ -124,7 +125,7 @@ pub fn update<T>(settings: &Settings, account: &str, f: impl FnOnce(&mut Account
 /// state if `f` changed it.
 fn change<T>(
     settings: &Settings,
-    account: &str,
+    account: &AccountName,
     mut state: AccountState,
     f: impl FnOnce(&mut AccountState) -> T,
 ) -> Update<T> {
@@ -142,7 +143,7 @@ fn change<T>(
 /// `AccountState::clear` on the account's stored state. It's also the way
 /// out for a user whose state file can't be read, so that file is replaced
 /// with a fresh state rather than reported as an error.
-pub(crate) fn clear(settings: &Settings, account: &str, at: At<'_>) -> Result<Cleared, String> {
+pub(crate) fn clear(settings: &Settings, account: &AccountName, at: At<'_>) -> Result<Cleared, String> {
     let _lock = lock(settings, account)?;
     match load(settings, account) {
         Ok(state) => change(settings, account, state, |state| state.clear(at))
@@ -157,7 +158,7 @@ fn accounts_dir(settings: &Settings) -> PathBuf {
     settings.state_dir.join("accounts")
 }
 
-fn state_file(settings: &Settings, account: &str) -> PathBuf {
+fn state_file(settings: &Settings, account: &AccountName) -> PathBuf {
     accounts_dir(settings).join(format!("{account}.json"))
 }
 
@@ -168,6 +169,7 @@ fn state_file(settings: &Settings, account: &str) -> PathBuf {
 )]
 mod tests {
     use super::*;
+    use crate::fixtures::named;
     use crate::settings::Probes;
     use crate::stored::account::STATE_VERSION;
     use crate::time::SystemClock;
@@ -195,12 +197,12 @@ mod tests {
     /// without the reset this version's limits have. Returns the file and
     /// what it now holds.
     fn unparseable_state(settings: &Settings) -> (PathBuf, String) {
-        update(settings, "agy", |state| {
+        update(settings, &named("agy"), |state| {
             state.record_limit(&Scope::Account, "try again later", Some(9_000), 1_000);
         })
         .saved()
         .unwrap();
-        let file = state_file(settings, "agy");
+        let file = state_file(settings, &named("agy"));
         let broken = fs::read_to_string(&file).unwrap().replace("\"reset\"", "\"resets\"");
         fs::write(&file, &broken).unwrap();
         (file, broken)
@@ -212,7 +214,7 @@ mod tests {
         let settings = settings(dir.path());
         let (file, broken) = unparseable_state(&settings);
 
-        let unreadable = load(&settings, "agy").unwrap_err();
+        let unreadable = load(&settings, &named("agy")).unwrap_err();
         assert_eq!((unreadable.account.as_str(), &unreadable.file), ("agy", &file));
         assert!(
             unreadable
@@ -222,7 +224,8 @@ mod tests {
         );
         assert!(
             matches!(
-                update(&settings, "agy", |state| state.record_success("any-model", 2_000)),
+                update(&settings, &named("agy"), |state| state
+                    .record_success("any-model", 2_000)),
                 Update::NotRun(_)
             ),
             "a change would overwrite what the file holds"
@@ -236,13 +239,13 @@ mod tests {
         let settings = settings(dir.path());
         let (file, _) = unparseable_state(&settings);
 
-        let Ok(Cleared::Replaced(unreadable)) = clear(&settings, "agy", at_going(2_000)) else {
+        let Ok(Cleared::Replaced(unreadable)) = clear(&settings, &named("agy"), at_going(2_000)) else {
             panic!("clear is the way out of a state file brigade can't read")
         };
         assert_eq!(unreadable.file, file);
-        assert_eq!(load(&settings, "agy"), Ok(AccountState::default()));
+        assert_eq!(load(&settings, &named("agy")), Ok(AccountState::default()));
         assert_eq!(
-            clear(&settings, "agy", at_going(2_000)),
+            clear(&settings, &named("agy"), at_going(2_000)),
             Ok(Cleared::Forgot(Forgot::default()))
         );
     }
@@ -251,17 +254,17 @@ mod tests {
     fn a_state_file_from_another_version_is_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let settings = settings(dir.path());
-        let file = state_file(&settings, "agy");
+        let file = state_file(&settings, &named("agy"));
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         // 0.12's state had no version, and limits of another shape.
         let old =
             r#"{"limit": {"since": 1000, "until": 9000, "retry_at": 9000, "backoff_secs": 1800, "message": "x"}}"#;
         fs::write(&file, old).unwrap();
-        assert_eq!(load(&settings, "agy"), Ok(AccountState::default()));
+        assert_eq!(load(&settings, &named("agy")), Ok(AccountState::default()));
 
         let newer = format!(r#"{{"version": {}, "limit": "something else"}}"#, STATE_VERSION + 1);
         fs::write(&file, newer).unwrap();
-        assert_eq!(load(&settings, "agy"), Ok(AccountState::default()));
+        assert_eq!(load(&settings, &named("agy")), Ok(AccountState::default()));
     }
 
     #[test]
@@ -269,19 +272,19 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let settings = settings(dir.path());
         assert_eq!(
-            update(&settings, "agy", |state| state.clear(at_going(1_000))),
+            update(&settings, &named("agy"), |state| state.clear(at_going(1_000))),
             Update::Saved(Forgot::default())
         );
         assert!(
-            !state_file(&settings, "agy").exists(),
+            !state_file(&settings, &named("agy")).exists(),
             "an account nothing was recorded for gets no state file"
         );
 
-        update(&settings, "agy", |state| state.record_quotas(Vec::new(), 1_000))
+        update(&settings, &named("agy"), |state| state.record_quotas(Vec::new(), 1_000))
             .saved()
             .unwrap();
         assert_eq!(
-            load(&settings, "agy").unwrap().quotas,
+            load(&settings, &named("agy")).unwrap().quotas,
             Some(QuotaReading {
                 read_at: 1_000,
                 quotas: Vec::new()
@@ -293,8 +296,8 @@ mod tests {
     fn a_state_file_that_cant_be_read_is_unreadable_not_empty() {
         let dir = tempfile::tempdir().unwrap();
         let settings = settings(dir.path());
-        fs::create_dir_all(state_file(&settings, "agy")).unwrap();
-        assert!(load(&settings, "agy").is_err(), "a limit in it would be missed");
+        fs::create_dir_all(state_file(&settings, &named("agy"))).unwrap();
+        assert!(load(&settings, &named("agy")).is_err(), "a limit in it would be missed");
     }
 
     #[test]
@@ -303,9 +306,9 @@ mod tests {
         let settings = settings(dir.path());
         fs::create_dir_all(accounts_dir(&settings)).unwrap();
         crate::stored_fixtures::assert_kept("account", |kept| {
-            fs::write(state_file(&settings, "read"), kept).unwrap();
-            save(&settings, "written", &load(&settings, "read").unwrap()).unwrap();
-            fs::read(state_file(&settings, "written")).unwrap()
+            fs::write(state_file(&settings, &named("read")), kept).unwrap();
+            save(&settings, &named("written"), &load(&settings, &named("read")).unwrap()).unwrap();
+            fs::read(state_file(&settings, &named("written"))).unwrap()
         });
     }
 }

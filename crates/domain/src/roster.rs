@@ -8,7 +8,7 @@ pub mod entries;
 use crate::custom::CustomHarness;
 use crate::effort::{self, Effort};
 use crate::harness::{self, BuiltIn, Harness, Host};
-use crate::names::{NAME_RULE, is_valid_name};
+use crate::names::{AccountName, AgentName, NAME_RULE, is_valid_name};
 use crate::prelude::*;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, is_blank};
 use crate::words::listing;
@@ -25,14 +25,14 @@ pub const FORWARD: &str = "forward";
 /// the roster because an account offers it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Agent {
-    pub name: String,
+    pub name: AgentName,
     /// As the roster writes it.
     pub description: String,
     /// What the agent is best at, for whoever picks agents for tasks.
     pub best_for: Option<String>,
     pub benchmark: Option<Benchmark>,
     /// The agent a run switches to when every route of this one is limited.
-    pub fallback: Option<String>,
+    pub fallback: Option<AgentName>,
     pub defined_by: DefinedBy,
     pub routes: Routes,
 }
@@ -109,7 +109,7 @@ pub enum DefinedBy {
 /// The credentials a route's runs draw on, and so share usage limits with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Account {
-    pub name: String,
+    pub name: AccountName,
     /// The harness its catalog agents run in; an account of only its own
     /// agents may have none.
     pub harness: Option<Harness>,
@@ -124,7 +124,7 @@ pub struct Account {
     pub args: Vec<String>,
     pub source: Source,
     /// The agents it offers, in its entry's order.
-    agents: Vec<String>,
+    agents: Vec<AgentName>,
 }
 
 impl Account {
@@ -136,8 +136,8 @@ impl Account {
 /// An agent as one account offers it: what a run on it starts there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Route {
-    pub agent: String,
-    pub account: String,
+    pub agent: AgentName,
+    pub account: AccountName,
     pub harness: Harness,
     pub model: String,
     /// None leaves the effort to the harness's own default.
@@ -249,7 +249,7 @@ pub struct Roster {
     hosts: Vec<Host>,
     /// The catalog's agents no account offers, each with the harnesses the
     /// catalog has a model for it in.
-    unoffered: BTreeMap<String, Vec<String>>,
+    unoffered: BTreeMap<AgentName, Vec<String>>,
     /// Harness name to the model ids the catalog has in it.
     catalog_models: BTreeMap<String, Vec<String>>,
     /// What the roster files turned off, each with the agents it took off its
@@ -259,7 +259,8 @@ pub struct Roster {
 }
 
 /// Something in a roster file that loads but does nothing, for whoever reads
-/// the roster to tell its user.
+/// the roster to tell its user. It names accounts and agents as the file does,
+/// since the names in an entry that turns things off aren't checked.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RosterWarning {
     /// A `disabled_agents` entry naming an agent the account doesn't offer: a
@@ -310,6 +311,8 @@ impl fmt::Display for RosterWarning {
 /// An account entry's key that turned something off, and where it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnOff {
+    /// As the entry has it: the name of an account that's turned off isn't
+    /// checked.
     pub account: String,
     pub by: Switch,
     pub origin: Origin,
@@ -367,7 +370,7 @@ pub fn turned_off_by(by: &[TurnOff], named: Option<&Origin>) -> String {
     listing(&files, "and")
 }
 
-/// A turn-off and the agents it took off its account.
+/// A turn-off and the agents it took off its account, as the entry has them.
 #[derive(Debug)]
 struct Switched {
     turn_off: TurnOff,
@@ -382,11 +385,12 @@ pub struct RosterError {
     pub problem: String,
 }
 
-/// Why a name isn't one of the roster's agents.
+/// Why a name, as it was typed or a roster file has it, isn't one of the
+/// roster's agents.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NoAgent {
     /// Not the catalog's either: `known` are the roster's agents.
-    Unknown { name: String, known: Vec<String> },
+    Unknown { name: String, known: Vec<AgentName> },
     /// A catalog agent no account opts into, which an account on one of
     /// `harnesses` could.
     NotOffered { name: String, harnesses: Vec<String> },
@@ -416,7 +420,10 @@ impl NoAgent {
     fn remedy(&self) -> Option<String> {
         Some(match self {
             NoAgent::TurnedOff { .. } => return None,
-            NoAgent::Unknown { known, .. } => format!("try one of: {}", known.join(", ")),
+            NoAgent::Unknown { known, .. } => {
+                let known: Vec<&str> = known.iter().map(AgentName::as_str).collect();
+                format!("try one of: {}", known.join(", "))
+            }
             NoAgent::NotOffered { name, harnesses } => {
                 let harnesses: Vec<&str> = harnesses.iter().map(String::as_str).collect();
                 let harness = match harnesses.as_slice() {
@@ -456,11 +463,11 @@ impl fmt::Display for NoAgent {
     }
 }
 
-/// Why a name isn't one of the roster's accounts.
+/// Why a name, as it was typed, isn't one of the roster's accounts.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NoAccount {
     /// `known` are the roster's accounts.
-    Unknown { name: String, known: Vec<String> },
+    Unknown { name: String, known: Vec<AccountName> },
     /// `enabled = false` on it, in `origin`.
     TurnedOff { name: String, origin: Origin },
 }
@@ -469,7 +476,7 @@ impl fmt::Display for NoAccount {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             NoAccount::Unknown { name, known } => {
-                let known: Vec<&str> = known.iter().map(String::as_str).collect();
+                let known: Vec<&str> = known.iter().map(AccountName::as_str).collect();
                 write!(
                     f,
                     "there's no account `{name}`; the accounts are {}",
@@ -608,6 +615,7 @@ struct Catalog<'a> {
 }
 
 struct CatalogAgent<'a> {
+    name: AgentName,
     entry: &'a CatalogEntry,
     origin: &'a Origin,
     benchmark: Option<Benchmark>,
@@ -637,7 +645,7 @@ impl Catalog<'_> {
     }
 
     fn agent(&self, name: &str) -> Option<&CatalogAgent<'_>> {
-        self.agents.iter().find(|agent| agent.entry.name == name)
+        self.agents.iter().find(|agent| agent.name.as_str() == name)
     }
 
     /// The benchmark an entry writes, with its source in full, or what's wrong
@@ -694,15 +702,18 @@ impl Roster {
     fn set_fallbacks(&mut self, fallbacks: &BTreeMap<&str, Sourced<'_, String>>) -> Result<(), RosterError> {
         for (&name, &(fallback, origin)) in fallbacks {
             let invalid = problem_with(origin, Subject::Agent(name.to_string()));
-            self.check_fallback(name, fallback)
-                .map_err(|error| invalid(error.reason(Some(origin))))?;
+            let fallback = self
+                .check_fallback(name, fallback)
+                .map_err(|error| invalid(error.reason(Some(origin))))?
+                .name
+                .clone();
             if let Err(no_agent) = self.find_agent(name) {
                 return Err(invalid(format!(
                     "has a fallback, but {}",
                     no_agent.reason(Some(origin))
                 )));
             }
-            for agent in self.agents.iter_mut().filter(|agent| agent.name == name) {
+            for agent in self.agents.iter_mut().filter(|agent| agent.name.as_str() == name) {
                 agent.fallback = Some(fallback.clone());
             }
         }
@@ -710,7 +721,8 @@ impl Roster {
     }
 
     /// Whether `fallback` can take over runs of `agent`, as the roster's
-    /// `[fallbacks]` or a call may ask: the fallback's agent when it can.
+    /// `[fallbacks]` or a call may ask, each in its own words: the fallback's
+    /// agent when it can.
     pub fn check_fallback(&self, agent: &str, fallback: &str) -> Result<&Agent, FallbackError> {
         if agent == fallback {
             return Err(FallbackError::ItSelf);
@@ -718,9 +730,10 @@ impl Roster {
         self.find_agent(fallback).map_err(FallbackError::NoAgent)
     }
 
-    /// The agent `name`, or why the roster has none by that name.
+    /// The agent called `name`, as it was typed or a roster file has it, or why
+    /// the roster has none by that name.
     pub fn find_agent(&self, name: &str) -> Result<&Agent, NoAgent> {
-        if let Some(agent) = self.agent(name) {
+        if let Some(agent) = self.agents.iter().find(|agent| agent.name.as_str() == name) {
             return Ok(agent);
         }
         let by: Vec<TurnOff> = self
@@ -729,8 +742,9 @@ impl Roster {
             .filter(|switched| switched.agents.iter().any(|agent| agent == name))
             .map(|switched| switched.turn_off.clone())
             .collect();
+        let harnesses = self.unoffered.get(name);
         let name = name.to_string();
-        Err(match self.unoffered.get(&name) {
+        Err(match harnesses {
             _ if !by.is_empty() => NoAgent::TurnedOff { name, by },
             Some(harnesses) => NoAgent::NotOffered {
                 name,
@@ -738,7 +752,7 @@ impl Roster {
             },
             None => NoAgent::Unknown {
                 name,
-                known: self.names().into_iter().map(String::from).collect(),
+                known: self.names().into_iter().cloned().collect(),
             },
         })
     }
@@ -749,16 +763,19 @@ impl Roster {
     }
 
     /// What turned `agent` off on `account`, if anything did.
-    pub fn turned_off_on(&self, account: &str, agent: &str) -> Option<&TurnOff> {
+    pub fn turned_off_on(&self, account: &AccountName, agent: &AgentName) -> Option<&TurnOff> {
         self.turned_off
             .iter()
-            .find(|switched| switched.turn_off.account == account && switched.agents.iter().any(|a| a == agent))
+            .find(|switched| {
+                switched.turn_off.account == account.as_str() && switched.agents.iter().any(|a| a == agent.as_str())
+            })
             .map(|switched| &switched.turn_off)
     }
 
-    /// The account `name`, or why the roster has none by that name.
+    /// The account called `name`, as it was typed, or why the roster has none
+    /// by that name.
     pub fn find_account(&self, name: &str) -> Result<&Account, NoAccount> {
-        if let Some(account) = self.account(name) {
+        if let Some(account) = self.accounts.iter().find(|account| account.name.as_str() == name) {
             return Ok(account);
         }
         Err(
@@ -783,13 +800,14 @@ impl Roster {
             .filter(|turn_off| turn_off.by == Switch::Enabled)
     }
 
-    /// The agents the roster files turned off that no account offers.
+    /// The agents the roster files turned off that no account offers, as the
+    /// files have them.
     pub fn turned_off_agents(&self) -> impl Iterator<Item = &str> {
         self.turned_off
             .iter()
             .flat_map(|switched| &switched.agents)
             .map(String::as_str)
-            .filter(|name| self.agent(name).is_none())
+            .filter(|name| self.find_agent(name).is_err())
     }
 
     /// Adds an agent as one more account offers it: only its route when an
@@ -817,12 +835,12 @@ impl Roster {
         &self.agents
     }
 
-    pub fn agent(&self, name: &str) -> Option<&Agent> {
-        self.agents.iter().find(|agent| agent.name == name)
+    pub fn agent(&self, name: &AgentName) -> Option<&Agent> {
+        self.agents.iter().find(|agent| agent.name == *name)
     }
 
-    pub fn names(&self) -> Vec<&str> {
-        self.agents.iter().map(|agent| agent.name.as_str()).collect()
+    pub fn names(&self) -> Vec<&AgentName> {
+        self.agents.iter().map(|agent| &agent.name).collect()
     }
 
     /// Every account, in the order runs try them.
@@ -830,8 +848,8 @@ impl Roster {
         &self.accounts
     }
 
-    pub fn account(&self, name: &str) -> Option<&Account> {
-        self.accounts.iter().find(|account| account.name == name)
+    pub fn account(&self, name: &AccountName) -> Option<&Account> {
+        self.accounts.iter().find(|account| account.name == *name)
     }
 
     /// The account a route of this roster runs on.
@@ -847,12 +865,12 @@ impl Roster {
     }
 
     /// The routes through an account, in the order it offers its agents.
-    pub fn routes_on(&self, account: &str) -> Vec<&Route> {
+    pub fn routes_on(&self, account: &AccountName) -> Vec<&Route> {
         self.offered_on(account).map(|(_, route)| route).collect()
     }
 
     /// The agents an account offers, in its order, each with its route there.
-    pub(crate) fn offered_on(&self, account: &str) -> impl Iterator<Item = (&Agent, &Route)> {
+    pub(crate) fn offered_on(&self, account: &AccountName) -> impl Iterator<Item = (&Agent, &Route)> {
         self.account(account).into_iter().flat_map(|account| {
             account.agents.iter().filter_map(|name| {
                 let agent = self.agent(name)?;
@@ -1036,22 +1054,23 @@ fn resolve_catalog<'a>(merged: &Merged<'a>) -> Result<Catalog<'a>, RosterError> 
     }
     for &(entry, origin) in &merged.catalog {
         let invalid = problem_with(origin, Subject::Agent(entry.name.clone()));
-        check_agent_name(&entry.name).map_err(&invalid)?;
+        let name = agent_name(&entry.name).map_err(&invalid)?;
         if is_blank(&entry.description) {
             return Err(invalid(NO_DESCRIPTION.into()));
         }
         let names_harness = |name: &str| catalog.known_harness(name).map_err(|e| invalid(format!("names {e}")));
-        for (name, model) in &entry.models {
-            names_harness(name)?;
+        for (harness, model) in &entry.models {
+            names_harness(harness)?;
             if is_blank(model) {
-                return Err(invalid(format!("needs a model for {name}")));
+                return Err(invalid(format!("needs a model for {harness}")));
             }
         }
-        for (name, efforts) in &entry.efforts {
-            check_efforts(efforts, &names_harness(name)?).map_err(&invalid)?;
+        for (harness, efforts) in &entry.efforts {
+            check_efforts(efforts, &names_harness(harness)?).map_err(&invalid)?;
         }
         let benchmark = catalog.benchmark(entry.benchmark.as_ref()).map_err(&invalid)?;
         catalog.agents.push(CatalogAgent {
+            name,
             entry,
             origin,
             benchmark,
@@ -1115,9 +1134,9 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
             });
         }
         let enabled = |name: &String| !switches.disabled_agents.contains(name);
-        if !is_valid_name(&account.name) {
+        let Ok(name) = AccountName::parse(&account.name) else {
             return Err(invalid(name_rule()));
-        }
+        };
         if account.max_runs == Some(0) {
             return Err(invalid("has max_runs 0, so it could never run anything".into()));
         }
@@ -1127,19 +1146,19 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
             .map(|name| runs_in(name, &catalog))
             .transpose()
             .map_err(&invalid)?;
-        let mut offered: Vec<String> = Vec::new();
-        for name in account.agents.iter().filter(|name| enabled(name)) {
-            let agent = catalog_offer(name, (account, origin), harness.as_ref(), &catalog, &offered)?;
+        let mut offered: Vec<AgentName> = Vec::new();
+        for listed in account.agents.iter().filter(|name| enabled(name)) {
+            let agent = catalog_offer(listed, &name, (account, origin), harness.as_ref(), &catalog, &offered)?;
+            offered.push(agent.name.clone());
             roster.add_offer(agent);
-            offered.push(name.clone());
         }
         for own in account.agent.iter().filter(|own| enabled(&own.name)) {
-            let agent = own_offer(own, (account, origin), &catalog, &offered)?;
+            let agent = own_offer(own, &name, (account, origin), &catalog, &offered)?;
+            offered.push(agent.name.clone());
             roster.add_offer(agent);
-            offered.push(own.name.clone());
         }
         roster.accounts.push(Account {
-            name: account.name.clone(),
+            name,
             harness,
             max_runs: account.max_runs,
             models_url: account.models_url.clone(),
@@ -1155,7 +1174,7 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
         .map(|harness| -> &str { harness.name() })
         .chain(catalog.harnesses.iter().map(|harness| harness.name.as_str()))
         .collect();
-    for CatalogAgent { entry, .. } in &catalog.agents {
+    for CatalogAgent { name, entry, .. } in &catalog.agents {
         for (harness, model) in &entry.models {
             roster
                 .catalog_models
@@ -1163,35 +1182,38 @@ fn build_routes(merged: &Merged<'_>, catalog: Catalog<'_>) -> Result<Roster, Ros
                 .or_default()
                 .push(model.clone());
         }
-        if roster.agent(&entry.name).is_none() {
+        if roster.agent(name).is_none() {
             let harnesses = harness_names.iter().filter(|name| entry.models.contains_key(**name));
             roster
                 .unoffered
-                .insert(entry.name.clone(), harnesses.map(|name| name.to_string()).collect());
+                .insert(name.clone(), harnesses.map(|name| name.to_string()).collect());
         }
     }
     Ok(roster)
 }
 
-/// The catalog agent `name` as `account` offers it, in the account's
-/// `harness`. `offered` are the agents the account already offers.
+/// The catalog agent that `account`, called `account_name`, lists as `listed`,
+/// as the account offers it, in its `harness`. `offered` are the agents the
+/// account already offers.
 fn catalog_offer(
-    name: &str,
+    listed: &str,
+    account_name: &AccountName,
     (account, origin): Sourced<'_, AccountEntry>,
     harness: Option<&Harness>,
     catalog: &Catalog<'_>,
-    offered: &[String],
+    offered: &[AgentName],
 ) -> Result<Agent, RosterError> {
     let invalid = problem_with(origin, Subject::Account(account.name.clone()));
-    let harness = harness.ok_or_else(|| invalid(format!("offers `{name}` but names no harness to run it in")))?;
+    let harness = harness.ok_or_else(|| invalid(format!("offers `{listed}` but names no harness to run it in")))?;
     let CatalogAgent {
+        name,
         entry,
         origin: entry_origin,
         benchmark,
-    } = catalog.agent(name).ok_or_else(|| {
+    } = catalog.agent(listed).ok_or_else(|| {
         invalid(with_choices(
-            format!("offers `{name}`, which isn't in the catalog"),
-            catalog.agents.iter().map(|agent| agent.entry.name.as_str()),
+            format!("offers `{listed}`, which isn't in the catalog"),
+            catalog.agents.iter().map(|agent| agent.name.as_str()),
         ))
     })?;
     let model = entry
@@ -1207,19 +1229,19 @@ fn catalog_offer(
             }
             _ => invalid(format!("offers `{name}`, which the catalog has no {harness} model for")),
         })?;
-    if offered.iter().any(|other| other == name) {
+    if offered.contains(name) {
         return Err(invalid(format!("offers `{name}` twice")));
     }
     Ok(Agent {
-        name: name.to_string(),
+        name: name.clone(),
         description: entry.description.clone(),
         best_for: entry.best_for.clone(),
         benchmark: benchmark.clone(),
         fallback: None,
         defined_by: DefinedBy::Catalog,
         routes: Routes::only(Route {
-            agent: name.to_string(),
-            account: account.name.clone(),
+            agent: name.clone(),
+            account: account_name.clone(),
             harness: harness.clone(),
             model: model.clone(),
             effort: None,
@@ -1230,16 +1252,18 @@ fn catalog_offer(
     })
 }
 
-/// The agent `own` as `account`, which defines it, offers it. `offered` are
-/// the agents the account already offers.
+/// The agent `own` as `account`, which defines it and is called
+/// `account_name`, offers it. `offered` are the agents the account already
+/// offers.
 fn own_offer(
     own: &OwnAgent,
+    account_name: &AccountName,
     (account, origin): Sourced<'_, AccountEntry>,
     catalog: &Catalog<'_>,
-    offered: &[String],
+    offered: &[AgentName],
 ) -> Result<Agent, RosterError> {
     let invalid = problem_with(origin, Subject::Agent(own.name.clone()));
-    check_agent_name(&own.name).map_err(&invalid)?;
+    let name = agent_name(&own.name).map_err(&invalid)?;
     if is_blank(&own.model) {
         return Err(invalid("needs a model".into()));
     }
@@ -1256,7 +1280,7 @@ fn own_offer(
         Some(name) => runs_in(name, catalog).map_err(&invalid)?,
         None => return Err(invalid("names no harness, and its account doesn't either".into())),
     };
-    if offered.contains(&own.name) {
+    if offered.contains(&name) {
         return Err(invalid(format!("is offered twice by account `{}`", account.name)));
     }
     let listed = own.efforts.as_deref();
@@ -1272,15 +1296,15 @@ fn own_offer(
     let mut env = account.env.clone();
     env.extend(own.env.clone());
     Ok(Agent {
-        name: own.name.clone(),
+        name: name.clone(),
         description: own.description.clone(),
         best_for: own.best_for.clone(),
         benchmark,
         fallback: None,
         defined_by: DefinedBy::Account,
         routes: Routes::only(Route {
-            agent: own.name.clone(),
-            account: account.name.clone(),
+            agent: name,
+            account: account_name.clone(),
             harness,
             model: own.model.clone(),
             effort: own.effort,
@@ -1320,15 +1344,15 @@ fn is_date(text: &str) -> bool {
     (1..=days).contains(&day)
 }
 
-/// What's wrong with an agent's name, if anything.
-fn check_agent_name(name: &str) -> Result<(), String> {
-    if !is_valid_name(name) {
+/// An agent's name as a roster file has it, or what's wrong with it.
+fn agent_name(text: &str) -> Result<AgentName, String> {
+    let Ok(name) = AgentName::parse(text) else {
         return Err(name_rule());
-    }
-    if name == FORWARD {
+    };
+    if text == FORWARD {
         return Err(format!("can't be called `{FORWARD}`, the generic forwarder's name"));
     }
-    Ok(())
+    Ok(name)
 }
 
 /// The efforts a model takes in `harness`: the ones listed for it, if any, or

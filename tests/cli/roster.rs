@@ -196,7 +196,9 @@ fn turning_off_an_agent_an_account_doesnt_offer_is_a_warning_each_command_shows_
 fn unknown_agents_and_unsupported_efforts_are_rejected() {
     let sandbox = Sandbox::new();
     let unknown = stderr(&sandbox.brigade(&["run", "gpt", "x"]));
-    let names = roster_file::built_in().names().join(", ");
+    let built_in = roster_file::built_in();
+    let names: Vec<&str> = built_in.names().into_iter().map(|name| name.as_str()).collect();
+    let names = names.join(", ");
     assert!(
         unknown.contains(&format!("no agent `gpt` in the roster; try one of: {names}")),
         "{unknown}"
@@ -345,4 +347,56 @@ fn a_user_roster_that_cant_be_read_isnt_taken_for_none() {
     let output = sandbox.brigade(&["run", "sol", "job"]);
     assert!(!output.status.success());
     assert!(stderr(&output).contains("roster.toml"), "{}", stderr(&output));
+}
+
+#[test]
+fn a_typed_name_that_breaks_the_rule_for_names_is_answered_as_any_the_roster_lacks() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    mcp.request("initialize", serde_json::json!({ "protocolVersion": "2025-06-18" }));
+    let mut answers = |typed: &str| {
+        let commands = [
+            vec!["run", typed, "go"],
+            vec!["run", "neon", "--account", typed, "go"],
+            vec!["run", "neon", "--fallback", typed, "go"],
+            vec!["capacity", "--clear", typed],
+        ]
+        .map(|args| {
+            let output = sandbox.brigade(&args);
+            (output.status.code(), stdout(&output), stderr(&output))
+        });
+        let run = |options: serde_json::Value| {
+            let mut arguments = serde_json::json!({ "agent": "neon", "task": "go", "cwd": sandbox.work() });
+            arguments
+                .as_object_mut()
+                .unwrap()
+                .extend(options.as_object().unwrap().clone());
+            ("run", arguments)
+        };
+        let calls = [
+            run(serde_json::json!({ "agent": typed })),
+            run(serde_json::json!({ "account": typed })),
+            run(serde_json::json!({ "fallback": typed })),
+            ("clear_limits", serde_json::json!({ "account": typed })),
+        ]
+        .map(|(tool, arguments)| {
+            let (reply, failed) = mcp.call(tool, arguments);
+            (reply.to_string(), failed)
+        });
+        (commands, calls)
+    };
+
+    let (commands, calls) = answers("nope");
+    let named = |text: &str| text.replace("`nope`", "`Foo Bar`");
+    let expected = (
+        commands.map(|(code, out, err)| {
+            assert!(err.contains("`nope`"), "{err}");
+            (code, named(&out), named(&err))
+        }),
+        calls.map(|(reply, failed)| {
+            assert!(reply.contains("`nope`"), "{reply}");
+            (named(&reply), failed)
+        }),
+    );
+    assert_eq!(answers("Foo Bar"), expected);
 }

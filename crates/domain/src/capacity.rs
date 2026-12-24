@@ -3,6 +3,7 @@
 //! runs on it, which the backend reads. It gives facts; the frontends say them.
 
 use crate::limits::{AccountState, At, Availability, LimitInEffect, Quota, Scope, Usage};
+use crate::names::{AccountName, AgentName};
 use crate::plan::{self, Unset};
 use crate::prelude::*;
 use crate::roster::{Account, Agent, Benchmark, Origin, Roster, Route, Routes};
@@ -115,7 +116,7 @@ impl AccountAvailability {
 
 #[derive(Debug)]
 pub struct AccountCapacity {
-    pub account: String,
+    pub account: AccountName,
     pub agents: Vec<AgentCapacity>,
     pub max_runs: Option<u32>,
     pub running: usize,
@@ -135,7 +136,7 @@ pub struct AccountCapacity {
 /// An agent as one account offers it.
 #[derive(Debug)]
 pub struct AgentCapacity {
-    pub name: String,
+    pub name: AgentName,
     pub model: String,
     /// The limit holding it back may be on the whole account.
     pub state: RouteState,
@@ -144,7 +145,7 @@ pub struct AgentCapacity {
 /// An account that `accounts` lists, with the runs on it.
 #[derive(Debug)]
 pub struct AccountRuns<'a> {
-    pub name: &'a str,
+    pub name: &'a AccountName,
     max_runs: Option<u32>,
     /// The file that turned it off, if one did.
     turned_off: Option<&'a Origin>,
@@ -157,24 +158,28 @@ pub struct AccountRuns<'a> {
 /// each account.
 pub fn accounts<'a>(
     roster: &'a Roster,
-    running: &'a BTreeMap<String, usize>,
-    waiting: &'a BTreeMap<String, usize>,
+    running: &'a BTreeMap<AccountName, usize>,
+    waiting: &'a BTreeMap<AccountName, usize>,
 ) -> impl Iterator<Item = AccountRuns<'a>> {
-    let runs_on = |name: &'a str, max_runs: Option<u32>, turned_off: Option<&'a Origin>| AccountRuns {
+    let runs_on = |name: &'a AccountName, max_runs: Option<u32>, turned_off: Option<&'a Origin>| AccountRuns {
         name,
         max_runs,
         turned_off,
         running: running.get(name).copied().unwrap_or(0),
         waiting: waiting.get(name).copied().unwrap_or(0),
     };
-    let turned_off = roster
-        .turned_off_accounts()
-        .filter(|turn_off| running.contains_key(&turn_off.account) || waiting.contains_key(&turn_off.account));
+    let turned_off = roster.turned_off_accounts().filter_map(|turn_off| {
+        let account = turn_off.account.as_str();
+        let (name, _) = running
+            .get_key_value(account)
+            .or_else(|| waiting.get_key_value(account))?;
+        Some((name, &turn_off.origin))
+    });
     roster
         .accounts()
         .iter()
         .map(move |account| runs_on(&account.name, account.max_runs, None))
-        .chain(turned_off.map(move |turn_off| runs_on(&turn_off.account, None, Some(&turn_off.origin))))
+        .chain(turned_off.map(move |(name, origin)| runs_on(name, None, Some(origin))))
 }
 
 impl AccountRuns<'_> {
@@ -212,7 +217,7 @@ impl AccountRuns<'_> {
                 None => AccountAvailability::of(state.account_limit(at), &agents),
             },
             other_limits,
-            account: name.to_string(),
+            account: name.clone(),
             agents,
             max_runs,
             running,
@@ -229,7 +234,7 @@ impl AccountRuns<'_> {
 /// of its routes would take a run now.
 #[derive(Debug)]
 pub struct ListedAgent<'a> {
-    pub name: &'a str,
+    pub name: &'a AgentName,
     /// What it is, as the roster writes it, or as the served model's entry
     /// does.
     pub description: &'a str,
@@ -239,7 +244,7 @@ pub struct ListedAgent<'a> {
     /// when the roster knows that model, which then gives the best-for and
     /// benchmark, and the description when its entry has one.
     pub served_model: Option<&'a str>,
-    pub fallback: Option<&'a str>,
+    pub fallback: Option<&'a AgentName>,
     /// Whether a run that names only the agent would start now: on one of
     /// its routes, or on one of its fallback's once its own are all limited.
     pub free: bool,
@@ -296,12 +301,12 @@ pub fn agents<'a>(
             None => listed.push((agent, Routes::only(route))),
         }
     }
-    let mut starting: BTreeSet<&str> = BTreeSet::new();
+    let mut starting: BTreeSet<&AgentName> = BTreeSet::new();
     for (agent, own) in &listed {
         let fallback = agent
             .fallback
-            .as_deref()
-            .and_then(|name| listed.iter().find(|(other, _)| other.name == name))
+            .as_ref()
+            .and_then(|name| listed.iter().find(|(other, _)| other.name == *name))
             .map(|(_, routes)| routes);
         if starts_now(states(own), fallback.into_iter().flat_map(states)) {
             starting.insert(&agent.name);
@@ -335,8 +340,8 @@ pub fn agents<'a>(
                 best_for: best_for.as_deref(),
                 benchmark: benchmark.as_ref(),
                 served_model: served.map(|m| m.id.as_str()),
-                fallback: agent.fallback.as_deref(),
-                free: refused.is_none() && starting.contains(agent.name.as_str()),
+                fallback: agent.fallback.as_ref(),
+                free: refused.is_none() && starting.contains(&agent.name),
                 refused,
                 routes,
             }
@@ -400,6 +405,7 @@ fn route<'a>(
 mod tests {
     use super::*;
     use crate::limits::{Cause, Covers, Lifts, Limit, QuotaReading, Reset, Window};
+    use crate::names::named;
     use crate::roster::entries::{AccountEntry, OwnAgent, RosterFile, ServedModelEntry};
     use crate::run_id::RunId;
 
@@ -447,11 +453,8 @@ mod tests {
         }
     }
 
-    fn on(accounts: &[(&str, usize)]) -> BTreeMap<String, usize> {
-        accounts
-            .iter()
-            .map(|&(account, runs)| (account.to_string(), runs))
-            .collect()
+    fn on(accounts: &[(&str, usize)]) -> BTreeMap<AccountName, usize> {
+        accounts.iter().map(|&(account, runs)| (named(account), runs)).collect()
     }
 
     fn uncalled(run: &RunId) -> bool {
@@ -486,9 +489,9 @@ mod tests {
         assert_eq!(
             listed,
             [
-                ("lab".into(), 0, 3, AccountAvailability::NoAgents),
-                ("retired".into(), 2, 0, turned_off()),
-                ("moved".into(), 0, 1, turned_off()),
+                (named("lab"), 0, 3, AccountAvailability::NoAgents),
+                (named("retired"), 2, 0, turned_off()),
+                (named("moved"), 0, 1, turned_off()),
             ],
             "after the roster's own, and never one the roster doesn't know"
         );
@@ -617,7 +620,7 @@ mod tests {
 
     fn agent(name: &str, availability: Availability) -> AgentCapacity {
         AgentCapacity {
-            name: name.into(),
+            name: named(name),
             model: format!("example-{name}"),
             state: RouteState::of(availability),
         }
@@ -635,7 +638,7 @@ mod tests {
         let offered = roster
             .accounts()
             .iter()
-            .flat_map(|account| offers(roster, env, account, &state_of(&account.name), 0, at));
+            .flat_map(|account| offers(roster, env, account, &state_of(account.name.as_str()), 0, at));
         agents(roster, env, offered)
     }
 
@@ -747,7 +750,7 @@ mod tests {
     #[test]
     fn an_account_is_judged_by_the_agents_whose_variables_are_set() {
         let unset = |name: &str| AgentCapacity {
-            name: name.into(),
+            name: named(name),
             model: "$MODEL".into(),
             state: RouteState::UnsetVar {
                 var: "MODEL".into(),

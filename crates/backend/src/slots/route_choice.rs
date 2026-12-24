@@ -3,7 +3,7 @@
 //! files and a real roster.
 
 use super::*;
-use crate::fixtures::{neon, settings, waiting_run, waiting_run_on};
+use crate::fixtures::{named, neon, settings, waiting_run, waiting_run_on};
 use crate::lock::write_atomic;
 use crate::runs::State;
 use brigade_domain::limits::Scope;
@@ -122,8 +122,8 @@ fn plan() -> impl Strategy<Value = Plan> {
 
 fn route(agent: &str, account: usize, accounts: &[Account]) -> StoredRoute {
     StoredRoute {
-        agent: agent.into(),
-        account: ACCOUNTS[account].into(),
+        agent: named(agent),
+        account: named(ACCOUNTS[account]),
         max_runs: accounts[account].max_runs,
         model: format!("{agent}-model"),
         ..neon()
@@ -186,7 +186,7 @@ proptest! {
             if let Some(hit) = &account.limit {
                 let scope = hit.on.map_or(Scope::Account, |agent| Scope::Model(format!("{agent}-model")));
                 let until = (!hit.may_try).then_some(1_000_000);
-                accounts::update(&settings, ACCOUNTS[index], |state| {
+                accounts::update(&settings, &named(ACCOUNTS[index]), |state| {
                     state.record_limit(&scope, "out of usage", until, settings.now())
                 })
                 .saved()
@@ -223,7 +223,7 @@ proptest! {
                     let passed: Vec<_> = routes[..route].iter().map(|passed| (&passed.agent, &passed.account)).collect();
                     prop_assert_eq!(left, passed, "the run says which routes it passed over");
                     let index = [plan.own, plan.fallback].concat()[route];
-                    accounts[index].start(&routes[route].agent);
+                    accounts[index].start(routes[route].agent.as_str());
                 }
                 (None, Look::Held(looked)) => {
                     prop_assert_eq!(dir.state(), State::Waiting);

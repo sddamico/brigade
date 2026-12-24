@@ -6,6 +6,7 @@ use crate::views::capacity::ReportFields;
 use brigade_backend::runs::{RUN_RECORD_VERSION, RunRecord};
 use brigade_backend::settings::{Probes, Settings};
 use brigade_backend::time::Clock;
+use brigade_domain::names::Name;
 use brigade_domain::vars::Env;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -29,6 +30,11 @@ pub(crate) fn settings(dir: &Path) -> Settings {
 /// The settings brigade reads from `env`, on the same clock.
 pub(crate) fn settings_from(env: Env) -> Settings {
     Settings::new(env, Probes::default(), Arc::new(StoppedClock)).unwrap()
+}
+
+/// An agent's or an account's name, as a test writes it.
+pub(crate) fn named<Of>(text: &str) -> Name<Of> {
+    Name::parse(text).unwrap()
 }
 
 /// neon's route, as run.json keeps it.

@@ -2,6 +2,7 @@
 //! own, so their changes can be reviewed and merged one at a time.
 
 use crate::settings::Settings;
+use brigade_domain::names::{AccountName, AgentName};
 use brigade_domain::run_id::RunId;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -323,7 +324,7 @@ fn checkout_change(worktree: &Worktree) -> Option<CheckoutChange> {
 
 /// The task's first line as the subject, so the branch's log says what each
 /// run did.
-pub(crate) fn commit_message(task: &str, run: &RunId, agent: &str, account: &str) -> String {
+pub(crate) fn commit_message(task: &str, run: &RunId, agent: &AgentName, account: &AccountName) -> String {
     format!(
         "{}\n\nbrigade run {run}: {agent} on the {account} account\n",
         subject(task)

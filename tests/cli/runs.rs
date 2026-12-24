@@ -6,7 +6,7 @@ use super::*;
 fn read_only_codex_run_prints_the_reply_and_how_to_continue() {
     let sandbox = Sandbox::new();
     let roster = roster_file::built_in();
-    let model = &roster.agent("sol").unwrap().routes.first.model;
+    let model = &roster.find_agent("sol").unwrap().routes.first.model;
     let output = sandbox.brigade(&["run", "sol", "--effort", "high", "find", "the", "bug"]);
     assert!(output.status.success(), "{}", stderr(&output));
 
@@ -300,7 +300,14 @@ fn the_call_can_choose_the_model_and_otherwise_leaves_effort_to_the_harness() {
 #[test]
 fn an_agy_model_id_with_an_effort_suffix_runs_at_that_effort() {
     let sandbox = Sandbox::new();
-    let model = sandbox.roster().agent("helium").unwrap().routes.first.model.clone();
+    let model = sandbox
+        .roster()
+        .find_agent("helium")
+        .unwrap()
+        .routes
+        .first
+        .model
+        .clone();
     let low = format!("{model}-low");
     let output = sandbox.brigade(&["run", "helium", "--model", &low, "go"]);
     assert!(output.status.success(), "{}", stderr(&output));

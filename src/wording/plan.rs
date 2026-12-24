@@ -2,6 +2,7 @@ use super::{Kinded, Reader, RunOption};
 use brigade_backend::plan::PlanError;
 use brigade_backend::settings::MAX_DEPTH;
 use brigade_domain::effort;
+use brigade_domain::names::AccountName;
 use brigade_domain::plan::{Blank, NamedBy, Refusal, RouteEfforts, RouteRole, Unset};
 use brigade_domain::roster::{FallbackError, NoAgent, turned_off_by};
 use brigade_domain::words::listing;
@@ -183,7 +184,7 @@ fn unset(Unset { var, role, .. }: &Unset, reader: Reader<'_>) -> String {
         RouteRole::First => unset,
         RouteRole::Later { first_account } => format!(
             "{unset}; {} runs without that route",
-            RunOption::Account.given_for(first_account, reader)
+            RunOption::Account.given_for(first_account.as_str(), reader)
         ),
         RouteRole::Fallback {
             of,
@@ -203,14 +204,15 @@ fn unset(Unset { var, role, .. }: &Unset, reader: Reader<'_>) -> String {
 }
 
 /// "claude, codex and agy".
-fn and_list(names: &[String]) -> String {
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+fn and_list(accounts: &[AccountName]) -> String {
+    let names: Vec<&str> = accounts.iter().map(AccountName::as_str).collect();
     listing(&names, "and")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::named;
     use brigade_backend::worktree::CantBranch;
     use brigade_domain::effort::Effort;
     use brigade_domain::harness::BuiltIn;
@@ -221,11 +223,11 @@ mod tests {
 
     fn unset(role: RouteRole) -> Refusal {
         Refusal::UnsetVar(Box::new(Unset {
-            agent: "lab".into(),
-            account: "second".into(),
+            agent: named("lab"),
+            account: named("second"),
             var: UnsetVar {
                 name: "LAB_MODEL".into(),
-                needed_by: NeededBy::route("lab", "second"),
+                needed_by: NeededBy::route(&named("lab"), &named("second")),
                 gap: VarGap::Unset,
             },
             role,
@@ -234,7 +236,7 @@ mod tests {
 
     fn fallback(named_by: NamedBy) -> RouteRole {
         RouteRole::Fallback {
-            of: "reader".into(),
+            of: named("reader"),
             named_by,
         }
     }
@@ -251,15 +253,15 @@ mod tests {
     fn a_refusal_over_an_agent_or_account_says_what_the_roster_has() {
         let said = |refusal: Refusal| (refusal.kind(), refusal.message(Reader::CommandLine));
         let doesnt_offer = |offered_by: &[&str], turned_off: Option<TurnOff>| Refusal::AccountDoesntOffer {
-            account: "side".into(),
-            agent: "reader".into(),
-            offered_by: offered_by.iter().map(|account| account.to_string()).collect(),
+            account: named("side"),
+            agent: named("reader"),
+            offered_by: offered_by.iter().map(|account| named(account)).collect(),
             turned_off: turned_off.map(Box::new),
         };
         assert_eq!(
             said(Refusal::NoAccount(NoAccount::Unknown {
                 name: "nope".into(),
-                known: vec!["work".into(), "home".into(), "side".into()],
+                known: vec![named("work"), named("home"), named("side")],
             })),
             (
                 "no_such_account",
@@ -301,7 +303,7 @@ mod tests {
         );
         assert_eq!(
             said(Refusal::Fallback {
-                agent: "reader".into(),
+                agent: named("reader"),
                 error: FallbackError::NoAgent(NoAgent::TurnedOff {
                     name: "writer".into(),
                     by: vec![turn_off("side", Switch::DisabledAgents)],
@@ -334,7 +336,7 @@ mod tests {
         };
         assert_eq!(Refusal::NoAgent(not_offered.clone()).kind(), "not_offered");
         let as_fallback = Refusal::Fallback {
-            agent: "reader".into(),
+            agent: named("reader"),
             error: FallbackError::NoAgent(not_offered),
         };
         assert_eq!(as_fallback.kind(), "fallback_not_offered");
@@ -344,15 +346,15 @@ mod tests {
     fn an_effort_no_route_takes_is_answered_with_what_each_takes() {
         use Effort::*;
         let refusal = Refusal::EffortNotTaken {
-            agent: "reader".into(),
+            agent: named("reader"),
             routes: vec![
                 RouteEfforts {
-                    account: "work".into(),
+                    account: named("work"),
                     harness: BuiltIn::Claude.into(),
                     takes: vec![Low, Medium, High, Xhigh, Max],
                 },
                 RouteEfforts {
-                    account: "home".into(),
+                    account: named("home"),
                     harness: BuiltIn::Agy.into(),
                     takes: vec![Low, Medium, High],
                 },
@@ -372,7 +374,7 @@ mod tests {
             &PlanError::TooDeep { depth: MAX_DEPTH },
             &Refusal::NoAgent(NoAgent::Unknown {
                 name: "nope".into(),
-                known: vec!["reader".into()],
+                known: vec![named("reader")],
             }),
             &Refusal::NoAgent(NoAgent::NotOffered {
                 name: "spare".into(),
@@ -380,37 +382,37 @@ mod tests {
             }),
             &Refusal::NoAccount(NoAccount::Unknown {
                 name: "nope".into(),
-                known: vec!["work".into()],
+                known: vec![named("work")],
             }),
             &Refusal::AccountDoesntOffer {
-                account: "side".into(),
-                agent: "reader".into(),
-                offered_by: vec!["work".into()],
+                account: named("side"),
+                agent: named("reader"),
+                offered_by: vec![named("work")],
                 turned_off: None,
             },
             &Refusal::ResumeNeedsAccount {
-                agent: "reader".into(),
-                accounts: vec!["work".into(), "home".into()],
+                agent: named("reader"),
+                accounts: vec![named("work"), named("home")],
             },
             &Refusal::EffortNotTaken {
-                agent: "reader".into(),
+                agent: named("reader"),
                 routes: vec![RouteEfforts {
-                    account: "home".into(),
+                    account: named("home"),
                     harness: BuiltIn::Agy.into(),
                     takes: vec![Effort::Low],
                 }],
             },
             &Refusal::CantResume {
-                agent: "reader".into(),
+                agent: named("reader"),
                 harness: BuiltIn::Agy.into(),
             },
             &Refusal::Fallback {
-                agent: "reader".into(),
+                agent: named("reader"),
                 error: FallbackError::ItSelf,
             },
             &unset(RouteRole::First),
             &unset(RouteRole::Later {
-                first_account: "first".into(),
+                first_account: named("first"),
             }),
             &unset(fallback(NamedBy::Call)),
             &unset(fallback(NamedBy::Roster)),
@@ -465,7 +467,7 @@ mod tests {
             (RouteRole::First, "", ""),
             (
                 RouteRole::Later {
-                    first_account: "first".into(),
+                    first_account: named("first"),
                 },
                 "; --account first runs without that route",
                 "; `\"account\": \"first\"` runs without that route",

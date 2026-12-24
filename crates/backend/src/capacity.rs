@@ -10,6 +10,7 @@ use crate::standing;
 use crate::usage::{self, ReadError};
 use brigade_domain::capacity::{self, AccountCapacity, ListedAgent};
 use brigade_domain::limits::{AccountState, At};
+use brigade_domain::names::AccountName;
 use brigade_domain::roster::{NoAccount, Roster};
 use brigade_domain::run_id::RunId;
 use brigade_domain::run_status::RunStatus;
@@ -30,8 +31,8 @@ pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Ac
 }
 
 /// The waiting runs on each account, each on the route holding it.
-fn waiting(settings: &Settings) -> Result<BTreeMap<String, usize>, Unreadable> {
-    let mut waiting: BTreeMap<String, usize> = BTreeMap::new();
+fn waiting(settings: &Settings) -> Result<BTreeMap<AccountName, usize>, Unreadable> {
+    let mut waiting: BTreeMap<AccountName, usize> = BTreeMap::new();
     for run in standing::list_in(settings, Some(RunStatus::Waiting))? {
         let on_account = waiting.entry(run.route.account).or_default();
         *on_account = on_account.saturating_add(1);
@@ -57,7 +58,7 @@ pub fn agents<'a>(settings: &Settings, roster: &'a Roster, now: u64) -> Result<V
 /// record.
 #[derive(Debug)]
 pub struct RefreshFailure {
-    pub account: String,
+    pub account: AccountName,
     pub what: Refreshed,
     pub error: RefreshError,
 }
@@ -107,7 +108,7 @@ pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFai
                 .collect::<Vec<_>>(),
         )
     });
-    let record = |account: &str, change: &dyn Fn(&mut AccountState)| {
+    let record = |account: &AccountName, change: &dyn Fn(&mut AccountState)| {
         accounts::update(settings, account, change)
             .saved()
             .map_err(RefreshError::Unrecorded)
@@ -148,19 +149,20 @@ pub enum ClearError {
     State(String),
 }
 
-/// Forgets every limit and used-up quota on `account`, one of the roster's.
+/// Forgets every limit and used-up quota on the account a caller names, one of
+/// the roster's.
 /// State that can't be read is replaced.
 pub fn clear(settings: &Settings, roster: &Roster, account: &str) -> Result<Cleared, ClearError> {
     // The name becomes a file name, so it has to be an account's.
-    roster.find_account(account).map_err(ClearError::NoAccount)?;
+    let account = roster.find_account(account).map_err(ClearError::NoAccount)?;
     let alive = |id: &RunId| runs::is_going(settings, id);
-    accounts::clear(settings, account, At::new(settings.now(), &alive)).map_err(ClearError::State)
+    accounts::clear(settings, &account.name, At::new(settings.now(), &alive)).map_err(ClearError::State)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::settings;
+    use crate::fixtures::{named, settings};
     use crate::roster_file;
     use brigade_domain::capacity::{AccountAvailability, RouteState};
     use brigade_domain::limits::{Forgot, Scope};
@@ -244,7 +246,7 @@ mod tests {
             .iter()
             .map(|agent| {
                 let accounts = agent.routes.iter().map(|route| route.account.name.as_str());
-                (agent.name, accounts.collect())
+                (agent.name.as_str(), accounts.collect())
             })
             .collect();
         assert_eq!(
@@ -255,7 +257,7 @@ mod tests {
                 ("editor", vec!["work"]),
             ]
         );
-        assert_eq!(roster.names(), ["reader", "writer", "editor"]);
+        assert_eq!(roster.names(), [&named("reader"), &named("writer"), &named("editor")]);
 
         let accounts = capacity(&settings, &roster, 0).unwrap();
         let on_work: Vec<&str> = accounts[1].agents.iter().map(|agent| agent.name.as_str()).collect();
@@ -359,7 +361,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         let limit = |account: &str| {
-            accounts::update(&settings, account, |state| {
+            accounts::update(&settings, &named(account), |state| {
                 state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_000);
             })
             .saved()
@@ -394,7 +396,7 @@ mod tests {
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
-        accounts::update(&settings, "lab", |state| {
+        accounts::update(&settings, &named("lab"), |state| {
             state.record_limit(
                 &Scope::Model("example-model-70b".into()),
                 "out of usage",
@@ -480,9 +482,11 @@ mod tests {
     }
 
     fn serving(settings: &Settings, account: &str, model: &str) {
-        accounts::update(settings, account, |state| state.serving = vec![model.to_string()])
-            .saved()
-            .unwrap();
+        accounts::update(settings, &named(account), |state| {
+            state.serving = vec![model.to_string()]
+        })
+        .saved()
+        .unwrap();
     }
 
     #[test]
@@ -603,7 +607,7 @@ mod tests {
         let no_such = |account: &str| {
             Err(ClearError::NoAccount(NoAccount::Unknown {
                 name: account.into(),
-                known: vec!["claude".into(), "codex".into(), "agy".into()],
+                known: vec![named("claude"), named("codex"), named("agy")],
             }))
         };
         assert_eq!(clear(&settings, &roster, "../elsewhere"), no_such("../elsewhere"));
@@ -613,14 +617,14 @@ mod tests {
         );
 
         // An account the roster no longer has, with state from when it did.
-        accounts::update(&settings, "retired", |state| {
+        accounts::update(&settings, &named("retired"), |state| {
             state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_000);
         })
         .saved()
         .unwrap();
         assert_eq!(clear(&settings, &roster, "retired"), no_such("retired"));
 
-        accounts::update(&settings, "agy", |state| {
+        accounts::update(&settings, &named("agy"), |state| {
             state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_000);
         })
         .saved()

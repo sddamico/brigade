@@ -85,6 +85,7 @@ fn parse(text: &str, origin: Origin) -> Result<RosterFile, LoadError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::named;
     use brigade_domain::effort::Effort;
     use brigade_domain::harness::{BuiltIn, Harness, Host};
     use brigade_domain::names::NAME_RULE;
@@ -102,7 +103,7 @@ mod tests {
     }
 
     fn routes<'a>(roster: &'a Roster, name: &str) -> Vec<&'a Route> {
-        roster.agent(name).unwrap().routes.iter().collect()
+        roster.find_agent(name).unwrap().routes.iter().collect()
     }
 
     fn route_accounts<'a>(roster: &'a Roster, name: &str) -> Vec<&'a str> {
@@ -127,8 +128,8 @@ mod tests {
             "#,
         );
         let roster = load(file.path()).unwrap();
-        assert_eq!(roster.names().iter().filter(|n| **n == "opus").count(), 1);
-        let opus = roster.agent("opus").unwrap();
+        assert_eq!(roster.names().iter().filter(|n| n.as_str() == "opus").count(), 1);
+        let opus = roster.find_agent("opus").unwrap();
         assert_eq!(opus.description, "A test agent", "as the catalog writes it");
         assert_eq!(opus.benchmark.as_ref().map(|b| b.intelligence), Some(42.0));
 
@@ -208,7 +209,7 @@ mod tests {
         );
         let roster = load(file.path()).unwrap();
         assert!(
-            roster.agent("sonnet").is_none(),
+            roster.agent(&named("sonnet")).is_none(),
             "the user's claude account leaves sonnet out"
         );
         assert_eq!(route_accounts(&roster, "lab-claude"), ["local"]);
@@ -216,8 +217,8 @@ mod tests {
         assert_eq!(lab_claude.env["ANTHROPIC_BASE_URL"], "$LAB_SERVER");
         assert_eq!(lab_claude.effort, Some(Effort::Medium));
         assert_eq!(route_accounts(&roster, "lab-codex"), ["local"]);
-        assert_eq!(roster.account("local").unwrap().source, Source::User);
-        assert_eq!(roster.account("codex").unwrap().source, Source::BuiltIn);
+        assert_eq!(roster.find_account("local").unwrap().source, Source::User);
+        assert_eq!(roster.find_account("codex").unwrap().source, Source::BuiltIn);
         let names: Vec<&str> = roster.accounts().iter().map(|a| a.name.as_str()).collect();
         let built_in = built_in();
         let mut expected: Vec<&str> = built_in.accounts().iter().map(|a| a.name.as_str()).collect();
@@ -251,7 +252,7 @@ mod tests {
         let reader = routes(&roster, "reader")[0];
         assert_eq!(roster.account_of(reader).max_runs, Some(2));
         assert_eq!(
-            roster.account("idle").unwrap().max_runs,
+            roster.find_account("idle").unwrap().max_runs,
             Some(3),
             "an account has its cap whether or not it offers an agent"
         );
@@ -930,13 +931,13 @@ mod tests {
         );
         let roster = load(file.path()).unwrap();
         assert_eq!(route_accounts(&roster, "opus"), ["claude", "agy"]);
-        assert_eq!(roster.agent("opus").unwrap().fallback.as_deref(), Some("sol"));
+        assert_eq!(roster.find_agent("opus").unwrap().fallback, Some(named("sol")));
         assert_eq!(
-            roster.agent("sol").unwrap().fallback.as_deref(),
-            Some("opus"),
+            roster.find_agent("sol").unwrap().fallback,
+            Some(named("opus")),
             "a fallback can name a built-in account's agent"
         );
-        assert_eq!(roster.agent("neon").unwrap().fallback, None);
+        assert_eq!(roster.find_agent("neon").unwrap().fallback, None);
     }
 
     #[test]
@@ -966,7 +967,7 @@ mod tests {
         );
         assert_eq!(
             roster.find_agent("opus").map(|agent| &agent.name),
-            Ok(&"opus".to_string()),
+            Ok(&named("opus")),
             "the claude account still offers it"
         );
     }
@@ -1237,7 +1238,8 @@ mod tests {
 
     #[test]
     fn a_fallback_is_between_two_agents_of_the_roster() {
-        let known: Vec<String> = built_in().names().into_iter().map(String::from).collect();
+        let built_in = built_in();
+        let known = built_in.names();
         let offer_haiku = "the catalog has it for claude, so declare an account in your roster with `harness = \"claude\"` and \
              `agents = [\"haiku\"]`";
         for (fallbacks, problem) in [
@@ -1246,7 +1248,7 @@ mod tests {
                 "sol = \"nope\"",
                 FallbackError::NoAgent(NoAgent::Unknown {
                     name: "nope".into(),
-                    known: known.clone(),
+                    known: known.iter().map(|&name| name.clone()).collect(),
                 })
                 .to_string(),
             ),
@@ -1254,7 +1256,7 @@ mod tests {
                 "nope = \"sol\"",
                 format!(
                     "has a fallback, but isn't in the roster; try one of: {}",
-                    known.join(", ")
+                    known.iter().map(|name| name.as_str()).collect::<Vec<_>>().join(", ")
                 ),
             ),
             (
@@ -1507,8 +1509,8 @@ args = ["--example-flag"]
     #[test]
     fn every_agent_name_makes_a_valid_run_id() {
         let roster = built_in();
-        let names = roster.names().into_iter().chain(["a", "lab-claude", "x9-"]);
-        for name in names {
+        let others = ["a", "lab-claude", "x9-"].map(named);
+        for name in roster.names().into_iter().chain(&others) {
             for token in [0, 0xab_cdef, u32::MAX] {
                 let id = RunId::new(name, token);
                 assert_eq!(RunId::parse(id.as_str()), Ok(id.clone()), "{id}");

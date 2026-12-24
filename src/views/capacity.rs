@@ -14,6 +14,7 @@ use brigade_domain::effort::Effort;
 use brigade_domain::limits::{
     Cause, Covers, Forgot, Lifts, LimitInEffect, Quota, Scope, Usage, UsageStatus, UsedUp, Window,
 };
+use brigade_domain::names::AgentName;
 use brigade_domain::plan::{RouteRole, Unset};
 use brigade_domain::roster::{Benchmark, BenchmarkSource, Roster, Route, Source};
 use brigade_domain::vars::{UnsetVar, needs};
@@ -565,7 +566,7 @@ impl AccountView {
             serving,
         } = account;
         AccountView {
-            account,
+            account: account.to_string(),
             agents: agents.into_iter().map(AccountAgentView::new).collect(),
             max_runs,
             running,
@@ -593,7 +594,7 @@ impl AccountAgentView {
     fn new(agent: AgentCapacity) -> AccountAgentView {
         let AgentCapacity { name, model, state } = agent;
         AccountAgentView {
-            name,
+            name: name.to_string(),
             model,
             state: RouteStateView::of(state),
         }
@@ -662,12 +663,14 @@ impl RefusedView {
             role,
         } = unset;
         RefusedView {
-            agent,
-            account,
+            agent: agent.to_string(),
+            account: account.to_string(),
             needs: needs(&name, gap),
             route: match role {
                 RouteRole::First => RefusedRouteView::First,
-                RouteRole::Later { first_account } => RefusedRouteView::Later { first_account },
+                RouteRole::Later { first_account } => RefusedRouteView::Later {
+                    first_account: first_account.to_string(),
+                },
                 RouteRole::Fallback { of: _, named_by: _ } => RefusedRouteView::Fallback,
             },
         }
@@ -693,7 +696,7 @@ impl AgentView {
             best_for: best_for.map(String::from),
             benchmark: benchmark.map(BenchmarkView::new),
             served_model: served_model.map(String::from),
-            fallback: fallback.map(String::from),
+            fallback: fallback.map(AgentName::to_string),
             free,
             refused: refused.map(|unset| RefusedView::new(*unset)),
             routes: routes.into_iter().map(RouteView::new).collect(),
@@ -802,7 +805,7 @@ impl RouteView {
             args: _,
         } = route;
         RouteView {
-            account: account.name.clone(),
+            account: account.name.to_string(),
             harness: harness.name().to_string(),
             product: harness.product().to_string(),
             model,
@@ -850,7 +853,7 @@ impl RefreshFailureView {
         RefreshFailureView {
             kind: failure.kind(),
             message: failure.message(reader),
-            account: failure.account,
+            account: failure.account.to_string(),
             what: match failure.what {
                 Refreshed::Usage => "usage",
                 Refreshed::ServedModels => "served_models",
@@ -1054,7 +1057,7 @@ fn refreshed(settings: &Settings, roster: &Roster, refresh: bool, reader: Reader
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{field_names, settings};
+    use crate::testing::{field_names, named, settings};
     use brigade_backend::accounts;
     use brigade_backend::json;
     use brigade_backend::roster_file;
@@ -1113,7 +1116,7 @@ mod tests {
             resets_at: Some(9_000),
             covers: Covers::All,
         };
-        accounts::update(&settings, "lab", |state| {
+        accounts::update(&settings, &named("lab"), |state| {
             state.record_quotas(
                 vec![
                     quota("most left", 0.93),
@@ -1142,7 +1145,7 @@ mod tests {
         let roster = lab_roster();
         let dir = tempfile::tempdir().unwrap();
         let settings = settings(dir.path());
-        accounts::update(&settings, "lab", |state| {
+        accounts::update(&settings, &named("lab"), |state| {
             state.record_limit(
                 &Scope::Model("example-model-70b".into()),
                 "out of usage",
@@ -1221,7 +1224,7 @@ mod tests {
             covers,
         };
         let account = AccountCapacity {
-            account: "lab".into(),
+            account: named("lab"),
             agents: Vec::new(),
             max_runs: Some(2),
             running: 1,
@@ -1344,7 +1347,7 @@ mod tests {
         );
         assert_eq!(
             shown(Cleared::Replaced(Unreadable {
-                account: "lab".into(),
+                account: named("lab"),
                 file: "/state/accounts/lab.json".into(),
                 error: "expected ident".into(),
             })),

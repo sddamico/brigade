@@ -153,7 +153,7 @@ fn account_limited_too(settings: &Settings, record: &RunRecord, state: &State) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixtures::{FixedClock, neon, settings, waiting_run_on};
+    use crate::fixtures::{FixedClock, named, neon, settings, waiting_run_on};
     use crate::json;
     use crate::lock::write_atomic;
     use crate::runs::{LeftBehind, RunError, Why};
@@ -167,7 +167,7 @@ mod tests {
     /// neon on `account`, which serves one run at a time.
     fn one_at_a_time(account: &str) -> StoredRoute {
         StoredRoute {
-            account: account.into(),
+            account: named(account),
             max_runs: Some(1),
             ..neon()
         }
@@ -191,7 +191,7 @@ mod tests {
 
     /// Hits a limit on `account` until `until`.
     fn hit(settings: &Settings, account: &str, scope: Scope, until: u64) -> Limited {
-        let limit = accounts::update(settings, account, |state| {
+        let limit = accounts::update(settings, &named(account), |state| {
             state.record_limit(&scope, "out of credits", Some(until), settings.now())
         });
         Limited::new(true, limit.saved().unwrap())
@@ -214,7 +214,7 @@ mod tests {
 
         let stands = standing(&settings, &run).unwrap();
         assert_eq!((&stands.state, held(&stands)), (&State::Waiting, Some(&FULL)));
-        assert_eq!(stands.hold.unwrap().route.account, "full");
+        assert_eq!(stands.hold.unwrap().route.account, named("full"));
         let listed = list_in(&settings, Some(RunStatus::Waiting)).unwrap();
         let listed: Vec<_> = listed
             .iter()
@@ -282,7 +282,7 @@ mod tests {
         meanwhile(&settings, &clock, &id, take_second);
         let stands = standing(&settings, &run).unwrap();
         assert_eq!(stands.state, State::Running);
-        assert_eq!(stands.record.route().account, "second");
+        assert_eq!(stands.record.route().account, named("second"));
     }
 
     #[test]
@@ -338,10 +338,10 @@ mod tests {
         let (id, run) = waiting_run_on(&settings, vec![one_at_a_time("damaged"), one_at_a_time("other")]);
         damage(&settings, "damaged");
         match standing(&settings, &run) {
-            Err(StandingError::Account(error)) => assert_eq!(error.account, "damaged"),
+            Err(StandingError::Account(error)) => assert_eq!(error.account, named("damaged")),
             other => panic!("what holds it can't be read: {other:?}"),
         }
-        assert_eq!(list_in(&settings, None).unwrap_err().account, "damaged");
+        assert_eq!(list_in(&settings, None).unwrap_err().account, named("damaged"));
 
         // It gets to run once its first route has been read, and before the
         // second turns out to be damaged.

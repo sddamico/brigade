@@ -1,3 +1,4 @@
+use crate::names::{AccountName, AgentName};
 use crate::prelude::*;
 use alloc::collections::BTreeMap;
 use core::fmt;
@@ -32,17 +33,17 @@ impl fmt::Debug for Env {
 /// What a template with an unset variable belongs to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum NeededBy {
-    Route { agent: String, account: String },
-    Account(String),
+    Route { agent: AgentName, account: AccountName },
+    Account(AccountName),
     Harness(String),
-    ModelsUrl(String),
+    ModelsUrl(AccountName),
 }
 
 impl NeededBy {
-    pub fn route(agent: &str, account: &str) -> Self {
+    pub fn route(agent: &AgentName, account: &AccountName) -> Self {
         Self::Route {
-            agent: agent.to_owned(),
-            account: account.to_owned(),
+            agent: agent.clone(),
+            account: account.clone(),
         }
     }
 
