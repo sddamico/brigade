@@ -25,9 +25,13 @@ use crate::settings::Settings;
 use crate::standing::{self, Standing, standing};
 use crate::time::DAY_SECS;
 use crate::views;
+use crate::views::capacity::{
+    AccountStateView, AgentsReport, CapacityReport, Described, LimitHold, ReportFields, RouteStateView,
+};
 use crate::views::event::EventView;
 use crate::views::run::{CancelStatus, CancelView, RunView};
 use crate::wording::{Kinded, Reader};
+use crate::words::listing;
 use serde::de::value::StrDeserializer;
 use serde::de::{DeserializeOwned, EnumAccess, Error as _, Unexpected, VariantAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -1106,25 +1110,21 @@ impl Tool {
             "maximum": LONGEST_WAIT_SECS,
             "description": format!("Seconds to wait, at most {LONGEST_WAIT_SECS} (the default)"),
         });
-        let refresh_failures = "`refresh_failures` lists what a refresh couldn't read, each with its `account`, \
-            `what` (usage or served_models), `kind` and `message`; the rest is then as it was last read. \
-            `roster_warnings` lists what in the user's roster loads but does nothing, each with a `kind` and a \
-            `message` to pass on to the user.";
         let mut schema = match self {
             Tool::Agents => json!({
                 "name": self,
                 "title": "Agents",
                 "description": format!(
-                    "Every brigade agent, in `agents`: its `description` (what it is), what it's best for, its \
+                    "Every brigade agent, in `{}`: its `description` (what it is), what it's best for, its \
                      benchmark (an intelligence score, and the cost and minutes of one benchmark task), and its \
-                     routes, each with the `product` it runs in there and its `state` (free; full, so a run waits \
-                     for a slot; limited, with `limit.until` or `limit.retry_at`; probing, while run `limit.probe` \
-                     tries a limit whose backoff ran out and other runs wait for it; or unset_var, when its model, \
-                     env or args need the variable `var`, which isn't set, so `run` refuses the agent) and the \
+                     routes, each with the `product` it runs in there and its `state` ({}) and the \
                      quotas covering it. An agent's `free` is true when a run would start now: one of its routes \
                      is free, or they are all limited and one of its fallback's is free, and none of them, or of \
-                     its fallback's, is unset_var. {refresh_failures} Start here \
-                     to pick an agent for a task."
+                     its fallback's, is unset_var. {} Start here \
+                     to pick an agent for a task.",
+                    AgentsReport::FIELDS.primary,
+                    described_semicolon_list(&RouteStateView::described()),
+                    described_companion_fields(&AgentsReport::FIELDS),
                 ),
                 "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
                 "annotations": { "readOnlyHint": true },
@@ -1133,14 +1133,15 @@ impl Tool {
                 "name": self,
                 "title": "Capacity",
                 "description": format!(
-                    "Every account, in `accounts`: its `state` (free; full; limited or probing, with the `limit` \
-                     on the whole account; every_model_limited; every_agent_unset_var, when each of its agents \
-                     needs a variable that isn't set; no_agents; or turned_off, \
-                     listed only until the runs still on it end), its agents and what holds each back (a limit, \
+                    "Every account, in `{}`: its `state` ({}), its agents and what holds each back (a limit, \
                      or unset_var with the `var` it needs), runs going against its max_runs, its quotas, and in \
-                     `other_limits` the limits on models no route uses, each with its `state` (limited or probing) \
+                     `other_limits` the limits on models no route uses, each with its `state` ({}) \
                      and `limit`: `model`, `since`, `message` or `quota`, and `until`, `retry_at` or `probe`. \
-                     {refresh_failures}"
+                     {}",
+                    CapacityReport::FIELDS.primary,
+                    described_semicolon_list(&AccountStateView::described()),
+                    listing(&LimitHold::state_names(), "or"),
+                    described_companion_fields(&CapacityReport::FIELDS),
                 ),
                 "inputSchema": { "type": "object", "properties": { "refresh": refresh } },
                 "annotations": { "readOnlyHint": true },
@@ -1306,6 +1307,29 @@ impl Tool {
 fn described_states() -> String {
     RunStatus::ALL
         .map(|status| format!("`{status}`: {}.", status.described()))
+        .join(" ")
+}
+
+/// Output states for a parenthetical list: `` `a`: ...; `b`: ...; or `c`: ... ``.
+fn described_semicolon_list(states: &[Described]) -> String {
+    let items: Vec<String> = states
+        .iter()
+        .map(|state| format!("`{}`: {}", state.name, state.meaning))
+        .collect();
+    match items.as_slice() {
+        [] => String::new(),
+        [only] => only.clone(),
+        [rest @ .., last] => format!("{}; or {last}", rest.join("; ")),
+    }
+}
+
+/// Sentences for a report's companion fields: `` `a` lists .... `b` lists .... ``.
+fn described_companion_fields(fields: &ReportFields) -> String {
+    fields
+        .rest
+        .iter()
+        .map(|field| format!("`{}` lists {}.", field.name, field.described))
+        .collect::<Vec<_>>()
         .join(" ")
 }
 

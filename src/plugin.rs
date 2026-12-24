@@ -17,6 +17,7 @@ use crate::roster_file;
 use crate::runs::KEEP_RUNS;
 use crate::settings::{DEFAULT_LEASE_SECS, MAX_DEPTH};
 use crate::time::DAY_SECS;
+use crate::views::capacity::{AccountStateView, AgentsReport, CapacityReport, Described, ReportFields, RouteStateView};
 use crate::words::listing;
 use serde_json::json;
 use std::collections::HashSet;
@@ -58,7 +59,7 @@ impl Skill {
     fn values(self, agents: &[Listed]) -> Vec<(String, String)> {
         match self {
             Skill::Brigade => brigade_skill_values(agents),
-            Skill::Orchestrate => Vec::new(),
+            Skill::Orchestrate => orchestrate_skill_values(),
         }
     }
 }
@@ -357,6 +358,11 @@ fn brigade_skill_values(agents: &[Listed]) -> Vec<(String, String)> {
         ("limited_exit_code", EXIT_LIMITED.to_string()),
         ("keep_runs_days", (KEEP_RUNS.as_secs() / DAY_SECS).to_string()),
         ("forward", FORWARD.to_string()),
+        (
+            "capacity_report_fields",
+            described_report_fields(&CapacityReport::FIELDS),
+        ),
+        ("account_states", described_states(&AccountStateView::described())),
     ]
     .into_iter()
     .map(|(name, value)| (name.to_string(), value))
@@ -367,6 +373,39 @@ fn brigade_skill_values(agents: &[Listed]) -> Vec<(String, String)> {
         values.push((format!("{}_forwarded", host.name()), listing(&forwarded, "and")));
     }
     values
+}
+
+/// The output states and report fields the orchestrate skill's template names.
+fn orchestrate_skill_values() -> Vec<(String, String)> {
+    [
+        ("agents_report_fields", described_report_fields(&AgentsReport::FIELDS)),
+        ("route_states", described_states(&RouteStateView::described())),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value))
+    .collect()
+}
+
+/// Output states for prose: `` `a` (...), `b` (...) or `c` (...) ``.
+fn described_states(states: &[Described]) -> String {
+    let items: Vec<String> = states
+        .iter()
+        .map(|state| format!("`{}` ({})", state.name, state.meaning))
+        .collect();
+    let refs: Vec<&str> = items.iter().map(String::as_str).collect();
+    listing(&refs, "or")
+}
+
+/// A report's fields for prose: `` `primary`, `a` and `b`. `a` lists .... `b` lists ... ``
+/// with no trailing full stop so the template supplies the sentence's own.
+fn described_report_fields(fields: &ReportFields) -> String {
+    let names: Vec<String> = fields.names().map(|name| format!("`{name}`")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let mut parts = vec![listing(&refs, "and")];
+    for field in fields.rest {
+        parts.push(format!("`{}` lists {}", field.name, field.described));
+    }
+    parts.join(". ")
 }
 
 /// `model: "<first>"` (or `<second>`, ...), for a subagent tool's model.

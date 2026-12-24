@@ -116,6 +116,33 @@ impl LiftsView {
     }
 }
 
+/// One `state` value a view prints in `--json` and MCP output, with what it
+/// means, as a phrase with no full stop, parentheses or semicolons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Described {
+    pub name: &'static str,
+    pub meaning: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[cfg_attr(test, serde(rename_all = "snake_case"))]
+enum LimitState {
+    Limited,
+    Probing,
+}
+
+impl LimitState {
+    const ALL: [LimitState; 2] = [LimitState::Limited, LimitState::Probing];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            LimitState::Limited => "limited",
+            LimitState::Probing => "probing",
+        }
+    }
+}
+
 /// A limit in effect under the state it gives the route or account it
 /// holds back.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -158,6 +185,67 @@ impl LimitHold {
             LimitHold::Limited { limit } | LimitHold::Probing { limit } => limit,
         }
     }
+
+    /// Every `state` value a `LimitHold` prints, in order.
+    pub fn state_names() -> Vec<&'static str> {
+        LimitState::ALL.into_iter().map(LimitState::as_str).collect()
+    }
+
+    #[cfg(test)]
+    fn state_name(&self) -> LimitState {
+        match self {
+            LimitHold::Limited { .. } => LimitState::Limited,
+            LimitHold::Probing { .. } => LimitState::Probing,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[cfg_attr(test, serde(rename_all = "snake_case"))]
+enum RouteStateName {
+    Free,
+    Full,
+    Limited,
+    Probing,
+    UnsetVar,
+}
+
+impl RouteStateName {
+    const ALL: [RouteStateName; 5] = [
+        RouteStateName::Free,
+        RouteStateName::Full,
+        RouteStateName::Limited,
+        RouteStateName::Probing,
+        RouteStateName::UnsetVar,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            RouteStateName::Free => "free",
+            RouteStateName::Full => "full",
+            RouteStateName::Limited => "limited",
+            RouteStateName::Probing => "probing",
+            RouteStateName::UnsetVar => "unset_var",
+        }
+    }
+
+    fn described(self) -> &'static str {
+        match self {
+            RouteStateName::Free => "can take a run now",
+            RouteStateName::Full => "its account is running all the runs it takes, so a run waits for a slot",
+            RouteStateName::Limited => {
+                "held by a usage limit, with `limit.until`, or `limit.retry_at` when the reset time isn't known"
+            }
+            RouteStateName::Probing => {
+                "run `limit.probe` is trying a limit whose backoff ran out, and other runs wait for it"
+            }
+            RouteStateName::UnsetVar => {
+                "its model, env or args need the variable `var`, which isn't set or leaves its model blank, so a run \
+                 that would take it is refused"
+            }
+        }
+    }
 }
 
 /// `RouteState`, with the `limit` holding the route back when one does.
@@ -187,6 +275,82 @@ impl RouteStateView {
                 var,
             },
             RouteState::Limited(limit) => RouteStateView::Held(LimitHold::of(limit)),
+        }
+    }
+
+    /// Every `state` value a route prints in `--json` and MCP output, in
+    /// order, with what each means.
+    pub fn described() -> Vec<Described> {
+        RouteStateName::ALL
+            .into_iter()
+            .map(|state| Described {
+                name: state.as_str(),
+                meaning: state.described(),
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn state_name(&self) -> RouteStateName {
+        match self {
+            RouteStateView::Free => RouteStateName::Free,
+            RouteStateView::Full => RouteStateName::Full,
+            RouteStateView::Held(LimitHold::Limited { .. }) => RouteStateName::Limited,
+            RouteStateView::Held(LimitHold::Probing { .. }) => RouteStateName::Probing,
+            RouteStateView::UnsetVar { .. } => RouteStateName::UnsetVar,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[cfg_attr(test, serde(rename_all = "snake_case"))]
+enum AccountStateName {
+    Free,
+    Full,
+    Limited,
+    Probing,
+    EveryModelLimited,
+    EveryAgentUnsetVar,
+    NoAgents,
+    TurnedOff,
+}
+
+impl AccountStateName {
+    const ALL: [AccountStateName; 8] = [
+        AccountStateName::Free,
+        AccountStateName::Full,
+        AccountStateName::Limited,
+        AccountStateName::Probing,
+        AccountStateName::EveryModelLimited,
+        AccountStateName::EveryAgentUnsetVar,
+        AccountStateName::NoAgents,
+        AccountStateName::TurnedOff,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            AccountStateName::Free => "free",
+            AccountStateName::Full => "full",
+            AccountStateName::Limited => "limited",
+            AccountStateName::Probing => "probing",
+            AccountStateName::EveryModelLimited => "every_model_limited",
+            AccountStateName::EveryAgentUnsetVar => "every_agent_unset_var",
+            AccountStateName::NoAgents => "no_agents",
+            AccountStateName::TurnedOff => "turned_off",
+        }
+    }
+
+    fn described(self) -> &'static str {
+        match self {
+            AccountStateName::Free => "a run on at least one of its agents would start",
+            AccountStateName::Full => "at its `max_runs`",
+            AccountStateName::Limited => "held by `limit` on the whole account",
+            AccountStateName::Probing => "run `limit.probe` is trying `limit` on the whole account",
+            AccountStateName::EveryModelLimited => "each agent is held by a limit on its own model",
+            AccountStateName::EveryAgentUnsetVar => "each agent needs a variable that isn't set or is blank",
+            AccountStateName::NoAgents => "offers no agents",
+            AccountStateName::TurnedOff => "turned off in the roster, listed only until the runs still on it end",
         }
     }
 }
@@ -221,6 +385,32 @@ impl AccountStateView {
                 file: roster_file(&origin).map(str::to_string),
             },
             AccountAvailability::Limited(limit) => AccountStateView::Held(LimitHold::of(limit)),
+        }
+    }
+
+    /// Every `state` value an account prints in `--json` and MCP output, in
+    /// order, with what each means.
+    pub fn described() -> Vec<Described> {
+        AccountStateName::ALL
+            .into_iter()
+            .map(|state| Described {
+                name: state.as_str(),
+                meaning: state.described(),
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    fn state_name(&self) -> AccountStateName {
+        match self {
+            AccountStateView::Free => AccountStateName::Free,
+            AccountStateView::Full => AccountStateName::Full,
+            AccountStateView::Held(LimitHold::Limited { .. }) => AccountStateName::Limited,
+            AccountStateView::Held(LimitHold::Probing { .. }) => AccountStateName::Probing,
+            AccountStateView::EveryModelLimited => AccountStateName::EveryModelLimited,
+            AccountStateView::EveryAgentUnsetVar => AccountStateName::EveryAgentUnsetVar,
+            AccountStateView::NoAgents => AccountStateName::NoAgents,
+            AccountStateView::TurnedOff { .. } => AccountStateName::TurnedOff,
         }
     }
 }
@@ -685,6 +875,42 @@ fn roster_warnings(roster: &Roster, reader: Reader<'_>) -> Vec<RosterWarningView
         .collect()
 }
 
+/// One companion field of a report (`refresh_failures`, `roster_warnings`),
+/// beside its primary listing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportField {
+    pub name: &'static str,
+    /// What the field lists, completing `` `<name>` lists ... ``.
+    pub described: &'static str,
+}
+
+/// Every top-level field of a report: its primary listing (`agents` or
+/// `accounts`), then the companion fields beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReportFields {
+    pub primary: &'static str,
+    pub rest: &'static [ReportField],
+}
+
+impl ReportFields {
+    pub fn names(&self) -> impl Iterator<Item = &'static str> {
+        std::iter::once(self.primary).chain(self.rest.iter().map(|field| field.name))
+    }
+}
+
+const REPORT_COMPANIONS: &[ReportField] = &[
+    ReportField {
+        name: "refresh_failures",
+        described: "what a refresh couldn't read, each with its `account`, `what` (usage or served_models), `kind` \
+                    and `message`; the rest is then as it was last read",
+    },
+    ReportField {
+        name: "roster_warnings",
+        described: "what in the user's roster loads but does nothing, each with a `kind` and a `message` to pass on \
+                    to the user",
+    },
+];
+
 /// What `brigade agents` reports, as `--json` and the MCP tool print it.
 #[derive(Debug, Serialize)]
 pub struct AgentsReport {
@@ -694,6 +920,13 @@ pub struct AgentsReport {
     pub roster_warnings: Vec<RosterWarningView>,
 }
 
+impl AgentsReport {
+    pub const FIELDS: ReportFields = ReportFields {
+        primary: "agents",
+        rest: REPORT_COMPANIONS,
+    };
+}
+
 /// What `brigade capacity` reports, as `--json` and the MCP tool print it.
 #[derive(Debug, Serialize)]
 pub struct CapacityReport {
@@ -701,6 +934,13 @@ pub struct CapacityReport {
     /// What a refresh couldn't read or record; none unless one was asked for.
     pub refresh_failures: Vec<RefreshFailureView>,
     pub roster_warnings: Vec<RosterWarningView>,
+}
+
+impl CapacityReport {
+    pub const FIELDS: ReportFields = ReportFields {
+        primary: "accounts",
+        rest: REPORT_COMPANIONS,
+    };
 }
 
 /// What `brigade capacity --clear` reports, as `--json` and the MCP tool print
@@ -1114,5 +1354,114 @@ mod tests {
             })),
             r#"{"account":"lab","outcome":"replaced","file":"/state/accounts/lab.json","error":"expected ident"}"#
         );
+    }
+
+    fn sample_limit_hold(state: LimitState) -> LimitHold {
+        let lifts = match state {
+            LimitState::Limited => Lifts::Until(9_000),
+            LimitState::Probing => Lifts::Probe(RunId::parse("neon-000001").unwrap()),
+        };
+        LimitHold::of(limit_on(Scope::Account, lifts))
+    }
+
+    fn assert_serde_lists_every_variant<T: serde::de::DeserializeOwned + std::fmt::Debug>(names: &[&str]) {
+        let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+        let expected = match quoted.as_slice() {
+            [only] => format!("expected {only} at "),
+            [first, second] => format!("expected {first} or {second} at "),
+            many => format!("expected one of {} at ", many.join(", ")),
+        };
+        let refused = serde_json::from_str::<T>("\"\"").unwrap_err().to_string();
+        assert!(refused.contains(&expected), "serde lists every variant: {refused}");
+    }
+
+    #[test]
+    fn every_limit_hold_state_has_one_name_everywhere() {
+        assert_serde_lists_every_variant::<LimitState>(&LimitState::ALL.map(LimitState::as_str));
+        for state in LimitState::ALL {
+            let view = sample_limit_hold(state);
+            assert_eq!(view.state_name(), state);
+            assert_eq!(to_value(&view).unwrap()["state"], state.as_str());
+        }
+    }
+
+    #[test]
+    fn every_route_state_is_described_and_matches_its_json_name() {
+        assert_serde_lists_every_variant::<RouteStateName>(&RouteStateName::ALL.map(RouteStateName::as_str));
+        for state in RouteStateName::ALL {
+            let view = match state {
+                RouteStateName::Free => RouteStateView::Free,
+                RouteStateName::Full => RouteStateView::Full,
+                RouteStateName::Limited => RouteStateView::Held(sample_limit_hold(LimitState::Limited)),
+                RouteStateName::Probing => RouteStateView::Held(sample_limit_hold(LimitState::Probing)),
+                RouteStateName::UnsetVar => RouteStateView::UnsetVar {
+                    var: "EXAMPLE".into(),
+                    needs: "needs $EXAMPLE, which isn't set".into(),
+                },
+            };
+            assert_eq!(view.state_name(), state);
+            assert_eq!(to_value(&view).unwrap()["state"], state.as_str());
+            assert!(!state.described().is_empty(), "`{}` has no description", state.as_str());
+            assert!(
+                !state.described().contains(['(', ')', ';']),
+                "`{}` has punctuation that breaks inline lists: {}",
+                state.as_str(),
+                state.described()
+            );
+        }
+    }
+
+    #[test]
+    fn every_account_state_is_described_and_matches_its_json_name() {
+        assert_serde_lists_every_variant::<AccountStateName>(&AccountStateName::ALL.map(AccountStateName::as_str));
+        for state in AccountStateName::ALL {
+            let view = match state {
+                AccountStateName::Free => AccountStateView::Free,
+                AccountStateName::Full => AccountStateView::Full,
+                AccountStateName::Limited => AccountStateView::Held(sample_limit_hold(LimitState::Limited)),
+                AccountStateName::Probing => AccountStateView::Held(sample_limit_hold(LimitState::Probing)),
+                AccountStateName::EveryModelLimited => AccountStateView::EveryModelLimited,
+                AccountStateName::EveryAgentUnsetVar => AccountStateView::EveryAgentUnsetVar,
+                AccountStateName::NoAgents => AccountStateView::NoAgents,
+                AccountStateName::TurnedOff => AccountStateView::TurnedOff { file: None },
+            };
+            assert_eq!(view.state_name(), state);
+            assert_eq!(to_value(&view).unwrap()["state"], state.as_str());
+            assert!(!state.described().is_empty(), "`{}` has no description", state.as_str());
+            assert!(
+                !state.described().contains(['(', ')', ';']),
+                "`{}` has punctuation that breaks inline lists: {}",
+                state.as_str(),
+                state.described()
+            );
+        }
+    }
+
+    #[test]
+    fn every_report_field_is_described_and_matches_its_json_name() {
+        let check = |value: serde_json::Value, fields: &ReportFields| {
+            let actual: std::collections::BTreeSet<&str> =
+                value.as_object().unwrap().keys().map(String::as_str).collect();
+            let listed: Vec<&str> = fields.names().collect();
+            let unique: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
+            assert_eq!(unique.len(), listed.len(), "duplicate field name in {listed:?}");
+            assert_eq!(actual, unique);
+            for field in fields.rest {
+                assert!(!field.described.is_empty(), "`{}` has no description", field.name);
+            }
+        };
+        // Populate every field so serde emits its key.
+        let agents = AgentsReport {
+            agents: Vec::new(),
+            refresh_failures: Vec::new(),
+            roster_warnings: Vec::new(),
+        };
+        check(to_value(&agents).unwrap(), &AgentsReport::FIELDS);
+        let capacity = CapacityReport {
+            accounts: Vec::new(),
+            refresh_failures: Vec::new(),
+            roster_warnings: Vec::new(),
+        };
+        check(to_value(&capacity).unwrap(), &CapacityReport::FIELDS);
     }
 }
