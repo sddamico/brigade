@@ -104,7 +104,11 @@ impl Tree {
     /// the worker noted its pid, or None once the harness is known to be gone.
     /// Returns how many processes it stopped.
     pub fn kill_left(saved: &[(i32, String)], harness: i32, recorded: Option<SystemTime>) -> Result<usize, String> {
-        let table = process_table()?;
+        Ok(Tree::kill_listed(&process_table()?, saved, harness, recorded))
+    }
+
+    /// `kill_left`, of the processes `table` lists.
+    fn kill_listed(table: &[Row], saved: &[(i32, String)], harness: i32, recorded: Option<SystemTime>) -> usize {
         let is_saved = |row: &Row| saved.iter().any(|(pid, start)| *pid == row.pid && *start == row.start);
         let in_a_tree = saved.iter().any(|(pid, _)| *pid == harness);
         let since_recorded = recorded
@@ -141,7 +145,7 @@ impl Tree {
                 libc::kill(pid, libc::SIGKILL);
             }
         }
-        Ok(group.len().saturating_add(outside.len()))
+        group.len().saturating_add(outside.len())
     }
 
     pub fn signal(&self, signal: libc::c_int) {
@@ -470,7 +474,8 @@ struct Row {
     pid: i32,
     ppid: i32,
     pgid: i32,
-    /// How long ago it started. None when `ps` prints something else.
+    /// The least it can have been running for once `ps` was done, to the
+    /// second. None when `ps` prints something else.
     age: Option<Duration>,
     start: String,
 }
@@ -491,14 +496,25 @@ fn is_codex_sandbox(cmdline: &[u8]) -> bool {
 }
 
 fn process_table() -> Result<Vec<Row>, String> {
-    let output = Command::new("ps")
+    listed_by(Command::new("ps"))
+}
+
+fn listed_by(mut ps: Command) -> Result<Vec<Row>, String> {
+    let cant_run = |e: io::Error| format!("can't run ps: {e}");
+    let ps = ps
         .args(["-A", "-o", "pid=,ppid=,pgid=,etime=,lstart="])
-        .output()
-        .map_err(|e| format!("can't run ps: {e}"))?;
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(cant_run)?;
+    let (started, ps_pid) = (Instant::now(), pid(ps.id()));
+    let output = ps.wait_with_output().map_err(cant_run)?;
+    let took = started.elapsed();
     if !output.status.success() {
         return Err(format!("ps failed: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
+    let mut table: Vec<Row> = String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
@@ -514,7 +530,17 @@ fn process_table() -> Result<Vec<Row>, String> {
                 start,
             })
         })
-        .collect())
+        .collect();
+    // On a busy machine `ps` can be done long after it read the ages. The age
+    // it gives itself says when it read them, to the second.
+    let ps_age = table.iter().find(|row| row.pid == ps_pid).and_then(|row| row.age);
+    let since_read = ps_age.map_or(Duration::ZERO, |age| {
+        took.saturating_sub(age.saturating_add(Duration::from_secs(1)))
+    });
+    for row in &mut table {
+        row.age = row.age.map(|age| age.saturating_add(since_read));
+    }
+    Ok(table)
 }
 
 /// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`.
@@ -558,6 +584,45 @@ mod tests {
         let left_by_an_earlier_attempt = (i32::MAX, "gone".to_string());
         assert_eq!(Tree::kill_left(&[left_by_an_earlier_attempt], pid, Some(now)), Ok(1));
         harness.wait().unwrap();
+    }
+
+    /// What `ps` lists when `script` runs it, as `ps "$@"`.
+    fn listed_by_script(script: &str) -> Vec<Row> {
+        let mut ps = sh(script);
+        ps.arg("sh");
+        listed_by(ps).unwrap()
+    }
+
+    #[test]
+    fn a_harness_its_worker_never_saved_is_stopped_however_long_ps_takes() {
+        let mut harness = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let pid = pid(harness.id());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it's compared with the start of a real process"
+        )]
+        let recorded = SystemTime::now();
+        let table = listed_by_script(r#"ps "$@"; sleep 4"#);
+        let stopped = Tree::kill_listed(&table, &[], pid, Some(recorded));
+        harness.kill().unwrap();
+        harness.wait().unwrap();
+        assert_eq!(stopped, 1);
+    }
+
+    #[test]
+    fn a_reused_pid_is_left_alone_however_long_ps_takes() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "it's compared with the start of a real process"
+        )]
+        let recorded = SystemTime::now() - Duration::from_secs(3);
+        let mut reused = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let pid = pid(reused.id());
+        let stopped = [r#"sleep 4; ps "$@""#, r#"ps "$@"; sleep 4"#]
+            .map(|script| Tree::kill_listed(&listed_by_script(script), &[], pid, Some(recorded)));
+        reused.kill().unwrap();
+        reused.wait().unwrap();
+        assert_eq!(stopped, [0, 0]);
     }
 
     #[test]
