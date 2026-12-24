@@ -204,6 +204,83 @@ fn a_run_waiting_on_an_agy_limit_with_no_reset_time_waits_for_the_used_up_quotas
     assert!(sandbox.brigade(&["cancel", &run]).status.success());
 }
 
+/// Has neon's model on an agy limit with no reset time, hit a minute ago,
+/// whose used-up quota resets at `resets_at`.
+fn back_off_over_a_quota(sandbox: &Sandbox, resets_at: u64) {
+    let model = &sandbox.roster().find_agent("neon").unwrap().routes.first.model.clone();
+    edit_account(sandbox, "agy", |state| {
+        let hit_at = now() - 60;
+        state.record_limit(&Scope::Model(model.clone()), "credits too low", None, hit_at);
+        let used_up = Quota {
+            name: "Gemini Models".into(),
+            window: Window::Named("5h".into()),
+            used: 1.0,
+            resets_at: Some(resets_at),
+            covers: Covers::Models(vec![model.clone()]),
+        };
+        state.record_quotas(vec![used_up], hit_at);
+    });
+}
+
+/// How many times brigade read agy's usage.
+fn agy_usage_reads(sandbox: &Sandbox) -> usize {
+    fs::read_to_string(sandbox.root().join("calls/agy/usage-reads"))
+        .unwrap_or_default()
+        .lines()
+        .count()
+}
+
+#[test]
+fn runs_waiting_out_a_backoff_start_once_the_quota_behind_it_resets_on_one_read_of_the_usage() {
+    let sandbox = Sandbox::new();
+    back_off_over_a_quota(&sandbox, now() + 1_000);
+    let runs: Vec<String> = (0..3)
+        .map(|_| detach(&sandbox, &["neon", "--no-fallback", "--wait", "go"]).id)
+        .collect();
+    for run in &runs {
+        await_look(&sandbox, run);
+    }
+    assert_eq!(agy_usage_reads(&sandbox), 0, "the quota hasn't reset yet");
+
+    // The backoff has most of half an hour to go.
+    edit_account(&sandbox, "agy", |state| {
+        for quota in &mut state.quotas.as_mut().unwrap().quotas {
+            quota.resets_at = Some(now() - 1);
+        }
+    });
+    for run in &runs {
+        let waited = sandbox.brigade(&["wait", run, "--json"]);
+        assert!(waited.status.success(), "{}", stderr(&waited));
+        let view = json_of(&waited);
+        assert_eq!(view["run"]["waited"]["on"], "limit_reset", "{view}");
+    }
+    assert_eq!(agy_usage_reads(&sandbox), 1);
+}
+
+#[test]
+fn a_run_that_cant_read_the_usage_waits_the_backoff_out_and_doesnt_keep_asking() {
+    let sandbox = Sandbox::new();
+    back_off_over_a_quota(&sandbox, now() - 1);
+    sandbox.stand_in(
+        "agy",
+        "mkdir -p \"$FAKE_LOG/agy\"; echo read >> \"$FAKE_LOG/agy/usage-reads\"; echo 'not signed in' >&2; exit 1\n",
+    );
+    let run = detach(&sandbox, &["neon", "--no-fallback", "--wait", "go"]).id;
+    let log = sandbox.run_dir(&run).join("worker.log");
+    assert!(
+        eventually(|| fs::read_to_string(&log)
+            .is_ok_and(|text| text.contains("couldn't read the agy account's usage: `agy` failed: not signed in"))),
+        "{:?}",
+        fs::read_to_string(&log)
+    );
+    // Longer than it takes to look at its routes again.
+    let view = json_of(&sandbox.brigade(&["wait", &run, "--json", "--timeout", "5"]));
+    assert_eq!(view["status"], "waiting", "{view}");
+    assert!(view["waiting_for"]["limit"]["retry_at"].is_u64(), "{view}");
+    assert_eq!(agy_usage_reads(&sandbox), 1);
+    assert!(sandbox.brigade(&["cancel", &run]).status.success());
+}
+
 #[test]
 fn a_claude_limit_with_no_reset_time_it_can_use_holds_until_a_used_up_quota_resets() {
     let sandbox = Sandbox::new();

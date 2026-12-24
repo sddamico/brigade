@@ -2,6 +2,7 @@
 //! process at a time changes what the file guards.
 
 use std::fs;
+use std::io;
 use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Stdio;
@@ -12,16 +13,34 @@ pub(crate) struct FileLock {
 }
 
 pub(crate) fn lock(path: &Path) -> Result<FileLock, String> {
+    hold(open(path)?, path)
+}
+
+/// The lock on the file `path`, or None while someone else holds it.
+pub(crate) fn try_lock(path: &Path) -> Result<Option<FileLock>, String> {
+    let file = open(path)?;
+    // SAFETY: flock on a file descriptor the lock owns.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(Some(FileLock { file }));
+    }
+    let error = io::Error::last_os_error();
+    match error.kind() == io::ErrorKind::WouldBlock {
+        true => Ok(None),
+        false => Err(format!("can't lock {}: {error}", path.display())),
+    }
+}
+
+/// Opens the file `path` to lock it, making it if it isn't there.
+fn open(path: &Path) -> Result<fs::File, String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     }
-    let file = fs::OpenOptions::new()
+    fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(path)
-        .map_err(|e| format!("can't open {}: {e}", path.display()))?;
-    hold(file, path)
+        .map_err(|e| format!("can't open {}: {e}", path.display()))
 }
 
 /// A lock on directory `dir` itself, which needs no write access to it.

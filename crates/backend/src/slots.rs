@@ -9,16 +9,23 @@ use crate::runs::{
     WaitedOn, Why, is_going, running,
 };
 use crate::settings::Settings;
+use crate::usage;
 use crate::worker_log::WorkerLog;
-use brigade_domain::limits::{AccountState, At, Availability, Cause, Lifts, LimitInEffect};
+use brigade_domain::limits::{AccountState, At, Availability, Cause, Lifts, LimitInEffect, Quota};
+use brigade_domain::names::AccountName;
 use brigade_domain::roster::TurnOff;
 use brigade_domain::routing::{Held, Holding, Look, holding, look_over};
 use brigade_domain::run_id::RunId;
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// How often a waiting run looks for a slot on its account. Each look takes the
 /// account's lock and reads every run, so it's slower than the lease checks.
 const SLOT_POLL: Duration = Duration::from_secs(2);
+
+/// How long a waiting run leaves an account's quotas alone after it couldn't
+/// read them, or couldn't record what it read.
+const REREAD: Duration = Duration::from_secs(10 * 60);
 
 /// How a run's search for a slot came out.
 pub(crate) enum Slot {
@@ -119,6 +126,7 @@ pub(crate) fn take_slot(
     let mut last_look: Option<Instant> = None;
     // What held each route at the last look, once the run has waited.
     let mut last: Option<Vec<Held>> = None;
+    let mut failed: BTreeMap<AccountName, Instant> = BTreeMap::new();
     loop {
         if let Some(reason) = stopped() {
             return Slot::Ended(Outcome::Cancelled { reason });
@@ -161,11 +169,96 @@ pub(crate) fn take_slot(
             if last.is_none() {
                 log.note("waiting: none of the run's routes has capacity");
             }
+            let newer = reread_quotas(settings, record, &looked, &mut failed, log);
             last = Some(looked);
-            last_look = Some(Instant::now());
+            // Newer quotas may have freed a route, so it looks again at once.
+            last_look = (!newer).then(Instant::now);
+            if newer {
+                continue;
+            }
         }
         std::thread::sleep(POLL);
     }
+}
+
+/// Reads again the quotas of each account whose limit holds one of the run's
+/// routes back though the quota behind it has reset, so a waiting run doesn't
+/// sit out the rest of a backoff. Whether an account has newer quotas for it,
+/// which may have freed a route. `failed` is when a read of an account's last
+/// came to nothing.
+fn reread_quotas(
+    settings: &Settings,
+    record: &RunRecord,
+    looked: &[Held],
+    failed: &mut BTreeMap<AccountName, Instant>,
+    log: &WorkerLog,
+) -> bool {
+    let mut newer = false;
+    let limited = looked
+        .iter()
+        .enumerate()
+        .filter(|(_, held)| matches!(held, Held::Limited(_)));
+    for (route, _) in limited {
+        let (account, model) = (&record.route_at(route).account, record.model_meant_on(route));
+        // State that can't be read ends the run at its next look.
+        let wanted = || accounts::load(settings, account).is_ok_and(|state| state.wants_quotas(model, settings.now()));
+        if failed.get(account).is_some_and(|at| at.elapsed() < REREAD) || !wanted() {
+            continue;
+        }
+        let read = match accounts::turn_to_read_quotas(settings, account) {
+            // Another run is reading them.
+            Ok(None) => continue,
+            // Or has just read them, when they're no longer wanted.
+            Ok(Some(_turn)) => !wanted() || record_quotas_now(settings, account, log),
+            Err(error) => {
+                log.note(&format!("couldn't read the {account} account's usage: {error}"));
+                false
+            }
+        };
+        if read {
+            newer = true;
+        } else {
+            failed.insert(account.clone(), Instant::now());
+        }
+    }
+    newer
+}
+
+/// Reads the account's quotas and records them. Whether both worked; the log
+/// says what didn't.
+fn record_quotas_now(settings: &Settings, account: &AccountName, log: &WorkerLog) -> bool {
+    log.note(&format!(
+        "the quota behind the {account} account's limit has reset: reading its usage"
+    ));
+    let now = settings.now();
+    let Some(quotas) = read_quotas(settings, account, now, log) else {
+        return false;
+    };
+    accounts::update(settings, account, |state| state.record_quotas(quotas, now))
+        .saved()
+        .map_err(|error| {
+            log.note(&format!(
+                "couldn't record the {account} account's usage: {}",
+                log.change(&error)
+            ))
+        })
+        .is_ok()
+}
+
+/// The account's quotas as its harness gives them now. None when they can't
+/// be read, with why in the log, or when its harness reports none.
+pub(crate) fn read_quotas(settings: &Settings, account: &AccountName, now: u64, log: &WorkerLog) -> Option<Vec<Quota>> {
+    let roster = roster_file::load(&settings.roster_file)
+        .map_err(|error| {
+            log.note(&format!(
+                "couldn't load the roster to read the account's usage: {error}"
+            ))
+        })
+        .ok()?;
+    let account = roster.account(account)?;
+    usage::read(settings, &roster, account, now)?
+        .map_err(|error| log.note(&format!("couldn't read the {} account's usage: {error}", account.name)))
+        .ok()
 }
 
 /// One look at the run's routes, taking a slot on the first that has

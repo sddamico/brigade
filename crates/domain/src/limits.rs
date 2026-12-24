@@ -578,6 +578,19 @@ impl AccountState {
         }
     }
 
+    /// Whether reading the quotas again may end a limit on `model` or the
+    /// account: one with no reset time, whose quota has reset since a run last
+    /// hit it. Never so once `record_quotas` has kept a reading taken since.
+    pub fn wants_quotas(&self, model: &str, now: u64) -> bool {
+        let Some(reading) = &self.quotas else { return false };
+        let over = |limit: &Limit, on: &dyn Fn(&Covers) -> bool| limit.outlasts_its_quota(reading, on, now);
+        self.limit.as_ref().is_some_and(|limit| over(limit, &Covers::is_all))
+            || self
+                .models
+                .get(model)
+                .is_some_and(|limit| over(limit, &|covers| covers.includes(model)))
+    }
+
     /// Keeps the quotas read at `now`, and ends each limit with no reset time
     /// they show to be over: the quota behind it, by the reading before, has
     /// reset since a run last hit the limit.
@@ -588,9 +601,7 @@ impl AccountState {
         });
         let Some(before) = before else { return };
         let is_over = |limit: &Limit, on: &dyn Fn(&Covers) -> bool| {
-            matches!(limit.reset, Reset::Backoff { .. })
-                && quotas.iter().any(|quota| on(&quota.covers))
-                && before.fullest_has_reset(on, limit.last_hit, now)
+            quotas.iter().any(|quota| on(&quota.covers)) && limit.outlasts_its_quota(&before, on, now)
         };
         self.limit = self.limit.take().filter(|limit| !is_over(limit, &Covers::is_all));
         self.models
@@ -674,6 +685,13 @@ impl Reset {
 }
 
 impl Limit {
+    /// Whether the limit has no reset time and the quota behind it, the
+    /// fullest in `reading` of those `on` picks out, has reset since a run
+    /// last hit the limit.
+    fn outlasts_its_quota(&self, reading: &QuotaReading, on: &dyn Fn(&Covers) -> bool, now: u64) -> bool {
+        matches!(self.reset, Reset::Backoff { .. }) && reading.fullest_has_reset(on, self.last_hit, now)
+    }
+
     /// When the limit stops holding the run `asking` back, if it holds it:
     /// until it frees up, and after a backoff runs out, while another run
     /// that's still going tries it.
@@ -1316,6 +1334,33 @@ mod tests {
         assert!(state.models.contains_key("neon"), "the week it was hit in goes on");
         state.record_quotas(vec![weekly(0.01, 9_000)], 3_000);
         assert_eq!(available(&state, "neon", 3_000), Availability::Free);
+    }
+
+    #[test]
+    fn quotas_are_wanted_again_from_the_reset_of_the_one_behind_a_backoff_until_theyre_read() {
+        let mut state = backing_off(vec![weekly(0.99, 3_000)]);
+        assert!(!state.wants_quotas("neon", 2_999), "the week it was hit in goes on");
+        assert!(state.wants_quotas("neon", 3_000));
+        assert!(!state.wants_quotas("helium", 3_000), "no limit holds helium");
+        // The harness may still give the week that just ended.
+        state.record_quotas(vec![weekly(0.99, 3_000)], 3_000);
+        assert!(!state.wants_quotas("neon", 3_000));
+
+        let mut on_account = AccountState::default();
+        on_account.record_limit(&Scope::Account, "out of usage", None, 2_000);
+        on_account.record_quotas(vec![quota("Session", 1.0, Some(3_000), Covers::All)], 2_000);
+        assert!(
+            on_account.wants_quotas("neon", 3_000),
+            "an account's limit holds every model"
+        );
+    }
+
+    #[test]
+    fn quotas_arent_wanted_for_a_limit_that_says_when_it_resets() {
+        let mut state = AccountState::default();
+        state.record_limit(&model("neon"), "back at 5,000", Some(5_000), 2_000);
+        state.record_quotas(vec![weekly(0.99, 3_000)], 2_000);
+        assert!(!state.wants_quotas("neon", 4_000));
     }
 
     #[test]

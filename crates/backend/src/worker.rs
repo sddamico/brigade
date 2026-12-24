@@ -4,14 +4,12 @@ use crate::accounts::{self, ChangeError, Update};
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::json;
 use crate::process::{SignalTrap, Tree, pid, stop};
-use crate::roster_file;
 use crate::runs::{
     CancelReason, HarnessEnd, HarnessSession, Limited, Outcome, POLL, RunDir, RunError, RunRecord, TERM_GRACE, Warned,
     is_going,
 };
 use crate::settings::{DEPTH_VAR, Settings};
-use crate::slots::{Slot, left_on_hitting, take_slot};
-use crate::usage;
+use crate::slots::{Slot, left_on_hitting, read_quotas, take_slot};
 use crate::worker_log::WorkerLog;
 use crate::worktree::{self, Finish};
 use brigade_domain::limits::{
@@ -441,19 +439,10 @@ fn holding_after_quotas(
     now: u64,
     log: &WorkerLog,
 ) -> Option<LimitInEffect> {
-    let roster = roster_file::load(&settings.roster_file)
-        .map_err(|error| {
-            log.note(&format!(
-                "couldn't load the roster to read the account's usage: {error}"
-            ))
-        })
-        .ok()?;
-    let account = roster.account(&record.route().account)?;
-    let quotas = usage::read(settings, &roster, account, now)?
-        .map_err(|error| log.note(&format!("couldn't read the {} account's usage: {error}", account.name)))
-        .ok()?;
+    let account = &record.route().account;
+    let quotas = read_quotas(settings, account, now, log)?;
     let alive = |id: &RunId| is_going(settings, id);
-    record_on_account(settings, &account.name, log, |state| {
+    record_on_account(settings, account, log, |state| {
         state.record_quotas(quotas.clone(), now);
         state.holding(model, Some(&record.id), At::new(now, &alive))
     })

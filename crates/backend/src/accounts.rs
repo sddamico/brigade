@@ -1,7 +1,7 @@
 //! Each account's state file, which one process at a time changes. The rules
 //! for what is in it are the domain's `limits`.
 
-use crate::lock::{FileLock, write_atomic};
+use crate::lock::{FileLock, try_lock, write_atomic};
 use crate::settings::Settings;
 pub use crate::stored::account::{read, written};
 use brigade_domain::limits::{AccountState, At, Forgot};
@@ -43,6 +43,13 @@ impl fmt::Display for Unreadable {
 /// or claims one of its slots.
 fn lock(settings: &Settings, account: &AccountName) -> Result<FileLock, String> {
     crate::lock::lock(&accounts_dir(settings).join(format!("{account}.lock")))
+}
+
+/// The turn to read the account's quotas, held while it's read, so runs
+/// waiting on one limit don't all read them at once. None while another
+/// process has it.
+pub(crate) fn turn_to_read_quotas(settings: &Settings, account: &AccountName) -> Result<Option<FileLock>, String> {
+    try_lock(&accounts_dir(settings).join(format!("{account}.quotas.lock")))
 }
 
 /// The account's state as stored. An account with no file has the default

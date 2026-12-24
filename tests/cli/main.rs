@@ -14,7 +14,7 @@
 use brigade_backend::accounts;
 use brigade_backend::lock::write_atomic;
 use brigade_backend::roster_file;
-use brigade_domain::limits::{AccountState, Covers, Limit, Quota, Reset, Window};
+use brigade_domain::limits::{AccountState, Covers, Limit, Quota, Reset, Scope, Window};
 use brigade_domain::run_id::RunId;
 use serde::Deserialize;
 use std::collections::BTreeSet;
