@@ -978,3 +978,31 @@ brigade: can't start a run inside Codex's sandbox, where a run ends with the she
   }
 }
 
+$ PATH=<root>/bin brigade run --worktree --write builder go
+exit 1
+--- stderr
+brigade: --worktree needs git to make the worktree, and it failed: can't run git: No such file or directory (os error 2)
+
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"agent":"builder","cwd":"<root>/work","task":"go","worktree":true,"write":true},"name":"run"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "worktree_git_failed",
+              "message": "`worktree` needs git to make the worktree, and it failed: can't run git: No such file or directory (os error 2)"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+

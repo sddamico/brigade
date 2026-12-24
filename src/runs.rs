@@ -1115,7 +1115,7 @@ pub enum StartError {
     RunDir(String),
     /// Its cwd stopped being somewhere to branch from after it was planned.
     CantBranch(CantBranch),
-    /// git couldn't make its worktree.
+    /// git couldn't make its worktree, or read the one it was to continue in.
     Worktree(String),
     /// Its worker couldn't be started, or couldn't be recorded once it was.
     Worker(String),
@@ -1162,19 +1162,24 @@ pub fn start(
     events::prune_or_warn(settings, KEEP_RUNS);
     let (id, dir) = RunDir::allocate(settings, &run.agent).map_err(StartError::RunDir)?;
     let made_worktree = run.worktree;
-    let (worktree, cwd) = if made_worktree {
-        match worktree::create(settings, &run.cwd, &id) {
-            Ok((worktree, cwd)) => (Some(worktree), cwd),
-            Err(error) => {
-                dir.discard();
-                return Err(match error {
-                    CreateError::CantBranch(cant) => StartError::CantBranch(cant),
-                    CreateError::Git(error) => StartError::Worktree(error),
-                });
-            }
-        }
+    let placed = if made_worktree {
+        worktree::create(settings, &run.cwd, &id)
+            .map(|(worktree, cwd)| (Some(worktree), cwd))
+            .map_err(|error| match error {
+                CreateError::CantBranch(cant) => StartError::CantBranch(cant),
+                CreateError::Git(error) => StartError::Worktree(error),
+            })
     } else {
-        (worktree::existing(settings, &run.cwd), run.cwd)
+        worktree::existing(settings, &run.cwd)
+            .map(|worktree| (worktree, run.cwd))
+            .map_err(StartError::Worktree)
+    };
+    let (worktree, cwd) = match placed {
+        Ok(placed) => placed,
+        Err(error) => {
+            dir.discard();
+            return Err(error);
+        }
     };
     let record = RunRecord {
         version: RUN_RECORD_VERSION,
@@ -1569,8 +1574,9 @@ pub(crate) mod tests {
             left_out_uncommitted: false,
             reused: false,
             off_branch: false,
+            started_on: None,
             checkout: path.to_path_buf(),
-            checkout_head: "0".repeat(40),
+            checkout_head: Some("0".repeat(40)),
             checkout_branch: Some("main".into()),
         };
         let record = RunRecord {

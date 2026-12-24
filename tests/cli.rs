@@ -1922,6 +1922,70 @@ fn a_follow_up_goes_back_on_the_runs_branch_once_nothing_is_in_the_way() {
 }
 
 #[test]
+fn a_follow_up_whose_runs_branch_is_gone_makes_it_again_and_commits_there() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let renamed: &[&[&str]] = &[&["branch", "-m", "feature"]];
+    let deleted: &[&[&str]] = &[
+        &["checkout", "-q", "-b", "feature"],
+        &["checkout", "-q", "--detach"],
+        &["branch", "-q", "-D"],
+    ];
+    for (user_does, on_branch) in [(renamed, "feature"), (deleted, "")] {
+        let first = sandbox
+            .command(&["run", "neon", "--write", "--worktree", "--json", "build"])
+            .env("FAKE_WRITE", "one.txt")
+            .output()
+            .unwrap();
+        let StartedWorktree { branch, path } = run_from_json(&first).worktree.unwrap();
+        for args in user_does {
+            let mut args = args.to_vec();
+            if args.contains(&"-D") {
+                args.push(&branch);
+            }
+            sandbox.git_in(&path, &args);
+        }
+        assert_eq!(sandbox.git_in(&path, &["branch", "--show-current"]).trim(), on_branch);
+
+        let follow_up = sandbox
+            .command(&["run", "neon", "--write", "--cwd", path.to_str().unwrap(), "more"])
+            .env("FAKE_WRITE", "two.txt")
+            .output()
+            .unwrap();
+        assert!(follow_up.status.success(), "{}", stderr(&follow_up));
+        let log = |range: String| sandbox.git_in(&work, &["log", "--format=%s", &range]);
+        let commit = sandbox.git_in(&path, &["rev-parse", "--short=7", "HEAD"]);
+        let out = stdout(&follow_up);
+        assert!(
+            out.contains(&format!(
+                "[brigade] its changes are committed as {} on branch {branch}, in worktree {}\n",
+                commit.trim(),
+                path.display()
+            )),
+            "{out}"
+        );
+        assert_eq!(log(format!("main..{branch}")), "more\nbuild\n");
+        assert_eq!(log("main..feature".into()), "build\n", "the user's branch moved");
+        assert!(!out.contains("feature"), "it isn't the agent's to report: {out}");
+        sandbox.git_in(&work, &["branch", "-q", "-D", "feature"]);
+    }
+}
+
+#[test]
+fn a_worktree_run_without_git_says_git_cant_run() {
+    let sandbox = Sandbox::new();
+    sandbox.repo();
+    let output = sandbox
+        .command(&["run", "sol", "--write", "--worktree", "go"])
+        .env("PATH", sandbox.root().join("bin"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let err = stderr(&output);
+    assert!(err.contains("can't run git") && !err.contains("isn't in one"), "{err}");
+}
+
+#[test]
 fn pruning_keeps_a_branch_with_commits_when_its_worktree_was_left_off_it() {
     let sandbox = Sandbox::new();
     let work = sandbox.repo();

@@ -7,7 +7,7 @@ use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Worktree {
@@ -29,10 +29,16 @@ pub struct Worktree {
     /// the user left it.
     #[serde(default)]
     pub off_branch: bool,
+    /// The branch the worktree was on then, when it wasn't `branch`. None for a
+    /// detached HEAD too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_on: Option<String>,
     /// The user's checkout the worktree stands in for, which the agent must
     /// leave alone, and its HEAD and branch when the run started.
     pub checkout: PathBuf,
-    pub checkout_head: String,
+    /// None before the checkout's first commit, such as on an orphan branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout_head: Option<String>,
     /// None for a detached HEAD.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout_branch: Option<String>,
@@ -119,9 +125,17 @@ pub enum OffBranchReason {
 /// Why a directory has nothing to make a worktree from.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CantBranch {
-    NotInARepo { cwd: PathBuf },
-    NoCommit { repo: PathBuf },
-    NotInHead { cwd: PathBuf },
+    NotInARepo {
+        cwd: PathBuf,
+    },
+    NoCommit {
+        repo: PathBuf,
+    },
+    NotInHead {
+        cwd: PathBuf,
+    },
+    /// git couldn't say, with why.
+    Git(String),
 }
 
 impl Kinded for CantBranch {
@@ -130,6 +144,7 @@ impl Kinded for CantBranch {
             CantBranch::NotInARepo { .. } => "worktree_needs_a_repo",
             CantBranch::NoCommit { .. } => "worktree_needs_a_commit",
             CantBranch::NotInHead { .. } => "worktree_needs_a_committed_dir",
+            CantBranch::Git(_) => "worktree_git_failed",
         }
     }
 
@@ -150,6 +165,7 @@ impl Kinded for CantBranch {
                  that is, or commit this one first",
                 cwd.display()
             ),
+            CantBranch::Git(error) => format!("{worktree} needs git to make the worktree, and it failed: {error}"),
         }
     }
 }
@@ -180,11 +196,13 @@ impl fmt::Display for CantBranch {
 /// the same directory of the worktree, which starts from HEAD, so it has no
 /// directory that's empty or untracked there.
 pub fn branchable(cwd: &Path) -> Result<PathBuf, CantBranch> {
-    let root = toplevel(cwd).ok_or_else(|| CantBranch::NotInARepo { cwd: cwd.to_path_buf() })?;
-    if git(&root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
+    let root = toplevel(cwd)
+        .map_err(CantBranch::Git)?
+        .ok_or_else(|| CantBranch::NotInARepo { cwd: cwd.to_path_buf() })?;
+    if object_at(&root, "HEAD").map_err(CantBranch::Git)?.is_none() {
         return Err(CantBranch::NoCommit { repo: root });
     }
-    if git(cwd, &["rev-parse", "--verify", "--quiet", "HEAD:./"]).is_err() {
+    if object_at(cwd, "HEAD:./").map_err(CantBranch::Git)?.is_none() {
         return Err(CantBranch::NotInHead { cwd: cwd.to_path_buf() });
     }
     Ok(root)
@@ -205,9 +223,10 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
     let path = settings.worktrees_dir().join(name).join(run_id.as_str());
     let branch = branch_of(run_id);
     let path_arg = path.to_string_lossy();
-    let branch_existed = git(&root, &["rev-parse", "--verify", "--quiet", &branch_ref(&branch)]).is_ok();
+    let branch_existed = object_at(&root, &branch_ref(&branch))?.is_some();
     // Read before the worktree is there to leave behind if git fails.
-    let (base, checkout_branch) = position(&root)?;
+    let base = head(&root)?;
+    let checkout_branch = current_branch(&root)?;
     // Set before the branch is there, so a prune can tell a worktree whose run
     // was killed as it started. Deleting the branch deletes this with it.
     #[expect(
@@ -239,31 +258,44 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
         left_out_uncommitted,
         reused: false,
         off_branch: false,
+        started_on: None,
         checkout: root,
-        checkout_head: base,
+        checkout_head: Some(base),
         checkout_branch,
     };
     Ok((worktree, run_cwd))
 }
 
 /// The brigade worktree `cwd` is in, when a run continues in one an earlier run
-/// made. Its directory is named after that run, which says what its branch is
-/// even when the worktree was left off it.
-pub fn existing(settings: &Settings, cwd: &Path) -> Option<Worktree> {
+/// made, or None when it isn't in one. Its directory is named after that run,
+/// which says what its branch is even when the worktree was left off it, or when
+/// the branch was renamed or deleted since: the run then starts from HEAD, and
+/// `finish` makes the branch again.
+pub fn existing(settings: &Settings, cwd: &Path) -> Result<Option<Worktree>, String> {
     if !cwd.starts_with(settings.worktrees_dir()) {
-        return None;
+        return Ok(None);
     }
-    let path = toplevel(cwd)?;
-    let made_by = RunId::parse(path.file_name()?.to_str()?).ok()?;
+    let Some(path) = toplevel(cwd)? else {
+        return Ok(None);
+    };
+    let name = path.file_name().and_then(|name| name.to_str());
+    let Some(made_by) = name.and_then(|name| RunId::parse(name).ok()) else {
+        return Ok(None);
+    };
     let branch = branch_of(&made_by);
-    let repo = main_checkout(&path).ok()?;
-    let (checkout_head, checkout_branch) = position(&repo).ok()?;
+    let repo = main_checkout(&path)?;
+    let checkout_head = object_at(&repo, "HEAD")?;
+    let checkout_branch = current_branch(&repo)?;
+    let on = current_branch(&path)?;
     // This run's own start, not the branch's (`tidy_abandoned` reads that from
     // git config), so `commit` counts only what this run added to it.
-    let base = git(&path, &["rev-parse", "--verify", "--quiet", &branch_ref(&branch)]).ok()?;
-    let off_branch = current_branch(&path).ok()?.as_deref() != Some(branch.as_str());
-    Some(Worktree {
-        base: base.trim().to_string(),
+    let base = match object_at(&path, &branch_ref(&branch))? {
+        Some(tip) => tip,
+        None => head(&path)?,
+    };
+    let off_branch = on.as_deref() != Some(branch.as_str());
+    Ok(Some(Worktree {
+        base,
         path,
         branch,
         checkout: repo.clone(),
@@ -271,9 +303,10 @@ pub fn existing(settings: &Settings, cwd: &Path) -> Option<Worktree> {
         left_out_uncommitted: false,
         reused: true,
         off_branch,
+        started_on: on.filter(|_| off_branch),
         checkout_head,
         checkout_branch,
-    })
+    }))
 }
 
 /// Removes the worktree made for `run`, which has no record: whatever started
@@ -283,7 +316,7 @@ pub fn tidy_unrecorded(settings: &Settings, run: &RunId, unused: impl Fn(&Path) 
     let repos = std::fs::read_dir(settings.worktrees_dir()).into_iter().flatten();
     for path in repos.flatten().map(|repo| repo.path().join(run.as_str())) {
         if path.is_dir()
-            && let Some(worktree) = existing(settings, &path)
+            && let Ok(Some(worktree)) = existing(settings, &path)
             && unused(&path)
             && unused(&worktree.path)
         {
@@ -301,12 +334,8 @@ fn branch_ref(branch: &str) -> String {
     format!("refs/heads/{branch}")
 }
 
-/// A checkout's HEAD commit, and its branch unless HEAD is detached.
-fn position(checkout: &Path) -> Result<(String, Option<String>), String> {
-    Ok((
-        git(checkout, &["rev-parse", "HEAD"])?.trim().to_string(),
-        current_branch(checkout)?,
-    ))
+fn head(checkout: &Path) -> Result<String, String> {
+    Ok(git(checkout, &["rev-parse", "HEAD"])?.trim().to_string())
 }
 
 /// None for a detached HEAD.
@@ -321,20 +350,16 @@ pub fn short_sha(sha: &str) -> &str {
 }
 
 pub fn checkout_change(worktree: &Worktree) -> Option<CheckoutChange> {
-    let (head, branch) = position(&worktree.checkout).ok()?;
+    let branch = current_branch(&worktree.checkout).ok()?;
     if branch != worktree.checkout_branch {
-        Some(CheckoutChange::Branch {
+        return Some(CheckoutChange::Branch {
             was: worktree.checkout_branch.clone(),
             now: branch,
-        })
-    } else if head != worktree.checkout_head {
-        Some(CheckoutChange::Head {
-            was: worktree.checkout_head.clone(),
-            now: head,
-        })
-    } else {
-        None
+        });
     }
+    let was = worktree.checkout_head.clone()?;
+    let now = head(&worktree.checkout).ok()?;
+    (now != was).then_some(CheckoutChange::Head { was, now })
 }
 
 /// The task's first line as the subject, so the branch's log says what each
@@ -456,7 +481,7 @@ fn commit_changes(worktree: &Worktree, message: &str) -> Result<String, String> 
         git(&worktree.path, &["add", "--all"])?;
         git(&worktree.path, &["commit", "--quiet", "-m", message])?;
     }
-    Ok(git(&worktree.path, &["rev-parse", "HEAD"])?.trim().to_string())
+    head(&worktree.path)
 }
 
 /// Whether a worktree has changes its HEAD doesn't, new files among them even
@@ -472,16 +497,18 @@ fn has_changes(worktree: &Path) -> Result<bool, String> {
 /// changes, so the branch the reply names has the work. Moving it anywhere else
 /// would drop the run's own commits, so when the agent's branch went another
 /// way, the run's branch is checked out as it is and the agent's commits stay
-/// on its branch. An agent that renamed the run's branch, or deleted it, gets
-/// it made again where HEAD is. Returns the agent's branch, if it made one.
+/// on its branch. A run's branch that was renamed or deleted, by the agent or
+/// since the last run, is made again where HEAD is. Returns the agent's branch,
+/// if it made one. A branch the worktree was on when the run started isn't the
+/// agent's, and is only returned for commits the run's branch doesn't have.
 fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaimed> {
     let current = current_branch(&worktree.path)?;
     if current.as_deref() == Some(worktree.branch.as_str()) {
         return Ok(None);
     }
     let run = branch_ref(&worktree.branch);
-    let gone = git(&worktree.path, &["rev-parse", "--verify", "--quiet", &run]).is_err();
-    let diverged = if gone || git(&worktree.path, &["merge-base", "--is-ancestor", &run, "HEAD"]).is_ok() {
+    let gone = object_at(&worktree.path, &run)?.is_none();
+    let diverged = if gone || ask(&worktree.path, &["merge-base", "--is-ancestor", &run, "HEAD"])?.is_some() {
         // git won't force a branch an unfinished rebase in this worktree is
         // moving, but checks it out here at HEAD all the same.
         if git(&worktree.path, &["branch", "--force", &worktree.branch, "HEAD"]).is_err() {
@@ -496,7 +523,7 @@ fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaime
     };
     let off_branch = |reason| -> Result<Unreclaimed, String> {
         Ok(Unreclaimed::OffBranch(OffBranch {
-            commit: short_sha(git(&worktree.path, &["rev-parse", "HEAD"])?.trim()).to_string(),
+            commit: short_sha(&head(&worktree.path)?).to_string(),
             on_branch: current.clone(),
             reason,
         }))
@@ -513,7 +540,9 @@ fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaime
             Unreclaimed::Git(error)
         });
     }
-    Ok(current.map(|name| AgentBranch { name, diverged }))
+    Ok(current
+        .filter(|name| worktree.started_on.as_ref() != Some(name) || !diverged.is_empty())
+        .map(|name| AgentBranch { name, diverged }))
 }
 
 /// Why a worktree wasn't put back on its run's branch.
@@ -583,10 +612,22 @@ pub fn tidy_abandoned(worktree: &Worktree) -> WorktreeState {
     }
 }
 
-fn toplevel(dir: &Path) -> Option<PathBuf> {
-    git(dir, &["rev-parse", "--show-toplevel"])
-        .ok()
-        .map(|root| PathBuf::from(root.trim()))
+/// None for a directory that isn't in a repo.
+fn toplevel(dir: &Path) -> Result<Option<PathBuf>, String> {
+    let args = ["rev-parse", "--show-toplevel"];
+    // git exits with 128 whatever went wrong, so only its message, which it
+    // translates, tells no repo from one it can't use.
+    let output = output_of(command(dir, &args).env("LC_ALL", "C"))?;
+    if String::from_utf8_lossy(&output.stderr).contains("not a git repository (or any") {
+        return Ok(None);
+    }
+    printed(&args, &output).map(|root| Some(PathBuf::from(root.trim())))
+}
+
+/// The object `name` stands for, or None when there's no such object.
+fn object_at(dir: &Path, name: &str) -> Result<Option<String>, String> {
+    let object = ask(dir, &["rev-parse", "--verify", "--quiet", name])?;
+    Ok(object.map(|object| object.trim().to_string()))
 }
 
 /// The repo a checkout belongs to, which for a worktree is the main checkout
@@ -601,33 +642,56 @@ fn main_checkout(root: &Path) -> Result<PathBuf, String> {
 }
 
 fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .map_err(|e| format!("can't run git: {e}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        // The subcommand only: a commit's arguments carry its whole message.
-        let command: Vec<&str> = args
-            .iter()
-            .copied()
-            .take_while(|a| !a.starts_with('-'))
-            .take(2)
-            .collect();
-        Err(format!(
-            "git {} failed: {}",
-            command.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
+    printed(args, &output_of(&mut command(dir, args))?)
+}
+
+/// What git prints for a question it answers with its exit code, or None when
+/// its answer is no: it exits with 1 for that, and with another code when it
+/// can't tell.
+fn ask(dir: &Path, args: &[&str]) -> Result<Option<String>, String> {
+    let output = output_of(&mut command(dir, args))?;
+    if output.status.code() == Some(1) {
+        return Ok(None);
     }
+    printed(args, &output).map(Some)
+}
+
+fn command(dir: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.arg("-C").arg(dir).args(args);
+    command
+}
+
+fn output_of(command: &mut Command) -> Result<Output, String> {
+    command.output().map_err(|e| format!("can't run git: {e}"))
+}
+
+/// What git printed, or what it said when it failed.
+fn printed(args: &[&str], output: &Output) -> Result<String, String> {
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+    }
+    // The subcommand only: a commit's arguments carry its whole message.
+    let command: Vec<&str> = args
+        .iter()
+        .copied()
+        .take_while(|a| !a.starts_with('-'))
+        .take(2)
+        .collect();
+    Err(format!(
+        "git {} failed: {}",
+        command.join(" "),
+        String::from_utf8_lossy(&output.stderr).trim()
+    ))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::Probes;
+    use crate::time::SystemClock;
+    use crate::vars::Env;
+    use std::sync::Arc;
 
     const BRANCH: &str = "brigade/sol-0a1b2c";
 
@@ -663,8 +727,9 @@ mod tests {
             left_out_uncommitted: false,
             reused: false,
             off_branch: false,
+            started_on: None,
             checkout: path.to_path_buf(),
-            checkout_head: base,
+            checkout_head: Some(base),
             checkout_branch: None,
         }
     }
@@ -718,6 +783,65 @@ mod tests {
             detached,
             "checking out the run's branch would lose it"
         );
+    }
+
+    /// A worktree a run made, in a repo of its own.
+    fn made(home: &Path) -> (Settings, Worktree) {
+        let env = Env::from_pairs([("HOME", home.to_str().unwrap())]);
+        let settings = Settings::new(env, Probes::default(), Arc::new(SystemClock)).unwrap();
+        let repo = home.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        let id = RunId::parse("sol-0a1b2c").unwrap();
+        let (worktree, _) = create(&settings, &repo, &id).unwrap();
+        run_git(&worktree.path, &["commit", "-q", "--allow-empty", "-m", "the run's"]);
+        (settings, worktree)
+    }
+
+    #[test]
+    fn a_worktree_whose_branch_is_gone_is_still_the_runs_and_starts_from_its_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, worktree) = made(dir.path());
+        let git = |args: &[&str]| run_git(&worktree.path, args);
+        let head = git(&["rev-parse", "HEAD"]);
+        let started = || existing(&settings, &worktree.path).unwrap().unwrap();
+
+        git(&["branch", "-m", "feature"]);
+        let renamed = started();
+        assert_eq!((&renamed.branch, &renamed.base), (&worktree.branch, &head));
+        assert_eq!(
+            (renamed.off_branch, renamed.started_on.as_deref()),
+            (true, Some("feature"))
+        );
+
+        git(&["checkout", "-q", "--detach"]);
+        let detached = started();
+        assert_eq!((&detached.branch, &detached.base), (&worktree.branch, &head));
+        assert_eq!((detached.off_branch, detached.started_on), (true, None));
+    }
+
+    #[test]
+    fn a_worktree_git_cant_read_is_an_error_and_not_a_directory_like_any_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, worktree) = made(dir.path());
+        let beside = settings.worktrees_dir().join("notes");
+        std::fs::create_dir_all(&beside).unwrap();
+        assert!(matches!(existing(&settings, &beside), Ok(None)));
+
+        std::fs::rename(&worktree.repo, dir.path().join("moved")).unwrap();
+        assert!(existing(&settings, &worktree.path).is_err());
+        assert!(matches!(branchable(&worktree.path), Err(CantBranch::Git(_))));
+    }
+
+    #[test]
+    fn a_worktree_can_be_continued_in_while_its_checkout_is_on_a_branch_with_no_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, worktree) = made(dir.path());
+        run_git(&worktree.repo, &["checkout", "-q", "--orphan", "pages"]);
+        let again = existing(&settings, &worktree.path).unwrap().unwrap();
+        assert_eq!(again.checkout_branch.as_deref(), Some("pages"));
+        assert_eq!(checkout_change(&again), None);
     }
 
     #[test]

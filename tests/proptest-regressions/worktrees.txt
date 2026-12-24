@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc f457f2bcd69e8b28686d78390d51756910f4dad689931a6e949dbb533e7d040a # an unfinished rebase, then the run's branch detached
+cc 4bbd2eda1fad579156bf0b0cc76fb876f568dd068ca1a6624cb300142ca847b2 # the run's branch renamed between two runs

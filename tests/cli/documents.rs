@@ -1319,6 +1319,11 @@ scout = "lab-agent"
         let mut server = document.serve(&env);
         document.refused(&mut server, &env, json!({ "agent": "builder", "task": "go" }));
     }
+    let no_git = sandbox.root().join("bin").display().to_string();
+    let env = [("PATH", no_git.as_str())];
+    let mut server = document.serve(&env);
+    let arguments = json!({ "agent": "builder", "task": "go", "worktree": true, "write": true });
+    document.refused(&mut server, &env, arguments);
     assert!(document.runs.is_empty(), "a refused run started: {:?}", document.runs);
     document.matches_checked_in();
 }

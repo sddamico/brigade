@@ -32,6 +32,8 @@ enum Act {
     /// To the commit before HEAD, detached.
     StepBack,
     RenameBranch,
+    /// The run's, which leaves HEAD detached.
+    DeleteBranch,
     Merge(&'static str),
     Rebase(&'static str),
     Stash,
@@ -55,6 +57,7 @@ fn act() -> impl Strategy<Value = Act> {
         2 => Just(Act::Detach),
         4 => Just(Act::StepBack),
         1 => Just(Act::RenameBranch),
+        1 => Just(Act::DeleteBranch),
         1 => branch().prop_map(Act::Merge),
         1 => branch().prop_map(Act::Rebase),
         1 => Just(Act::Stash),
@@ -63,6 +66,20 @@ fn act() -> impl Strategy<Value = Act> {
 
 fn run() -> impl Strategy<Value = Run> {
     (prop::collection::vec(act(), 0..8), any::<bool>()).prop_map(|(acts, done)| Run { acts, done })
+}
+
+/// By the user, or by read-only runs, which put nothing away. The run's branch
+/// is as likely to be gone after it as not.
+fn between_runs() -> impl Strategy<Value = Vec<Act>> {
+    let gone = prop_oneof![
+        2 => Just(None),
+        1 => Just(Some(Act::RenameBranch)),
+        1 => Just(Some(Act::DeleteBranch)),
+    ];
+    (prop::collection::vec(act(), 0..3), gone).prop_map(|(mut acts, gone)| {
+        acts.extend(gone);
+        acts
+    })
 }
 
 fn try_git(dir: &Path, args: &[&str]) -> Result<String, String> {
@@ -128,6 +145,8 @@ fn take(worktree: &Worktree, act: &Act) {
         Act::Detach => try_git(path, &["checkout", "--quiet", "--detach"]),
         Act::StepBack => try_git(path, &["checkout", "--quiet", "--detach", "HEAD~1"]),
         Act::RenameBranch => try_git(path, &["branch", "-m", "renamed"]),
+        Act::DeleteBranch => try_git(path, &["checkout", "--quiet", "--detach"])
+            .and_then(|_| try_git(path, &["branch", "--quiet", "-D", &worktree.branch])),
         Act::Merge(branch) => try_git(path, &["merge", "--quiet", "--no-edit", branch]),
         Act::Rebase(branch) => try_git(path, &["rebase", "--quiet", branch]),
         Act::Stash => try_git(path, &["stash", "--quiet", "--include-untracked"]),
@@ -172,12 +191,26 @@ fn tip(repo: &Path, branch: &str) -> Option<String> {
     .ok()
 }
 
+/// Every branch but the run's, and the commit it's at.
+fn other_branches(worktree: &Worktree) -> BTreeSet<String> {
+    let branches = git(
+        &worktree.repo,
+        &["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"],
+    );
+    branches
+        .lines()
+        .filter(|line| !line.starts_with(&format!("{} ", worktree.branch)))
+        .map(String::from)
+        .collect()
+}
+
 /// What an agent left, before brigade puts its worktree away.
 struct Left {
     commits: BTreeSet<String>,
     uncommitted: BTreeSet<(String, Option<String>)>,
     tip: Option<String>,
     on_the_runs_branch: bool,
+    other_branches: BTreeSet<String>,
 }
 
 impl Left {
@@ -187,6 +220,7 @@ impl Left {
             uncommitted: uncommitted(&worktree.path),
             tip: tip(&worktree.repo, &worktree.branch),
             on_the_runs_branch: git(&worktree.path, &["branch", "--show-current"]) == worktree.branch,
+            other_branches: other_branches(worktree),
         }
     }
 
@@ -211,6 +245,12 @@ impl Left {
                 "{state:?} moved the run's branch off its commits"
             );
         }
+        prop_assert_eq!(
+            &other_branches(worktree),
+            &self.other_branches,
+            "{:?} moved a branch that isn't the run's",
+            state
+        );
         Ok(())
     }
 }
@@ -262,9 +302,8 @@ proptest! {
     fn putting_a_worktree_away_loses_none_of_the_agents_work(
         untracked in prop_oneof![Just(None), Just(Some("no"))],
         first in run(),
-        follow_ups in prop::collection::vec(run(), 0..3),
-        // By the user, or by read-only runs, which put nothing away.
-        since in prop::collection::vec(act(), 0..4),
+        follow_ups in prop::collection::vec((between_runs(), run()), 0..3),
+        since in between_runs(),
     ) {
         let home = tempfile::tempdir().unwrap();
         let env = Env::from_pairs([("HOME", home.path().to_str().unwrap())]);
@@ -274,7 +313,14 @@ proptest! {
         let id = RunId::parse("example-0a1b2c").unwrap();
         let (mut worktree, cwd) = worktree::create(&settings, &repo, &id).unwrap();
 
-        for run in std::iter::once(first).chain(follow_ups) {
+        for (before, run) in std::iter::once((Vec::new(), first)).chain(follow_ups) {
+            for act in &before {
+                take(&worktree, act);
+            }
+            worktree = match worktree::existing(&settings, &cwd) {
+                Ok(Some(found)) => Worktree { reused: worktree.reused, ..found },
+                other => return Err(TestCaseError::fail(format!("the run isn't in its worktree: {other:?}"))),
+            };
             for act in &run.acts {
                 take(&worktree, act);
             }
@@ -287,10 +333,10 @@ proptest! {
             left.is_kept(&worktree, &report.worktree)?;
             is_true(&report.worktree, &worktree)?;
             prop_assert_eq!(report.checkout_changed, None);
-            match worktree::existing(&settings, &cwd) {
-                Some(again) => worktree = again,
-                None => break,
+            if !worktree.path.exists() {
+                break;
             }
+            worktree.reused = true;
         }
         if worktree.path.exists() {
             for act in &since {

@@ -1210,6 +1210,7 @@ mod tests {
             PlanError::WorktreeWithResume,
             PlanError::Worktree(CantBranch::NotInARepo { cwd: "/work".into() }),
             PlanError::Worktree(CantBranch::NoCommit { repo: "/work".into() }),
+            PlanError::Worktree(CantBranch::Git("can't run git".into())),
             PlanError::FallbackWithResume,
             PlanError::FallbackAndNoFallback,
             PlanError::EmptyTask,
