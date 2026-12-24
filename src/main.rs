@@ -255,7 +255,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 }),
                 CancelStatus::Stopped => print_text(run, 0),
                 CancelStatus::AlreadyFinished => {
-                    say(format_args!("{}\n", report::already_finished(run.record)));
+                    say(report::already_finished(run.record));
                     print_text(run, 0)
                 }
                 CancelStatus::StillStopping => print(report::still_stopping(run.record)),
@@ -272,7 +272,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                         .map_err(|e| e.to_string())?;
                     print_json(&report)?;
                 } else {
-                    print(format_args!("{}\n", report::cleared(&account, &cleared)))?;
+                    print(report::cleared(&account, &cleared))?;
                 }
                 return Ok(ExitCode::SUCCESS);
             }
@@ -288,8 +288,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         }
         Command::Runs { prune: true, .. } => {
             let pruned = runs::prune(&settings, Duration::ZERO, None);
-            let runs = if pruned == 1 { "run" } else { "runs" };
-            print(format_args!("deleted {pruned} finished {runs}\n"))?;
+            print(report::pruned(pruned))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Runs { state, json, .. } => {
@@ -306,12 +305,10 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             let roster = load_roster(&settings)?;
             let print_changes = |changes: Vec<Change>| -> Result<(), String> {
                 for change in changes {
+                    let line = report::installed(&change);
                     match change {
-                        Change::Wrote(path) => print(format_args!("wrote {}\n", path.display()))?,
-                        Change::Removed(path) => print(format_args!("removed {}\n", path.display()))?,
-                        Change::NotOurs(path) => {
-                            say(format_args!("left {} alone: brigade didn't write it\n", path.display()));
-                        }
+                        Change::Wrote(_) | Change::Removed(_) => print(line)?,
+                        Change::NotOurs(_) => say(line),
                     }
                 }
                 Ok(())
@@ -320,14 +317,10 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             let forwarders = render::installed_forwarders(&roster, &built_in);
             match install::install(&settings, forwarders) {
                 Ok(Installed::Changed(changes)) => print_changes(changes)?,
-                Ok(Installed::UpToDate) => print("the subagents for your roster's agents are up to date\n")?,
-                Ok(Installed::NoneToInstall)
-                    if roster.turned_off_agents().any(|name| built_in.agent(name).is_none()) =>
-                {
-                    print("your roster's own agents are all turned off, so there are no subagents to install\n")?
-                }
+                Ok(Installed::UpToDate) => print(report::installs_up_to_date())?,
                 Ok(Installed::NoneToInstall) => {
-                    print("your roster has no agents of its own, so there are no subagents to install\n")?
+                    let turned_off = roster.turned_off_agents().any(|name| built_in.agent(name).is_none());
+                    print(report::none_to_install(turned_off))?
                 }
                 Err(Failed { done, error }) => {
                     print_changes(done)?;

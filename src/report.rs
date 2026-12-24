@@ -4,6 +4,7 @@
 use crate::access::Access;
 use crate::accounts::{Cause, Cleared, Lifts, Quota, Scope, Unreadable, Usage, UsageStatus, WEEK_MINS, Window};
 use crate::effort::Effort;
+use crate::install::Change;
 use crate::process::signal_name;
 use crate::roster::{Benchmark, BenchmarkSource, Source, TurnOff, turned_off_by};
 use crate::run_status::RunStatus;
@@ -393,7 +394,7 @@ pub fn still_running(record: &RunRecord, waited: u64) -> String {
 
 pub fn already_finished(record: &RunRecord) -> String {
     format!(
-        "[brigade] run {} had already finished, so there was nothing to cancel",
+        "[brigade] run {} had already finished, so there was nothing to cancel\n",
         record.id
     )
 }
@@ -776,7 +777,7 @@ pub fn cleared(account: &str, cleared: &Cleared) -> String {
         Cleared::Replaced(Unreadable { file, error, .. }) => {
             return format!(
                 "replaced the {account} account's state in {}, which brigade couldn't read ({error}), so every limit \
-                 and quota it held is forgotten",
+                 and quota it held is forgotten\n",
                 file.display()
             );
         }
@@ -795,10 +796,39 @@ pub fn cleared(account: &str, cleared: &Cleared) -> String {
     .flatten()
     .collect();
     if forgot.is_empty() {
-        return format!("the {account} account had no limit or used-up quota to forget");
+        return format!("the {account} account had no limit or used-up quota to forget\n");
     }
     let forgot: Vec<&str> = forgot.iter().map(String::as_str).collect();
-    format!("forgot {} on the {account} account", listing(&forgot, "and"))
+    format!("forgot {} on the {account} account\n", listing(&forgot, "and"))
+}
+
+/// What `runs --prune` did.
+pub fn pruned(deleted: usize) -> String {
+    let runs = if deleted == 1 { "run" } else { "runs" };
+    format!("deleted {deleted} finished {runs}\n")
+}
+
+/// What `install-agents` did with one file.
+pub fn installed(change: &Change) -> String {
+    match change {
+        Change::Wrote(path) => format!("wrote {}\n", path.display()),
+        Change::Removed(path) => format!("removed {}\n", path.display()),
+        Change::NotOurs(path) => format!("left {} alone: brigade didn't write it\n", path.display()),
+    }
+}
+
+pub fn installs_up_to_date() -> &'static str {
+    "the subagents for your roster's agents are up to date\n"
+}
+
+/// `turned_off` is whether the roster has agents of its own and turns them
+/// all off, rather than having none.
+pub fn none_to_install(turned_off: bool) -> &'static str {
+    if turned_off {
+        "your roster's own agents are all turned off, so there are no subagents to install\n"
+    } else {
+        "your roster has no agents of its own, so there are no subagents to install\n"
+    }
 }
 
 /// `state` is the filter the listing was asked for, named when it found nothing.
@@ -1275,16 +1305,16 @@ mod tests {
         };
         assert_eq!(
             forgot(2, 1, false),
-            "forgot 2 limits and 1 used-up quota on the agy account"
+            "forgot 2 limits and 1 used-up quota on the agy account\n"
         );
-        assert_eq!(forgot(0, 3, false), "forgot 3 used-up quotas on the agy account");
+        assert_eq!(forgot(0, 3, false), "forgot 3 used-up quotas on the agy account\n");
         assert_eq!(
             forgot(1, 0, true),
-            "forgot 1 limit and the used-up usage window on the agy account"
+            "forgot 1 limit and the used-up usage window on the agy account\n"
         );
         assert_eq!(
             forgot(0, 0, false),
-            "the agy account had no limit or used-up quota to forget"
+            "the agy account had no limit or used-up quota to forget\n"
         );
     }
 
@@ -1298,7 +1328,7 @@ mod tests {
         assert_eq!(
             cleared("agy", &replaced),
             "replaced the agy account's state in /state/accounts/agy.json, which brigade couldn't read (missing \
-             field `message`), so every limit and quota it held is forgotten"
+             field `message`), so every limit and quota it held is forgotten\n"
         );
     }
 

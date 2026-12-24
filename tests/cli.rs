@@ -4734,6 +4734,17 @@ fn prune_deletes_finished_runs_and_run_dirs_are_private() {
 }
 
 #[test]
+fn prune_says_how_many_runs_it_deleted() {
+    let sandbox = Sandbox::new();
+    let pruned = || stdout(&sandbox.brigade(&["runs", "--prune"]));
+    assert_eq!(pruned(), "deleted 0 finished runs\n");
+    for _ in 0..2 {
+        assert!(sandbox.brigade(&["run", "opus", "job"]).status.success());
+    }
+    assert_eq!(pruned(), "deleted 2 finished runs\n");
+}
+
+#[test]
 fn a_sigterm_or_a_closed_terminal_cancels_a_foreground_run() {
     for (signal, reason) in [
         (libc::SIGTERM, "because brigade was told to stop (SIGTERM)"),
