@@ -341,7 +341,7 @@ pub struct Forgot {
 impl AccountState {
     /// The quotas as last read, less any that have reset since: their use then
     /// says nothing about now.
-    pub fn current_quotas(&self, now: u64) -> Vec<Quota> {
+    pub(crate) fn current_quotas(&self, now: u64) -> Vec<Quota> {
         self.quotas
             .iter()
             .flat_map(|reading| &reading.quotas)
@@ -352,7 +352,7 @@ impl AccountState {
 
     /// The harness's latest usage report, unless its window has reset since:
     /// what it said of that window says nothing about the one after.
-    pub fn current_usage(&self, now: u64) -> Option<Usage> {
+    pub(crate) fn current_usage(&self, now: u64) -> Option<Usage> {
         self.usage
             .clone()
             .filter(|usage| usage.resets_at.is_none_or(|resets| resets > now))

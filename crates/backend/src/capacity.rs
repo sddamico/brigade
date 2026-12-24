@@ -1,158 +1,19 @@
-//! What each account and agent can take right now, for the orchestrators that
-//! choose between them, and the two ways to bring that up to date: reading the
-//! accounts' quotas and clearing an account's limits. It returns facts;
-//! `views/capacity.rs` says them.
+//! What each account and agent can take right now, from the files brigade
+//! keeps, and the two ways to bring that up to date: reading the accounts'
+//! quotas and clearing an account's limits. The rules for what an account can
+//! take are the domain's `capacity`.
 
 use crate::accounts::{self, ChangeError, Cleared, Unreadable};
-use crate::limits::{AccountState, At, Availability, LimitInEffect, Quota, Scope, Usage};
-use crate::plan::{self, Unset};
-use crate::roster::{Account, Agent, Benchmark, NoAccount, Origin, Roster, Route, Routes};
-use crate::routing::{Holds, Look, look_over};
-use crate::run_id::RunId;
-use crate::run_status::RunStatus;
 use crate::runs;
 use crate::settings::Settings;
 use crate::standing;
 use crate::usage::{self, ReadError};
-use crate::vars::VarGap;
-use std::collections::{BTreeMap, BTreeSet};
-use std::convert::Infallible;
-
-/// Whether a run on a route would start now, and if not, what holds it back.
-#[derive(Clone, Debug, PartialEq)]
-pub enum RouteState {
-    Free,
-    /// Its account is running as many runs as it takes.
-    Full,
-    /// Its model, env or args need the variable `var`, which isn't set, so
-    /// `run` refuses it whatever its account has room for.
-    UnsetVar {
-        var: String,
-        gap: VarGap,
-    },
-    /// A limit on the route's model or on its whole account.
-    Limited(LimitInEffect),
-}
-
-impl RouteState {
-    fn of(availability: Availability) -> RouteState {
-        match availability {
-            Availability::Free => RouteState::Free,
-            Availability::Full { .. } => RouteState::Full,
-            Availability::Limited(limit) => RouteState::Limited(limit),
-        }
-    }
-
-    fn is_unset_var(&self) -> bool {
-        matches!(self, RouteState::UnsetVar { .. })
-    }
-}
-
-impl Holds for RouteState {
-    fn is_full(&self) -> bool {
-        *self == RouteState::Full
-    }
-}
-
-/// What a listing shows of a route: its model as `Route::listed_model` names
-/// it, and whether a run on it would start now. `running` counts the runs
-/// going on its account, which takes `max_runs`.
-fn listed(
-    settings: &Settings,
-    route: &Route,
-    state: &AccountState,
-    running: usize,
-    max_runs: Option<u32>,
-    now: u64,
-) -> (String, RouteState) {
-    let model = route.listed_model(&settings.env);
-    let route_state = match route
-        .resolve(&settings.env)
-        .and_then(|_| route.limit_model(&settings.env))
-    {
-        Err(unset) => RouteState::UnsetVar {
-            var: unset.name,
-            gap: unset.gap,
-        },
-        Ok(meant) => {
-            let alive = |id: &RunId| runs::is_going(settings, id);
-            RouteState::of(state.availability(&meant, None, &|| running, max_runs, At::new(now, &alive)))
-        }
-    };
-    (model, route_state)
-}
-
-/// What an account can take now.
-#[derive(Clone, Debug, PartialEq)]
-pub enum AccountAvailability {
-    /// A run on at least one of its agents would start at once.
-    Free,
-    /// None would, and a slot or a model's limit holds each of them.
-    Full,
-    /// Each of its agents is held by a limit on its own model.
-    EveryModelLimited,
-    /// Each of its agents needs a variable that isn't set.
-    EveryAgentUnsetVar,
-    NoAgents,
-    /// `enabled = false` in `origin` turned it off while runs were going or
-    /// waiting on it, so it's listed until they end.
-    TurnedOff {
-        origin: Origin,
-    },
-    /// A limit on the whole account.
-    Limited(LimitInEffect),
-}
-
-impl AccountAvailability {
-    /// `limit` is the limit on the whole account, if one holds it. Without
-    /// one, the account is judged by the agents whose variables are set: the
-    /// rest wait for neither a slot nor a limit.
-    fn of(limit: Option<LimitInEffect>, agents: &[AgentCapacity]) -> AccountAvailability {
-        let set: Vec<&RouteState> = agents
-            .iter()
-            .map(|agent| &agent.state)
-            .filter(|state| !state.is_unset_var())
-            .collect();
-        match limit {
-            Some(limit) => AccountAvailability::Limited(limit),
-            None if agents.is_empty() => AccountAvailability::NoAgents,
-            None if set.is_empty() => AccountAvailability::EveryAgentUnsetVar,
-            None if set.iter().all(|state| matches!(state, RouteState::Limited(_))) => {
-                AccountAvailability::EveryModelLimited
-            }
-            None if set.contains(&&RouteState::Free) => AccountAvailability::Free,
-            None => AccountAvailability::Full,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct AccountCapacity {
-    pub account: String,
-    pub agents: Vec<AgentCapacity>,
-    pub max_runs: Option<u32>,
-    pub running: usize,
-    pub waiting: usize,
-    pub state: AccountAvailability,
-    /// The limits on models none of its routes use, which a run reaches by
-    /// choosing its own model.
-    pub other_limits: Vec<LimitInEffect>,
-    pub usage: Option<Usage>,
-    /// The quotas the harness reported when last asked, by `refresh`.
-    pub quotas: Vec<Quota>,
-    pub quotas_read_at: Option<u64>,
-    /// The models the account's server said it had loaded, when last asked.
-    pub serving: Vec<String>,
-}
-
-/// An agent as one account offers it.
-#[derive(Debug)]
-pub struct AgentCapacity {
-    pub name: String,
-    pub model: String,
-    /// The limit holding it back may be on the whole account.
-    pub state: RouteState,
-}
+use brigade_domain::capacity::{self, AccountCapacity, ListedAgent};
+use brigade_domain::limits::{AccountState, At};
+use brigade_domain::roster::{NoAccount, Roster};
+use brigade_domain::run_id::RunId;
+use brigade_domain::run_status::RunStatus;
+use std::collections::BTreeMap;
 
 /// Every account of the roster, in the order runs try them, then those it
 /// turned off that runs are still going or waiting on. State brigade holds
@@ -160,99 +21,12 @@ pub struct AgentCapacity {
 pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<AccountCapacity>, Unreadable> {
     let (running, waiting) = (runs::running(settings), waiting(settings)?);
     let alive = |id: &RunId| runs::is_going(settings, id);
-    let listing = |name: &str, max_runs: Option<u32>, turned_off: Option<&Origin>| {
-        let running = running.get(name).copied().unwrap_or(0);
-        let waiting = waiting.get(name).copied().unwrap_or(0);
-        let state = accounts::load(settings, name)?;
-        let routes = roster.routes_on(name);
-        let agents: Vec<AgentCapacity> = routes
-            .iter()
-            .map(|route| {
-                let (model, route_state) = listed(settings, route, &state, running, max_runs, now);
-                AgentCapacity {
-                    name: route.agent.clone(),
-                    model,
-                    state: route_state,
-                }
-            })
-            .collect();
-        let routed: Vec<String> = routes
-            .iter()
-            .filter_map(|route| route.limit_model(&settings.env).ok())
-            .collect();
-        let routed: Vec<&str> = routed.iter().map(String::as_str).collect();
-        let at = At::new(now, &alive);
-        let other_limits = state
-            .in_effect(&routed, at)
-            .into_iter()
-            .filter(|limit| matches!(&limit.scope, Scope::Model(model) if !routed.contains(&model.as_str())))
-            .collect();
-        Ok(AccountCapacity {
-            state: match turned_off {
-                Some(origin) => AccountAvailability::TurnedOff { origin: origin.clone() },
-                None => AccountAvailability::of(state.account_limit(at), &agents),
-            },
-            other_limits,
-            account: name.to_string(),
-            agents,
-            max_runs,
-            running,
-            waiting,
-            quotas: state.current_quotas(now),
-            quotas_read_at: state.quotas.as_ref().map(|reading| reading.read_at),
-            usage: state.current_usage(now),
-            serving: state.serving,
+    capacity::accounts(roster, &running, &waiting)
+        .map(|account| {
+            let state = accounts::load(settings, account.name)?;
+            Ok(account.capacity(roster, &settings.env, state, At::new(now, &alive)))
         })
-    };
-    let turned_off = roster
-        .turned_off_accounts()
-        .filter(|turn_off| running.contains_key(&turn_off.account) || waiting.contains_key(&turn_off.account));
-    roster
-        .accounts()
-        .iter()
-        .map(|account| listing(&account.name, account.max_runs, None))
-        .chain(turned_off.map(|turn_off| listing(&turn_off.account, None, Some(&turn_off.origin))))
         .collect()
-}
-
-/// An agent as an orchestrator picks it: what it's good for, and whether each
-/// of its routes would take a run now.
-#[derive(Debug)]
-pub struct ListedAgent<'a> {
-    pub name: &'a str,
-    /// What it is, as the roster writes it, or as the served model's entry
-    /// does.
-    pub description: &'a str,
-    pub best_for: Option<&'a str>,
-    pub benchmark: Option<&'a Benchmark>,
-    /// The model the server of its first route's account reports serving,
-    /// when the roster knows that model, which then gives the best-for and
-    /// benchmark, and the description when its entry has one.
-    pub served_model: Option<&'a str>,
-    pub fallback: Option<&'a str>,
-    /// Whether a run that names only the agent would start now: on one of
-    /// its routes, or on one of its fallback's once its own are all limited.
-    pub free: bool,
-    /// Why such a run is refused, whatever its routes have room for.
-    pub refused: Option<Box<Unset>>,
-    pub routes: Routes<ListedRoute<'a>>,
-}
-
-#[derive(Debug)]
-pub struct ListedRoute<'a> {
-    pub route: &'a Route,
-    pub account: &'a Account,
-    /// The route's model as `Route::listed_model` names it.
-    pub model: String,
-    /// The limit holding it back may be on the whole account.
-    pub state: RouteState,
-    /// The runs going on its account.
-    pub running: usize,
-    /// The account's quotas covering the route's model, as last read.
-    pub quotas: Vec<Quota>,
-    pub quotas_read_at: Option<u64>,
-    /// The models the account's server said it had loaded, when last asked.
-    pub serving: Vec<String>,
 }
 
 /// The waiting runs on each account, each on the route holding it.
@@ -268,109 +42,15 @@ fn waiting(settings: &Settings) -> Result<BTreeMap<String, usize>, Unreadable> {
 /// Every agent, in roster order, with its routes in account order.
 pub fn agents<'a>(settings: &Settings, roster: &'a Roster, now: u64) -> Result<Vec<ListedAgent<'a>>, Unreadable> {
     let running = runs::running(settings);
-    // Agents come in the order of their first routes, as the roster has them.
-    let mut listed: Vec<(&Agent, Routes<ListedRoute>)> = Vec::new();
+    let alive = |id: &RunId| runs::is_going(settings, id);
+    let at = At::new(now, &alive);
+    let mut offers = Vec::new();
     for account in roster.accounts() {
         let state = accounts::load(settings, &account.name)?;
-        for (agent, on_account) in roster.offered_on(&account.name) {
-            let route = route(settings, on_account, account, &state, &running, now);
-            match listed.iter_mut().find(|(other, _)| other.name == agent.name) {
-                Some((_, routes)) => routes.rest.push(route),
-                None => listed.push((agent, Routes::only(route))),
-            }
-        }
+        let running = running.get(&account.name).copied().unwrap_or(0);
+        offers.extend(capacity::offers(roster, &settings.env, account, &state, running, at));
     }
-    // A run that names only the agent looks at the agent's routes and then
-    // its fallback's, by the rule its worker looks by.
-    let mut starts_now: BTreeSet<&str> = BTreeSet::new();
-    for (agent, own) in &listed {
-        let fallback = agent
-            .fallback
-            .as_deref()
-            .and_then(|name| listed.iter().find(|(other, _)| other.name == name))
-            .map(|(_, routes)| routes);
-        let mut planned: Vec<&RouteState> = own.iter().map(|route| &route.state).collect();
-        let own_routes = planned.len();
-        planned.extend(fallback.into_iter().flat_map(Routes::iter).map(|route| &route.state));
-        let Ok(look) = look_over::<_, Infallible>(own_routes, planned.len(), |route, _| {
-            Ok(planned
-                .get(route)
-                .copied()
-                .filter(|state| **state != RouteState::Free)
-                .cloned())
-        });
-        if matches!(look, Look::Free(_)) {
-            starts_now.insert(&agent.name);
-        }
-    }
-    let agents = listed
-        .into_iter()
-        .map(|(agent, routes)| {
-            // The agent is described by the account of its first route, so
-            // only what that account serves can describe it instead. A server
-            // listing several models may list every one it can load, so the
-            // list doesn't say which one runs.
-            let served = match routes.first.serving.as_slice() {
-                [id] => roster.served_model(id),
-                _ => None,
-            };
-            // The roster's best-for and benchmark are of the model it names,
-            // not of the one being served.
-            let (description, best_for, benchmark) = match served {
-                Some(model) => (
-                    model.description.as_ref().unwrap_or(&agent.description),
-                    &model.best_for,
-                    &model.benchmark,
-                ),
-                None => (&agent.description, &agent.best_for, &agent.benchmark),
-            };
-            let refused = plan::bare(roster, agent, &settings.env).err();
-            ListedAgent {
-                name: &agent.name,
-                description,
-                best_for: best_for.as_deref(),
-                benchmark: benchmark.as_ref(),
-                served_model: served.map(|m| m.id.as_str()),
-                fallback: agent.fallback.as_deref(),
-                free: refused.is_none() && starts_now.contains(agent.name.as_str()),
-                refused,
-                routes,
-            }
-        })
-        .collect();
-    Ok(agents)
-}
-
-fn route<'a>(
-    settings: &Settings,
-    route: &'a Route,
-    account: &'a Account,
-    state: &AccountState,
-    running: &BTreeMap<String, usize>,
-    now: u64,
-) -> ListedRoute<'a> {
-    let running = running.get(&account.name).copied().unwrap_or(0);
-    let (model, route_state) = listed(settings, route, state, running, account.max_runs, now);
-    let meant = route.limit_model(&settings.env).ok();
-    let quotas: Vec<Quota> = state
-        .current_quotas(now)
-        .into_iter()
-        .filter(|q| meant.as_deref().map_or(q.covers.is_all(), |m| q.covers.includes(m)))
-        .collect();
-    ListedRoute {
-        route,
-        account,
-        model,
-        state: route_state,
-        running,
-        quotas_read_at: state
-            .quotas
-            .as_ref()
-            .map(|reading| reading.read_at)
-            .filter(|_| !quotas.is_empty()),
-        quotas,
-        serving: state.serving.clone(),
-    }
+    Ok(capacity::agents(roster, &settings.env, offers))
 }
 
 /// Something a refresh couldn't read from an account, or read and couldn't
@@ -480,10 +160,11 @@ pub fn clear(settings: &Settings, roster: &Roster, account: &str) -> Result<Clea
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::limits::{Cause, Forgot, Lifts};
+    use crate::fixtures::settings;
     use crate::roster_file;
-    use crate::testing::settings;
-    use crate::vars::Env;
+    use brigade_domain::capacity::{AccountAvailability, RouteState};
+    use brigade_domain::limits::{Forgot, Scope};
+    use brigade_domain::vars::{Env, VarGap};
 
     #[test]
     fn a_route_whose_model_variable_is_unset_is_listed_under_its_template() {
@@ -501,7 +182,7 @@ mod tests {
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let unset = settings(dir.path());
+        let (unset, _) = settings(dir.path());
         assert_eq!(
             capacity(&unset, &roster, 0).unwrap()[0].agents[0].model,
             "example-$MODEL"
@@ -511,7 +192,7 @@ mod tests {
             "example-$MODEL"
         );
 
-        let mut set = settings(dir.path());
+        let (mut set, _) = settings(dir.path());
         set.env = Env::from_pairs([("MODEL", "model-30b")]);
         assert_eq!(
             capacity(&set, &roster, 0).unwrap()[0].agents[0].model,
@@ -556,7 +237,7 @@ mod tests {
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
 
         let listed: Vec<(&str, Vec<&str>)> = agents(&settings, &roster, 0)
             .unwrap()
@@ -618,7 +299,7 @@ mod tests {
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let unset = settings(dir.path());
+        let (unset, _) = settings(dir.path());
         let needs_profile = RouteState::UnsetVar {
             var: "WORK_PROFILE".into(),
             gap: VarGap::Unset,
@@ -637,7 +318,7 @@ mod tests {
         assert!(!writer.free, "and so is a run on writer, whose fallback is reader");
         assert!(editor.free);
 
-        let mut set = settings(dir.path());
+        let (mut set, _) = settings(dir.path());
         set.env = Env::from_pairs([("WORK_PROFILE", "day")]);
         assert_eq!(capacity(&set, &roster, 0).unwrap()[1].agents[0].state, RouteState::Free);
         assert!(agents(&set, &roster, 0).unwrap().iter().all(|agent| agent.free));
@@ -676,7 +357,7 @@ mod tests {
     fn an_agent_is_free_when_its_routes_are_all_limited_and_its_fallback_has_room() {
         let roster = reader_falling_back_to_writer();
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let limit = |account: &str| {
             accounts::update(&settings, account, |state| {
                 state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_000);
@@ -697,30 +378,6 @@ mod tests {
     }
 
     #[test]
-    fn a_run_waits_out_a_full_route_however_its_fallback_stands() {
-        let full = || RouteState::Full;
-        let limited = || {
-            RouteState::of(Availability::Limited(LimitInEffect {
-                scope: Scope::Account,
-                since: 1_000,
-                cause: Cause::Message("out of usage".into()),
-                lifts: Lifts::Until(9_000),
-            }))
-        };
-        // An agent's own routes, then its fallback's one free route.
-        let starts_now = |own: Vec<RouteState>| {
-            let planned: Vec<RouteState> = own.iter().cloned().chain([RouteState::Free]).collect();
-            let Ok(look) = look_over::<_, Infallible>(own.len(), planned.len(), |route, _| {
-                Ok(Some(planned[route].clone()).filter(|state| *state != RouteState::Free))
-            });
-            matches!(look, Look::Free(_))
-        };
-        assert!(starts_now(vec![limited(), limited()]));
-        assert!(!starts_now(vec![limited(), full()]), "the run waits for the slot");
-        assert!(!starts_now(vec![full()]));
-    }
-
-    #[test]
     fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
         let roster = roster_file::from_toml(
             r#"
@@ -736,7 +393,7 @@ mod tests {
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         accounts::update(&settings, "lab", |state| {
             state.record_limit(
                 &Scope::Model("example-model-70b".into()),
@@ -831,7 +488,7 @@ mod tests {
     #[test]
     fn a_served_model_describes_an_agent_only_through_its_first_route() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = served_roster();
         serving(&settings, "proxy", "example-model-30b");
         serving(&settings, "local", "example-model-30b");
@@ -854,7 +511,7 @@ mod tests {
     #[test]
     fn a_served_models_entry_gives_best_for_and_benchmark_whole() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = served_roster();
         let lab = |settings: &Settings| agents(settings, &roster, 0).unwrap().remove(1);
 
@@ -905,7 +562,7 @@ mod tests {
         )
         .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let accounts = capacity(&settings, &roster, 0).unwrap();
         let listed: Vec<_> = accounts
             .iter()
@@ -938,86 +595,10 @@ mod tests {
         );
     }
 
-    fn limit_on(scope: Scope, lifts: Lifts) -> LimitInEffect {
-        LimitInEffect {
-            scope,
-            since: 1_000,
-            cause: Cause::Message("credits too low".into()),
-            lifts,
-        }
-    }
-
-    fn agent(name: &str, availability: Availability) -> AgentCapacity {
-        AgentCapacity {
-            name: name.into(),
-            model: format!("example-{name}"),
-            state: RouteState::of(availability),
-        }
-    }
-
-    fn limited(name: &str) -> AgentCapacity {
-        let on_model = limit_on(Scope::Model(format!("example-{name}")), Lifts::Until(9_000));
-        agent(name, Availability::Limited(on_model))
-    }
-
-    #[test]
-    fn an_account_whose_every_model_is_limited_says_so_in_its_state() {
-        let state = |agents: &[AgentCapacity]| AccountAvailability::of(None, agents);
-        assert_eq!(
-            state(&[limited("neon"), limited("helium")]),
-            AccountAvailability::EveryModelLimited
-        );
-        assert_eq!(
-            state(&[limited("neon"), agent("helium", Availability::Free)]),
-            AccountAvailability::Free,
-            "a run on helium would start"
-        );
-        assert_eq!(
-            state(&[limited("neon"), agent("helium", Availability::Full { max_runs: 1 })]),
-            AccountAvailability::Full,
-            "helium waits for a slot, not a limit"
-        );
-        assert_eq!(state(&[]), AccountAvailability::NoAgents);
-    }
-
-    #[test]
-    fn an_account_is_judged_by_the_agents_whose_variables_are_set() {
-        let unset = |name: &str| AgentCapacity {
-            name: name.into(),
-            model: "$MODEL".into(),
-            state: RouteState::UnsetVar {
-                var: "MODEL".into(),
-                gap: VarGap::Unset,
-            },
-        };
-        let state = |agents: &[AgentCapacity]| AccountAvailability::of(None, agents);
-        assert_eq!(state(&[unset("neon")]), AccountAvailability::EveryAgentUnsetVar);
-        assert_eq!(
-            state(&[unset("neon"), limited("helium")]),
-            AccountAvailability::EveryModelLimited,
-            "neon waits for no slot, so the account isn't full"
-        );
-        assert_eq!(
-            state(&[unset("neon"), agent("helium", Availability::Free)]),
-            AccountAvailability::Free
-        );
-    }
-
-    #[test]
-    fn a_limit_on_the_whole_account_is_the_accounts_state() {
-        let on_account = limit_on(Scope::Account, Lifts::Until(9_000));
-        let agents = [agent("neon", Availability::Limited(on_account.clone()))];
-        assert_eq!(
-            AccountAvailability::of(Some(on_account.clone()), &agents),
-            AccountAvailability::Limited(on_account),
-            "not every model limited, which is for limits on each model alone"
-        );
-    }
-
     #[test]
     fn clear_takes_only_an_account_of_the_roster() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::built_in();
         let no_such = |account: &str| {
             Err(ClearError::NoAccount(NoAccount::Unknown {

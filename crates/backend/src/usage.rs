@@ -123,7 +123,7 @@ fn readable(account: &Account) -> Option<BuiltIn> {
 /// account whose harness reports none. The models they cover are named as the
 /// roster's runs on the account name them, where one is the same model. Reset
 /// times are read in the machine's zone.
-pub fn read(
+pub(crate) fn read(
     settings: &Settings,
     roster: &Roster,
     account: &Account,
@@ -190,7 +190,7 @@ fn harness_quotas(
 
 /// The models an OpenAI-compatible server lists at `url` (`/v1/models`), which
 /// for a local server is what it has loaded.
-pub fn served_models(account: &str, url: &str, env: &Env) -> Result<Vec<String>, ReadError> {
+pub(crate) fn served_models(account: &str, url: &str, env: &Env) -> Result<Vec<String>, ReadError> {
     let url = NeededBy::ModelsUrl(account.to_owned())
         .expand(url, env)
         .map_err(ReadError::Unset)?;

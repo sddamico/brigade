@@ -10,6 +10,7 @@
 extern crate alloc;
 
 pub mod access;
+pub mod capacity;
 pub mod custom;
 pub mod effort;
 pub mod events;

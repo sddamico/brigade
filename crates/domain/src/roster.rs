@@ -201,7 +201,7 @@ pub struct BenchmarkSource {
 /// What a local server's model is, for an account that serves whichever model
 /// is loaded: matched by the id the server reports.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ServedModel {
+pub(crate) struct ServedModel {
     pub id: String,
     pub description: Option<String>,
     pub best_for: Option<String>,
@@ -776,7 +776,7 @@ impl Roster {
     }
 
     /// The accounts the roster files turned off with `enabled = false`.
-    pub fn turned_off_accounts(&self) -> impl Iterator<Item = &TurnOff> {
+    pub(crate) fn turned_off_accounts(&self) -> impl Iterator<Item = &TurnOff> {
         self.turned_off
             .iter()
             .map(|switched| &switched.turn_off)
@@ -802,7 +802,7 @@ impl Roster {
     }
 
     /// What the roster knows about the model a server reports it's serving.
-    pub fn served_model(&self, id: &str) -> Option<&ServedModel> {
+    pub(crate) fn served_model(&self, id: &str) -> Option<&ServedModel> {
         self.served_models.iter().find(|m| m.id == id)
     }
 
@@ -852,7 +852,7 @@ impl Roster {
     }
 
     /// The agents an account offers, in its order, each with its route there.
-    pub fn offered_on(&self, account: &str) -> impl Iterator<Item = (&Agent, &Route)> {
+    pub(crate) fn offered_on(&self, account: &str) -> impl Iterator<Item = (&Agent, &Route)> {
         self.account(account).into_iter().flat_map(|account| {
             account.agents.iter().filter_map(|name| {
                 let agent = self.agent(name)?;

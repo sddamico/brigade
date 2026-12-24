@@ -1583,7 +1583,7 @@ fn finished(record: &RunRecord, outcome: &Outcome) -> EventKind {
 }
 
 /// How many runs are running on each account, each on its current route.
-pub fn running(settings: &Settings) -> BTreeMap<String, usize> {
+pub(crate) fn running(settings: &Settings) -> BTreeMap<String, usize> {
     let mut running: BTreeMap<String, usize> = BTreeMap::new();
     for run in list(settings).iter().filter(|run| run.state == State::Running) {
         let on_account = running.entry(run.record.route().account.clone()).or_default();

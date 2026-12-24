@@ -46,7 +46,7 @@ fn lock(settings: &Settings, account: &str) -> Result<FileLock, String> {
 
 /// The account's state as stored. An account with no file has the default
 /// state, and so does one whose file another brigade version wrote.
-pub fn load(settings: &Settings, account: &str) -> Result<AccountState, Unreadable> {
+pub(crate) fn load(settings: &Settings, account: &str) -> Result<AccountState, Unreadable> {
     let file = state_file(settings, account);
     let unreadable = |error: &dyn fmt::Display| Unreadable {
         account: account.to_string(),
@@ -142,7 +142,7 @@ fn change<T>(
 /// `AccountState::clear` on the account's stored state. It's also the way
 /// out for a user whose state file can't be read, so that file is replaced
 /// with a fresh state rather than reported as an error.
-pub fn clear(settings: &Settings, account: &str, at: At<'_>) -> Result<Cleared, String> {
+pub(crate) fn clear(settings: &Settings, account: &str, at: At<'_>) -> Result<Cleared, String> {
     let _lock = lock(settings, account)?;
     match load(settings, account) {
         Ok(state) => change(settings, account, state, |state| state.clear(at))
