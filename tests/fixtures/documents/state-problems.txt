@@ -397,7 +397,7 @@ codex reply
 [brigade] builder ran in Codex on the codex account (example-builder, the harness's default effort, read-only) as run builder-000003
 [brigade] continue it with: brigade run builder --account codex --resume codex-thread --cwd <root>/work
 --- stderr
-<now> couldn't log the runs that finished: can't read the event log <root>/state/brigade/events.jsonl: Is a directory (os error 21)
+brigade: couldn't log the runs that finished: can't read the event log <root>/state/brigade/events.jsonl: Is a directory (os error 21)
 brigade: couldn't prune the event log: can't read the event log <root>/state/brigade/events.jsonl: Is a directory (os error 21)
 
 > {"id":12,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{},"name":"next_event"}}

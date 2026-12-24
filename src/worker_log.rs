@@ -1,9 +1,47 @@
-//! Lines in worker.log, which is the worker's stderr.
+//! worker.log, which is the worker's stderr.
 
-use crate::output::say;
-use crate::time::{Clock, SystemClock, local_timestamp};
+use crate::settings::Settings;
+use crate::time::{Clock, local_timestamp};
+use std::io::{self, Write};
+use std::sync::Arc;
 
-/// One line, after the local time it was written.
-pub fn note(line: &str) {
-    say(format_args!("{} {line}\n", local_timestamp(SystemClock.now())));
+/// Writes the worker's log, on the settings' clock.
+pub(crate) struct WorkerLog {
+    clock: Arc<dyn Clock>,
+}
+
+impl WorkerLog {
+    pub(crate) fn new(settings: &Settings) -> WorkerLog {
+        WorkerLog {
+            clock: Arc::clone(&settings.clock),
+        }
+    }
+
+    /// One line, after the local time it was written.
+    pub(crate) fn note(&self, line: &str) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "there's nowhere left to say that the log can't be written, and a run mustn't end over it"
+        )]
+        let _ = io::stderr().lock().write_all(self.stamped(line).as_bytes());
+    }
+
+    fn stamped(&self, line: &str) -> String {
+        format!("{} {line}\n", local_timestamp(self.clock.now()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::settings;
+
+    #[test]
+    fn a_line_has_the_time_on_the_settings_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        let log = WorkerLog::new(&settings);
+        clock.set(90_000);
+        assert_eq!(log.stamped("waiting"), format!("{} waiting\n", local_timestamp(90_000)));
+    }
 }

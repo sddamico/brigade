@@ -33,5 +33,5 @@ pub mod usage;
 pub mod vars;
 pub mod views;
 pub mod worker;
-pub mod worker_log;
+mod worker_log;
 pub mod worktree;

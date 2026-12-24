@@ -3,7 +3,7 @@ use brigade::capacity;
 use brigade::effort::Effort;
 use brigade::install::{self, Change, Failed, Installed};
 use brigade::json;
-use brigade::output::{print, say};
+use brigade::output::{heed, print, say, warn};
 use brigade::plan::{self, FallbackChoice, RunRequest, plan};
 use brigade::process::{self, Lineage, SignalTrap};
 use brigade::render;
@@ -231,15 +231,13 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         Command::Wait { run, timeout, json } => {
             let (_, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
             let started = Instant::now();
-            let state = dir.wait(timeout.map(Duration::from_secs), &orphan_check());
+            let state = heed(dir.wait(timeout.map(Duration::from_secs), &orphan_check()));
             print_state(&settings, &dir, &state, json, started.elapsed().as_secs())?;
             Ok(exit_code(&state))
         }
         Command::Cancel { run, json } => {
             let (_, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
-            let cancelled = dir
-                .cancel(CancelReason::User, runs::CANCEL_GRACE)
-                .map_err(|e| e.to_string())?;
+            let cancelled = heed(dir.cancel(CancelReason::User, runs::CANCEL_GRACE)).map_err(|e| e.to_string())?;
             let status = CancelStatus::of(&cancelled);
             let state = cancelled.state(&dir);
             let code = match status {
@@ -248,17 +246,20 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 CancelStatus::AlreadyFinished => exit_code(&state),
                 CancelStatus::StillStopping => ExitCode::from(EXIT_STILL_RUNNING),
             };
-            views::run::standing(&settings, &dir, &state, |run| match status {
-                _ if json => print_json(&CancelView {
-                    run: run.view(None),
-                    cancel: status,
-                }),
-                CancelStatus::Stopped => print_text(run, 0),
-                CancelStatus::AlreadyFinished => {
-                    say(report::already_finished(run.record));
-                    print_text(run, 0)
+            views::run::standing(&settings, &dir, &state, |run| {
+                run.warning.into_iter().for_each(warn);
+                match status {
+                    _ if json => print_json(&CancelView {
+                        run: run.view(None),
+                        cancel: status,
+                    }),
+                    CancelStatus::Stopped => print_text(run, 0),
+                    CancelStatus::AlreadyFinished => {
+                        say(report::already_finished(run.record));
+                        print_text(run, 0)
+                    }
+                    CancelStatus::StillStopping => print(report::still_stopping(run.record)),
                 }
-                CancelStatus::StillStopping => print(report::still_stopping(run.record)),
             })
             .map_err(|e| e.to_string())??;
             Ok(code)
@@ -287,7 +288,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Runs { prune: true, .. } => {
-            let pruned = runs::prune(&settings, Duration::ZERO, None);
+            let pruned = heed(runs::prune(&settings, Duration::ZERO, None));
             print(report::pruned(pruned))?;
             Ok(ExitCode::SUCCESS)
         }
@@ -362,7 +363,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // doesn't wait for stdin to close.
     let task = plan::task(&read_task(&args.task)?).map_err(|e| e.to_string())?;
     if args.detach {
-        let (record, dir) = runs::start(settings, new_run, &task).map_err(|e| e.to_string())?;
+        let (record, dir) = heed(runs::start(settings, new_run, &task)).map_err(|e| e.to_string())?;
         views::run::started(settings, &record, &dir, |run| {
             if args.json {
                 print_json(&run.view(None))
@@ -378,7 +379,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // comes while it starts cancels it once it has, rather than killing
     // brigade and leaving the worker unwatched.
     let signals = SignalTrap::install(&[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
-    let (_, dir) = runs::start(settings, new_run, &task).map_err(|e| e.to_string())?;
+    let (_, dir) = heed(runs::start(settings, new_run, &task)).map_err(|e| e.to_string())?;
     let orphaned = orphan_check();
     let interrupted = || signals.signal().is_some() || orphaned();
     let started = Instant::now();
@@ -387,13 +388,12 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     const SAY_WHAT_HOLDS_EVERY: Duration = Duration::from_secs(2);
     let mut said = None;
     let state = loop {
-        let state = dir.wait(Some(SAY_WHAT_HOLDS_EVERY), &interrupted);
+        let state = heed(dir.wait(Some(SAY_WHAT_HOLDS_EVERY), &interrupted));
         if !matches!(state, State::Running | State::Waiting) {
             break state;
         }
         if let Some(signal) = signals.signal() {
-            let cancelled = dir
-                .cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE)
+            let cancelled = heed(dir.cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE))
                 .map_err(|e| e.to_string())?;
             break cancelled.state(&dir);
         }
@@ -476,6 +476,7 @@ fn orphan_check() -> impl Fn() -> bool {
 
 fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, waited: u64) -> Result<(), String> {
     views::run::standing(settings, dir, state, |run| {
+        run.warning.into_iter().for_each(warn);
         if json {
             print_json(&run.view(None))
         } else {

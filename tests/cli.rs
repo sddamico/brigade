@@ -28,6 +28,8 @@ use support::*;
 #[path = "cli/documents.rs"]
 mod documents;
 mod support;
+#[path = "cli/warnings.rs"]
+mod warnings;
 
 fn is_alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
@@ -6867,9 +6869,18 @@ fn a_run_starts_while_the_event_log_cant_be_read_and_next_event_says_why() {
     let ran = sandbox.brigade(&["run", "sol", "job"]);
     assert!(ran.status.success(), "{}", stderr(&ran));
     let warnings = stderr(&ran);
-    let warnings: Vec<&str> = warnings.lines().filter(|line| line.starts_with("brigade: ")).collect();
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].contains(log.to_str().unwrap()), "{warnings:?}");
+    let warnings: Vec<&str> = warnings.lines().collect();
+    let unread = format!("can't read the event log {}: ", log.display());
+    for (warning, what) in warnings
+        .iter()
+        .zip(["log the runs that finished", "prune the event log"])
+    {
+        assert!(
+            warning.starts_with(&format!("brigade: couldn't {what}: {unread}")),
+            "{warnings:?}"
+        );
+    }
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
 
     let mut mcp = Mcp::start(sandbox.command(&[]));
     let (started, failed) = mcp.call(

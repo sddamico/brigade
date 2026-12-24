@@ -9,7 +9,6 @@ use crate::accounts::{self, At, Cause, Lifts, LimitInEffect, Scope, Unreadable};
 use crate::json;
 use crate::kinded::Kinded;
 use crate::lock::write_atomic;
-use crate::output::say;
 use crate::roster::Roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
@@ -362,17 +361,9 @@ fn limits(settings: &Settings, roster: &Roster, at: At<'_>) -> (BTreeMap<LimitKe
     (limits, unreadable)
 }
 
-/// Prunes the log as a run starts or `runs --prune` asks, and says on stderr
-/// if it couldn't.
-pub(crate) fn prune_or_warn(settings: &Settings, keep: Duration) {
-    if let Err(error) = prune(settings, keep) {
-        say(format_args!("brigade: couldn't prune the event log: {error}\n"));
-    }
-}
-
 /// Drops lines older than `keep`, but never the newest, so ids keep counting
 /// up from it.
-fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError> {
+pub(crate) fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError> {
     let state_dir = &settings.state_dir;
     let _lock = lock(state_dir)?;
     let text = read_text(state_dir)?;

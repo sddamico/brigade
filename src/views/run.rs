@@ -11,7 +11,7 @@ use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::runs::{
     self, CancelOutcome, LeftBehind, Limited, OpenError, Outcome, Run, RunDir, RunRecord, State, StoredRoute, Waited,
-    Why,
+    Warning, Why,
 };
 use crate::settings::Settings;
 use crate::views::capacity::LimitHold;
@@ -29,6 +29,8 @@ pub struct Standing<'a> {
     pub logs: &'a Path,
     /// What became of its worktree, once it ended.
     pub worktree: Option<&'a WorktreeReport>,
+    /// Why `worktree` is missing, when what became of it can't be read.
+    pub warning: Option<&'a Warning>,
     /// What holds it back, while it waits.
     pub hold: Option<&'a Hold<'a>>,
     /// For a run a limit on its model ended: whether its whole account is
@@ -83,13 +85,17 @@ pub fn standing<T>(
     then: impl FnOnce(&Standing) -> T,
 ) -> Result<T, StandingError> {
     let record = dir.record().map_err(StandingError::Record)?;
-    let worktree = dir.worktree_report();
+    let (worktree, warning) = match dir.worktree_report() {
+        Ok(worktree) => (worktree, None),
+        Err(error) => (None, Some(Warning::WorktreeUnknown(error))),
+    };
     let hold = worker::hold(settings, &record, state).map_err(StandingError::Account)?;
     Ok(then(&Standing {
         record: &record,
         state,
         logs: dir.path(),
         worktree: worktree.as_ref(),
+        warning: warning.as_ref(),
         hold: hold.as_ref(),
         account_limited: account_limited_too(settings, &record, state),
     }))
@@ -130,6 +136,7 @@ pub fn started<T>(settings: &Settings, record: &RunRecord, dir: &RunDir, then: i
         state: &state,
         logs: dir.path(),
         worktree: None,
+        warning: None,
         hold: hold.as_ref(),
         account_limited: false,
     })

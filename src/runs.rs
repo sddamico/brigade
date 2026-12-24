@@ -24,7 +24,6 @@ use crate::settings::Settings;
 use crate::time::DAY_SECS;
 
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
-use crate::worker_log::note;
 #[cfg(test)]
 use crate::worktree::WorktreeState;
 use crate::worktree::{self, CantBranch, CreateError, Finish, Worktree, WorktreeReport};
@@ -33,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -677,9 +676,73 @@ pub enum KeepError {
     Log(LogError),
 }
 
+/// What went wrong on the way to something that was done all the same, or that
+/// failed for another reason.
+#[derive(Debug)]
+pub enum Warning {
+    /// Pruning couldn't log the ends of runs whose workers hadn't.
+    RunsUnlogged(LogError),
+    EventsUnpruned(LogError),
+    /// The run ended, and the event log may not say so.
+    OutcomeUnlogged(LogError),
+    /// What became of the run's worktree couldn't be written down.
+    WorktreeUnrecorded(String),
+    /// What became of the run's worktree is written down and can't be read.
+    WorktreeUnknown(FileError),
+    /// Some of what a dead worker's harness started may still be running.
+    TreeUnknown(FileError),
+    /// The run was asked to stop, and why can't be read.
+    CancelReasonUnknown(FileError),
+    /// An earlier attempt's `stream` is lost to the next one's.
+    AttemptUnkept {
+        stream: &'static str,
+        error: io::Error,
+    },
+    /// The worker of a run that didn't start may still be running.
+    WorkerLeft(io::Error),
+}
+
+impl fmt::Display for Warning {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Warning::RunsUnlogged(error) => write!(f, "couldn't log the runs that finished: {error}"),
+            Warning::EventsUnpruned(error) => write!(f, "couldn't prune the event log: {error}"),
+            Warning::OutcomeUnlogged(error) => write!(f, "couldn't log the run's outcome as an event: {error}"),
+            Warning::WorktreeUnrecorded(error) => {
+                write!(f, "couldn't record what became of the run's worktree: {error}")
+            }
+            Warning::WorktreeUnknown(error) => write!(f, "can't tell what became of the run's worktree: {error}"),
+            Warning::TreeUnknown(error) => write!(f, "can't tell all the harness had started: {error}"),
+            Warning::CancelReasonUnknown(error) => write!(f, "can't tell why the run was cancelled: {error}"),
+            Warning::AttemptUnkept { stream, error } => {
+                write!(f, "couldn't keep an earlier attempt's {stream}: {error}")
+            }
+            Warning::WorkerLeft(error) => write!(f, "couldn't stop the worker: {error}"),
+        }
+    }
+}
+
+/// What something came to, and what went wrong on the way, for whoever called
+/// it to say.
+#[derive(Debug)]
+#[must_use = "its warnings are the caller's to say"]
+pub struct Warned<T> {
+    pub value: T,
+    pub warnings: Vec<Warning>,
+}
+
+impl<T> Warned<T> {
+    /// What `work` comes to, with the warnings it adds.
+    fn gather(work: impl FnOnce(&mut Vec<Warning>) -> T) -> Warned<T> {
+        let mut warnings = Vec::new();
+        let value = work(&mut warnings);
+        Warned { value, warnings }
+    }
+}
+
 /// Why one of a run's files that is there can't be read.
 #[derive(Debug, PartialEq)]
-struct FileError {
+pub struct FileError {
     path: PathBuf,
     error: String,
 }
@@ -807,11 +870,9 @@ impl RunDir {
         }
     }
 
-    pub fn worktree_report(&self) -> Option<WorktreeReport> {
-        read(&self.file("worktree.json")).unwrap_or_else(|error| {
-            note(&format!("can't tell what became of the run's worktree: {error}"));
-            None
-        })
+    /// What became of the run's worktree, once it ended, if it owned one.
+    pub fn worktree_report(&self) -> Result<Option<WorktreeReport>, FileError> {
+        read(&self.file("worktree.json"))
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -867,8 +928,9 @@ impl RunDir {
 
     /// Logs for a new attempt. A run that moved to another route keeps each
     /// earlier attempt's logs, numbered.
-    pub(crate) fn fresh_harness_logs(&self) -> HarnessLogs {
+    pub(crate) fn fresh_harness_logs(&self) -> Warned<HarnessLogs> {
         let logs = self.harness_logs();
+        let mut warnings = Vec::new();
         if logs.stdout.exists() {
             let mut attempt = 1_u32;
             while self.file(&format!("stdout.{attempt}.log")).exists() {
@@ -876,11 +938,11 @@ impl RunDir {
             }
             for (log, stream) in [(&logs.stdout, "stdout"), (&logs.stderr, "stderr")] {
                 if let Err(error) = fs::rename(log, self.file(&format!("{stream}.{attempt}.log"))) {
-                    note(&format!("couldn't keep an earlier attempt's {stream}: {error}"));
+                    warnings.push(Warning::AttemptUnkept { stream, error });
                 }
             }
         }
-        logs
+        Warned { value: logs, warnings }
     }
 
     /// The harness process the worker started, whose group a reaper stops.
@@ -901,12 +963,13 @@ impl RunDir {
         read(&self.file(name))
     }
 
-    pub(crate) fn write_outcome(&self, outcome: &Outcome) -> Result<(), String> {
-        write_atomic(&self.file("result.json"), json::pretty(outcome).as_bytes())?;
-        if let Err(error) = self.log_outcome(outcome) {
-            note(&format!("couldn't log the run's outcome as an event: {error}"));
-        }
-        Ok(())
+    /// Records the run's outcome, and then logs it as an event.
+    pub(crate) fn write_outcome(&self, outcome: &Outcome) -> Warned<Result<(), String>> {
+        Warned::gather(|warnings| {
+            write_atomic(&self.file("result.json"), json::pretty(outcome).as_bytes())?;
+            warnings.extend(self.log_outcome(outcome).err().map(Warning::OutcomeUnlogged));
+            Ok(())
+        })
     }
 
     /// Logs the run's `run_finished`, unless it's logged already. Whoever
@@ -932,14 +995,14 @@ impl RunDir {
 
     /// Commits or tidies the run's worktree, if it owns one, and records what
     /// became of it.
-    pub(crate) fn finish_worktree(&self, record: &RunRecord, finish: Finish) {
-        let Some(worktree) = record.owned_worktree() else {
-            return;
-        };
-        let report = worktree::finish(worktree, finish);
-        if let Err(error) = write_atomic(&self.file("worktree.json"), json::pretty(&report).as_bytes()) {
-            note(&format!("couldn't record what became of the run's worktree: {error}"));
-        }
+    pub(crate) fn finish_worktree(&self, record: &RunRecord, finish: Finish) -> Warned<()> {
+        Warned::gather(|warnings| {
+            if let Some(worktree) = record.owned_worktree() {
+                let report = json::pretty(&worktree::finish(worktree, finish));
+                let recorded = write_atomic(&self.file("worktree.json"), report.as_bytes());
+                warnings.extend(recorded.err().map(Warning::WorktreeUnrecorded));
+            }
+        })
     }
 
     fn renew_lease(&self) -> Result<(), String> {
@@ -975,10 +1038,12 @@ impl RunDir {
 
     /// Why the run was asked to stop, if it was. The file is only there once
     /// someone asked, so one that can't be read still stops the run.
-    pub(crate) fn cancel_reason(&self) -> Option<CancelReason> {
-        read(&self.file("cancel")).unwrap_or_else(|error| {
-            note(&format!("can't tell why the run was cancelled: {error}"));
-            Some(CancelReason::User)
+    pub(crate) fn cancel_reason(&self) -> Warned<Option<CancelReason>> {
+        Warned::gather(|warnings| {
+            read(&self.file("cancel")).unwrap_or_else(|error| {
+                warnings.push(Warning::CancelReasonUnknown(error));
+                Some(CancelReason::User)
+            })
         })
     }
 
@@ -1025,10 +1090,10 @@ impl RunDir {
     /// couldn't be done. Reaping can wait on another reaper or on git for
     /// longer than a lease lasts, so whoever holds other runs too does it apart
     /// from them.
-    pub fn keep_alive(&self, state: State) -> (State, Option<KeepError>) {
-        match state {
+    pub fn keep_alive(&self, state: State) -> Warned<(State, Option<KeepError>)> {
+        Warned::gather(|warnings| match state {
             going @ (State::Running | State::Waiting) => (going, self.renew_lease().err().map(KeepError::Lease)),
-            State::Lost => match self.reap_lost() {
+            State::Lost => match self.reap_lost(warnings) {
                 Ok(outcome) => (State::Finished(outcome), None),
                 Err(error) => (State::Lost, Some(KeepError::Reap(error))),
             },
@@ -1036,47 +1101,54 @@ impl RunDir {
                 let unlogged = self.log_outcome(&outcome).err().map(KeepError::Log);
                 (State::Finished(outcome), unlogged)
             }
-        }
+        })
     }
 
     /// Waits for the run to finish, keeping it alive meanwhile. Returns
     /// `Running` once `timeout` passes, or as soon as `interrupted` says so.
-    pub fn wait(&self, timeout: Option<Duration>, interrupted: &dyn Fn() -> bool) -> State {
+    pub fn wait(&self, timeout: Option<Duration>, interrupted: &dyn Fn() -> bool) -> Warned<State> {
         // A timeout too long to add is no timeout.
         let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
-        loop {
-            // The next poll renews a lease this one couldn't, long before it
-            // lapses, and the next start reaps and logs what this one couldn't.
-            let (state, _) = self.keep_alive(self.state());
-            let going = matches!(state, State::Running | State::Waiting);
-            if !going || interrupted() || deadline.is_some_and(|d| Instant::now() >= d) {
-                return state;
+        Warned::gather(|warnings| {
+            loop {
+                let kept = self.keep_alive(self.state());
+                warnings.extend(kept.warnings);
+                // The next poll renews a lease this one couldn't, long before it
+                // lapses, and the next start reaps and logs what this one couldn't.
+                let (state, _) = kept.value;
+                let going = matches!(state, State::Running | State::Waiting);
+                if !going || interrupted() || deadline.is_some_and(|d| Instant::now() >= d) {
+                    return state;
+                }
+                std::thread::sleep(POLL);
             }
-            std::thread::sleep(POLL);
-        }
+        })
     }
 
     /// Asks the worker to stop the run, and waits up to `grace` for it to say
     /// it has. A run whose worker is gone has its harness stopped here instead;
     /// one whose worker is alive is left to it.
-    pub fn cancel(&self, reason: CancelReason, grace: Duration) -> Result<CancelOutcome, CancelError> {
-        if let State::Finished(outcome) = self.state() {
-            return Ok(CancelOutcome::AlreadyFinished(outcome));
-        }
-        self.request_cancel(&reason).map_err(CancelError::Request)?;
-        let started = Instant::now();
-        loop {
-            match self.state() {
-                State::Finished(outcome) => return Ok(CancelOutcome::Stopped(outcome)),
-                State::Lost => {
-                    return self.reap_lost().map(CancelOutcome::Stopped).map_err(CancelError::Reap);
-                }
-                State::Running | State::Waiting if started.elapsed() >= grace => {
-                    return Ok(CancelOutcome::StillStopping);
-                }
-                State::Running | State::Waiting => std::thread::sleep(POLL),
+    pub fn cancel(&self, reason: CancelReason, grace: Duration) -> Warned<Result<CancelOutcome, CancelError>> {
+        Warned::gather(|warnings| {
+            if let State::Finished(outcome) = self.state() {
+                return Ok(CancelOutcome::AlreadyFinished(outcome));
             }
-        }
+            self.request_cancel(&reason).map_err(CancelError::Request)?;
+            let started = Instant::now();
+            loop {
+                match self.state() {
+                    State::Finished(outcome) => return Ok(CancelOutcome::Stopped(outcome)),
+                    State::Lost => {
+                        let reaped = self.reap_lost(warnings);
+                        return reaped.map(CancelOutcome::Stopped).map_err(CancelError::Reap);
+                    }
+                    State::Running | State::Waiting if started.elapsed() >= grace => {
+                        return Ok(CancelOutcome::StillStopping);
+                    }
+                    State::Running | State::Waiting => std::thread::sleep(POLL),
+                }
+            }
+        })
     }
 
     /// For a run whose worker died without recording an outcome: stops the
@@ -1085,7 +1157,7 @@ impl RunDir {
     /// tidies its worktree unless the worker had, and records the run as
     /// failed. Returns the run's outcome, which is the worker's if it wrote
     /// one after all.
-    fn reap_lost(&self) -> Result<Outcome, String> {
+    fn reap_lost(&self, warnings: &mut Vec<Warning>) -> Result<Outcome, String> {
         // Waiters, a cancel, an MCP server and every run's start may reap the
         // same run at once. One after the first would find the worktree gone,
         // record it as kept and overwrite the outcome. The lock is on the
@@ -1096,11 +1168,11 @@ impl RunDir {
         if let Some(outcome) = self.outcome() {
             return Ok(outcome);
         }
-        let stopped = self.stop_left();
+        let stopped = self.stop_left(warnings);
         if let Ok(record) = self.record()
             && matches!(read::<WorktreeReport>(&self.file("worktree.json")), Ok(None))
         {
-            self.finish_worktree(&record, Finish::Tidy);
+            warnings.extend(self.finish_worktree(&record, Finish::Tidy).warnings);
         }
         let outcome = Outcome::Failed {
             error: RunError::Said(match stopped {
@@ -1121,20 +1193,21 @@ impl RunDir {
                 ),
             }),
         };
-        self.write_outcome(&outcome)?;
-        Ok(outcome)
+        let written = self.write_outcome(&outcome);
+        warnings.extend(written.warnings);
+        written.value.map(|()| outcome)
     }
 
     /// Stops what the harness left running when the worker died, and returns
     /// how many processes that was.
-    fn stop_left(&self) -> Result<usize, String> {
+    fn stop_left(&self, warnings: &mut Vec<Warning>) -> Result<usize, String> {
         // The worker saves the harness's pid before its tree, so with no pid
         // it never started the harness.
         let Some(harness) = self.pid("harness.pid").map_err(|e| e.to_string())? else {
             return Ok(0);
         };
         let saved: Option<Vec<(i32, String)>> = read(&self.file("tree.json")).unwrap_or_else(|error| {
-            note(&format!("can't tell all the harness had started: {error}"));
+            warnings.push(Warning::TreeUnknown(error));
             None
         });
         let recorded = fs::metadata(self.file("harness.pid")).and_then(|file| file.modified());
@@ -1220,11 +1293,13 @@ impl fmt::Display for StartError {
 /// Starts a run: prunes old runs, allocates its directory, makes its worktree
 /// if it asked for one, writes the request and starts its worker. A run that
 /// can't start leaves nothing behind: no directory, and no worktree of its own.
-pub fn start(settings: &Settings, run: NewRun, task: &Task) -> Result<(RunRecord, RunDir), StartError> {
-    let (record, dir, mut worker) = start_with(settings, run, task, &spawn_worker)?;
-    // Reaped here so a worker that dies shows up as gone rather than as a zombie.
-    std::thread::spawn(move || worker.wait());
-    Ok((record, dir))
+pub fn start(settings: &Settings, run: NewRun, task: &Task) -> Warned<Result<(RunRecord, RunDir), StartError>> {
+    Warned::gather(|warnings| {
+        let (record, dir, mut worker) = start_with(settings, run, task, &spawn_worker, warnings)?;
+        // Reaped here so a worker that dies shows up as gone rather than as a zombie.
+        std::thread::spawn(move || worker.wait());
+        Ok((record, dir))
+    })
 }
 
 /// `start`, with the worker `spawn` starts, which is left to the caller to reap.
@@ -1233,8 +1308,9 @@ fn start_with(
     run: NewRun,
     task: &Task,
     spawn: &dyn Fn(&RunRecord, &RunDir, FileLock) -> Result<Child, String>,
+    warnings: &mut Vec<Warning>,
 ) -> Result<(RunRecord, RunDir, Child), StartError> {
-    prune(settings, KEEP_RUNS, Some(&run.cwd));
+    warnings.extend(prune(settings, KEEP_RUNS, Some(&run.cwd)).warnings);
     let (id, dir) = RunDir::allocate(settings, &run.agent).map_err(StartError::RunDir)?;
     let made_worktree = run.worktree;
     let placed = if made_worktree {
@@ -1286,7 +1362,7 @@ fn start_with(
             Err(error) => {
                 // A worker nobody can find would run unwatched until its lease lapses.
                 if let Err(error) = child.kill().and_then(|()| child.wait()) {
-                    note(&format!("couldn't stop the worker: {error}"));
+                    warnings.push(Warning::WorkerLeft(error));
                 }
                 Err(StartError::Worker(error))
             }
@@ -1398,13 +1474,16 @@ fn dirs(settings: &Settings) -> Vec<RunDir> {
 /// is kept while a run that stays uses it, or while `starting_in`, the cwd of
 /// a run about to start, is inside it. Events are pruned once a finished run
 /// would be, whatever `keep` says.
-pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) -> usize {
-    let pruned = prune_runs(settings, keep, starting_in);
-    events::prune_or_warn(settings, KEEP_RUNS);
-    pruned
+pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) -> Warned<usize> {
+    Warned::gather(|warnings| {
+        let pruned = prune_runs(settings, keep, starting_in, warnings);
+        let events = events::prune(settings, KEEP_RUNS);
+        warnings.extend(events.err().map(Warning::EventsUnpruned));
+        pruned
+    })
 }
 
-fn prune_runs(settings: &Settings, keep: Duration, starting_in: Option<&Path>) -> usize {
+fn prune_runs(settings: &Settings, keep: Duration, starting_in: Option<&Path>, warnings: &mut Vec<Warning>) -> usize {
     // A run whose worker and waiter both died has nobody left to stop what it
     // started, so its first chance is here.
     for run in list(settings).iter().filter(|run| matches!(run.state, State::Lost)) {
@@ -1412,7 +1491,7 @@ fn prune_runs(settings: &Settings, keep: Duration, starting_in: Option<&Path>) -
             clippy::let_underscore_must_use,
             reason = "the run stays lost, and the next start tries again"
         )]
-        let _ = run.dir.reap_lost();
+        let _ = run.dir.reap_lost(warnings);
     }
     let cutoff = settings.now().saturating_sub(keep.as_secs());
     let (old, kept): (Vec<Run>, Vec<Run>) = list(settings)
@@ -1425,7 +1504,7 @@ fn prune_runs(settings: &Settings, keep: Duration, starting_in: Option<&Path>) -
         State::Waiting | State::Running | State::Lost => None,
     });
     if let Err(error) = events::runs_finished(settings, ended.collect()) {
-        note(&format!("couldn't log the runs that finished: {error}"));
+        warnings.push(Warning::RunsUnlogged(error));
     }
     let in_use: Vec<&Path> = kept
         .iter()
@@ -1512,7 +1591,7 @@ mod tests {
         let cant_fork =
             |_: &RunRecord, _: &RunDir, _: FileLock| Err("can't start the worker: out of processes".to_string());
 
-        let started = start_with(&settings, run, &Task::new("go").unwrap(), &cant_fork);
+        let started = start_with(&settings, run, &Task::new("go").unwrap(), &cant_fork, &mut Vec::new());
         assert_eq!(
             started.err(),
             Some(StartError::Worker("can't start the worker: out of processes".into()))
@@ -1550,7 +1629,8 @@ mod tests {
             Ok(child)
         };
 
-        assert!(start_with(&settings, run, &Task::new("go").unwrap(), &unrecorded).is_err());
+        let started = start_with(&settings, run, &Task::new("go").unwrap(), &unrecorded, &mut Vec::new());
+        assert!(started.is_err());
         assert!(
             !is_alive(worker.get()),
             "a worker nobody could find again runs on unwatched"
@@ -1572,7 +1652,7 @@ mod tests {
 
         clock.set(1_001 + START_WINDOW.as_secs());
         assert_eq!(run.state(), State::Lost);
-        match run.cancel(CancelReason::User, Duration::from_millis(100)) {
+        match run.cancel(CancelReason::User, Duration::from_millis(100)).value {
             Ok(CancelOutcome::Stopped(Outcome::Failed { error })) => {
                 assert!(error.to_string().contains("never started the run's worker"), "{error}")
             }
@@ -1622,10 +1702,10 @@ mod tests {
         let failed = Outcome::Failed {
             error: RunError::Said("brigade's worker process died before the run finished".into()),
         };
-        run.write_outcome(&failed).unwrap();
+        run.write_outcome(&failed).value.unwrap();
 
-        assert_eq!(run.reap_lost(), Ok(failed));
-        assert_eq!(run.worktree_report(), Some(removed));
+        assert_eq!(run.reap_lost(&mut Vec::new()), Ok(failed));
+        assert_eq!(run.worktree_report(), Ok(Some(removed)));
     }
 
     /// The pid of a process that has come and gone.
@@ -1644,7 +1724,7 @@ mod tests {
         let half = r#"{"status": "done", "mess"#;
         fs::write(run.file("result.json"), half).unwrap();
 
-        match run.wait(None, &|| false) {
+        match run.wait(None, &|| false).value {
             State::Finished(Outcome::Failed { error }) => {
                 let file = run.file("result.json");
                 let cant_read = format!("can't read {}: ", file.display());
@@ -1654,7 +1734,7 @@ mod tests {
                 panic!("the run ended, and how can't be read: {other:?}")
             }
         }
-        prune(&settings, KEEP_RUNS, None);
+        assert_eq!(prune(&settings, KEEP_RUNS, None).value, 0);
         assert_eq!(fs::read_to_string(run.file("result.json")).unwrap(), half);
     }
 
@@ -1673,8 +1753,8 @@ mod tests {
         };
         write_atomic(&run.file("worktree.json"), &serde_json::to_vec(&committed).unwrap()).unwrap();
 
-        assert!(matches!(run.reap_lost(), Ok(Outcome::Failed { .. })));
-        assert_eq!(run.worktree_report(), Some(committed));
+        assert!(matches!(run.reap_lost(&mut Vec::new()), Ok(Outcome::Failed { .. })));
+        assert_eq!(run.worktree_report(), Ok(Some(committed)));
     }
 
     #[test]
@@ -1682,9 +1762,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         let (_, run) = waiting_run(&settings, &neon());
-        assert_eq!(run.cancel_reason(), None);
+        assert_eq!(run.cancel_reason().value, None);
         fs::write(run.file("cancel"), "").unwrap();
-        assert!(run.cancel_reason().is_some());
+        assert!(run.cancel_reason().value.is_some());
     }
 
     #[test]
@@ -1705,7 +1785,7 @@ mod tests {
         let (_, run) = waiting_run(&settings, &neon());
         run.write_pid(dead_pid()).unwrap();
         fs::write(run.file("harness.pid"), "").unwrap();
-        match run.reap_lost() {
+        match run.reap_lost(&mut Vec::new()) {
             Ok(Outcome::Failed { error }) => {
                 assert!(
                     error
@@ -1757,11 +1837,15 @@ mod tests {
         run.take_slot(&run.record().unwrap()).unwrap();
 
         assert_eq!(
-            run.cancel(CancelReason::User, Duration::from_millis(600)),
+            run.cancel(CancelReason::User, Duration::from_millis(600)).value,
             Ok(CancelOutcome::StillStopping)
         );
         assert_eq!(run.outcome(), None, "the worker records the outcome itself");
-        assert_eq!(run.cancel_reason(), Some(CancelReason::User), "and has the request");
+        assert_eq!(
+            run.cancel_reason().value,
+            Some(CancelReason::User),
+            "and has the request"
+        );
     }
 
     /// `agent` on `account`, taking `efforts` and set to `effort`.
@@ -2061,13 +2145,13 @@ mod tests {
         let (_, run) = waiting_run(&settings, &neon());
         for look in 1..=3 {
             clock.set(1_000 + look * lease.as_secs());
-            assert!(matches!(run.keep_alive(run.state()), (State::Waiting, None)));
+            assert!(matches!(run.keep_alive(run.state()).value, (State::Waiting, None)));
         }
         clock.set(1_000 + 4 * lease.as_secs());
         assert!(!run.lease_lapsed(lease), "each look renewed it");
 
         run.write_pid(dead_pid()).unwrap();
-        let (state, error) = run.keep_alive(run.state());
+        let (state, error) = run.keep_alive(run.state()).value;
         assert!(
             matches!(state, State::Finished(Outcome::Failed { .. })),
             "its worker is gone: {state:?}"
@@ -2088,7 +2172,7 @@ mod tests {
         write_atomic(&run.file("result.json"), json::pretty(&done).as_bytes()).unwrap();
 
         for _ in 0..2 {
-            assert_eq!(run.wait(None, &|| false), State::Finished(done.clone()));
+            assert_eq!(run.wait(None, &|| false).value, State::Finished(done.clone()));
             let logged = events::after(&settings, 0, None, 10, None, settings.now()).unwrap();
             assert_eq!(logged.events.len(), 1, "{logged:?}");
         }
@@ -2103,14 +2187,14 @@ mod tests {
         };
         clock.set(1_000_000);
         let (_, old) = waiting_run(&settings, &neon());
-        old.write_outcome(&done).unwrap();
+        old.write_outcome(&done).value.unwrap();
         let (_, going) = waiting_run(&settings, &neon());
         clock.set(1_000_000 + 24 * 60 * 60);
         let (_, young) = waiting_run(&settings, &neon());
-        young.write_outcome(&done).unwrap();
+        young.write_outcome(&done).value.unwrap();
 
         clock.set(1_000_000 + KEEP_RUNS.as_secs());
-        assert_eq!(prune(&settings, KEEP_RUNS, None), 1);
+        assert_eq!(prune(&settings, KEEP_RUNS, None).value, 1);
         assert!(!old.path().exists());
         assert!(young.path().exists());
         assert!(going.path().exists(), "a run still waiting is never pruned");
@@ -2130,13 +2214,13 @@ mod tests {
             .as_secs();
 
         clock.set(made + KEEP_RUNS.as_secs());
-        assert_eq!(prune(&settings, Duration::ZERO, None), 0, "runs --prune too");
+        assert_eq!(prune(&settings, Duration::ZERO, None).value, 0, "runs --prune too");
         assert!(
             starting.path().exists(),
             "its starter may still be checking out a large worktree"
         );
         clock.set(made + KEEP_RUNS.as_secs() + 1);
-        assert_eq!(prune(&settings, KEEP_RUNS, None), 1);
+        assert_eq!(prune(&settings, KEEP_RUNS, None).value, 1);
         assert!(!starting.path().exists(), "whoever started it is gone");
     }
 
@@ -2169,7 +2253,7 @@ mod tests {
         let going = other_version(std::process::id());
         let (_, starting) = RunDir::allocate(&settings, "neon").unwrap();
 
-        assert_eq!(prune(&settings, KEEP_RUNS, None), 1);
+        assert_eq!(prune(&settings, KEEP_RUNS, None).value, 1);
         assert!(!finished.path().exists());
         assert!(going.path().exists(), "its worker is still running");
         assert!(starting.path().exists(), "a run being started has no record yet");
@@ -2239,7 +2323,7 @@ mod tests {
         stored_fixtures::assert_kept("result", |kept| {
             let [read, written] = two_runs(&settings);
             fs::write(read.file("result.json"), kept).unwrap();
-            written.write_outcome(&read.outcome().unwrap()).unwrap();
+            written.write_outcome(&read.outcome().unwrap()).value.unwrap();
             fs::read(written.file("result.json")).unwrap()
         });
     }

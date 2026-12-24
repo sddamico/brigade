@@ -13,17 +13,16 @@ use crate::effort::Effort;
 use crate::events::{self, Event, EventName, LogError};
 use crate::json;
 use crate::kinded::Kinded;
-use crate::output::say;
+use crate::output::{heed, say, warn};
 use crate::plan::{self, FallbackChoice, RunRequest};
 use crate::roster::{Roster, RosterError};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
-use crate::runs::{self, CancelReason, KeepError, RunDir, State};
+use crate::runs::{self, CancelReason, KeepError, RunDir, State, Warned, Warning};
 use crate::settings::Settings;
 use crate::time::{DAY_SECS, utc_timestamp};
 use crate::views;
 use crate::views::run::{CancelStatus, CancelView};
-use crate::worker_log::note;
 use serde::de::value::StrDeserializer;
 use serde::de::{DeserializeOwned, Error as _, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -605,7 +604,7 @@ impl Server {
         // the run finishing, however soon. A log that can't be read has no
         // cursor to give, which doesn't stop the run; `next_event` says why.
         let cursor = events::latest(&self.settings).ok();
-        let (record, dir) = runs::start(&self.settings, new_run, &task)?;
+        let (record, dir) = heed(runs::start(&self.settings, new_run, &task))?;
         lock(&self.held).insert(record.id.clone());
         let host = self.host();
         let mut started = views::run::started(&self.settings, &record, &dir, |run| json::value(&run.view(Some(&host))));
@@ -666,7 +665,7 @@ impl Server {
     fn wait(&self, args: WaitToolArgs, id: &Value) -> Result<Value, ToolError> {
         let (_, dir) = RunDir::open(&self.settings, &self.run_id(&args.run)?)?;
         let timeout = Duration::from_secs(wait_secs(args.timeout));
-        let state = dir.wait(Some(timeout), &|| self.should_stop(id));
+        let state = heed(dir.wait(Some(timeout), &|| self.should_stop(id)));
         self.run_view(&dir, &state, None)
     }
 
@@ -674,7 +673,7 @@ impl Server {
         let run = self.run_id(&args.run)?;
         lock(&self.held).remove(&run);
         let (_, dir) = RunDir::open(&self.settings, &run)?;
-        let cancelled = dir.cancel(CancelReason::User, runs::CANCEL_GRACE)?;
+        let cancelled = heed(dir.cancel(CancelReason::User, runs::CANCEL_GRACE))?;
         let status = CancelStatus::of(&cancelled);
         self.run_view(&dir, &cancelled.state(&dir), Some(status))
     }
@@ -687,12 +686,15 @@ impl Server {
 
     fn run_view(&self, dir: &RunDir, state: &State, cancel: Option<CancelStatus>) -> Result<Value, ToolError> {
         let host = self.host();
-        let view = views::run::standing(&self.settings, dir, state, |run| match cancel {
-            Some(cancel) => json::value(&CancelView {
-                run: run.view(Some(&host)),
-                cancel,
-            }),
-            None => json::value(&run.view(Some(&host))),
+        let view = views::run::standing(&self.settings, dir, state, |run| {
+            run.warning.into_iter().for_each(warn);
+            match cancel {
+                Some(cancel) => json::value(&CancelView {
+                    run: run.view(Some(&host)),
+                    cancel,
+                }),
+                None => json::value(&run.view(Some(&host))),
+            }
         });
         Ok(view?)
     }
@@ -890,7 +892,7 @@ fn hold(settings: &Settings, run: &RunId) -> bool {
     let going = matches!(state, State::Running | State::Waiting);
     let lost = state == State::Lost;
     let run = run.clone();
-    let keep = move || say_unkept(&run, dir.keep_alive(state).1);
+    let keep = move || say_unkept(&run, dir.keep_alive(state));
     if lost {
         std::thread::spawn(keep);
     } else {
@@ -899,14 +901,15 @@ fn hold(settings: &Settings, run: &RunId) -> bool {
     going
 }
 
-fn say_unkept(run: &RunId, error: Option<KeepError>) {
+fn say_unkept(run: &RunId, kept: Warned<(State, Option<KeepError>)>) {
+    let (_, error) = heed(kept);
     match error {
         None => {}
         Some(KeepError::Lease(error)) => say(format_args!("brigade: couldn't renew run {run}'s lease: {error}\n")),
         Some(KeepError::Reap(error)) => say(format_args!(
             "brigade: couldn't reap run {run}, whose worker died: {error}\n"
         )),
-        Some(KeepError::Log(error)) => note(&format!("couldn't log the run's outcome as an event: {error}")),
+        Some(KeepError::Log(error)) => warn(&Warning::OutcomeUnlogged(error)),
     }
 }
 
