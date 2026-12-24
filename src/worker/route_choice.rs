@@ -224,7 +224,9 @@ proptest! {
                     // A slot frees up soonest, and a limit does in time.
                     let first = |held| standings.iter().position(|standing| *standing == held);
                     let on = first(Standing::Full).or(first(Standing::Limited)).unwrap_or(0);
-                    prop_assert_eq!(waits_on.as_ref(), Some(&routes[on]), "of {:?}", standings);
+                    // One that won't wait a limit out ends instead.
+                    let held = standings[on] != Standing::Limited || plan.wait;
+                    prop_assert_eq!(waits_on.as_ref(), held.then_some(&routes[on]), "of {:?}", standings);
                     let waits = match standings[on] {
                         Standing::Full => true,
                         Standing::Limited => plan.wait,

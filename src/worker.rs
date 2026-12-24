@@ -314,9 +314,15 @@ pub struct Hold<'a> {
 }
 
 /// What a waiting run waits on now, by the rule its worker looks by; None when
-/// a route is free and the worker takes it on its next look.
+/// its worker's next look takes a free route, or ends the run because every
+/// route is limited and it won't wait them out.
 pub fn waiting_for<'a>(settings: &Settings, record: &'a RunRecord) -> Result<Option<Hold<'a>>, Unreadable> {
-    Ok(holding_now(settings, record)?.map(|holding| hold_on(record, holding)))
+    Ok(holding_now(settings, record)?
+        .filter(|holding| match holding {
+            Holding::Slot { .. } | Holding::TurnedOff(_) => true,
+            Holding::Limits(_) => record.wait,
+        })
+        .map(|holding| hold_on(record, holding)))
 }
 
 /// What a run that hasn't taken a slot yet will wait on: None when a route is
