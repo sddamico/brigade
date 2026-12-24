@@ -531,7 +531,8 @@ impl Server {
         Ok(Some(result))
     }
 
-    /// `id` is the request's, which `wait` stops for when the client cancels it.
+    /// `id` is the request's: `wait` and `next_event` stop when the client
+    /// cancels it.
     fn call(&self, params: &Value, id: &Value) -> Result<Value, Failure> {
         let name = params["name"].as_str().unwrap_or_default();
         let tool = Tool::parse(name).ok_or_else(|| Failure::invalid(format!("brigade has no tool {name}")))?;
@@ -552,7 +553,7 @@ impl Server {
             Tool::Wait => arguments(&given).and_then(|args| self.wait(args, id)),
             Tool::Cancel => arguments(&given).and_then(|args| self.cancel(args)),
             Tool::Runs => arguments(&given).and_then(|args| self.runs(args)),
-            Tool::NextEvent => arguments(&given).and_then(|args| self.next_event(args)),
+            Tool::NextEvent => arguments(&given).and_then(|args| self.next_event(args, id)),
         };
         Ok(match done {
             Ok(value) => tool_result(value, false),
@@ -762,7 +763,7 @@ impl Server {
         }
     }
 
-    fn next_event(&self, args: NextEventToolArgs) -> Result<Value, ToolError> {
+    fn next_event(&self, args: NextEventToolArgs, id: &Value) -> Result<Value, ToolError> {
         self.reconcile();
         let page = |events: &[Event], cursor: u64, truncated: bool| {
             let occurrences: Vec<Value> = events.iter().map(occurrence).collect();
@@ -775,7 +776,7 @@ impl Server {
         let (started, timeout) = (Instant::now(), Duration::from_secs(wait_secs(args.timeout)));
         loop {
             let found = events::after(&self.settings, cursor, None, MAX_EVENTS, None, self.settings.now())?;
-            if !found.events.is_empty() || started.elapsed() >= timeout || self.closed.load(Ordering::SeqCst) {
+            if !found.events.is_empty() || started.elapsed() >= timeout || self.should_stop(id) {
                 return Ok(page(&found.events, found.next, found.truncated));
             }
             std::thread::sleep(EVENT_POLL);

@@ -6145,6 +6145,38 @@ fn an_event_stream_pushes_each_event_until_it_is_cancelled() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cancelled_next_event_stops_waiting() {
+    let sandbox = Sandbox::new();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let tasks = PathBuf::from(format!("/proc/{}/task", mcp.child.id()));
+    let threads = || fs::read_dir(&tasks).unwrap().count();
+    // One thread reads requests, one renews leases, and each request has its own.
+    let idle = 2;
+    let within = Duration::from_secs(20);
+
+    let waiting = mcp.ask(
+        "tools/call",
+        serde_json::json!({ "name": "next_event", "arguments": { "cursor": "0", "timeout": 50 } }),
+    );
+    mcp.request("ping", serde_json::json!({}));
+    assert!(eventually(within, || threads() == idle + 1), "{} threads", threads());
+    mcp.send(serde_json::json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": { "requestId": waiting },
+    }));
+    assert!(
+        eventually(within, || threads() == idle),
+        "the cancelled call still waits"
+    );
+    assert!(
+        mcp.next(Duration::ZERO, |m| m["id"] == waiting).is_none(),
+        "a cancelled request got a reply"
+    );
+}
+
 #[test]
 fn a_variable_an_mcp_host_held_back_is_named_as_missing_from_its_environment() {
     let sandbox = Sandbox::new();
