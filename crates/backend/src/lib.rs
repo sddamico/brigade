@@ -1,0 +1,9 @@
+//! brigade's use cases and everything that touches the machine: state files,
+//! locks, processes, git and the harness CLIs. It prints nothing and knows no
+//! frontend.
+
+#![forbid(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
+#![deny(unreachable_pub)]
+
+pub mod json;
+pub mod lock;

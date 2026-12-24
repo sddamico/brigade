@@ -1,0 +1,10 @@
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-unwrap-in-tests = true
+
+disallowed-methods = [
+    { path = "str::split_at", reason = "it panics inside a character: use split_at_checked" },
+]
+disallowed-names = ["mcp_host", ".."]

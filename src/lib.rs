@@ -1,3 +1,6 @@
+pub use brigade_backend::{json, lock};
+pub use brigade_domain::{names, words};
+
 pub mod access;
 pub mod accounts;
 pub mod capacity;
@@ -7,11 +10,8 @@ pub mod events;
 pub mod harness;
 pub mod install;
 pub mod invocation;
-pub mod json;
 pub mod kinded;
-pub mod lock;
 pub mod mcp;
-pub mod names;
 pub mod output;
 pub mod plan;
 pub mod process;
@@ -26,7 +26,6 @@ pub mod time;
 pub mod usage;
 pub mod vars;
 pub mod views;
-pub mod words;
 pub mod worker;
 pub mod worker_log;
 pub mod worktree;

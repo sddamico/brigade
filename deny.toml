@@ -1,0 +1,12 @@
+# Which crates may reach which layer. `cargo deny check bans` fails the build
+# when a manifest breaks one of these.
+[graph]
+all-features = true
+
+[bans]
+multiple-versions = "allow"
+deny = [
+    { crate = "clap", wrappers = ["brigade"], reason = "only the frontend reads a command line" },
+    { crate = "clap_builder", wrappers = ["clap"], reason = "only the frontend reads a command line" },
+    { crate = "clap_derive", wrappers = ["clap"], reason = "only the frontend reads a command line" },
+]

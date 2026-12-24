@@ -111,6 +111,8 @@ dependencies = [
 name = "brigade"
 version = "0.21.9"
 dependencies = [
+ "brigade-backend",
+ "brigade-domain",
  "clap",
  "libc",
  "proptest",
@@ -120,6 +122,21 @@ dependencies = [
  "tempfile",
  "toml",
 ]
+
+[[package]]
+name = "brigade-backend"
+version = "0.21.9"
+dependencies = [
+ "brigade-domain",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "brigade-domain"
+version = "0.21.9"
 
 [[package]]
 name = "bytes"

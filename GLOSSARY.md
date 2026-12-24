@@ -85,3 +85,9 @@
 **Worktree**: a git worktree brigade makes for a run started with `--worktree`, on branch `brigade/<run id>`, so the members of a write team don't edit the same checkout. One the agent left where brigade can't check that branch back out, with commits on a detached HEAD or uncommitted changes in the way, is off-branch: its work is in the worktree but not on the run's branch. A follow-up there is still in that run's worktree: brigade puts it back on the branch if it now can, and otherwise commits the follow-up's changes on the detached HEAD, or leaves them uncommitted when uncommitted changes are what's in the way. A run's branch that was renamed or deleted since is made again at the worktree's HEAD and gets the follow-up's commit; what it was renamed to stays where it is.
 
 **Depth**: how many brigade runs deep a worker is. The host's own session is depth 0 and a run it starts is depth 1; a worker at depth 2 can't start a run.
+
+**Domain**: `crates/domain` (`brigade-domain`), the rules and the types they are about: names, limits and backoff, availability, route choice, which routes a run may take, how a roster resolves, and which events a change calls for. It takes values and returns decisions, with no `std`, no dependencies, no unsafe code, and no stored or printed format.
+
+**Backend**: `crates/backend` (`brigade-backend`), the use cases and everything that touches the machine: state files and their formats, locks, the clock, processes, git, and the harness CLIs. It depends on the domain, reads no command line, and prints nothing.
+
+**Frontend**: the root package `brigade`, which holds the command line, the MCP server, and the plugin's forwarders and text. It depends on the backend and the domain.

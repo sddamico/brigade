@@ -1,0 +1,20 @@
+allow-expect-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-unwrap-in-tests = true
+
+disallowed-methods = [
+    { path = "std::time::SystemTime::now", reason = "time rules read the injected clock: settings.now()" },
+    { path = "std::env::var", reason = "read it from the Env snapshot main.rs takes" },
+    { path = "std::env::var_os", reason = "read it from the Env snapshot main.rs takes" },
+    { path = "std::env::vars", reason = "read them from the Env snapshot main.rs takes" },
+    { path = "std::env::vars_os", reason = "read them from the Env snapshot main.rs takes" },
+    { path = "std::env::set_var", reason = "the environment is read once, at startup" },
+    { path = "std::env::remove_var", reason = "the environment is read once, at startup" },
+    { path = "str::split_at", reason = "it panics inside a character: use split_at_checked" },
+    { path = "std::fs::write", reason = "a crash can leave half a file: use lock::write_atomic" },
+    { path = "std::io::stdout", reason = "the backend returns values; a frontend prints them" },
+    { path = "std::io::stderr", reason = "the backend returns warnings; a frontend prints them" },
+]
+disallowed-names = ["mcp_host", ".."]

@@ -1,15 +1,30 @@
-[package]
-name = "brigade"
+[workspace]
+members = ["crates/domain", "crates/backend"]
+default-members = [".", "crates/domain", "crates/backend"]
+
+[workspace.package]
 version = "0.21.9"
 edition = "2024"
-description = "Tag in named agents (sol, opus, astra...) that run in their own CLI from Claude Code, Codex or Antigravity"
 license = "MIT"
 repository = "https://github.com/sddamico/brigade"
+
+[package]
+name = "brigade"
+version.workspace = true
+edition.workspace = true
+description = "Tag in named agents (sol, opus, astra...) that run in their own CLI from Claude Code, Codex or Antigravity"
+license.workspace = true
+repository.workspace = true
 readme = "README.md"
 # The plugin ships through the marketplaces, not the crate.
 exclude = ["plugin/", ".beads/", ".claude-plugin/"]
 
+[lints]
+workspace = true
+
 [dependencies]
+brigade-backend = { path = "crates/backend" }
+brigade-domain = { path = "crates/domain" }
 clap = { version = "4.6", features = ["derive", "wrap_help"] }
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
@@ -31,11 +46,11 @@ crate-type = ["cdylib"]
 # exception is an `#[expect(lint, reason = "...")]` on the smallest item it
 # covers, which fails too once nothing under it needs it. clippy.toml has the
 # methods the codebase routes through one place, and what tests may do.
-[lints.rust]
+[workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
 
-[lints.clippy]
+[workspace.lints.clippy]
 # A panic in the worker loses a run, and one in the MCP server ends every run it holds.
 expect_used = "deny"
 indexing_slicing = "deny"
