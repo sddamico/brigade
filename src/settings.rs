@@ -53,9 +53,9 @@ pub struct Settings {
     pub lease: Duration,
     pub home: PathBuf,
     /// Where each built-in harness finds the user's own subagents.
-    pub claude_agents_dir: PathBuf,
-    pub codex_agents_dir: PathBuf,
-    pub agy_agents_dir: PathBuf,
+    claude_agents_dir: PathBuf,
+    codex_agents_dir: PathBuf,
+    agy_agents_dir: PathBuf,
     /// Whether brigade is running inside Codex's sandbox, where a detached run
     /// dies with the shell call that started it, and a harness may not reach
     /// its API.

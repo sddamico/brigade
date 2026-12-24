@@ -48,118 +48,6 @@ impl BuiltIn {
             BuiltIn::Agy => &[Low, Medium, High, Xhigh],
         })
     }
-
-    pub fn host_facts(self) -> HostFacts {
-        match self {
-            BuiltIn::Claude => HostFacts {
-                plugin_dir: "claude/agents",
-                format: Format::Markdown(Frontmatter {
-                    tools: ToolList::Commas,
-                    settings: &[],
-                }),
-                shell_tool: "Bash",
-                worktree_hint: " For its own worktree, write \"use your own worktree\" in the prompt and leave the \
-                    Agent call's `isolation` unset; brigade makes the worktree.",
-                native: Native::AnyModel("the Agent tool with `model` set"),
-                // haiku paraphrased long replies, and once a [brigade] line, despite the instructions.
-                forwarder_model: "sonnet",
-            },
-            BuiltIn::Codex => HostFacts {
-                plugin_dir: "codex/agents",
-                format: Format::Toml { effort: Effort::Low },
-                shell_tool: "shell",
-                worktree_hint: " For its own worktree, write \"use your own worktree\" in the message.",
-                native: Native::AnyModel("`spawn_agent` with `model` set"),
-                // gpt-6-luna reworded about one relay in four.
-                forwarder_model: "gpt-6.1-terra",
-            },
-            BuiltIn::Agy => HostFacts {
-                plugin_dir: "agents",
-                format: Format::Markdown(Frontmatter {
-                    tools: ToolList::Yaml,
-                    // The forwarder's shell call starts other CLIs, which need
-                    // the network and their own config dirs, so it can't run in
-                    // agy's terminal sandbox.
-                    settings: &[("commandExecutionPolicy", "eager"), ("mainAgent", "false")],
-                }),
-                shell_tool: "run_command",
-                worktree_hint: " For its own worktree, write \"use your own worktree\" in the prompt and leave \
-                    `Workspace` unset; brigade makes the worktree.",
-                native: Native::SessionModel("`invoke_subagent` and `TypeName: \"self\"`"),
-                // The session's own model: agy's tiers all draw on its Gemini
-                // allowance, which runs out apart from its Claude one, and a
-                // forwarder that can't start leaves a Claude-hosted session with
-                // no brigade at all.
-                forwarder_model: "inherit",
-            },
-        }
-    }
-}
-
-/// How a built-in host takes brigade's forwarders.
-pub struct HostFacts {
-    /// Where the plugin keeps the host's forwarders, under `plugin/`.
-    pub plugin_dir: &'static str,
-    pub format: Format,
-    /// The host's shell tool, which forwarders start runs with.
-    pub shell_tool: &'static str,
-    /// What a forwarder's description says about worktrees. Hosts read subagent
-    /// descriptions every time but load the skill only sometimes, so the one
-    /// thing that doubles up worktrees is said there.
-    pub worktree_hint: &'static str,
-    pub native: Native,
-    /// Forwarders only pass a task along, so each host runs them on the
-    /// smallest model that relays replies faithfully, or on the session's own
-    /// (`inherit`) where no smaller one does.
-    pub forwarder_model: &'static str,
-}
-
-/// How a host runs its own family on its ordinary subagents.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Native {
-    /// Its subagents pick a model, so they run the whole family, as this says.
-    AnyModel(&'static str),
-    /// Its subagents run on the session's model alone, as this says, so they
-    /// run an agent of its family only from a session on that agent's model,
-    /// and its forwarders cover the family from any other.
-    SessionModel(&'static str),
-}
-
-/// How a host reads its subagent definitions.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Format {
-    /// Markdown with YAML frontmatter.
-    Markdown(Frontmatter),
-    /// A TOML agent role, with Codex's keys, which runs the forwarder at
-    /// `effort`.
-    Toml { effort: Effort },
-}
-
-/// What a host's frontmatter holds beyond the forwarder's name, description
-/// and model.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Frontmatter {
-    pub tools: ToolList,
-    /// Further keys, in order, with their values as written.
-    pub settings: &'static [(&'static str, &'static str)],
-}
-
-/// How a host's frontmatter lists the tools a forwarder may use.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ToolList {
-    /// A comma-separated string, as Claude Code reads it.
-    Commas,
-    /// A YAML list, as agy reads it.
-    Yaml,
-}
-
-impl Format {
-    pub fn extension(self) -> &'static str {
-        match self {
-            Format::Markdown(_) => "md",
-            Format::Toml { .. } => "toml",
-        }
-    }
 }
 
 /// The CLI an agent runs in: a built-in one, or a custom one declared in the
@@ -245,13 +133,6 @@ impl Host {
         match self {
             Host::BuiltIn(built_in) => built_in.name(),
             Host::Custom { name, .. } => name,
-        }
-    }
-
-    pub fn shell_tool(&self) -> &str {
-        match self {
-            Host::BuiltIn(built_in) => built_in.host_facts().shell_tool,
-            Host::Custom { spec, .. } => &spec.shell_tool,
         }
     }
 }

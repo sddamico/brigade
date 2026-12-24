@@ -2,8 +2,7 @@
 //! agents directory, which the published plugin can't do: it doesn't know the
 //! user's roster.
 
-use crate::render::{self, INSTALLED_MARK, InstalledFile};
-use crate::roster::Roster;
+use crate::harness::Host;
 use crate::settings::Settings;
 use crate::vars::UnsetVar;
 use std::collections::BTreeMap;
@@ -11,6 +10,17 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+/// Marks a forwarder `brigade install-agents` wrote, so it only ever rewrites
+/// or removes its own files among the user's other agents.
+pub const INSTALLED_MARK: &str =
+    "Written by `brigade install-agents` from your brigade roster, which rewrites or removes it.";
+
+/// One forwarder `brigade install-agents` writes into a host's agents directory.
+pub struct InstalledFile {
+    pub file: String,
+    pub contents: String,
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Change {
@@ -26,11 +36,8 @@ pub enum Installed {
     Changed(Vec<Change>),
     /// Every host has the forwarders the roster gives it.
     UpToDate,
-    /// The roster gives no host a forwarder, and none was left to remove.
+    /// No host is given a forwarder, and none was left to remove.
     NoneToInstall,
-    /// As `NoneToInstall`, because the roster turned off every agent of its
-    /// own.
-    AllTurnedOff,
 }
 
 /// An install that stopped part-way: what it changed before the error.
@@ -88,13 +95,12 @@ impl fmt::Display for InstallError {
     }
 }
 
-/// Writes a forwarder for every user agent into each harness, rewrites the ones
-/// that changed and removes the ones whose agent is gone. Every host's
-/// directory is found before anything is written, so a roster that can't name
-/// one changes nothing.
-pub fn install(roster: &Roster, settings: &Settings) -> Result<Installed, Failed> {
-    let built_in = Roster::built_in();
-    let hosts = render::installed_forwarders(roster, &built_in)
+/// Writes each host's forwarders into its agents directory, rewrites the ones
+/// that changed and removes the ones it's no longer given. Every host's
+/// directory is found before anything is written, so a host whose directory
+/// can't be named changes nothing.
+pub fn install(settings: &Settings, forwarders: Vec<(Host, Vec<InstalledFile>)>) -> Result<Installed, Failed> {
+    let hosts = forwarders
         .into_iter()
         .map(|(host, forwarders)| Ok((settings.agents_dir(&host)?, forwarders)))
         .collect::<Result<Vec<_>, UnsetVar>>()
@@ -112,8 +118,6 @@ pub fn install(roster: &Roster, settings: &Settings) -> Result<Installed, Failed
         Installed::Changed(changes)
     } else if hosts.iter().any(|(_, forwarders)| !forwarders.is_empty()) {
         Installed::UpToDate
-    } else if roster.turned_off_agents().any(|name| built_in.agent(name).is_none()) {
-        Installed::AllTurnedOff
     } else {
         Installed::NoneToInstall
     })

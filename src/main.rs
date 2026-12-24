@@ -7,6 +7,7 @@ use brigade::json;
 use brigade::output::{print, say};
 use brigade::plan::{self, FallbackChoice, RunRequest, plan};
 use brigade::process::{self, Lineage, SignalTrap};
+use brigade::render;
 use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
 use brigade::roster::Roster;
 use brigade::run_id::RunId;
@@ -294,14 +295,18 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 }
                 Ok(())
             };
-            match install::install(&roster, &settings) {
+            let built_in = Roster::built_in();
+            let forwarders = render::installed_forwarders(&roster, &built_in);
+            match install::install(&settings, forwarders) {
                 Ok(Installed::Changed(changes)) => print_changes(changes)?,
                 Ok(Installed::UpToDate) => print("the subagents for your roster's agents are up to date\n")?,
+                Ok(Installed::NoneToInstall)
+                    if roster.turned_off_agents().any(|name| built_in.agent(name).is_none()) =>
+                {
+                    print("your roster's own agents are all turned off, so there are no subagents to install\n")?
+                }
                 Ok(Installed::NoneToInstall) => {
                     print("your roster has no agents of its own, so there are no subagents to install\n")?
-                }
-                Ok(Installed::AllTurnedOff) => {
-                    print("your roster's own agents are all turned off, so there are no subagents to install\n")?
                 }
                 Err(Failed { done, error }) => {
                     print_changes(done)?;

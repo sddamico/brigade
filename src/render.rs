@@ -6,10 +6,11 @@
 
 use crate::custom;
 use crate::effort::Effort;
-use crate::harness::{BuiltIn, Format, Frontmatter, Host, HostFacts, Native, ToolList};
+use crate::harness::{BuiltIn, Host};
+use crate::install::{INSTALLED_MARK, InstalledFile};
 use crate::json;
 use crate::report::{EXIT_LIMITED, WAIT_SLICE_SECS};
-use crate::roster::{Agent, DefinedBy, FORWARD, Roster, Route};
+use crate::roster::{Agent, FORWARD, Roster, Route};
 use crate::runs::KEEP_RUNS;
 use crate::settings::{DEFAULT_LEASE_SECS, MAX_DEPTH};
 use crate::time::DAY_SECS;
@@ -67,22 +68,153 @@ const AUTHOR: &str = "Stephen D'Amico";
 const AUTHOR_URL: &str = "https://github.com/sddamico";
 const KEYWORDS: [&str; 5] = ["subagents", "multi-agent", "codex", "antigravity", "claude-code"];
 
+/// How a built-in host takes brigade's forwarders.
+struct HostFacts {
+    /// Where the plugin keeps the host's forwarders, under `plugin/`.
+    plugin_dir: &'static str,
+    format: Format,
+    /// The host's shell tool, which forwarders start runs with.
+    shell_tool: &'static str,
+    /// What a forwarder's description says about worktrees. Hosts read subagent
+    /// descriptions every time but load the skill only sometimes, so the one
+    /// thing that doubles up worktrees is said there.
+    worktree_hint: &'static str,
+    /// What a forwarder does about the host's sandbox, as a paragraph under
+    /// the shell call that starts a run. `{name}` stands for the agent and
+    /// `{shell_tool}` for the host's shell tool. Empty when there's nothing to
+    /// do about it.
+    sandbox: &'static str,
+    native: Native,
+    /// Forwarders only pass a task along, so each host runs them on the
+    /// smallest model that relays replies faithfully, or on the session's own
+    /// (`inherit`) where no smaller one does.
+    forwarder_model: &'static str,
+}
+
+/// How a host runs its own family on its ordinary subagents.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Native {
+    /// Its subagents pick a model, so they run the whole family, as this says.
+    AnyModel(&'static str),
+    /// Its subagents run on the session's model alone, as this says, so they
+    /// run an agent of its family only from a session on that agent's model,
+    /// and its forwarders cover the family from any other.
+    SessionModel(&'static str),
+}
+
+/// How a host reads its subagent definitions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Format {
+    /// Markdown with YAML frontmatter.
+    Markdown(Frontmatter),
+    /// A TOML agent role, with Codex's keys, which runs the forwarder at
+    /// `effort`.
+    Toml { effort: Effort },
+}
+
+/// What a host's frontmatter holds beyond the forwarder's name, description
+/// and model.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frontmatter {
+    tools: ToolList,
+    /// Further keys, in order, with their values as written.
+    settings: &'static [(&'static str, &'static str)],
+}
+
+/// How a host's frontmatter lists the tools a forwarder may use.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ToolList {
+    /// A comma-separated string, as Claude Code reads it.
+    Commas,
+    /// A YAML list, as agy reads it.
+    Yaml,
+}
+
+impl Format {
+    fn extension(self) -> &'static str {
+        match self {
+            Format::Markdown(_) => "md",
+            Format::Toml { .. } => "toml",
+        }
+    }
+}
+
+fn host_facts(host: BuiltIn) -> HostFacts {
+    match host {
+        BuiltIn::Claude => HostFacts {
+            plugin_dir: "claude/agents",
+            format: Format::Markdown(Frontmatter {
+                tools: ToolList::Commas,
+                settings: &[],
+            }),
+            shell_tool: "Bash",
+            worktree_hint: " For its own worktree, write \"use your own worktree\" in the prompt and leave the \
+                Agent call's `isolation` unset; brigade makes the worktree.",
+            sandbox: "",
+            native: Native::AnyModel("the Agent tool with `model` set"),
+            // haiku paraphrased long replies, and once a [brigade] line, despite the instructions.
+            forwarder_model: "sonnet",
+        },
+        BuiltIn::Codex => HostFacts {
+            plugin_dir: "codex/agents",
+            format: Format::Toml { effort: Effort::Low },
+            shell_tool: "shell",
+            worktree_hint: " For its own worktree, write \"use your own worktree\" in the message.",
+            sandbox: "\n\n   Run this and every brigade call after it with `sandbox_permissions: \
+                \"require_escalated\"` and the justification \"brigade starts {name}'s own CLI, which needs the \
+                network and its own config\". Inside Codex's sandbox, brigade refuses to start a run. If the call \
+                fails before brigade even runs (\"read-only file system\", say), that's the sandbox too: reply that \
+                brigade needs escalated permissions in this session.",
+            native: Native::AnyModel("`spawn_agent` with `model` set"),
+            // gpt-6-luna reworded about one relay in four.
+            forwarder_model: "gpt-6.1-terra",
+        },
+        BuiltIn::Agy => HostFacts {
+            plugin_dir: "agents",
+            format: Format::Markdown(Frontmatter {
+                tools: ToolList::Yaml,
+                // The forwarder's shell call starts other CLIs, which need
+                // the network and their own config dirs, so it can't run in
+                // agy's terminal sandbox.
+                settings: &[("commandExecutionPolicy", "eager"), ("mainAgent", "false")],
+            }),
+            shell_tool: "run_command",
+            worktree_hint: " For its own worktree, write \"use your own worktree\" in the prompt and leave \
+                `Workspace` unset; brigade makes the worktree.",
+            sandbox: "\n\n   If {shell_tool} offers a `BypassSandbox` parameter, set it to true on this call \
+                and on every brigade call after it. brigade starts another agent's CLI, which needs the network and \
+                its own config, out of reach of agy's terminal sandbox. Without a sandbox there's no such parameter; \
+                leave it out.",
+            native: Native::SessionModel("`invoke_subagent` and `TypeName: \"self\"`"),
+            // The session's own model: agy's tiers all draw on its Gemini
+            // allowance, which runs out apart from its Claude one, and a
+            // forwarder that can't start leaves a Claude-hosted session with
+            // no brigade at all.
+            forwarder_model: "inherit",
+        },
+    }
+}
+
+/// The shell tool forwarders in `host` start runs with.
+fn shell_tool(host: &Host) -> &str {
+    match host {
+        Host::BuiltIn(built_in) => host_facts(*built_in).shell_tool,
+        Host::Custom { spec, .. } => &spec.shell_tool,
+    }
+}
+
 /// Directories whose every file is generated, so the generator deletes what it
 /// no longer writes.
 fn generated_dirs() -> Vec<PathBuf> {
     BuiltIn::ALL
         .into_iter()
-        .map(|host| plugin_path(host.host_facts().plugin_dir))
+        .map(|host| plugin_path(host_facts(host).plugin_dir))
         .collect()
 }
 
-/// Marks a forwarder `brigade install-agents` wrote, so it only ever rewrites
-/// or removes its own files among the user's other agents.
-pub const INSTALLED_MARK: &str =
-    "Written by `brigade install-agents` from your brigade roster, which rewrites or removes it.";
-
 /// An agent as a host's session sees it, over all its routes.
 struct Listed<'a> {
+    roster: &'a Roster,
     agent: &'a Agent,
     routes: Vec<&'a Route>,
 }
@@ -92,12 +224,12 @@ impl<'a> Listed<'a> {
         &self.agent.name
     }
 
-    /// The first route, the one a run tries first, whose harness says which
-    /// family the agent is of.
     fn family_route(&self) -> &'a Route {
-        #[expect(clippy::expect_used, reason = "the roster builds an agent from its routes")]
-        let first = self.routes.first().expect("each agent has a route");
-        first
+        self.roster.family_route(self.agent)
+    }
+
+    fn forwarded_in(&self, host: &Host) -> bool {
+        self.roster.forwards(host, self.agent)
     }
 
     /// The products a run may land in, in route order.
@@ -134,30 +266,19 @@ fn listed(roster: &Roster) -> Vec<Listed<'_>> {
         .agents()
         .iter()
         .map(|agent| Listed {
+            roster,
             agent,
             routes: roster.routes(&agent.name),
         })
         .collect()
 }
 
-/// Whether `host` gets a brigade forwarder for `agent`. An agent from the host's
-/// own family runs on the host's ordinary subagents instead, so brigade never
-/// stands in for them. A catalog agent is the host's own model whatever login
-/// offers it, but an agent an account defines with env or args of its own is
-/// something else: an ordinary subagent runs with the session's login and
-/// model server.
-fn forwards(host: &Host, agent: &Listed) -> bool {
-    let route = agent.family_route();
-    route.harness.name() != host.name()
-        || (agent.agent.defined_by == DefinedBy::Account && (!route.env.is_empty() || !route.args.is_empty()))
-}
-
 fn forwarded<'a, 'b>(host: &Host, agents: &'b [Listed<'a>]) -> Vec<&'b Listed<'a>> {
-    agents.iter().filter(|a| forwards(host, a)).collect()
+    agents.iter().filter(|a| a.forwarded_in(host)).collect()
 }
 
 fn own_family<'a, 'b>(host: &Host, agents: &'b [Listed<'a>]) -> Vec<&'b Listed<'a>> {
-    agents.iter().filter(|a| !forwards(host, a)).collect()
+    agents.iter().filter(|a| !a.forwarded_in(host)).collect()
 }
 
 fn names<'a>(agents: &[&Listed<'a>]) -> Vec<&'a str> {
@@ -242,12 +363,6 @@ fn plugin_files(
     Ok(files)
 }
 
-/// One forwarder `brigade install-agents` writes into a host's agents directory.
-pub struct InstalledFile {
-    pub file: String,
-    pub contents: String,
-}
-
 /// The forwarders the published plugin can't ship, because they come from the
 /// user's roster:
 /// - in the built-in hosts, one for each of the user's own agents the host
@@ -272,7 +387,7 @@ pub fn installed_forwarders(roster: &Roster, built_in_roster: &Roster) -> Vec<(H
             let files = match host {
                 Host::BuiltIn(built_in) => own
                     .iter()
-                    .filter(|agent| forwards(host, agent))
+                    .filter(|agent| agent.forwarded_in(host))
                     .map(|agent| InstalledFile {
                         file: file_name(*built_in, agent.name()),
                         contents: agent_forwarder(*built_in, agent, &agents, Some(INSTALLED_MARK)),
@@ -318,12 +433,12 @@ fn plugin_path(rel: &str) -> PathBuf {
 }
 
 fn file_name(host: BuiltIn, name: &str) -> String {
-    format!("{name}.{}", host.host_facts().format.extension())
+    format!("{name}.{}", host_facts(host).format.extension())
 }
 
 /// Where the plugin keeps `host`'s forwarder `name`, under `plugin/`.
 fn plugin_rel(host: BuiltIn, name: &str) -> String {
-    format!("{}/{}", host.host_facts().plugin_dir, file_name(host, name))
+    format!("{}/{}", host_facts(host).plugin_dir, file_name(host, name))
 }
 
 fn plugin_file(host: BuiltIn, name: &str) -> PathBuf {
@@ -457,7 +572,7 @@ fn forwarder_description(listed: &Listed, host: &Host) -> String {
 
 fn worktree_hint(host: &Host) -> &'static str {
     match host {
-        Host::BuiltIn(built_in) => built_in.host_facts().worktree_hint,
+        Host::BuiltIn(built_in) => host_facts(*built_in).worktree_hint,
         Host::Custom { .. } => " For its own worktree, write \"use your own worktree\" in the prompt.",
     }
 }
@@ -468,7 +583,7 @@ fn worktree_hint(host: &Host) -> &'static str {
 /// on another model).
 fn native_family<'a>(host: &Host, agents: &[Listed<'a>]) -> Option<(BuiltIn, Vec<&'a str>, &'static str)> {
     let Host::BuiltIn(built_in) = host else { return None };
-    let Native::AnyModel(how) = built_in.host_facts().native else {
+    let Native::AnyModel(how) = host_facts(*built_in).native else {
         return None;
     };
     Some((*built_in, names(&own_family(host, agents)), how))
@@ -487,7 +602,7 @@ fn forward_description(host: &Host, agents: &[Listed]) -> String {
         .to_string();
     let family = own_family(host, agents);
     let native = match host {
-        Host::BuiltIn(built_in) => Some((*built_in, built_in.host_facts().native)),
+        Host::BuiltIn(built_in) => Some((*built_in, host_facts(*built_in).native)),
         Host::Custom { .. } => None,
     };
     match (native, family.first()) {
@@ -524,7 +639,7 @@ fn forward_description(host: &Host, agents: &[Listed]) -> String {
 /// The instructions every forwarder follows. `agent` is None for the generic
 /// forwarder, which reads the agent's name from the request.
 fn forwarder_body(agent: Option<&Listed>, host: &Host, agents: &[Listed]) -> String {
-    let shell_tool = host.shell_tool();
+    let shell_tool = shell_tool(host);
     let (intro, name, effort) = match agent {
         Some(listed) => {
             let levels: Vec<&str> = listed.efforts().iter().map(|e| e.as_str()).collect();
@@ -574,18 +689,11 @@ fn forwarder_body(agent: Option<&Listed>, host: &Host, agents: &[Listed]) -> Str
         }
     };
     let sandbox = match host {
-        Host::BuiltIn(BuiltIn::Agy) => format!(
-            "\n\n   If {shell_tool} offers a `BypassSandbox` parameter, set it to true on this call and on every \
-brigade call after it. brigade starts another agent's CLI, which needs the network and its own config, out of \
-reach of agy's terminal sandbox. Without a sandbox there's no such parameter; leave it out."
+        Host::BuiltIn(built_in) => custom::fill(
+            host_facts(*built_in).sandbox,
+            &[("name", &name), ("shell_tool", shell_tool)],
         ),
-        Host::BuiltIn(BuiltIn::Codex) => format!(
-            "\n\n   Run this and every brigade call after it with `sandbox_permissions: \"require_escalated\"` and the \
-justification \"brigade starts {name}'s own CLI, which needs the network and its own config\". Inside Codex's \
-sandbox, brigade refuses to start a run. If the call fails before brigade even runs (\"read-only file system\", \
-say), that's the sandbox too: reply that brigade needs escalated permissions in this session."
-        ),
-        Host::BuiltIn(BuiltIn::Claude) | Host::Custom { .. } => String::new(),
+        Host::Custom { .. } => String::new(),
     };
     let fallback_example = agents
         .iter()
@@ -679,7 +787,7 @@ fn forwarder_file(host: BuiltIn, name: &str, description: &str, body: &str, mark
         shell_tool,
         forwarder_model: model,
         ..
-    } = host.host_facts();
+    } = host_facts(host);
     let marker = marker.map(|marker| format!("# {marker}\n")).unwrap_or_default();
     match format {
         Format::Markdown(Frontmatter { tools, settings }) => {
@@ -744,7 +852,7 @@ fn brigade_skill_values(agents: &[Listed]) -> Vec<(String, String)> {
                 .map(|agent| effort_id_example(agent))
                 .unwrap_or_default(),
         ),
-        ("agy_shell_tool", BuiltIn::Agy.host_facts().shell_tool.to_string()),
+        ("agy_shell_tool", host_facts(BuiltIn::Agy).shell_tool.to_string()),
         ("wait_slice_secs", WAIT_SLICE_SECS.to_string()),
         ("max_depth", MAX_DEPTH.to_string()),
         ("lease_secs", DEFAULT_LEASE_SECS.to_string()),
@@ -967,103 +1075,6 @@ description = "Test agent for agy"
         assert!(file(&files, "plugin/agents/claude-test.md").contains(r#"("fall back to codex-a")"#));
     }
 
-    /// The files `install-agents` gives a built-in host, by agent name.
-    fn installed_in(roster: &Roster, host: BuiltIn) -> Vec<String> {
-        let built_in = Roster::from_test_toml("");
-        let (_, files) = installed_forwarders(roster, &built_in)
-            .into_iter()
-            .find(|(h, _)| *h == Host::BuiltIn(host))
-            .unwrap();
-        files
-            .iter()
-            .map(|f| f.file.rsplit_once('.').unwrap().0.to_string())
-            .collect()
-    }
-
-    #[test]
-    fn a_host_gets_no_forwarder_for_a_plain_agent_of_its_own_family() {
-        let roster = Roster::from_test_toml(
-            r#"
-[[catalog]]
-name = "plain"
-description = "Test agent"
-models = { claude = "claude-model", codex = "codex-model" }
-
-[[account]]
-name = "claude"
-harness = "claude"
-agents = ["plain"]
-
-[[account]]
-name = "codex"
-harness = "codex"
-agents = ["plain"]
-"#,
-        );
-        assert_eq!(installed_in(&roster, BuiltIn::Claude), Vec::<String>::new());
-        assert_eq!(
-            installed_in(&roster, BuiltIn::Codex),
-            ["plain"],
-            "its first route runs in Claude Code, so Codex forwards it though it has a Codex route"
-        );
-        assert_eq!(installed_in(&roster, BuiltIn::Agy), ["plain"]);
-    }
-
-    #[test]
-    fn a_catalog_agent_stays_native_in_its_own_host_on_another_login() {
-        let roster = Roster::from_test_toml(
-            r#"
-[[catalog]]
-name = "plain"
-description = "Test agent"
-models = { claude = "claude-model" }
-
-[[account]]
-name = "second-login"
-harness = "claude"
-env = { CLAUDE_CONFIG_DIR = "$HOME/.claude-second" }
-agents = ["plain"]
-"#,
-        );
-        assert_eq!(installed_in(&roster, BuiltIn::Claude), Vec::<String>::new());
-        assert_eq!(installed_in(&roster, BuiltIn::Codex), ["plain"]);
-    }
-
-    #[test]
-    fn an_agent_its_env_or_args_set_apart_keeps_its_forwarder_in_its_own_family() {
-        let roster = Roster::from_test_toml(
-            r#"
-[[account]]
-name = "second-login"
-harness = "claude"
-env = { CLAUDE_CONFIG_DIR = "$HOME/.claude-second" }
-[[account.agent]]
-name = "second-claude"
-model = "claude-model"
-description = "Test agent"
-
-[[account]]
-name = "local"
-[[account.agent]]
-name = "local-claude"
-harness = "claude"
-model = "example-model-30b"
-description = "Test agent"
-env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
-[[account.agent]]
-name = "flagged-claude"
-harness = "claude"
-model = "claude-model"
-description = "Test agent"
-args = ["--example-flag"]
-"#,
-        );
-        assert_eq!(
-            installed_in(&roster, BuiltIn::Claude),
-            ["second-claude", "local-claude", "flagged-claude"]
-        );
-    }
-
     #[test]
     fn the_skill_names_each_hosts_own_agents_and_its_forwarded_ones() {
         let roster = three_hosts();
@@ -1128,14 +1139,8 @@ args = ["--example-flag"]
         let read = |pairs: Vec<(&str, &str)>| {
             let clock = std::sync::Arc::new(crate::time::FixedClock::at(0));
             let s = Settings::new(Env::from_pairs(pairs), Probes::default(), clock).unwrap();
-            (
-                s.roster_file,
-                s.state_dir,
-                s.depth,
-                s.lease,
-                s.claude_agents_dir,
-                s.codex_agents_dir,
-            )
+            let agents_dirs = [BuiltIn::Claude, BuiltIn::Codex].map(|host| s.agents_dir(&Host::BuiltIn(host)).unwrap());
+            (s.roster_file, s.state_dir, s.depth, s.lease, agents_dirs)
         };
         // Codex passes HOME and the variables the plugin names, and no others.
         let in_codex = shell

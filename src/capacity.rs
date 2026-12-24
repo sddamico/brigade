@@ -794,10 +794,8 @@ mod tests {
         );
         assert_eq!(agents(&unset, &roster, 0).unwrap()[0].routes[0].model, "example-$MODEL");
 
-        let set = Settings {
-            env: Env::from_pairs([("MODEL", "model-30b")]),
-            ..test_settings(dir.path()).0
-        };
+        let (mut set, _) = test_settings(dir.path());
+        set.env = Env::from_pairs([("MODEL", "model-30b")]);
         assert_eq!(
             capacity(&set, &roster, 0).unwrap()[0].agents[0].model,
             "example-model-30b"
@@ -862,10 +860,8 @@ mod tests {
         assert!(!writer.free, "and so is a run on writer, whose fallback is reader");
         assert!(editor.free);
 
-        let set = Settings {
-            env: Env::from_pairs([("WORK_PROFILE", "day")]),
-            ..test_settings(dir.path()).0
-        };
+        let (mut set, _) = test_settings(dir.path());
+        set.env = Env::from_pairs([("WORK_PROFILE", "day")]);
         assert_eq!(capacity(&set, &roster, 0).unwrap()[1].agents[0].state, RouteState::Free);
         assert!(agents(&set, &roster, 0).unwrap().iter().all(|agent| agent.free));
     }

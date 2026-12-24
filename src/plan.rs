@@ -1010,10 +1010,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let roster = Roster::from_test_toml(ROSTER);
         let at_depth = |depth| {
-            let settings = Settings {
-                depth,
-                ..test_settings(dir.path()).0
-            };
+            let (mut settings, _) = test_settings(dir.path());
+            settings.depth = depth;
             plan(&roster, &settings, request("writer", dir.path())).map(|_| ())
         };
         assert_eq!(at_depth(MAX_DEPTH - 1), Ok(()));
@@ -1024,10 +1022,8 @@ mod tests {
     fn a_run_cant_start_inside_codexs_sandbox() {
         let dir = tempfile::tempdir().unwrap();
         let roster = Roster::from_test_toml(ROSTER);
-        let settings = Settings {
-            in_codex_sandbox: true,
-            ..test_settings(dir.path()).0
-        };
+        let (mut settings, _) = test_settings(dir.path());
+        settings.in_codex_sandbox = true;
         assert_eq!(
             plan(&roster, &settings, request("writer", dir.path())).unwrap_err(),
             PlanError::InCodexSandbox
@@ -1090,10 +1086,8 @@ mod tests {
         );
         let dir = tempfile::tempdir().unwrap();
         let with = |set: &[&str], fallback: FallbackChoice| {
-            let settings = Settings {
-                env: Env::from_pairs(set.iter().map(|name| (*name, "example-model-30b"))),
-                ..test_settings(dir.path()).0
-            };
+            let (mut settings, _) = test_settings(dir.path());
+            settings.env = Env::from_pairs(set.iter().map(|name| (*name, "example-model-30b")));
             let request = RunRequest {
                 fallback,
                 ..request("lab", dir.path())

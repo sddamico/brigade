@@ -1029,6 +1029,30 @@ impl Roster {
         self.routes.iter().filter(|route| route.agent == agent).collect()
     }
 
+    /// The agent's first route, the one a run tries first, whose harness says
+    /// which family the agent is of.
+    pub fn family_route(&self, agent: &Agent) -> &Route {
+        #[expect(clippy::expect_used, reason = "the roster builds an agent from its routes")]
+        let first = self
+            .routes
+            .iter()
+            .find(|route| route.agent == agent.name)
+            .expect("each agent has a route");
+        first
+    }
+
+    /// Whether `host` gets a brigade forwarder for `agent`. An agent from the
+    /// host's own family runs on the host's ordinary subagents instead, so
+    /// brigade never stands in for them. A catalog agent is the host's own
+    /// model whatever login offers it, but an agent an account defines with env
+    /// or args of its own is something else: an ordinary subagent runs with the
+    /// session's login and model server.
+    pub fn forwards(&self, host: &Host, agent: &Agent) -> bool {
+        let route = self.family_route(agent);
+        route.harness.name() != host.name()
+            || (agent.defined_by == DefinedBy::Account && (!route.env.is_empty() || !route.args.is_empty()))
+    }
+
     /// The routes through an account, in the order it offers its agents.
     pub fn routes_on(&self, account: &str) -> Vec<&Route> {
         self.routes.iter().filter(|route| route.account == account).collect()
@@ -2364,5 +2388,96 @@ description = "Unset"
 
         let account = roster.find_account("agy").unwrap();
         assert_eq!(roster.model_ids(account, &env), ["claude-opus-5-5"]);
+    }
+
+    /// The agents a built-in host gets a forwarder for.
+    fn forwarded_in(roster: &Roster, host: BuiltIn) -> Vec<&str> {
+        let host = Host::BuiltIn(host);
+        let forwarded = roster.agents().iter().filter(|agent| roster.forwards(&host, agent));
+        forwarded.map(|agent| agent.name.as_str()).collect()
+    }
+
+    #[test]
+    fn a_host_gets_no_forwarder_for_a_plain_agent_of_its_own_family() {
+        let roster = Roster::from_test_toml(
+            r#"
+[[catalog]]
+name = "plain"
+description = "Test agent"
+models = { claude = "claude-model", codex = "codex-model" }
+
+[[account]]
+name = "claude"
+harness = "claude"
+agents = ["plain"]
+
+[[account]]
+name = "codex"
+harness = "codex"
+agents = ["plain"]
+"#,
+        );
+        assert_eq!(forwarded_in(&roster, BuiltIn::Claude), Vec::<&str>::new());
+        assert_eq!(
+            forwarded_in(&roster, BuiltIn::Codex),
+            ["plain"],
+            "its first route runs in Claude Code, so Codex forwards it though it has a Codex route"
+        );
+        assert_eq!(forwarded_in(&roster, BuiltIn::Agy), ["plain"]);
+    }
+
+    #[test]
+    fn a_catalog_agent_stays_native_in_its_own_host_on_another_login() {
+        let roster = Roster::from_test_toml(
+            r#"
+[[catalog]]
+name = "plain"
+description = "Test agent"
+models = { claude = "claude-model" }
+
+[[account]]
+name = "second-login"
+harness = "claude"
+env = { CLAUDE_CONFIG_DIR = "$HOME/.claude-second" }
+agents = ["plain"]
+"#,
+        );
+        assert_eq!(forwarded_in(&roster, BuiltIn::Claude), Vec::<&str>::new());
+        assert_eq!(forwarded_in(&roster, BuiltIn::Codex), ["plain"]);
+    }
+
+    #[test]
+    fn an_agent_its_env_or_args_set_apart_keeps_its_forwarder_in_its_own_family() {
+        let roster = Roster::from_test_toml(
+            r#"
+[[account]]
+name = "second-login"
+harness = "claude"
+env = { CLAUDE_CONFIG_DIR = "$HOME/.claude-second" }
+[[account.agent]]
+name = "second-claude"
+model = "claude-model"
+description = "Test agent"
+
+[[account]]
+name = "local"
+[[account.agent]]
+name = "local-claude"
+harness = "claude"
+model = "example-model-30b"
+description = "Test agent"
+env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
+[[account.agent]]
+name = "flagged-claude"
+harness = "claude"
+model = "claude-model"
+description = "Test agent"
+args = ["--example-flag"]
+"#,
+        );
+        assert_eq!(
+            forwarded_in(&roster, BuiltIn::Claude),
+            ["second-claude", "local-claude", "flagged-claude"]
+        );
     }
 }
