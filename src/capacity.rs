@@ -11,7 +11,7 @@ use crate::run_id::RunId;
 use crate::runs::{self, State};
 use crate::settings::Settings;
 use crate::usage::{self, ReadError};
-use crate::vars::{UnsetVar, VarGap};
+use crate::vars::VarGap;
 use crate::worker::{self, Holds, Look};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -513,11 +513,9 @@ pub enum Refreshed {
     ServedModels,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum RefreshError {
-    /// The read needs a variable that isn't set, so it was never tried.
-    Unset(UnsetVar),
-    Unread(String),
+    Unread(ReadError),
     /// It was read, but didn't reach the account's state.
     Unrecorded(String),
 }
@@ -525,7 +523,7 @@ pub enum RefreshError {
 impl Kinded for RefreshFailure {
     fn kind(&self) -> &'static str {
         match self.error {
-            RefreshError::Unset(_) => "unset_var",
+            RefreshError::Unread(ReadError::Unset(_)) => "unset_var",
             RefreshError::Unread(_) => "unread",
             RefreshError::Unrecorded(_) => "unrecorded",
         }
@@ -538,18 +536,11 @@ impl Kinded for RefreshFailure {
             Refreshed::ServedModels => format!("which models the {account} account serves"),
         };
         match &self.error {
-            RefreshError::Unset(unset) => format!("couldn't read {what}: {}", unset.message_for(mcp_host)),
+            RefreshError::Unread(ReadError::Unset(unset)) => {
+                format!("couldn't read {what}: {}", unset.message_for(mcp_host))
+            }
             RefreshError::Unread(error) => format!("couldn't read {what}: {error}"),
             RefreshError::Unrecorded(error) => format!("read {what} but couldn't record it: {error}"),
-        }
-    }
-}
-
-impl From<ReadError> for RefreshError {
-    fn from(error: ReadError) -> RefreshError {
-        match error {
-            ReadError::Unset(unset) => RefreshError::Unset(unset),
-            ReadError::Failed(error) => RefreshError::Unread(error),
         }
     }
 }
@@ -564,33 +555,32 @@ impl fmt::Display for RefreshFailure {
 /// server lists, all at once since each read takes a few seconds, and records
 /// them. Returns what it couldn't read or record.
 pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFailure> {
-    let readable: Vec<_> = roster
-        .accounts()
-        .iter()
-        .filter_map(|account| Some((account, usage::readable(account)?)))
-        .collect();
-    let results: Vec<(String, Result<Vec<Quota>, ReadError>)> = std::thread::scope(|scope| {
-        let reads: Vec<_> = readable
+    let (served, quotas) = std::thread::scope(|scope| {
+        let served: Vec<_> = roster
+            .accounts()
             .iter()
-            .map(|&(account, harness)| {
+            .map(|account| {
                 scope.spawn(move || {
-                    (
-                        account.name.clone(),
-                        usage::read(settings, roster, account, harness, now),
-                    )
+                    let url = account.models_url.as_deref()?;
+                    Some((account, usage::served_models(&account.name, url, &settings.env)))
                 })
             })
             .collect();
-        reads.into_iter().filter_map(|read| read.join().ok()).collect()
-    });
-    let served: Vec<(String, Result<Vec<String>, ReadError>)> = std::thread::scope(|scope| {
-        let reads: Vec<_> = roster
+        let quotas: Vec<_> = roster
             .accounts()
             .iter()
-            .filter_map(|account| Some((&account.name, account.models_url.as_deref()?)))
-            .map(|(name, url)| scope.spawn(move || (name.clone(), usage::served_models(name, url, &settings.env))))
+            .map(|account| scope.spawn(move || Some((account, usage::read(settings, roster, account, now)?))))
             .collect();
-        reads.into_iter().filter_map(|read| read.join().ok()).collect()
+        (
+            served
+                .into_iter()
+                .filter_map(|read| read.join().ok()?)
+                .collect::<Vec<_>>(),
+            quotas
+                .into_iter()
+                .filter_map(|read| read.join().ok()?)
+                .collect::<Vec<_>>(),
+        )
     });
     let record = |account: &str, change: &dyn Fn(&mut AccountState)| {
         accounts::update(settings, account, change)
@@ -601,22 +591,22 @@ pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFai
     for (account, result) in served {
         // What a server served before a failed read may not be what it serves now.
         let models = result.as_ref().cloned().unwrap_or_default();
-        let recorded = record(&account, &|state| state.serving = models.clone());
-        if let Err(error) = result.map_err(RefreshError::from).and(recorded) {
+        let recorded = record(&account.name, &|state| state.serving = models.clone());
+        if let Err(error) = result.map_err(RefreshError::Unread).and(recorded) {
             failures.push(RefreshFailure {
-                account,
+                account: account.name.clone(),
                 what: Refreshed::ServedModels,
                 error,
             });
         }
     }
-    for (account, result) in results {
+    for (account, result) in quotas {
         let recorded = result
-            .map_err(RefreshError::from)
-            .and_then(|quotas| record(&account, &|state| state.record_quotas(quotas.clone(), now)));
+            .map_err(RefreshError::Unread)
+            .and_then(|quotas| record(&account.name, &|state| state.record_quotas(quotas.clone(), now)));
         if let Err(error) = recorded {
             failures.push(RefreshFailure {
-                account,
+                account: account.name.clone(),
                 what: Refreshed::Usage,
                 error,
             });
@@ -771,7 +761,7 @@ mod tests {
     use super::*;
     use crate::accounts::{Forgot, UsedUp, Window};
     use crate::settings::test_settings;
-    use crate::vars::{Env, NeededBy};
+    use crate::vars::{Env, NeededBy, UnsetVar};
 
     #[test]
     fn a_route_whose_model_variable_is_unset_is_listed_under_its_template() {
@@ -1339,8 +1329,13 @@ mod tests {
             "read the agy account's usage but couldn't record it: can't write the file"
         );
         assert_eq!(
-            failure(Refreshed::ServedModels, RefreshError::Unread("no reply".into())),
-            "couldn't read which models the agy account serves: no reply"
+            failure(
+                Refreshed::ServedModels,
+                RefreshError::Unread(ReadError::NoModels {
+                    url: "http://models.invalid".into()
+                })
+            ),
+            "couldn't read which models the agy account serves: http://models.invalid listed no models"
         );
     }
 
@@ -1349,11 +1344,11 @@ mod tests {
         let failure = RefreshFailure {
             account: "agy".into(),
             what: Refreshed::Usage,
-            error: RefreshError::Unset(UnsetVar {
+            error: RefreshError::Unread(ReadError::Unset(UnsetVar {
                 name: "AGY_HOME".into(),
                 needed_by: NeededBy::Account("agy".into()),
                 gap: VarGap::Unset,
-            }),
+            })),
         };
         assert_eq!(
             failure.to_string(),

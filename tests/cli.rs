@@ -4241,6 +4241,164 @@ fn refresh_reads_only_accounts_whose_harness_reports_usage() {
     );
 }
 
+/// Puts `script` on the sandbox's PATH as `program`, in place of any fake there.
+fn stand_in(sandbox: &Sandbox, program: &str, script: &str) {
+    let path = sandbox.root().join("bin").join(program);
+    if path.exists() {
+        fs::remove_file(&path).unwrap();
+    }
+    fs::write(&path, format!("#!/bin/sh\n{script}")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// What `capacity --refresh` couldn't read: each account, with its message.
+fn refresh_failures(sandbox: &Sandbox) -> Vec<(String, String)> {
+    let report = json_of(&sandbox.brigade(&["capacity", "--refresh", "--json"]));
+    let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
+    report["refresh_failures"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|failure| (text(&failure["account"]), text(&failure["message"])))
+        .collect()
+}
+
+#[test]
+fn a_usage_read_that_fails_says_what_the_harness_said() {
+    let sandbox = Sandbox::new();
+    for harness in ["claude", "codex", "agy"] {
+        stand_in(
+            &sandbox,
+            harness,
+            &format!("echo 'Error: not logged in, run {harness} login' >&2; exit 1\n"),
+        );
+    }
+    let said = |harness: &str| {
+        (
+            harness.to_string(),
+            format!(
+                "couldn't read the {harness} account's usage: `{harness}` failed: Error: not logged in, run \
+                 {harness} login"
+            ),
+        )
+    };
+    assert_eq!(refresh_failures(&sandbox), ["claude", "codex", "agy"].map(said));
+}
+
+#[test]
+fn an_agy_group_that_doesnt_say_its_models_is_a_refresh_failure_and_holds_no_run() {
+    let sandbox = Sandbox::new();
+    let used_up = include_str!("fixtures/agy/used-up-usage.stdout");
+    let unnamed = used_up.replace(
+        "Models within this group: Claude Opus 5.5",
+        "Models within this group - Claude Opus 5.5",
+    );
+    assert_ne!(unnamed, used_up);
+    fs::write(sandbox.root().join("usage"), unnamed).unwrap();
+    stand_in(&sandbox, "agy", "cat \"$HOME/usage\"\n");
+
+    let failures = refresh_failures(&sandbox);
+    let agy = account_json(&sandbox, "agy");
+    assert_eq!(agy["state"], "free", "{agy}");
+    let failed: Vec<&str> = failures.iter().map(|(account, _)| account.as_str()).collect();
+    assert_eq!(failed, ["agy"]);
+    assert!(failures[0].1.contains("Claude and GPT models"), "{failures:?}");
+}
+
+#[test]
+fn a_refresh_reads_usage_and_model_servers_at_the_same_time() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        "[[account]]\nname = \"claude\"\nharness = \"claude\"\nagents = [\"opus\"]\n\
+         models_url = \"http://models.invalid/v1/models\"\n",
+    );
+    // Each read finishes only once the other has started, and gives up on it
+    // in the end.
+    let meet = |own: &str, other: &str, print: &str| {
+        format!(
+            "touch \"$HOME/{own}\"\n\
+             left=400\n\
+             until [ -e \"$HOME/{other}\" ]; do\n\
+             left=$((left - 1))\n\
+             if [ $left = 0 ]; then echo 'no {other}' >&2; exit 1; fi\n\
+             sleep 0.05\n\
+             done\n\
+             echo '{print}'\n"
+        )
+    };
+    let usage = "Current week (all models): 37% used · resets Dec 2, 2am";
+    stand_in(&sandbox, "claude", &meet("usage-read", "models-read", usage));
+    let models = r#"{"data":[{"id":"example-model-30b"}]}"#;
+    stand_in(&sandbox, "curl", &meet("models-read", "usage-read", models));
+
+    assert_eq!(refresh_failures(&sandbox), []);
+}
+
+/// Starts a child in a session of its own, which holds none of the script's
+/// output open, and goes on once the child has noted its pid in `away`.
+const START_AWAY: &str = r#"
+python3 -c '
+import os, time
+os.setsid()
+away = os.path.join(os.environ["HOME"], "away")
+with open(away + ".new", "w") as f:
+    f.write(str(os.getpid()))
+os.rename(away + ".new", away)
+time.sleep(60)
+' > /dev/null 2>&1 &
+until [ -e "$HOME/away" ]; do sleep 0.05; done
+"#;
+
+fn away_is_gone(sandbox: &Sandbox) -> bool {
+    let away = await_pid(&sandbox.root().join("away"));
+    eventually(Duration::from_secs(10), || !is_alive(away))
+}
+
+#[test]
+fn a_usage_read_stops_a_child_its_harness_started_in_a_session_of_its_own() {
+    let sandbox = Sandbox::new();
+    // An app server goes on running after its reply.
+    stand_in(
+        &sandbox,
+        "codex",
+        &format!(
+            "{START_AWAY}head -n 3 > /dev/null\necho '{{\"id\":2,\"result\":{{\"rateLimitsByLimitId\":{{}}}}}}'\nwait\n"
+        ),
+    );
+    assert_eq!(refresh_failures(&sandbox), []);
+    assert!(away_is_gone(&sandbox), "it outlived the read");
+}
+
+#[test]
+fn a_usage_read_stops_a_child_left_in_its_own_session_by_a_harness_that_exits() {
+    let sandbox = Sandbox::new();
+    // Only claude is read, so every listing is of its processes.
+    sandbox.user_roster(
+        "[[account]]\nname = \"codex\"\nenabled = false\n\n[[account]]\nname = \"agy\"\nenabled = false\n",
+    );
+    stand_in(
+        &sandbox,
+        "ps",
+        "PATH=${PATH#*:} ps \"$@\"\ncode=$?\necho >> \"$HOME/listed\"\nexit $code\n",
+    );
+    // The first listing to finish from here on may have begun before the child
+    // was there; the one after it didn't.
+    stand_in(
+        &sandbox,
+        "claude",
+        &format!(
+            "touch \"$HOME/listed\"\n{START_AWAY}\
+             listed() {{ wc -l < \"$HOME/listed\"; }}\n\
+             enough=$(($(listed) + 2))\n\
+             left=400\n\
+             while [ $(listed) -lt $enough ] && [ $left -gt 0 ]; do left=$((left - 1)); sleep 0.05; done\n\
+             echo 'Current week (all models): 37% used · resets Dec 2, 2am'\n"
+        ),
+    );
+    assert_eq!(refresh_failures(&sandbox), []);
+    assert!(away_is_gone(&sandbox), "it outlived the read");
+}
+
 #[test]
 fn every_route_a_run_leaves_behind_is_listed() {
     let sandbox = Sandbox::new();

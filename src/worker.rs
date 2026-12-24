@@ -21,6 +21,7 @@ use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// How often the worker saves the harness's process tree, so whoever finds the
@@ -661,7 +662,13 @@ fn run_harness_once(
     let mut last_save: Option<Instant> = None;
     let exit = loop {
         if last_save.is_none_or(|at| at.elapsed() >= TREE_SAVE) {
-            saved = Tree::of(pid(child.id())).saved();
+            saved = match Tree::of(pid(child.id())) {
+                Ok(tree) => tree.saved(),
+                Err(error) => {
+                    note_unlisted(&error);
+                    Vec::new()
+                }
+            };
             if let Err(error) = dir.save_tree(&saved) {
                 note(&format!("couldn't save the harness's process tree: {error}"));
             }
@@ -674,7 +681,14 @@ fn run_harness_once(
         }
         if let Some(reason) = stop_reason(dir, lease, signals) {
             note(&format!("stopping it: {}", json::compact(&reason)));
-            stop(&mut child, TERM_GRACE);
+            let stopped = stop(&mut child, TERM_GRACE);
+            if let Some(error) = &stopped.unlisted {
+                note_unlisted(error);
+            }
+            note(match stopped.on_sigterm {
+                true => "it stopped on SIGTERM",
+                false => "it was still running after SIGTERM, so it got SIGKILL",
+            });
             break HarnessExit::Stopped(reason);
         }
         std::thread::sleep(POLL);
@@ -734,6 +748,17 @@ fn run_harness_once(
         note_account(settings, record, attempt, started, parsed.usage),
         parsed.session,
     )
+}
+
+/// Says in the worker's log, the first time, that the harness's processes can't
+/// be listed.
+fn note_unlisted(error: &str) {
+    static NOTED: AtomicBool = AtomicBool::new(false);
+    if !NOTED.swap(true, Ordering::SeqCst) {
+        note(&format!(
+            "can't list the harness's processes, so only its process group is stopped: {error}"
+        ));
+    }
 }
 
 /// How a harness that wasn't stopped ended, to follow its name: "exited with
@@ -816,8 +841,7 @@ fn holding_after_quotas(settings: &Settings, record: &RunRecord, model: &str, no
         })
         .ok()?;
     let account = roster.account(&record.route().account)?;
-    let harness = usage::readable(account)?;
-    let quotas = usage::read(settings, &roster, account, harness, now)
+    let quotas = usage::read(settings, &roster, account, now)?
         .map_err(|error| note(&format!("couldn't read the {} account's usage: {error}", account.name)))
         .ok()?;
     let alive = |id: &RunId| is_going(settings, id);

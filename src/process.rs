@@ -7,10 +7,12 @@
 //! the moment the harness exits. So the process tree is listed before any
 //! signal goes out, and every process and process group in it is signalled.
 
-use crate::worker_log::note;
 use std::collections::{BTreeSet, HashMap};
-use std::process::{Child, Command};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant, SystemTime};
 
 /// `ps` gives a process's age in whole seconds.
@@ -26,19 +28,27 @@ pub struct Tree {
 }
 
 impl Tree {
-    /// `root` and its descendants as `ps` sees them now. When `ps` can't be
-    /// read, the tree is only the root's process group, and the worker's log
-    /// says so the first time.
-    pub fn of(root: i32) -> Tree {
-        static NOTED: AtomicBool = AtomicBool::new(false);
-        let table = process_table().unwrap_or_else(|error| {
-            if !NOTED.swap(true, Ordering::SeqCst) {
-                note(&format!(
-                    "can't list the harness's processes, so only its process group is stopped: {error}"
-                ));
-            }
-            Vec::new()
-        });
+    /// `root` and its descendants as `ps` sees them now, or why it can't be
+    /// read.
+    pub fn of(root: i32) -> Result<Tree, String> {
+        Tree::default().relisted(root)
+    }
+
+    /// What there is to stop when `ps` can't be read: `root` and its process
+    /// group.
+    fn group(root: i32) -> Tree {
+        Tree {
+            pids: BTreeSet::from([root]),
+            groups: BTreeSet::from([root]),
+            starts: HashMap::new(),
+        }
+    }
+
+    /// `root`, the processes of this tree that are still running, and the
+    /// descendants of each, as `ps` sees them now. A process whose parent has
+    /// exited is found only through this tree.
+    fn relisted(&self, root: i32) -> Result<Tree, String> {
+        let table = process_table()?;
         let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
         let mut group_of = HashMap::new();
         let mut start_of = HashMap::new();
@@ -48,7 +58,12 @@ impl Tree {
             start_of.insert(row.pid, row.start.clone());
         }
         let mut tree = Tree::default();
-        let mut pending = vec![root];
+        let still_running = self
+            .starts
+            .iter()
+            .filter(|&(pid, start)| start_of.get(pid) == Some(start))
+            .map(|(&pid, _)| pid);
+        let mut pending: Vec<i32> = still_running.chain([root]).collect();
         while let Some(pid) = pending.pop() {
             if !tree.pids.insert(pid) {
                 continue;
@@ -63,7 +78,7 @@ impl Tree {
         }
         // The root's group always counts, even once the root has exited.
         tree.groups.insert(root);
-        tree
+        Ok(tree)
     }
 
     pub fn merge(&mut self, other: Tree) {
@@ -152,34 +167,209 @@ pub fn pid(id: u32) -> i32 {
     i32::try_from(id).expect("a pid fits in pid_t")
 }
 
+/// What it took to stop a harness.
+#[derive(Debug)]
+pub struct Stopped {
+    /// It exited on SIGTERM, before it had to be killed.
+    pub on_sigterm: bool,
+    /// Why its processes couldn't be listed, which left only its process group
+    /// to stop.
+    pub unlisted: Option<String>,
+}
+
 /// SIGTERM to everything the harness started, then SIGKILL to whatever is left.
-pub fn stop(child: &mut Child, grace: Duration) {
+pub fn stop(child: &mut Child, grace: Duration) -> Stopped {
     let pid = pid(child.id());
-    let mut tree = Tree::of(pid);
+    let mut unlisted = None;
+    let mut listed = || {
+        Tree::of(pid).unwrap_or_else(|error| {
+            unlisted = Some(error);
+            Tree::group(pid)
+        })
+    };
+    let mut tree = listed();
     tree.signal(libc::SIGTERM);
     let started = Instant::now();
-    let mut exited = false;
+    let mut on_sigterm = false;
     while started.elapsed() < grace {
         if let Ok(Some(_)) = child.try_wait() {
-            exited = true;
+            on_sigterm = true;
             break;
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let reason = if exited {
-        "it stopped on SIGTERM"
-    } else {
-        "it was still running after SIGTERM, so it got SIGKILL"
-    };
-    note(reason);
     // Whatever the harness started while it was shutting down.
-    tree.merge(Tree::of(pid));
+    tree.merge(listed());
     tree.signal(libc::SIGKILL);
     #[expect(
         clippy::let_underscore_must_use,
         reason = "it was just killed, and its exit status says nothing more"
     )]
     let _ = child.wait();
+    Stopped { on_sigterm, unlisted }
+}
+
+/// How often `run_until` looks whether its program has exited.
+const EXIT_POLL: Duration = Duration::from_millis(100);
+
+/// How often `run_until` lists its program's processes, to know the ones that
+/// are left when it exits.
+const RELIST: Duration = Duration::from_millis(500);
+
+/// How a program `run_until` ran came to its end.
+#[derive(Debug)]
+pub enum Ended<T> {
+    /// It printed the line that answers, and was stopped then.
+    Answered(T),
+    /// It exited without that line, having printed this.
+    Exited {
+        success: bool,
+        stdout: String,
+        stderr: String,
+    },
+    TimedOut,
+}
+
+/// Runs `command` until it exits, prints a line on stdout that `answer` makes
+/// something of, or `timeout` runs out. Whichever it is, everything it started
+/// is killed then, in sessions of their own too. Two things get past that: a
+/// session begun less than `RELIST` before the program exits, and any session
+/// of its own when `ps` can't be read. The program gets `input` on its stdin,
+/// which stays open while it runs. The error is why it couldn't start.
+pub fn run_until<T>(
+    command: &mut Command,
+    input: Option<String>,
+    answer: impl Fn(&str) -> Option<T>,
+    timeout: Duration,
+) -> io::Result<Ended<T>> {
+    enum End<T> {
+        Answered(T),
+        Exited,
+        TimedOut,
+    }
+
+    let started = Instant::now();
+    let left = || timeout.saturating_sub(started.elapsed());
+    let mut child = command
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()?;
+    // The thread's result is the pipe, so it stays open until this is dropped.
+    let stdin = child.stdin.take().zip(input).map(|(mut pipe, input)| {
+        std::thread::spawn(move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a program that exits early closes the pipe, and what it printed tells the story"
+            )]
+            let _ = pipe.write_all(input.as_bytes());
+            pipe
+        })
+    });
+    #[expect(clippy::expect_used, reason = "it was just spawned with this piped")]
+    let stdout = lines_of(child.stdout.take().expect("stdout is piped"));
+    #[expect(clippy::expect_used, reason = "it was just spawned with this piped")]
+    let stderr = lines_of(child.stderr.take().expect("stderr is piped"));
+
+    let root = pid(child.id());
+    let mut tree = Tree::group(root);
+    let mut listed_at = started;
+    let mut printed = String::new();
+    let end = loop {
+        match stdout.recv_timeout(EXIT_POLL) {
+            Ok(line) => match answer(&line) {
+                Some(answer) => break End::Answered(answer),
+                None => printed.push_str(&line),
+            },
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => std::thread::sleep(EXIT_POLL),
+        }
+        if has_exited(&child) {
+            break End::Exited;
+        }
+        if left().is_zero() {
+            break End::TimedOut;
+        }
+        if listed_at.elapsed() >= RELIST {
+            tree = tree.relisted(root).unwrap_or(tree);
+            listed_at = Instant::now();
+        }
+    };
+    // Until the program is reaped, its pid, and so its process group's id,
+    // can't go to another process.
+    tree.relisted(root)
+        .unwrap_or_else(|_| Tree::group(root))
+        .signal(libc::SIGKILL);
+    let success = child.wait().is_ok_and(|status| status.success());
+    drop(stdin);
+
+    match end {
+        End::Answered(answer) => Ok(Ended::Answered(answer)),
+        End::TimedOut => Ok(Ended::TimedOut),
+        End::Exited => {
+            let (Some(rest), Some(stderr)) = (rest_of(&stdout, left), rest_of(&stderr, left)) else {
+                return Ok(Ended::TimedOut);
+            };
+            Ok(match rest.split_inclusive('\n').find_map(answer) {
+                Some(answer) => Ended::Answered(answer),
+                None => Ended::Exited {
+                    success,
+                    stdout: printed + &rest,
+                    stderr,
+                },
+            })
+        }
+    }
+}
+
+/// Reads `pipe` line by line on a thread of its own, so its reader can give up
+/// at a deadline, and a program that fills one pipe isn't stuck waiting.
+fn lines_of(pipe: impl Read + Send + 'static) -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut pipe = BufReader::new(pipe);
+        loop {
+            let mut line = Vec::new();
+            let read = pipe.read_until(b'\n', &mut line);
+            // What came before the pipe broke is still what the program said.
+            if line.is_empty() || tx.send(String::from_utf8_lossy(&line).into_owned()).is_err() || read.is_err() {
+                return;
+            }
+        }
+    });
+    rx
+}
+
+/// The lines still to come, or None if the pipe is open once no time is left.
+fn rest_of(lines: &Receiver<String>, left: impl Fn() -> Duration) -> Option<String> {
+    let mut rest = String::new();
+    loop {
+        match lines.recv_timeout(left()) {
+            Ok(line) => rest.push_str(&line),
+            Err(RecvTimeoutError::Disconnected) => return Some(rest),
+            Err(RecvTimeoutError::Timeout) => return None,
+        }
+    }
+}
+
+/// Whether `child` has exited, leaving it unreaped.
+fn has_exited(child: &Child) -> bool {
+    // SAFETY: an all-zero siginfo_t is a valid one, and waitid with WNOHANG
+    // and WNOWAIT only reads the child's state.
+    unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let read = libc::waitid(
+            libc::P_PID,
+            child.id(),
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        );
+        read == 0 && info.si_pid() != 0
+    }
 }
 
 /// A signal by its name, or by its number when it's one that rarely ends a
@@ -347,7 +537,6 @@ fn elapsed(etime: &str) -> Option<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::process::CommandExt;
 
     #[test]
     fn a_harness_its_worker_never_saved_in_a_tree_is_stopped_unless_its_pid_was_reused() {
@@ -423,6 +612,95 @@ mod tests {
         let stopped = Instant::now();
         while is_alive(late) {
             assert!(stopped.elapsed() < Duration::from_secs(10), "it outlived the harness");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_relisted_tree_keeps_a_known_process_only_while_its_still_the_same_one() {
+        let mut known = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let mut root = Command::new("sleep").arg("30").process_group(0).spawn().unwrap();
+        let (known_pid, root_pid) = (pid(known.id()), pid(root.id()));
+        let seen = Tree::of(known_pid).unwrap();
+        let of_a_reused_pid = Tree {
+            starts: HashMap::from([(known_pid, "another start".to_string())]),
+            ..Tree::default()
+        };
+        let kept = seen.relisted(root_pid);
+        let reused = of_a_reused_pid.relisted(root_pid);
+        for child in [&mut known, &mut root] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
+        let kept = kept.unwrap();
+        assert_eq!(kept.pids, BTreeSet::from([known_pid, root_pid]));
+        assert_eq!(kept.groups, BTreeSet::from([known_pid, root_pid]));
+        let reused = reused.unwrap();
+        assert_eq!(reused.pids, BTreeSet::from([root_pid]));
+        assert_eq!(reused.groups, BTreeSet::from([root_pid]));
+    }
+
+    fn sh(script: &str) -> Command {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        command
+    }
+
+    #[test]
+    fn a_program_is_stopped_at_the_line_that_answers_with_its_stdin_open_until_then() {
+        // It would exit without answering if its stdin closed after the question.
+        let script = "exec 3<&0; read question; echo noise; (read more <&3; kill $$) &
+                      sleep 1; echo \"to $question\"; wait";
+        let answer = |line: &str| line.trim_end().strip_prefix("to ").map(str::to_string);
+        let ended = run_until(&mut sh(script), Some("ping\n".into()), answer, Duration::from_secs(60)).unwrap();
+        assert!(
+            matches!(&ended, Ended::Answered(answer) if answer == "ping"),
+            "{ended:?}"
+        );
+    }
+
+    #[test]
+    fn an_answer_a_program_exits_right_after_still_counts() {
+        let answer = |line: &str| line.trim_end().parse::<u32>().ok();
+        for script in ["echo 7", "printf 7"] {
+            let ended = run_until(&mut sh(script), None, answer, Duration::from_secs(60)).unwrap();
+            assert!(matches!(ended, Ended::Answered(7)), "{script}: {ended:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_exits_without_an_answer_gives_all_it_printed() {
+        let mut program = sh("echo one; echo two; echo why >&2; exit 3");
+        let ended = run_until(&mut program, None, |_| None::<()>, Duration::from_secs(60)).unwrap();
+        let Ended::Exited {
+            success,
+            stdout,
+            stderr,
+        } = ended
+        else {
+            panic!("{ended:?}");
+        };
+        assert_eq!(
+            (success, stdout.as_str(), stderr.as_str()),
+            (false, "one\ntwo\n", "why\n")
+        );
+    }
+
+    #[test]
+    fn a_program_is_stopped_with_what_it_started_in_a_session_of_its_own() {
+        let mut program = Command::new("python3");
+        program.args([
+            "-c",
+            "import os, time\nif os.fork() == 0:\n    os.setsid()\n    print(os.getpid(), flush=True)\ntime.sleep(60)",
+        ]);
+        let away = |line: &str| line.trim_end().parse::<i32>().ok();
+        let ended = run_until(&mut program, None, away, Duration::from_secs(60)).unwrap();
+        let Ended::Answered(away) = ended else {
+            panic!("{ended:?}");
+        };
+        let stopped = Instant::now();
+        while is_alive(away) {
+            assert!(stopped.elapsed() < Duration::from_secs(10), "it outlived the program");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
