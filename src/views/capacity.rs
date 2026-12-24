@@ -3,18 +3,20 @@
 //! views as text.
 
 use super::roster_file;
-use crate::accounts::{Cleared, Unreadable};
-use crate::capacity::{
-    self, AccountAvailability, AccountCapacity, AgentCapacity, ListedAgent, ListedRoute, RefreshFailure, Refreshed,
-    RouteState,
-};
-use crate::effort::Effort;
-use crate::limits::{Cause, Covers, Forgot, Lifts, LimitInEffect, Quota, Scope, Usage, UsageStatus, UsedUp, Window};
-use crate::plan::{RouteRole, Unset};
-use crate::roster::{Benchmark, BenchmarkSource, Roster, Route, Source};
-use crate::settings::Settings;
-use crate::vars::{UnsetVar, needs};
 use crate::wording::{Kinded, Reader};
+use brigade_backend::accounts::{Cleared, Unreadable};
+use brigade_backend::capacity::{self, RefreshFailure, Refreshed};
+use brigade_backend::settings::Settings;
+use brigade_domain::capacity::{
+    AccountAvailability, AccountCapacity, AgentCapacity, ListedAgent, ListedRoute, RouteState,
+};
+use brigade_domain::effort::Effort;
+use brigade_domain::limits::{
+    Cause, Covers, Forgot, Lifts, LimitInEffect, Quota, Scope, Usage, UsageStatus, UsedUp, Window,
+};
+use brigade_domain::plan::{RouteRole, Unset};
+use brigade_domain::roster::{Benchmark, BenchmarkSource, Roster, Route, Source};
+use brigade_domain::vars::{UnsetVar, needs};
 use serde::Serialize;
 use std::path::PathBuf;
 
@@ -892,12 +894,6 @@ pub struct ReportFields {
     pub rest: &'static [ReportField],
 }
 
-impl ReportFields {
-    pub fn names(&self) -> impl Iterator<Item = &'static str> {
-        std::iter::once(self.primary).chain(self.rest.iter().map(|field| field.name))
-    }
-}
-
 const REPORT_COMPANIONS: &[ReportField] = &[
     ReportField {
         name: "refresh_failures",
@@ -1058,13 +1054,13 @@ fn refreshed(settings: &Settings, roster: &Roster, refresh: bool, reader: Reader
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts;
-    use crate::json;
-    use crate::roster::Origin;
-    use crate::roster_file;
-    use crate::run_id::RunId;
-    use crate::testing::settings;
-    use crate::vars::VarGap;
+    use crate::testing::{field_names, settings};
+    use brigade_backend::accounts;
+    use brigade_backend::json;
+    use brigade_backend::roster_file;
+    use brigade_domain::roster::Origin;
+    use brigade_domain::run_id::RunId;
+    use brigade_domain::vars::VarGap;
     use serde_json::{json, to_value};
 
     /// One account, `lab`, with one agent, `reader`.
@@ -1442,7 +1438,7 @@ mod tests {
         let check = |value: serde_json::Value, fields: &ReportFields| {
             let actual: std::collections::BTreeSet<&str> =
                 value.as_object().unwrap().keys().map(String::as_str).collect();
-            let listed: Vec<&str> = fields.names().collect();
+            let listed = field_names(fields);
             let unique: std::collections::BTreeSet<&str> = listed.iter().copied().collect();
             assert_eq!(unique.len(), listed.len(), "duplicate field name in {listed:?}");
             assert_eq!(actual, unique);

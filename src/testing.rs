@@ -2,10 +2,11 @@
 //! the domain make public, as the frontends are: a crate's tests can't use
 //! another crate's test code, such as `fixtures.rs`.
 
-use crate::runs::{RUN_RECORD_VERSION, RunRecord};
-use crate::settings::{Probes, Settings};
-use crate::time::Clock;
-use crate::vars::Env;
+use crate::views::capacity::ReportFields;
+use brigade_backend::runs::{RUN_RECORD_VERSION, RunRecord};
+use brigade_backend::settings::{Probes, Settings};
+use brigade_backend::time::Clock;
+use brigade_domain::vars::Env;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -69,5 +70,12 @@ pub(crate) fn keys(object: &Value) -> BTreeSet<&str> {
         .unwrap_or_else(|| panic!("not an object: {object}"))
         .keys()
         .map(String::as_str)
+        .collect()
+}
+
+/// The names of `report`'s fields, its listing's first.
+pub(crate) fn field_names(report: &ReportFields) -> Vec<&'static str> {
+    std::iter::once(report.primary)
+        .chain(report.rest.iter().map(|field| field.name))
         .collect()
 }

@@ -2,8 +2,8 @@
 //! extension, apart from how the event log keeps it.
 
 use super::capacity::{CauseView, LiftsView, limited_model};
-use crate::events::{Event, Kind};
-use crate::time::utc_timestamp;
+use brigade_backend::time::utc_timestamp;
+use brigade_domain::events::{Event, Kind};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -92,10 +92,10 @@ impl<'a> EventDataView<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json;
-    use crate::limits::{Cause, Lifts, Scope, UsedUp, Window};
-    use crate::run_id::RunId;
-    use crate::run_status::RunStatus;
+    use brigade_backend::json;
+    use brigade_domain::limits::{Cause, Lifts, Scope, UsedUp, Window};
+    use brigade_domain::run_id::RunId;
+    use brigade_domain::run_status::RunStatus;
     use serde_json::{Value, json};
 
     #[test]

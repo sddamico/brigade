@@ -1,5 +1,5 @@
 use super::{Kinded, Reader};
-use crate::vars::UnsetVar;
+use brigade_domain::vars::UnsetVar;
 
 impl Kinded for UnsetVar {
     fn kind(&self) -> &'static str {
@@ -22,7 +22,7 @@ impl Kinded for UnsetVar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vars::{Env, NeededBy};
+    use brigade_domain::vars::{Env, NeededBy};
 
     #[test]
     fn an_unset_variable_names_the_mcp_host_whose_environment_lacked_it() {

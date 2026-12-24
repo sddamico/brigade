@@ -4,18 +4,19 @@
 
 use super::connection::{Failure, Request};
 use super::lock;
-use crate::accounts::Unreadable;
-use crate::events::{self, Event, EventName, LogError};
-use crate::json;
-use crate::limits::At;
 use crate::output::say;
-use crate::roster_file;
-use crate::run_id::RunId;
-use crate::run_status::RunStatus;
-use crate::runs;
-use crate::settings::Settings;
 use crate::views::event::EventView;
 use crate::wording::{Kinded, Reader};
+use brigade_backend::accounts::Unreadable;
+use brigade_backend::events::{self, LogError};
+use brigade_backend::json;
+use brigade_backend::roster_file;
+use brigade_backend::runs;
+use brigade_backend::settings::Settings;
+use brigade_domain::events::{Event, EventName};
+use brigade_domain::limits::At;
+use brigade_domain::run_id::RunId;
+use brigade_domain::run_status::RunStatus;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -362,10 +363,10 @@ fn event_type(name: EventName) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::Kind;
-    use crate::limits::{Cause, Lifts, Scope, UsedUp, Window};
     use crate::testing::keys;
     use crate::views::event::EventDataView;
+    use brigade_domain::events::Kind;
+    use brigade_domain::limits::{Cause, Lifts, Scope, UsedUp, Window};
     use std::collections::BTreeSet;
 
     /// Events of one name that between them have every field it can have.

@@ -6,6 +6,7 @@
 #![cfg(target_os = "linux")]
 #![expect(
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     clippy::arithmetic_side_effects,
     reason = "a test's fixtures and the processes it starts are its own"
 )]
@@ -14,7 +15,7 @@
 #[expect(dead_code, reason = "support is shared with tests/cli")]
 mod support;
 
-use brigade::limits::{Limit, Reset};
+use brigade_domain::limits::{Limit, Reset};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;

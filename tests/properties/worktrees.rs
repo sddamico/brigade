@@ -2,11 +2,11 @@
 //! case makes a real repo and worktree, does to it what an agent might, and
 //! checks that ending the run, follow-ups and pruning lose none of it.
 
-use brigade::run_id::RunId;
-use brigade::settings::{Probes, Settings};
-use brigade::time::SystemClock;
-use brigade::vars::Env;
-use brigade::worktree::{self, Finish, Worktree, WorktreeState};
+use brigade_backend::settings::{Probes, Settings};
+use brigade_backend::time::SystemClock;
+use brigade_backend::worktree::{self, Finish, Worktree, WorktreeState};
+use brigade_domain::run_id::RunId;
+use brigade_domain::vars::Env;
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 use std::fs;

@@ -14,6 +14,7 @@
 #![cfg(target_os = "linux")]
 #![expect(
     clippy::as_conversions,
+    clippy::disallowed_methods,
     clippy::undocumented_unsafe_blocks,
     clippy::missing_safety_doc,
     reason = "each function stands in for libc's own, with its contract, in a test's process"

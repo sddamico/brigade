@@ -3,7 +3,7 @@
 //! other end things in turn. What the requests mean is its caller's to say.
 
 use super::lock;
-use crate::json;
+use brigade_backend::json;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, Write};

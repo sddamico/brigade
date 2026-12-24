@@ -3,9 +3,9 @@
 //! limits cleared between them. What brigade lets start is checked against
 //! what the harness said, by the rules in GLOSSARY.md.
 
-use brigade::accounts::{read, written};
-use brigade::limits::{AccountState, At, Availability, Covers, Lifts, LimitInEffect, Quota, Scope, Window};
-use brigade::run_id::RunId;
+use brigade_backend::accounts::{read, written};
+use brigade_domain::limits::{AccountState, At, Availability, Covers, Lifts, LimitInEffect, Quota, Scope, Window};
+use brigade_domain::run_id::RunId;
 use proptest::prelude::*;
 use proptest::sample::Index;
 use std::collections::BTreeMap;

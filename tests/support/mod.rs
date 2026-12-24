@@ -1,12 +1,12 @@
 //! The sandbox the cli and crash suites run brigade in, against the fake
 //! harness CLIs, and what sets those up and reads what came of it.
 
-use brigade::accounts;
-use brigade::limits::AccountState;
-use brigade::lock::write_atomic;
-use brigade::roster::Roster;
-use brigade::roster_file;
-use brigade::time::{Clock, SystemClock};
+use brigade_backend::accounts;
+use brigade_backend::lock::write_atomic;
+use brigade_backend::roster_file;
+use brigade_backend::time::{Clock, SystemClock};
+use brigade_domain::limits::AccountState;
+use brigade_domain::roster::Roster;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{PermissionsExt, symlink};

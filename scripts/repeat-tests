@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the tests that start processes and race them, over and over, to find the
-# ones that only fail now and then: tests/cli/ and the libraries' own. Two of
+# ones that only fail now and then: tests/cli/ and the crates' own. Two of
 # each go at once, since a busy machine is where such a test fails. Every round
 # runs whatever fails, and the tests that did are listed at the end.
 # Usage: scripts/repeat-tests <rounds>
@@ -11,12 +11,12 @@ rounds=${1:?usage: scripts/repeat-tests <rounds>}
 logs=$(mktemp -d)
 trap 'rm -rf "$logs"' EXIT
 
-cargo test --locked --no-run --lib --test cli
+cargo test --locked --no-run --lib --bins --test cli
 for round in $(seq "$rounds"); do
   for copy in 1 2; do
     log="$logs/$round-$copy"
     # Cargo's own failure is the tests', which the log tells.
-    (cargo test --locked --no-fail-fast --lib --test cli > "$log" 2>&1 || touch "$log.failed") &
+    (cargo test --locked --no-fail-fast --lib --bins --test cli > "$log" 2>&1 || touch "$log.failed") &
   done
   wait
   for log in "$logs/$round"-?.failed; do

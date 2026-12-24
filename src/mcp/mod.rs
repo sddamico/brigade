@@ -1,5 +1,5 @@
 //! `brigade mcp`: brigade as an MCP server on stdio, for orchestrators that
-//! call tools rather than run the CLI. Each tool makes the library calls its
+//! call tools rather than run the CLI. Each tool makes the backend calls its
 //! command makes, so tools and commands behave alike. The server renews the
 //! lease of every run it started, so a run lives as long as the session that
 //! started it. It speaks protocol revision 2026-07-28 (`server/discover`, and
@@ -12,9 +12,9 @@ mod held;
 mod host;
 mod tools;
 
-use crate::json;
 use crate::output::say;
-use crate::settings::Settings;
+use brigade_backend::json;
+use brigade_backend::settings::Settings;
 use connection::{Connection, Failure, METHOD_NOT_FOUND, Request};
 use events::Events;
 use held::Held;

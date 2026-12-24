@@ -7,6 +7,7 @@
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     reason = "the times and counts a test generates are small, and the files it writes are its own"
 )]
 

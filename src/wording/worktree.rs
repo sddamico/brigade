@@ -1,5 +1,5 @@
 use super::{Kinded, Reader, RunOption};
-use crate::worktree::CantBranch;
+use brigade_backend::worktree::CantBranch;
 
 impl Kinded for CantBranch {
     fn kind(&self) -> &'static str {

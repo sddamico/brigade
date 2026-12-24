@@ -8,7 +8,7 @@ pub mod capacity;
 pub mod event;
 pub mod run;
 
-use crate::roster::Origin;
+use brigade_domain::roster::Origin;
 
 /// The roster file something is from; None, printed as null, for the built-in
 /// roster.

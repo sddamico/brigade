@@ -44,8 +44,8 @@ crate-type = ["cdylib"]
 
 # Lints that catch defects; style is left to rustfmt and clippy's defaults. An
 # exception is an `#[expect(lint, reason = "...")]` on the smallest item it
-# covers, which fails too once nothing under it needs it. clippy.toml has the
-# methods the codebase routes through one place, and what tests may do.
+# covers, which fails too once nothing under it needs it. Each crate's
+# clippy.toml has the methods and types it may not use, and what tests may do.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 unused_must_use = "deny"
@@ -96,6 +96,7 @@ print_stdout = "deny"
 exit = "deny"
 
 disallowed_methods = "deny"
+disallowed_types = "deny"
 undocumented_unsafe_blocks = "deny"
 
 # The guardrail on the guardrails.

@@ -1,27 +1,40 @@
-use brigade::access::Access;
-use brigade::capacity;
-use brigade::effort::Effort;
-use brigade::forwarders;
-use brigade::install::{self, Change, Failed, Installed};
-use brigade::json;
-use brigade::options;
-use brigade::output::{heed, print, say, warn};
-use brigade::plan::{self, RunRequest, plan};
-use brigade::process::{self, Lineage, SignalTrap};
-use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
-use brigade::roster::Roster;
-use brigade::roster_file;
-use brigade::run_id::RunId;
-use brigade::run_status::RunStatus;
-use brigade::runs::{self, CancelReason, Outcome, RunDir, State};
-use brigade::settings::{DEFAULT_LEASE_SECS, LEASE_VAR, Probes, Settings, environment};
-use brigade::standing::{self, Standing, standing};
-use brigade::time::{DAY_SECS, SystemClock, system_zone};
-use brigade::views;
-use brigade::views::capacity::RefreshFailureView;
-use brigade::views::run::{CancelStatus, CancelView, RunView};
-use brigade::wording::{self, Kinded, Reader};
-use brigade::worker;
+//! brigade's frontends: the command line, the MCP server and the plugin's
+//! text. They read what a caller asks, call the backend, and put its answer in
+//! that caller's words.
+
+mod forwarders;
+mod mcp;
+mod options;
+mod output;
+#[cfg(test)]
+mod plugin;
+mod report;
+#[cfg(test)]
+mod testing;
+mod views;
+mod wording;
+
+use crate::output::{heed, print, say, warn};
+use crate::report::{EXIT_LIMITED, EXIT_STILL_RUNNING};
+use crate::views::capacity::RefreshFailureView;
+use crate::views::run::{CancelStatus, CancelView, RunView};
+use crate::wording::{Kinded, Reader};
+use brigade_backend::capacity;
+use brigade_backend::install::{self, Change, Failed, Installed};
+use brigade_backend::json;
+use brigade_backend::plan::{self, RunRequest, plan};
+use brigade_backend::process::{self, Lineage, SignalTrap};
+use brigade_backend::roster_file;
+use brigade_backend::runs::{self, CancelReason, Outcome, RunDir, State};
+use brigade_backend::settings::{DEFAULT_LEASE_SECS, LEASE_VAR, Probes, Settings, environment};
+use brigade_backend::standing::{self, Standing, standing};
+use brigade_backend::time::{DAY_SECS, SystemClock, system_zone};
+use brigade_backend::worker;
+use brigade_domain::access::Access;
+use brigade_domain::effort::Effort;
+use brigade_domain::roster::Roster;
+use brigade_domain::run_id::RunId;
+use brigade_domain::run_status::RunStatus;
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
@@ -237,7 +250,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         }
         Command::Run(args) => run(&settings, args),
         Command::Mcp => {
-            brigade::mcp::serve(settings)?;
+            mcp::serve(settings)?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Wait { run, timeout, json } => {

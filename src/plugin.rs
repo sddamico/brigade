@@ -4,21 +4,27 @@
 //! straight from git. `scripts/generate` applies `sync_plan` through the
 //! `generate` test, and `plugin_is_current` fails while it has anything to do.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "it's test code, whose work is the plugin's files, and its tests make a directory of their own to sync"
+)]
+
 use crate::forwarders::{
     Listed, agent_forwarder, distinct, effort_id_example, file_name, forward_description, forwarded, forwarder_body,
     forwarder_file, host_facts, listed, names, own_family,
 };
-use crate::harness::{BuiltIn, Host};
-use crate::json;
-use crate::lock::write_atomic;
 use crate::report::{EXIT_LIMITED, WAIT_SLICE_SECS};
-use crate::roster::{FORWARD, Roster};
-use crate::roster_file;
-use crate::runs::KEEP_RUNS;
-use crate::settings::{DEFAULT_LEASE_SECS, MAX_DEPTH};
-use crate::time::DAY_SECS;
+use crate::testing::field_names;
 use crate::views::capacity::{AccountStateView, AgentsReport, CapacityReport, Described, ReportFields, RouteStateView};
-use crate::words::listing;
+use brigade_backend::json;
+use brigade_backend::lock::write_atomic;
+use brigade_backend::roster_file;
+use brigade_backend::runs::KEEP_RUNS;
+use brigade_backend::settings::{DEFAULT_LEASE_SECS, MAX_DEPTH, PASSED_VARS};
+use brigade_backend::time::DAY_SECS;
+use brigade_domain::harness::{BuiltIn, Host};
+use brigade_domain::roster::{FORWARD, Roster};
+use brigade_domain::words::listing;
 use serde_json::json;
 use std::collections::HashSet;
 use std::fs;
@@ -277,7 +283,7 @@ fn codex_manifest(version: &str) -> String {
         "mcpServers": { "brigade": {
             "command": "brigade",
             "args": ["mcp"],
-            "env_vars": crate::settings::PASSED_VARS,
+            "env_vars": PASSED_VARS,
         } },
         "interface": {
             "displayName": "Brigade",
@@ -399,7 +405,7 @@ fn described_states(states: &[Described]) -> String {
 /// A report's fields for prose: `` `primary`, `a` and `b`. `a` lists .... `b` lists ... ``
 /// with no trailing full stop so the template supplies the sentence's own.
 fn described_report_fields(fields: &ReportFields) -> String {
-    let names: Vec<String> = fields.names().map(|name| format!("`{name}`")).collect();
+    let names: Vec<String> = field_names(fields).iter().map(|name| format!("`{name}`")).collect();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let mut parts = vec![listing(&refs, "and")];
     for field in fields.rest {
@@ -475,14 +481,11 @@ fn fill(at: &Path, template: &str, values: &[(String, String)]) -> Result<String
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a test writes its fixtures straight to its own directory"
-)]
 mod tests {
     use super::*;
-    use crate::settings::environment;
-    use crate::vars::Env;
+    use brigade_backend::settings::environment;
+    use brigade_domain::harness::{Harness, model_id};
+    use brigade_domain::vars::Env;
 
     /// Set to 1 by `scripts/generate`, so a run of every ignored test leaves
     /// the source tree alone.
@@ -627,7 +630,7 @@ description = "Test agent for agy"
             ),
             "{forward}"
         );
-        let suffixed = crate::harness::model_id(&crate::harness::Harness::BuiltIn(BuiltIn::Agy), "agy-model-low");
+        let suffixed = model_id(&Harness::BuiltIn(BuiltIn::Agy), "agy-model-low");
         assert_eq!(
             suffixed.model, "agy-model",
             "the example is an id agy's rule reads as the model"

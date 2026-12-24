@@ -1,18 +1,6 @@
 //! What brigade prints. Forwarder agents hand this output back verbatim, so the
 //! footer carries everything the orchestrating agent needs to continue a run.
 
-use crate::access::Access;
-use crate::accounts::{Cleared, Unreadable};
-use crate::effort::Effort;
-use crate::install::Change;
-use crate::limits::{Lifts, Scope, WEEK_MINS};
-use crate::process::signal_name;
-use crate::roster::{Origin, Switch, TurnOff, turned_off_by};
-use crate::routing::Held;
-use crate::run_status::RunStatus;
-use crate::runs::{CancelReason, FollowUp, Limited, RunRecord, WaitedOn, Why};
-use crate::slots::Hold;
-use crate::time::local_time;
 use crate::views::capacity::{
     AccountStateView, AccountView, AgentView, BenchmarkSourceView, BenchmarkView, CauseView, LiftsView, LimitView,
     QuotaView, RefusedRouteView, RefusedView, RouteStateView, RouteView, SourceView, UsageStatusView, UsageView,
@@ -20,10 +8,22 @@ use crate::views::capacity::{
 };
 use crate::views::run::RunRow;
 use crate::wording::{Reader, RunOption};
-use crate::words::listing;
-use crate::worktree::{
+use brigade_backend::accounts::{Cleared, Unreadable};
+use brigade_backend::install::Change;
+use brigade_backend::process::signal_name;
+use brigade_backend::runs::{CancelReason, FollowUp, Limited, RunRecord, WaitedOn, Why};
+use brigade_backend::slots::Hold;
+use brigade_backend::time::local_time;
+use brigade_backend::worktree::{
     AgentBranch, CheckoutChange, OffBranch, OffBranchReason, WorktreeReport, WorktreeState, short_sha,
 };
+use brigade_domain::access::Access;
+use brigade_domain::effort::Effort;
+use brigade_domain::limits::{Lifts, Scope, WEEK_MINS};
+use brigade_domain::roster::{Origin, Switch, TurnOff, turned_off_by};
+use brigade_domain::routing::Held;
+use brigade_domain::run_status::RunStatus;
+use brigade_domain::words::listing;
 use std::path::Path;
 
 /// A detached run's wait slice. It stays under the 2 minute default timeout of
@@ -909,14 +909,14 @@ mod tests {
         age, agents, capacity, cleared, listing, percent_used, quota_label, quota_used, route_line, said, shell_quote,
         usage_line,
     };
-    use crate::accounts;
-    use crate::limits::{Cause, Forgot, LimitInEffect};
-    use crate::roster_file;
-    use crate::run_id::RunId;
     use crate::testing::settings;
-    use crate::vars::Env;
     use crate::views::capacity::{AccountAgentView, LimitHold, UsedUpView, agents_report};
     use crate::wording::Reader;
+    use brigade_backend::accounts;
+    use brigade_backend::roster_file;
+    use brigade_domain::limits::{Cause, Forgot, LimitInEffect};
+    use brigade_domain::run_id::RunId;
+    use brigade_domain::vars::Env;
 
     fn route(state: RouteStateView) -> RouteView {
         RouteView {
@@ -1345,13 +1345,13 @@ mod tests {
 
     /// The `[brigade]` lines a run's reply ends with.
     mod replies {
-        use crate::limits::{Cause, Lifts, LimitInEffect, Scope};
         use crate::report::{cancelled, done, failed, limited, started, still_running, still_waiting, waiting};
-        use crate::routing::Held;
-        use crate::run_id::RunId;
-        use crate::runs::{CancelReason, Limited, Outcome, RunRecord, State};
-        use crate::slots::Hold;
         use crate::testing;
+        use brigade_backend::runs::{CancelReason, Limited, Outcome, RunRecord, State};
+        use brigade_backend::slots::Hold;
+        use brigade_domain::limits::{Cause, Lifts, LimitInEffect, Scope};
+        use brigade_domain::routing::Held;
+        use brigade_domain::run_id::RunId;
         use serde_json::json;
         use std::path::Path;
 
@@ -1511,7 +1511,8 @@ mod tests {
 
     #[test]
     fn runs_are_listed_in_aligned_columns_under_a_header() {
-        use crate::{run_status::RunStatus, views::run::RunRow};
+        use crate::views::run::RunRow;
+        use brigade_domain::run_status::RunStatus;
         use std::path::Path;
         let (short, long) = ("neon-0a1b2c", "hydrogen-3d4e5f");
         let row = |id, agent, account, state, started_at| RunRow {
@@ -1540,7 +1541,7 @@ mod tests {
 
     #[test]
     fn a_listing_with_no_runs_says_so() {
-        use crate::run_status::RunStatus;
+        use brigade_domain::run_status::RunStatus;
         assert_eq!(super::runs(&[], None, 0), "no runs\n");
         assert_eq!(super::runs(&[], Some(RunStatus::Limited), 0), "no limited runs\n");
     }

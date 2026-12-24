@@ -1,9 +1,10 @@
 use super::{Kinded, Reader, RunOption};
-use crate::effort;
-use crate::plan::{Blank, NamedBy, PlanError, Refusal, RouteEfforts, RouteRole, Unset};
-use crate::roster::{FallbackError, NoAgent, turned_off_by};
-use crate::settings::MAX_DEPTH;
-use crate::words::listing;
+use brigade_backend::plan::PlanError;
+use brigade_backend::settings::MAX_DEPTH;
+use brigade_domain::effort;
+use brigade_domain::plan::{Blank, NamedBy, Refusal, RouteEfforts, RouteRole, Unset};
+use brigade_domain::roster::{FallbackError, NoAgent, turned_off_by};
+use brigade_domain::words::listing;
 
 impl Kinded for PlanError {
     fn kind(&self) -> &'static str {
@@ -210,11 +211,11 @@ fn and_list(names: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::effort::Effort;
-    use crate::harness::BuiltIn;
-    use crate::roster::{NoAccount, Origin, Switch, TurnOff};
-    use crate::vars::{NeededBy, UnsetVar, VarGap};
-    use crate::worktree::CantBranch;
+    use brigade_backend::worktree::CantBranch;
+    use brigade_domain::effort::Effort;
+    use brigade_domain::harness::BuiltIn;
+    use brigade_domain::roster::{NoAccount, Origin, Switch, TurnOff};
+    use brigade_domain::vars::{NeededBy, UnsetVar, VarGap};
 
     const CODEX: Reader<'static> = Reader::Session { host: "Codex" };
 

@@ -1,5 +1,5 @@
 use super::{Kinded, Reader};
-use crate::events::LogError;
+use brigade_backend::events::LogError;
 
 impl Kinded for LogError {
     fn kind(&self) -> &'static str {

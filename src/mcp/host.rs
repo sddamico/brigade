@@ -3,8 +3,8 @@
 
 use super::connection::Request;
 use super::lock;
-use crate::json;
 use crate::output::say;
+use brigade_backend::json;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;

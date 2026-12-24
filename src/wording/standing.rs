@@ -1,5 +1,5 @@
 use super::{Kinded, Reader};
-use crate::standing::StandingError;
+use brigade_backend::standing::StandingError;
 
 impl Kinded for StandingError {
     fn kind(&self) -> &'static str {

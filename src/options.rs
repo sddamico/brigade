@@ -1,11 +1,11 @@
-//! Reading a call's options into what the library takes, for the command line
+//! Reading a call's options into what the backend takes, for the command line
 //! and the MCP tools alike.
 
-use crate::effort::Effort;
-use crate::plan::FallbackChoice;
-use crate::run_id::RunId;
-use crate::run_status::RunStatus;
 use crate::wording::{self, Kinded, Reader, RunOption};
+use brigade_domain::effort::Effort;
+use brigade_domain::plan::FallbackChoice;
+use brigade_domain::run_id::RunId;
+use brigade_domain::run_status::RunStatus;
 
 /// A call names an agent to fall back to, and says not to fall back.
 #[derive(Debug, PartialEq)]

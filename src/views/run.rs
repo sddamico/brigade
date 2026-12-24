@@ -4,21 +4,21 @@
 
 use super::capacity::{CauseView, LiftsView, LimitHold, UsedUpView, limited_model};
 use super::roster_file;
-use crate::access::Access;
-use crate::effort::Effort;
-use crate::limits::Cause;
-use crate::roster::{Switch, TurnOff};
-use crate::routing::Held;
-use crate::runs::{
+use crate::wording::{self, Reader};
+use brigade_backend::runs::{
     CancelOutcome, CancelReason, FollowUp, HarnessSession, LeftBehind, Limited, Outcome, RunRecord, State,
     TurnedOffRoute, Waited, WaitedOn, Why,
 };
-use crate::slots::Hold;
-use crate::standing::{Listed, Standing};
-use crate::wording::{self, Reader};
-use crate::worktree::{
+use brigade_backend::slots::Hold;
+use brigade_backend::standing::{Listed, Standing};
+use brigade_backend::worktree::{
     AgentBranch, CheckoutChange, OffBranch, OffBranchReason, Worktree, WorktreeReport, WorktreeState,
 };
+use brigade_domain::access::Access;
+use brigade_domain::effort::Effort;
+use brigade_domain::limits::Cause;
+use brigade_domain::roster::{Switch, TurnOff};
+use brigade_domain::routing::Held;
 use serde::Serialize;
 use std::ops::Not;
 use std::path::Path;
@@ -714,12 +714,12 @@ impl<'a> RunRow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::json;
-    use crate::limits::{Lifts, LimitInEffect, Scope, UsedUp, Window};
-    use crate::roster::Origin;
-    use crate::run_id::RunId;
-    use crate::runs::RunError;
     use crate::testing;
+    use brigade_backend::json;
+    use brigade_backend::runs::RunError;
+    use brigade_domain::limits::{Lifts, LimitInEffect, Scope, UsedUp, Window};
+    use brigade_domain::roster::Origin;
+    use brigade_domain::run_id::RunId;
     use serde_json::json;
 
     fn standing(state: State) -> Standing {

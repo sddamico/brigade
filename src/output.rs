@@ -1,7 +1,7 @@
 //! What brigade prints. `println!` and `eprintln!` panic when they can't
 //! write, as into a pipe whose reader has left or onto a full disk.
 
-use crate::runs::{Warned, Warning};
+use brigade_backend::runs::{Warned, Warning};
 use std::fmt::Display;
 use std::io::{self, ErrorKind, Write};
 

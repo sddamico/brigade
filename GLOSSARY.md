@@ -92,4 +92,4 @@
 
 **Backend**: `crates/backend` (`brigade-backend`), the use cases and everything that touches the machine: state files and their formats, locks, the clock, processes, git, and the harness CLIs. It depends on the domain, reads no command line, and prints nothing.
 
-**Frontend**: the root package `brigade`, which holds the command line, the MCP server, and the plugin's forwarders and text. It depends on the backend and the domain.
+**Frontend**: the root package `brigade`, which holds the command line, the MCP server, and the plugin's forwarders and text. It depends on the backend and the domain, and asks the backend for anything on the machine: it opens no file and starts no process.

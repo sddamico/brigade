@@ -2,8 +2,8 @@
 //! One names a directory brigade reads, writes and deletes, so it must never
 //! lead outside the runs directory.
 
-use brigade::run_id::RunId;
-use brigade::runs::RunRecord;
+use brigade_backend::runs::RunRecord;
+use brigade_domain::run_id::RunId;
 use proptest::prelude::*;
 use std::path::{Component, Path};
 

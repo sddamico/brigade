@@ -5,16 +5,17 @@
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     clippy::let_underscore_must_use,
     clippy::undocumented_unsafe_blocks,
     reason = "a test's fixtures and the processes it starts are its own, and it fails where brigade would have to cope"
 )]
 
-use brigade::accounts;
-use brigade::limits::{AccountState, Covers, Limit, Quota, Reset, Window};
-use brigade::lock::write_atomic;
-use brigade::roster_file;
-use brigade::run_id::RunId;
+use brigade_backend::accounts;
+use brigade_backend::lock::write_atomic;
+use brigade_backend::roster_file;
+use brigade_domain::limits::{AccountState, Covers, Limit, Quota, Reset, Window};
+use brigade_domain::run_id::RunId;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs;

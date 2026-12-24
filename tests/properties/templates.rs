@@ -2,11 +2,11 @@
 //! custom harness's `{placeholder}`s. A wrong reading sends a run a different
 //! credential, model or task than the roster and the caller gave.
 
-use brigade::access::Access;
-use brigade::custom::{CustomHarness, OutputSpec, fill, placeholders};
-use brigade::harness::Harness;
-use brigade::invocation::{Request, build};
-use brigade::vars::{Env, NeededBy, Resolved, UnsetVar, VarGap, is_blank};
+use brigade_backend::invocation::{Request, build};
+use brigade_domain::access::Access;
+use brigade_domain::custom::{CustomHarness, OutputSpec, fill, placeholders};
+use brigade_domain::harness::Harness;
+use brigade_domain::vars::{Env, NeededBy, Resolved, UnsetVar, VarGap, is_blank};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -1,5 +1,5 @@
 use super::{Kinded, Reader};
-use crate::usage::ReadError;
+use brigade_backend::usage::ReadError;
 
 impl Kinded for ReadError {
     fn kind(&self) -> &'static str {

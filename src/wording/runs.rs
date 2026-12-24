@@ -1,6 +1,6 @@
 use super::{Kinded, Reader};
-use crate::runs::{CancelError, KEEP_RUNS, OpenError, RunError, StartError};
-use crate::time::DAY_SECS;
+use brigade_backend::runs::{CancelError, KEEP_RUNS, OpenError, RunError, StartError};
+use brigade_backend::time::DAY_SECS;
 
 impl Kinded for OpenError {
     fn kind(&self) -> &'static str {
@@ -89,9 +89,9 @@ pub fn failure(error: &RunError, reader: Reader<'_>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::Unreadable;
-    use crate::runs::{HarnessEnd, LeftRunning};
-    use crate::vars::{NeededBy, UnsetVar, VarGap};
+    use brigade_backend::accounts::Unreadable;
+    use brigade_backend::runs::{HarnessEnd, LeftRunning};
+    use brigade_domain::vars::{NeededBy, UnsetVar, VarGap};
 
     const HOST: Reader<'_> = Reader::Session { host: "Codex" };
 

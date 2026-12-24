@@ -1,9 +1,9 @@
 //! What brigade makes of a harness's output. A wrong reading loses a finished
 //! run's reply, or takes a failure for a reply.
 
-use brigade::custom::{CustomHarness, OutputSpec, Pointers};
-use brigade::harness::{BuiltIn, Harness};
-use brigade::invocation::{HarnessLimit, LimitScope, Output, ParseFailure, Parsed, Reply, parse};
+use brigade_backend::invocation::{HarnessLimit, LimitScope, Output, ParseFailure, Parsed, Reply, parse};
+use brigade_domain::custom::{CustomHarness, OutputSpec, Pointers};
+use brigade_domain::harness::{BuiltIn, Harness};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 

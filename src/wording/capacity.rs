@@ -1,5 +1,5 @@
 use super::{Kinded, Reader};
-use crate::capacity::{ClearError, RefreshError, RefreshFailure, Refreshed};
+use brigade_backend::capacity::{ClearError, RefreshError, RefreshFailure, Refreshed};
 
 impl Kinded for RefreshFailure {
     fn kind(&self) -> &'static str {
@@ -43,9 +43,9 @@ impl Kinded for ClearError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{ChangeError, Unreadable};
-    use crate::usage::ReadError;
-    use crate::vars::{NeededBy, UnsetVar, VarGap};
+    use brigade_backend::accounts::{ChangeError, Unreadable};
+    use brigade_backend::usage::ReadError;
+    use brigade_domain::vars::{NeededBy, UnsetVar, VarGap};
 
     #[test]
     fn a_refresh_that_read_but_couldnt_record_says_so() {

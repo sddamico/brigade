@@ -2,14 +2,14 @@
 //! task to an agent of another harness. The plugin ships the built-in roster's,
 //! and `brigade install-agents` writes those of the user's own.
 
-use crate::custom;
-use crate::effort::Effort;
-use crate::harness::{BuiltIn, Host};
-use crate::install::{INSTALLED_MARK, InstalledFile};
-use crate::json;
 use crate::report::WAIT_SLICE_SECS;
-use crate::roster::{Agent, FORWARD, Roster, Route};
-use crate::words::listing;
+use brigade_backend::install::{INSTALLED_MARK, InstalledFile};
+use brigade_backend::json;
+use brigade_domain::custom;
+use brigade_domain::effort::Effort;
+use brigade_domain::harness::{BuiltIn, Host};
+use brigade_domain::roster::{Agent, FORWARD, Roster, Route};
+use brigade_domain::words::listing;
 use serde::Serialize;
 use std::collections::HashSet;
 

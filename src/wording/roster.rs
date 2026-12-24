@@ -1,6 +1,6 @@
 use super::{Kinded, Reader};
-use crate::roster::{NoAccount, RosterWarning};
-use crate::roster_file::LoadError;
+use brigade_backend::roster_file::LoadError;
+use brigade_domain::roster::{NoAccount, RosterWarning};
 
 impl Kinded for LoadError {
     fn kind(&self) -> &'static str {

@@ -7,7 +7,7 @@
 //! `BRIGADE_WRITE_DOCUMENTS=1 cargo test --test cli documents`
 
 use super::*;
-use brigade::time::utc_epoch;
+use brigade_backend::time::utc_epoch;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read};

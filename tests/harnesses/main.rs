@@ -12,14 +12,15 @@
     clippy::arithmetic_side_effects,
     clippy::as_conversions,
     clippy::disallowed_methods,
+    clippy::disallowed_types,
     clippy::let_underscore_must_use,
     reason = "a test's fixtures and the processes it starts are its own, and it fails where brigade would have to cope"
 )]
 
 mod mock;
 
-use brigade::harness::BuiltIn;
-use brigade::roster_file;
+use brigade_backend::roster_file;
+use brigade_domain::harness::BuiltIn;
 use mock::{Mock, RESETS_IN, Step, TASK, now};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -555,7 +556,7 @@ mod signed_in {
         agy.arg("models");
         let listed = text(&finish(agy));
         let account = roster.find_account("agy").unwrap();
-        for model in roster.model_ids(account, &brigade::vars::Env::default()) {
+        for model in roster.model_ids(account, &brigade_domain::vars::Env::default()) {
             // agy lists a model once per effort.
             assert!(listed.contains(&format!("{model}-")), "no {model} in:\n{listed}");
         }

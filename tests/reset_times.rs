@@ -9,9 +9,9 @@
     reason = "the times a test generates are far from any limit, and local_time writes them in ASCII"
 )]
 
-use brigade::harness::{BuiltIn, Harness};
-use brigade::invocation::{HarnessLimit, Output, ParseFailure, claude_reset, parse};
-use brigade::time::{local_time, next_local, utc_epoch, utc_timestamp};
+use brigade_backend::invocation::{HarnessLimit, Output, ParseFailure, claude_reset, parse};
+use brigade_backend::time::{local_time, next_local, utc_epoch, utc_timestamp};
+use brigade_domain::harness::{BuiltIn, Harness};
 use proptest::prelude::*;
 use proptest::test_runner::{FileFailurePersistence, TestRunner};
 use serde_json::json;

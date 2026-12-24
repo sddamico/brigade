@@ -1,33 +1,33 @@
 //! brigade's tools: what each takes, how `tools/list` describes it, and the
-//! library calls it makes, which are the ones its command makes.
+//! backend calls it makes, which are the ones its command makes.
 
 use super::connection::{Failure, Request};
 use super::events::{Events, NextEventError};
 use super::held::Held;
 use super::host::Host;
-use crate::access::Access;
-use crate::capacity;
-use crate::effort::Effort;
-use crate::events;
-use crate::json;
 use crate::options;
 use crate::output::{heed, warn};
-use crate::plan::{self, RunRequest};
-use crate::roster::Roster;
-use crate::roster_file::{self, LoadError};
-use crate::run_id::RunId;
-use crate::run_status::RunStatus;
-use crate::runs::{self, CancelReason, RunDir};
-use crate::settings::Settings;
-use crate::standing::{self, Standing, standing};
-use crate::time::DAY_SECS;
 use crate::views;
 use crate::views::capacity::{
     AccountStateView, AgentsReport, CapacityReport, Described, LimitHold, ReportFields, RouteStateView,
 };
 use crate::views::run::{CancelStatus, CancelView, RunView};
 use crate::wording::{Kinded, Reader};
-use crate::words::listing;
+use brigade_backend::capacity;
+use brigade_backend::events;
+use brigade_backend::json;
+use brigade_backend::plan::{self, RunRequest};
+use brigade_backend::roster_file::{self, LoadError};
+use brigade_backend::runs::{self, CancelReason, RunDir};
+use brigade_backend::settings::Settings;
+use brigade_backend::standing::{self, Standing, standing};
+use brigade_backend::time::DAY_SECS;
+use brigade_domain::access::Access;
+use brigade_domain::effort::Effort;
+use brigade_domain::roster::Roster;
+use brigade_domain::run_id::RunId;
+use brigade_domain::run_status::RunStatus;
+use brigade_domain::words::listing;
 use serde::de::value::StrDeserializer;
 use serde::de::{DeserializeOwned, EnumAccess, Error as _, Unexpected, VariantAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
