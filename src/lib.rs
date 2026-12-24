@@ -1,8 +1,7 @@
 pub(crate) use brigade_backend::stored;
-pub use brigade_backend::{json, lock, process, roster_file, settings, time};
-pub use brigade_domain::{access, custom, effort, harness, names, roster, run_id, run_status, vars, words};
+pub use brigade_backend::{accounts, json, lock, process, roster_file, settings, time};
+pub use brigade_domain::{access, custom, effort, harness, limits, names, roster, run_id, run_status, vars, words};
 
-pub mod accounts;
 pub mod capacity;
 pub mod events;
 #[cfg(test)]
@@ -20,6 +19,7 @@ pub mod report;
 pub mod runs;
 pub mod standing;
 #[cfg(test)]
+#[path = "../crates/backend/src/stored_fixtures.rs"]
 mod stored_fixtures;
 #[cfg(test)]
 mod testing;

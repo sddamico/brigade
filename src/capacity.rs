@@ -3,9 +3,8 @@
 //! accounts' quotas and clearing an account's limits. It returns facts;
 //! `views/capacity.rs` says them.
 
-use crate::accounts::{
-    self, AccountState, At, Availability, ChangeError, Cleared, LimitInEffect, Quota, Scope, Unreadable, Usage,
-};
+use crate::accounts::{self, ChangeError, Cleared, Unreadable};
+use crate::limits::{AccountState, At, Availability, LimitInEffect, Quota, Scope, Usage};
 use crate::plan::{self, Unset};
 use crate::roster::{Account, Agent, Benchmark, NoAccount, Origin, Roster, Route, Routes};
 use crate::run_id::RunId;
@@ -481,8 +480,8 @@ pub fn clear(settings: &Settings, roster: &Roster, account: &str) -> Result<Clea
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{Cause, Forgot, Lifts};
     use crate::fixtures::settings;
+    use crate::limits::{Cause, Forgot, Lifts};
     use crate::roster_file;
     use crate::vars::Env;
 

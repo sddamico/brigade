@@ -2,10 +2,10 @@
 //! Claude Code's `/usage`, `agy usage` and the Codex app server's rate
 //! limits. They count every session on the account, not just brigade's.
 
-use crate::accounts::{Covers, Quota, Window};
 use crate::harness::{BuiltIn, Harness};
 use crate::invocation::claude_reset;
 use crate::json;
+use crate::limits::{Covers, Quota, Window};
 use crate::process::{Ended, run_until};
 use crate::roster::{Account, Roster};
 use crate::settings::Settings;

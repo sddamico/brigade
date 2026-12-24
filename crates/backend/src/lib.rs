@@ -5,10 +5,13 @@
 #![forbid(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 #![deny(unreachable_pub)]
 
+pub mod accounts;
 pub mod json;
 pub mod lock;
 pub mod process;
 pub mod roster_file;
 pub mod settings;
 pub mod stored;
+#[cfg(test)]
+mod stored_fixtures;
 pub mod time;

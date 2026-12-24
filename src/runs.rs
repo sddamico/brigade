@@ -9,17 +9,19 @@
 //! subagent, or the session it belongs to, stops the waiting and so the work.
 
 use crate::access::Access;
-use crate::accounts::{Cause, ChangeError, Lifts, LimitInEffect, Scope, Unreadable};
+use crate::accounts::{ChangeError, Unreadable};
 use crate::effort::Effort;
 use crate::events::{self, LogError};
 use crate::harness::{self, Harness};
 use crate::json;
+use crate::limits::{Cause, Lifts, LimitInEffect, Scope};
 use crate::lock::{FileLock, is_held, lock, lock_dir, write_atomic};
 use crate::process::{Tree, is_alive, signal_name};
 use crate::roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
+use crate::stored::limit::{StoredCause, StoredLifts, scope};
 use crate::stored::roster::{StoredOrigin, StoredSwitch, StoredTurnOff};
 use crate::stored::text;
 use crate::time::DAY_SECS;
@@ -179,7 +181,7 @@ pub struct LeftBehind {
 pub enum Why {
     /// A usage limit or used-up quota, with its `message` or `quota`.
     Limited {
-        #[serde(flatten)]
+        #[serde(flatten, with = "StoredCause")]
         cause: Cause,
     },
     /// The account was running as many runs as it takes.
@@ -740,10 +742,10 @@ pub struct Limited {
     #[serde(flatten, with = "cause_as_error")]
     pub cause: Cause,
     /// The model the limit is on, when it isn't on the whole account.
-    #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account")]
+    #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account", with = "scope")]
     pub scope: Scope,
     /// One of `until`, `retry_at` and `probe`.
-    #[serde(flatten)]
+    #[serde(flatten, with = "StoredLifts")]
     pub lifts: Lifts,
 }
 
@@ -762,14 +764,15 @@ impl Limited {
 /// A limited run's cause as its outcome has it: the harness's words go under
 /// `error`, where a failed run has its error.
 mod cause_as_error {
-    use crate::accounts::{Cause, UsedUp};
+    use crate::limits::{Cause, UsedUp};
+    use crate::stored::limit::StoredUsedUp;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     #[derive(Serialize, Deserialize)]
     #[serde(rename_all = "snake_case")]
     enum Written {
         Error(String),
-        Quota(UsedUp),
+        Quota(#[serde(with = "StoredUsedUp")] UsedUp),
     }
 
     pub fn serialize<S: Serializer>(cause: &Cause, serializer: S) -> Result<S::Ok, S::Error> {
@@ -1728,8 +1731,8 @@ fn short_token() -> u32 {
 )]
 mod tests {
     use super::*;
-    use crate::accounts::{UsedUp, Window};
     use crate::fixtures::{git, neon, record, settings, waiting_run, waiting_run_on};
+    use crate::limits::{UsedUp, Window};
     use crate::process::pid;
     use crate::stored_fixtures;
     use serde_json::json;

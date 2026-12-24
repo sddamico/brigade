@@ -14,7 +14,7 @@
 #[expect(dead_code, reason = "support is shared with tests/cli")]
 mod support;
 
-use brigade::accounts::{Limit, Reset};
+use brigade::limits::{Limit, Reset};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;

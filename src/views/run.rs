@@ -5,8 +5,8 @@
 use super::capacity::{CauseView, LiftsView, LimitHold, UsedUpView, limited_model};
 use super::roster_file;
 use crate::access::Access;
-use crate::accounts::Cause;
 use crate::effort::Effort;
+use crate::limits::Cause;
 use crate::roster::{Switch, TurnOff};
 use crate::runs::{
     CancelOutcome, CancelReason, FollowUp, HarnessSession, LeftBehind, Limited, Outcome, RunRecord, State,
@@ -713,8 +713,8 @@ impl<'a> RunRow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{Lifts, LimitInEffect, Scope, UsedUp, Window};
     use crate::json;
+    use crate::limits::{Lifts, LimitInEffect, Scope, UsedUp, Window};
     use crate::roster::Origin;
     use crate::run_id::RunId;
     use crate::runs::RunError;

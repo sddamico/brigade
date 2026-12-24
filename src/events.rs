@@ -5,13 +5,15 @@
 //! when their reset time passes, so `reconcile` appends `limit_hit` and
 //! `limit_lifted` by comparing the accounts' state with what the log last said.
 
-use crate::accounts::{self, At, Cause, Lifts, LimitInEffect, Scope, Unreadable};
+use crate::accounts::{self, Unreadable};
 use crate::json;
+use crate::limits::{At, Cause, Lifts, LimitInEffect, Scope};
 use crate::lock::write_atomic;
 use crate::roster::Roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
+use crate::stored::limit::{StoredCause, StoredLifts, scope};
 use crate::stored::text;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,19 +49,19 @@ pub enum Kind {
     /// account, or changed while in effect.
     LimitHit {
         account: String,
-        #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account")]
+        #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account", with = "scope")]
         scope: Scope,
         /// One of `until`, `retry_at` and `probe`.
-        #[serde(flatten)]
+        #[serde(flatten, with = "StoredLifts")]
         lifts: Lifts,
         /// The harness's `message` about it, or the `quota` that is used up.
-        #[serde(flatten)]
+        #[serde(flatten, with = "StoredCause")]
         cause: Cause,
     },
     /// A limit reset, was cleared, or ended with a run that got through.
     LimitLifted {
         account: String,
-        #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account")]
+        #[serde(rename = "model", default, skip_serializing_if = "Scope::is_account", with = "scope")]
         scope: Scope,
     },
 }
@@ -384,10 +386,9 @@ pub(crate) fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{Lifts, UsedUp, Window};
-    use crate::roster_file;
-
     use crate::fixtures::settings;
+    use crate::limits::{AccountState, Covers, Lifts, Quota, UsedUp, Window};
+    use crate::roster_file;
     use std::os::unix::fs::PermissionsExt;
 
     fn going(_: &RunId) -> bool {
@@ -538,7 +539,7 @@ mod tests {
 
     const NEON: &str = "gemini-4-neon";
 
-    fn change(settings: &Settings, f: impl FnOnce(&mut accounts::AccountState)) {
+    fn change(settings: &Settings, f: impl FnOnce(&mut AccountState)) {
         accounts::update(settings, "agy", f).saved().unwrap();
     }
 
@@ -626,12 +627,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
         let roster = roster_file::built_in();
-        let used_up = |name: &str, resets_at: u64| accounts::Quota {
+        let used_up = |name: &str, resets_at: u64| Quota {
             name: name.into(),
             window: Window::Unnamed,
             used: 1.0,
             resets_at: Some(resets_at),
-            covers: accounts::Covers::All,
+            covers: Covers::All,
         };
         let read = |weekly_resets: u64, at: u64| {
             change(&settings, |state| {
@@ -999,12 +1000,12 @@ mod tests {
         let roster = roster_file::built_in();
         change(&settings, |state| {
             state.record_quotas(
-                vec![accounts::Quota {
+                vec![Quota {
                     name: "Claude and GPT models".into(),
                     window: Window::Named("5h".into()),
                     used: 1.0,
                     resets_at: Some(5_000),
-                    covers: accounts::Covers::Models(vec!["claude-opus-5-5".into()]),
+                    covers: Covers::Models(vec!["claude-opus-5-5".into()]),
                 }],
                 1_000,
             );

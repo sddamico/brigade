@@ -1,11 +1,12 @@
 //! Takes a slot on the run's account and supervises the harness.
 
-use crate::accounts::{
-    self, AccountState, At, Availability, Cause, ChangeError, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Unreadable,
-    Update, Usage, UsageStatus, WEEK_MINS, Window,
-};
+use crate::accounts::{self, ChangeError, Unreadable, Update};
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::json;
+use crate::limits::{
+    AccountState, At, Availability, Cause, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Usage, UsageStatus, WEEK_MINS,
+    Window,
+};
 use crate::process::{SignalTrap, Tree, pid, stop};
 use crate::roster::TurnOff;
 use crate::roster_file;
@@ -902,8 +903,8 @@ mod route_choice;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::Reset;
     use crate::fixtures::{neon, settings, waiting_run, waiting_run_on};
+    use crate::limits::Reset;
     use crate::roster::{Origin, Switch};
     use crate::run_id::RunId;
     use crate::runs::State;

@@ -3,14 +3,13 @@
 //! views as text.
 
 use super::roster_file;
-use crate::accounts::{
-    Cause, Cleared, Covers, Forgot, Lifts, LimitInEffect, Quota, Scope, Unreadable, Usage, UsageStatus, UsedUp, Window,
-};
+use crate::accounts::{Cleared, Unreadable};
 use crate::capacity::{
     self, AccountAvailability, AccountCapacity, AgentCapacity, ListedAgent, ListedRoute, RefreshFailure, Refreshed,
     RouteState,
 };
 use crate::effort::Effort;
+use crate::limits::{Cause, Covers, Forgot, Lifts, LimitInEffect, Quota, Scope, Usage, UsageStatus, UsedUp, Window};
 use crate::plan::{RouteRole, Unset};
 use crate::roster::{Benchmark, BenchmarkSource, Roster, Route, Source};
 use crate::settings::Settings;

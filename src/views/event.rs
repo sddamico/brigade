@@ -92,8 +92,8 @@ impl<'a> EventDataView<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::{Cause, Lifts, Scope, UsedUp, Window};
     use crate::json;
+    use crate::limits::{Cause, Lifts, Scope, UsedUp, Window};
     use crate::run_id::RunId;
     use crate::run_status::RunStatus;
     use serde_json::{Value, json};

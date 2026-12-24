@@ -1369,9 +1369,7 @@ fn clear_replaces_a_state_file_brigade_cant_read() {
     let sandbox = Sandbox::new();
     let file = sandbox.root().join("state/brigade/accounts/agy.json");
     fs::create_dir_all(file.parent().unwrap()).unwrap();
-    // This version's state, with a limit missing most of its fields.
-    let state = serde_json::json!({"version": AccountState::default().version, "limit": {"since": 1}});
-    fs::write(&file, state.to_string()).unwrap();
+    fs::write(&file, unparseable_state()).unwrap();
 
     let unreadable = format!("can't read the agy account's state in {}: ", file.display());
     let capacity = sandbox.brigade(&["capacity"]);

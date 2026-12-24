@@ -10,7 +10,8 @@
     reason = "a test's fixtures and the processes it starts are its own, and it fails where brigade would have to cope"
 )]
 
-use brigade::accounts::{AccountState, Covers, Limit, Quota, Reset, Window};
+use brigade::accounts;
+use brigade::limits::{AccountState, Covers, Limit, Quota, Reset, Window};
 use brigade::lock::write_atomic;
 use brigade::roster_file;
 use brigade::run_id::RunId;
@@ -94,6 +95,14 @@ fn await_renewals(sandbox: &Sandbox, run: &str, times: usize) {
         );
         last = sandbox.lease(run);
     }
+}
+
+/// An account's state as this version stores it, but with a limit missing
+/// most of its fields.
+fn unparseable_state() -> String {
+    let mut state: serde_json::Value = serde_json::from_str(&accounts::written(&AccountState::default())).unwrap();
+    state["limit"] = serde_json::json!({ "since": 1 });
+    state.to_string()
 }
 
 const MUSE_ROSTER: &str = r#"

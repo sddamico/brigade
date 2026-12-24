@@ -1,7 +1,8 @@
 //! The sandbox the cli and crash suites run brigade in, against the fake
 //! harness CLIs, and what sets those up and reads what came of it.
 
-use brigade::accounts::AccountState;
+use brigade::accounts;
+use brigade::limits::AccountState;
 use brigade::lock::write_atomic;
 use brigade::roster::Roster;
 use brigade::roster_file;
@@ -282,21 +283,21 @@ impl Sandbox {
 
 pub fn account_state(sandbox: &Sandbox, account: &str) -> AccountState {
     let path = sandbox.state().join(format!("accounts/{account}.json"));
-    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+    accounts::read(&fs::read_to_string(path).unwrap()).unwrap()
 }
 
 /// Changes an account's stored state the way brigade writes it, in one step.
 pub fn edit_account(sandbox: &Sandbox, account: &str, edit: impl FnOnce(&mut AccountState)) {
     let path = sandbox.state().join(format!("accounts/{account}.json"));
     let mut state = match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).unwrap(),
+        Ok(text) => accounts::read(&text).unwrap(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => AccountState::default(),
         Err(error) => panic!("read {}: {error}", path.display()),
     };
     edit(&mut state);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let staged = path.with_extension("edit");
-    fs::write(&staged, serde_json::to_string(&state).unwrap()).unwrap();
+    fs::write(&staged, accounts::written(&state)).unwrap();
     fs::rename(staged, path).unwrap();
 }
 

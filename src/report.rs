@@ -2,9 +2,10 @@
 //! footer carries everything the orchestrating agent needs to continue a run.
 
 use crate::access::Access;
-use crate::accounts::{Cleared, Lifts, Scope, Unreadable, WEEK_MINS};
+use crate::accounts::{Cleared, Unreadable};
 use crate::effort::Effort;
 use crate::install::Change;
+use crate::limits::{Lifts, Scope, WEEK_MINS};
 use crate::process::signal_name;
 use crate::roster::{Origin, Switch, TurnOff, turned_off_by};
 use crate::run_status::RunStatus;
@@ -907,7 +908,8 @@ mod tests {
         age, agents, capacity, cleared, listing, percent_used, quota_label, quota_used, route_line, said, shell_quote,
         usage_line,
     };
-    use crate::accounts::{self, Cause, Forgot, LimitInEffect};
+    use crate::accounts;
+    use crate::limits::{Cause, Forgot, LimitInEffect};
     use crate::roster_file;
     use crate::run_id::RunId;
     use crate::testing::settings;
@@ -1342,7 +1344,7 @@ mod tests {
 
     /// The `[brigade]` lines a run's reply ends with.
     mod replies {
-        use crate::accounts::{Cause, Lifts, LimitInEffect, Scope};
+        use crate::limits::{Cause, Lifts, LimitInEffect, Scope};
         use crate::report::{cancelled, done, failed, limited, started, still_running, still_waiting, waiting};
         use crate::run_id::RunId;
         use crate::runs::{CancelReason, Limited, Outcome, RunRecord, State};

@@ -3,7 +3,8 @@
 //! limits cleared between them. What brigade lets start is checked against
 //! what the harness said, by the rules in GLOSSARY.md.
 
-use brigade::accounts::{AccountState, At, Availability, Covers, Lifts, LimitInEffect, Quota, Scope, Window};
+use brigade::accounts::{read, written};
+use brigade::limits::{AccountState, At, Availability, Covers, Lifts, LimitInEffect, Quota, Scope, Window};
 use brigade::run_id::RunId;
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -388,8 +389,7 @@ impl Account {
                 );
             }
         }
-        let stored = serde_json::to_string(&self.state).unwrap();
-        prop_assert_eq!(&serde_json::from_str::<AccountState>(&stored).unwrap(), &self.state);
+        prop_assert_eq!(&read(&written(&self.state)).unwrap(), &self.state);
         Ok(())
     }
 
