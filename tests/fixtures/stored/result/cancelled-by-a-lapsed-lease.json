@@ -1,0 +1,7 @@
+{
+  "status": "cancelled",
+  "reason": {
+    "kind": "lease_lapsed",
+    "secs": 90
+  }
+}

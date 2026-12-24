@@ -1,0 +1,4 @@
+{"id":1,"at":1767323105,"name":"run_finished","data":{"run":"planner-0a1b2c","agent":"planner","account":"claude","state":"done"}}
+{"id":2,"at":1767323165,"name":"run_finished","data":{"run":"builder-0a1b30","agent":"builder","account":"codex","state":"failed"}}
+{"id":3,"at":1767323225,"name":"run_finished","data":{"run":"scout-0a1b32","agent":"scout","account":"agy","state":"limited"}}
+{"id":4,"at":1767323285,"name":"run_finished","data":{"run":"scout-0a1b33","agent":"scout","account":"agy","state":"cancelled"}}

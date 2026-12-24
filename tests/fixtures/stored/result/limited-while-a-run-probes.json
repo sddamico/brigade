@@ -1,0 +1,7 @@
+{
+  "status": "limited",
+  "ran": false,
+  "error": "Out of credits for example-scout.",
+  "model": "example-scout",
+  "probe": "scout-0a1b33"
+}

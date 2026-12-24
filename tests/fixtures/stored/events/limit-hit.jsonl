@@ -1,0 +1,6 @@
+{"id":1,"at":1767323105,"name":"limit_hit","data":{"account":"claude","until":1767326645,"message":"You've hit your usage limit · resets 3pm"}}
+{"id":2,"at":1767323165,"name":"limit_hit","data":{"account":"agy","model":"example-scout","retry_at":1767324845,"message":"Out of credits for example-scout."}}
+{"id":3,"at":1767323225,"name":"limit_hit","data":{"account":"agy","model":"example-scout","probe":"scout-0a1b33","message":"Out of credits for example-scout."}}
+{"id":4,"at":1767323285,"name":"limit_hit","data":{"account":"claude","until":1767409445,"quota":{"name":"Current week (all models)"}}}
+{"id":5,"at":1767323345,"name":"limit_hit","data":{"account":"codex","until":1767330245,"quota":{"name":"Codex","window":{"minutes":300}}}}
+{"id":6,"at":1767323405,"name":"limit_hit","data":{"account":"agy","model":"example-scout","retry_at":1767324845,"quota":{"name":"Example models","window":{"named":"weekly"}}}}

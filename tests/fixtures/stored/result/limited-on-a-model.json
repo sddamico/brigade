@@ -1,0 +1,7 @@
+{
+  "status": "limited",
+  "ran": true,
+  "error": "Out of credits for example-scout.",
+  "model": "example-scout",
+  "retry_at": 1767324845
+}

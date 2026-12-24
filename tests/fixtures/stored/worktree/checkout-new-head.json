@@ -1,0 +1,10 @@
+{
+  "worktree": {
+    "state": "unchanged"
+  },
+  "checkout_changed": {
+    "kind": "head",
+    "was": "1f0c2d4",
+    "now": "2a1b3c4"
+  }
+}

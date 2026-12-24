@@ -1,0 +1,65 @@
+{
+  "version": 2,
+  "id": "local-0a1b3b",
+  "routes": [
+    {
+      "agent": "local",
+      "account": "home",
+      "harness": {
+        "name": "example-cli",
+        "product": "Example CLI",
+        "program": "example",
+        "args": [
+          "run",
+          "--model",
+          "{model}"
+        ],
+        "efforts": [
+          "low",
+          "high"
+        ],
+        "effort_args": [
+          "--effort",
+          "{effort}"
+        ],
+        "read_only_args": [
+          "--read-only"
+        ],
+        "write_args": [
+          "--allow-edits"
+        ],
+        "resume_args": [
+          "--resume",
+          "{session}"
+        ],
+        "output": {
+          "format": "jsonl",
+          "reply": "/result/text",
+          "session": "/session_id",
+          "error": "/error/message",
+          "limit_signs": [
+            "usage limit",
+            "out of credits"
+          ]
+        },
+        "host": {
+          "agents_dir": "~/.example/agents",
+          "file": "{name}.md",
+          "template": "---\nname: {name}\ndescription: {description}\n---\n<!-- {marker} -->\n{instructions}\n",
+          "shell_tool": "terminal"
+        }
+      },
+      "model": "example-model-30b",
+      "efforts": [
+        "low",
+        "high"
+      ]
+    }
+  ],
+  "current": 0,
+  "access": "read-only",
+  "cwd": "/home/user/repo",
+  "depth": 1,
+  "started_at": 1767323045,
+  "wait": false
+}

@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "id": "local-0a1b38",
+  "routes": [
+    {
+      "agent": "local",
+      "account": "home",
+      "harness": {
+        "name": "example-cli",
+        "program": "example",
+        "args": [
+          "run",
+          "--model",
+          "{model}"
+        ],
+        "output": {
+          "format": "text"
+        }
+      },
+      "model": "example-model-30b",
+      "efforts": []
+    }
+  ],
+  "current": 0,
+  "access": "read-only",
+  "cwd": "/home/user/repo",
+  "depth": 1,
+  "started_at": 1767323045,
+  "wait": false
+}

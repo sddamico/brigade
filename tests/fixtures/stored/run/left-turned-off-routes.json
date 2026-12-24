@@ -1,0 +1,79 @@
+{
+  "version": 2,
+  "id": "builder-0a1b31",
+  "routes": [
+    {
+      "agent": "builder",
+      "account": "codex",
+      "max_runs": 4,
+      "harness": "codex",
+      "model": "example-builder",
+      "effort": "high",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "env": {
+        "CODEX_HOME": "$HOME/.codex-work",
+        "EXAMPLE_REGION": "eu"
+      },
+      "args": [
+        "--config",
+        "example=\"on\""
+      ]
+    },
+    {
+      "agent": "scout",
+      "account": "agy",
+      "harness": "agy",
+      "model": "example-scout",
+      "effort": "medium",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    {
+      "agent": "planner",
+      "account": "claude",
+      "harness": "claude",
+      "model": "example-planner",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    }
+  ],
+  "current": 2,
+  "access": "read-only",
+  "cwd": "/home/user/repo",
+  "depth": 1,
+  "started_at": 1767323045,
+  "fell_back_from": [
+    {
+      "agent": "builder",
+      "account": "codex",
+      "harness": "codex",
+      "why": "turned_off",
+      "key": "enabled",
+      "file": "/home/user/.config/brigade/roster.toml"
+    },
+    {
+      "agent": "scout",
+      "account": "agy",
+      "harness": "agy",
+      "why": "turned_off",
+      "key": "disabled_agents",
+      "file": null
+    }
+  ],
+  "wait": false
+}

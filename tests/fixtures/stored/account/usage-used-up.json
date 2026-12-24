@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "usage": {
+    "at": 1767323045,
+    "status": "rejected",
+    "window": {
+      "minutes": 300
+    },
+    "utilization": 1.0,
+    "resets_at": 1767326645
+  }
+}

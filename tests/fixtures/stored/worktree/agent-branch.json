@@ -1,0 +1,9 @@
+{
+  "worktree": {
+    "state": "committed",
+    "commit": "3c5d7e9"
+  },
+  "agent_branch": {
+    "name": "fix-parser"
+  }
+}

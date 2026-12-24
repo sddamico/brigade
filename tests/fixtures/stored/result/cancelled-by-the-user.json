@@ -1,0 +1,6 @@
+{
+  "status": "cancelled",
+  "reason": {
+    "kind": "user"
+  }
+}

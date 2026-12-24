@@ -1,0 +1,49 @@
+{
+  "version": 2,
+  "id": "builder-0a1b36",
+  "routes": [
+    {
+      "agent": "builder",
+      "account": "codex",
+      "max_runs": 4,
+      "harness": "codex",
+      "model": "example-builder",
+      "effort": "high",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "env": {
+        "CODEX_HOME": "$HOME/.codex-work",
+        "EXAMPLE_REGION": "eu"
+      },
+      "args": [
+        "--config",
+        "example=\"on\""
+      ]
+    }
+  ],
+  "current": 0,
+  "access": "write",
+  "cwd": "/home/user/.local/state/brigade/worktrees/repo/builder-0a1b35",
+  "worktree": {
+    "path": "/home/user/.local/state/brigade/worktrees/repo/builder-0a1b35",
+    "branch": "brigade/builder-0a1b35",
+    "repo": "/home/user/repo",
+    "base": "1f0c2d4e6a8b0c2d4e6f8a0b1c3d5e7f9a1b3c5d",
+    "left_out_uncommitted": true,
+    "reused": true,
+    "off_branch": true,
+    "started_on": "fix-parser",
+    "checkout": "/home/user/repo-checkout",
+    "checkout_head": "2a1b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+    "checkout_branch": "main"
+  },
+  "depth": 1,
+  "started_at": 1767323045,
+  "wait": false
+}

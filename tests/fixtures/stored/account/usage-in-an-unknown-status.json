@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "usage": {
+    "at": 1767323045,
+    "status": {
+      "other": "allowed_overage"
+    },
+    "window": {
+      "named": "seven_day"
+    }
+  }
+}

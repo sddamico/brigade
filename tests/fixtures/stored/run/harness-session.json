@@ -1,0 +1,29 @@
+{
+  "version": 2,
+  "id": "planner-0a1b37",
+  "routes": [
+    {
+      "agent": "planner",
+      "account": "claude",
+      "harness": "claude",
+      "model": "example-planner",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    }
+  ],
+  "current": 0,
+  "access": "read-only",
+  "cwd": "/home/user/repo",
+  "depth": 1,
+  "started_at": 1767323045,
+  "harness_session": {
+    "route": 0,
+    "id": "6c1f8d2f-3e4b-4c6d-9e7f-8091a2b3c4d5"
+  },
+  "wait": false
+}

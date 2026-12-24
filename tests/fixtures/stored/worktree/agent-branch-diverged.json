@@ -1,0 +1,12 @@
+{
+  "worktree": {
+    "state": "unchanged"
+  },
+  "agent_branch": {
+    "name": "fix-parser",
+    "diverged": [
+      "5e7f901",
+      "6f80a12"
+    ]
+  }
+}

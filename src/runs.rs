@@ -1409,6 +1409,7 @@ pub(crate) mod tests {
     use crate::accounts::{UsedUp, Window};
     use crate::process::pid;
     use crate::roster::Roster;
+    use crate::stored_fixtures;
 
     pub(crate) use crate::settings::test_settings as settings;
 
@@ -2135,5 +2136,34 @@ pub(crate) mod tests {
             "gemini-helium",
             "the model asked for is the first route's"
         );
+    }
+
+    /// Two run directories to read a stored file in and write it back in.
+    fn two_runs(settings: &Settings) -> [RunDir; 2] {
+        ["neon", "neon"].map(|agent| RunDir::allocate(settings, agent).unwrap().1)
+    }
+
+    #[test]
+    fn stored_run_records_are_kept_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        stored_fixtures::assert_kept("run", |kept| {
+            let [read, written] = two_runs(&settings);
+            fs::write(read.file("run.json"), kept).unwrap();
+            written.write_record(&read.record().unwrap()).unwrap();
+            fs::read(written.file("run.json")).unwrap()
+        });
+    }
+
+    #[test]
+    fn stored_outcomes_are_kept_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        stored_fixtures::assert_kept("result", |kept| {
+            let [read, written] = two_runs(&settings);
+            fs::write(read.file("result.json"), kept).unwrap();
+            written.write_outcome(&read.outcome().unwrap()).unwrap();
+            fs::read(written.file("result.json")).unwrap()
+        });
     }
 }

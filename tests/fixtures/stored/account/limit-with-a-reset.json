@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "limit": {
+    "since": 1767323045,
+    "last_hit": 1767323045,
+    "message": "You've hit your usage limit · resets 3pm",
+    "reset": {
+      "at": 1767326645
+    }
+  }
+}

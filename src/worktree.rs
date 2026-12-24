@@ -688,7 +688,9 @@ fn printed(args: &[&str], output: &Output) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::json;
     use crate::settings::Probes;
+    use crate::stored_fixtures;
     use crate::time::SystemClock;
     use crate::vars::Env;
     use std::sync::Arc;
@@ -862,5 +864,13 @@ mod tests {
         assert_eq!(subject(&split), format!("{}…", "x".repeat(66)));
         assert_eq!(subject(&"x".repeat(100)), format!("{}…", "x".repeat(71)));
         assert_eq!(subject(&"x".repeat(72)), "x".repeat(72));
+    }
+
+    #[test]
+    fn stored_worktree_reports_are_kept_byte_for_byte() {
+        stored_fixtures::assert_kept("worktree", |kept| {
+            let report: WorktreeReport = serde_json::from_slice(kept).unwrap();
+            json::pretty(&report).into_bytes()
+        });
     }
 }

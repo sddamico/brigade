@@ -1,0 +1,91 @@
+{
+  "version": 2,
+  "limit": {
+    "since": 1767323045,
+    "last_hit": 1767323045,
+    "message": "You've hit your usage limit · resets 3pm",
+    "reset": {
+      "at": 1767326645
+    }
+  },
+  "models": {
+    "example-planner": {
+      "since": 1767323045,
+      "last_hit": 1767323045,
+      "message": "You've hit your usage limit · resets 3pm",
+      "reset": {
+        "at": 1767326645
+      }
+    },
+    "example-scout": {
+      "since": 1767323045,
+      "last_hit": 1767324945,
+      "message": "Out of credits.",
+      "reset": {
+        "backoff": {
+          "retry_at": 1767328545,
+          "secs": 3600
+        }
+      }
+    }
+  },
+  "usage": {
+    "at": 1767323045,
+    "status": "allowed_warning",
+    "window": {
+      "named": "five_hour"
+    },
+    "utilization": 0.92,
+    "resets_at": 1767326645
+  },
+  "quotas": {
+    "read_at": 1767323045,
+    "quotas": [
+      {
+        "name": "Current session",
+        "used": 0.0
+      },
+      {
+        "name": "Codex",
+        "window": {
+          "minutes": 10080
+        },
+        "used": 0.37,
+        "resets_at": 1767409445
+      },
+      {
+        "name": "Current week (Example Planner)",
+        "used": 0.58,
+        "resets_at": 1767409445,
+        "models": [
+          "example planner"
+        ]
+      },
+      {
+        "name": "Example models",
+        "window": {
+          "named": "weekly"
+        },
+        "used": 1.0,
+        "resets_at": 1767927845,
+        "models": [
+          "example-scout",
+          "example-builder"
+        ]
+      },
+      {
+        "name": "Example models",
+        "window": {
+          "named": "5h"
+        },
+        "used": 1.0,
+        "models": [
+          "example-scout"
+        ]
+      }
+    ]
+  },
+  "serving": [
+    "example-model-30b"
+  ]
+}

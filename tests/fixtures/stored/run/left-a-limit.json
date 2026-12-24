@@ -1,0 +1,46 @@
+{
+  "version": 2,
+  "id": "planner-0a1b2e",
+  "routes": [
+    {
+      "agent": "planner",
+      "account": "claude",
+      "harness": "claude",
+      "model": "example-planner",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "agent": "scout",
+      "account": "agy",
+      "harness": "agy",
+      "model": "example-scout",
+      "effort": "medium",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    }
+  ],
+  "current": 1,
+  "access": "read-only",
+  "cwd": "/home/user/repo",
+  "depth": 1,
+  "started_at": 1767323045,
+  "fell_back_from": [
+    {
+      "agent": "planner",
+      "account": "claude",
+      "harness": "claude",
+      "why": "limited",
+      "message": "You've hit your usage limit · resets 3pm"
+    }
+  ],
+  "wait": false
+}

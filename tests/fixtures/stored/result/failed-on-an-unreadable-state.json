@@ -1,0 +1,9 @@
+{
+  "status": "failed",
+  "error": "can't read the codex account's state in /home/user/.local/state/brigade/accounts/codex.json: EOF while parsing an object at line 3 column 0. `brigade capacity --clear codex` replaces it, forgetting the account's limits",
+  "unreadable": {
+    "account": "codex",
+    "file": "/home/user/.local/state/brigade/accounts/codex.json",
+    "error": "EOF while parsing an object at line 3 column 0"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "worktree": {
+    "state": "committed",
+    "commit": "3c5d7e9"
+  },
+  "agent_branch": {
+    "name": "fix-parser",
+    "diverged": [
+      "5e7f901"
+    ]
+  },
+  "checkout_changed": {
+    "kind": "branch",
+    "was": "main",
+    "now": "fix-parser"
+  }
+}

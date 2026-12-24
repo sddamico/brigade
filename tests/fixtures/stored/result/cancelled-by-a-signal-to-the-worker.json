@@ -1,0 +1,7 @@
+{
+  "status": "cancelled",
+  "reason": {
+    "kind": "worker_signal",
+    "signal": 15
+  }
+}

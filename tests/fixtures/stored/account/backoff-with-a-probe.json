@@ -1,0 +1,15 @@
+{
+  "version": 2,
+  "limit": {
+    "since": 1767323045,
+    "last_hit": 1767324945,
+    "message": "Out of credits.",
+    "reset": {
+      "backoff": {
+        "retry_at": 1767328545,
+        "secs": 3600,
+        "probe": "scout-0a1b33"
+      }
+    }
+  }
+}

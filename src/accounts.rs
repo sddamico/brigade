@@ -1987,4 +1987,16 @@ mod tests {
         }
         assert_eq!(waits, [30, 60, 120, 240, 480, 480]);
     }
+
+    #[test]
+    fn stored_account_states_are_kept_byte_for_byte() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        fs::create_dir_all(accounts_dir(&settings)).unwrap();
+        crate::stored_fixtures::assert_kept("account", |kept| {
+            fs::write(state_file(&settings, "read"), kept).unwrap();
+            save(&settings, "written", &load(&settings, "read").unwrap()).unwrap();
+            fs::read(state_file(&settings, "written")).unwrap()
+        });
+    }
 }

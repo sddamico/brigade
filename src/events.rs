@@ -1078,4 +1078,20 @@ mod tests {
         expected.push(("claude".to_string(), EventName::LimitLifted));
         assert_eq!(logged(), expected);
     }
+
+    #[test]
+    fn stored_events_are_kept_byte_for_byte() {
+        crate::stored_fixtures::assert_kept("events", |kept| {
+            let [read_in, written_in] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+            write_atomic(&log_file(read_in.path()), kept).unwrap();
+            for Event { id, at, kind } in read(read_in.path()).unwrap().events {
+                let before = Log {
+                    newest: id - 1,
+                    ..Log::default()
+                };
+                append(written_in.path(), &before, vec![kind], at).unwrap();
+            }
+            read_text(written_in.path()).unwrap().into_bytes()
+        });
+    }
 }

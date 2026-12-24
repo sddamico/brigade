@@ -1,0 +1,50 @@
+{
+  "version": 2,
+  "quotas": {
+    "read_at": 1767323045,
+    "quotas": [
+      {
+        "name": "Current session",
+        "used": 0.0
+      },
+      {
+        "name": "Codex",
+        "window": {
+          "minutes": 10080
+        },
+        "used": 0.37,
+        "resets_at": 1767409445
+      },
+      {
+        "name": "Current week (Example Planner)",
+        "used": 0.58,
+        "resets_at": 1767409445,
+        "models": [
+          "example planner"
+        ]
+      },
+      {
+        "name": "Example models",
+        "window": {
+          "named": "weekly"
+        },
+        "used": 1.0,
+        "resets_at": 1767927845,
+        "models": [
+          "example-scout",
+          "example-builder"
+        ]
+      },
+      {
+        "name": "Example models",
+        "window": {
+          "named": "5h"
+        },
+        "used": 1.0,
+        "models": [
+          "example-scout"
+        ]
+      }
+    ]
+  }
+}

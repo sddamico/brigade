@@ -1,0 +1,20 @@
+{
+  "status": "cancelled",
+  "reason": {
+    "kind": "turned_off",
+    "routes": [
+      {
+        "agent": "builder",
+        "account": "codex",
+        "key": "enabled",
+        "file": "/home/user/.config/brigade/roster.toml"
+      },
+      {
+        "agent": "scout",
+        "account": "agy",
+        "key": "disabled_agents",
+        "file": null
+      }
+    ]
+  }
+}

@@ -1,0 +1,82 @@
+{
+  "version": 2,
+  "id": "planner-0a1b2d",
+  "routes": [
+    {
+      "agent": "planner",
+      "account": "claude",
+      "harness": "claude",
+      "model": "example-planner",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "agent": "builder",
+      "account": "codex",
+      "max_runs": 4,
+      "harness": "codex",
+      "model": "example-builder",
+      "effort": "high",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "env": {
+        "CODEX_HOME": "$HOME/.codex-work",
+        "EXAMPLE_REGION": "eu"
+      },
+      "args": [
+        "--config",
+        "example=\"on\""
+      ]
+    }
+  ],
+  "current": 1,
+  "asked_model": "example-planner-large",
+  "asked_effort": "ultra",
+  "access": "write",
+  "cwd": "/home/user/repo",
+  "worktree": {
+    "path": "/home/user/.local/state/brigade/worktrees/repo/builder-0a1b35",
+    "branch": "brigade/builder-0a1b35",
+    "repo": "/home/user/repo",
+    "base": "1f0c2d4e6a8b0c2d4e6f8a0b1c3d5e7f9a1b3c5d",
+    "left_out_uncommitted": true,
+    "reused": true,
+    "off_branch": true,
+    "started_on": "fix-parser",
+    "checkout": "/home/user/repo-checkout",
+    "checkout_head": "2a1b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+    "checkout_branch": "main"
+  },
+  "resume": "5b0f7c1e-2d3a-4b5c-8d6e-7f8091a2b3c4",
+  "depth": 2,
+  "started_at": 1767323045,
+  "fell_back_from": [
+    {
+      "agent": "planner",
+      "account": "claude",
+      "harness": "claude",
+      "why": "limited",
+      "message": "You've hit your usage limit · resets 3pm"
+    }
+  ],
+  "waited": {
+    "secs": 95,
+    "on": "slot"
+  },
+  "harness_session": {
+    "route": 0,
+    "id": "6c1f8d2f-3e4b-4c6d-9e7f-8091a2b3c4d5"
+  },
+  "wait": true
+}

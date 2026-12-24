@@ -1,0 +1,11 @@
+{
+  "status": "limited",
+  "ran": false,
+  "quota": {
+    "name": "Codex",
+    "window": {
+      "minutes": 300
+    }
+  },
+  "until": 1767330245
+}

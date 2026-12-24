@@ -1,0 +1,7 @@
+{
+  "status": "cancelled",
+  "reason": {
+    "kind": "interrupted",
+    "signal": 2
+  }
+}

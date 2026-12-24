@@ -1,0 +1,7 @@
+{
+  "version": 2,
+  "serving": [
+    "example-model-30b",
+    "example-model-8b"
+  ]
+}

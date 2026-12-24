@@ -1,0 +1,91 @@
+{
+  "version": 2,
+  "id": "builder-0a1b30",
+  "routes": [
+    {
+      "agent": "builder",
+      "account": "codex",
+      "max_runs": 4,
+      "harness": "codex",
+      "model": "example-builder",
+      "effort": "high",
+      "efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "env": {
+        "CODEX_HOME": "$HOME/.codex-work",
+        "EXAMPLE_REGION": "eu"
+      },
+      "args": [
+        "--config",
+        "example=\"on\""
+      ]
+    },
+    {
+      "agent": "local",
+      "account": "home",
+      "harness": {
+        "name": "example-cli",
+        "program": "example",
+        "args": [
+          "run",
+          "--model",
+          "{model}"
+        ],
+        "output": {
+          "format": "text"
+        }
+      },
+      "model": "example-model-30b",
+      "efforts": []
+    },
+    {
+      "agent": "scout",
+      "account": "agy",
+      "harness": "agy",
+      "model": "example-scout",
+      "effort": "medium",
+      "efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
+    }
+  ],
+  "current": 2,
+  "access": "read-only",
+  "cwd": "/home/user/repo",
+  "depth": 1,
+  "started_at": 1767323045,
+  "fell_back_from": [
+    {
+      "agent": "builder",
+      "account": "codex",
+      "harness": "codex",
+      "why": "full"
+    },
+    {
+      "agent": "local",
+      "account": "home",
+      "harness": {
+        "name": "example-cli",
+        "program": "example",
+        "args": [
+          "run",
+          "--model",
+          "{model}"
+        ],
+        "output": {
+          "format": "text"
+        }
+      },
+      "why": "full"
+    }
+  ],
+  "wait": false
+}

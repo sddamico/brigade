@@ -1,0 +1,6 @@
+{
+  "worktree": {
+    "state": "uncommitted",
+    "error": "git commit failed: error: gpg failed to sign the data\nfatal: failed to write commit object"
+  }
+}

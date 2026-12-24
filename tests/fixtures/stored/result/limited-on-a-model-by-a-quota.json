@@ -1,0 +1,12 @@
+{
+  "status": "limited",
+  "ran": false,
+  "quota": {
+    "name": "Example models",
+    "window": {
+      "named": "weekly"
+    }
+  },
+  "model": "example-scout",
+  "retry_at": 1767324845
+}
