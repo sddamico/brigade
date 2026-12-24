@@ -364,7 +364,7 @@ fn limits(settings: &Settings, roster: &Roster, at: At<'_>) -> (BTreeMap<LimitKe
 
 /// Prunes the log as a run starts or `runs --prune` asks, and says on stderr
 /// if it couldn't.
-pub fn prune_or_warn(settings: &Settings, keep: Duration) {
+pub(crate) fn prune_or_warn(settings: &Settings, keep: Duration) {
     if let Err(error) = prune(settings, keep) {
         say(format_args!("brigade: couldn't prune the event log: {error}\n"));
     }
@@ -372,7 +372,7 @@ pub fn prune_or_warn(settings: &Settings, keep: Duration) {
 
 /// Drops lines older than `keep`, but never the newest, so ids keep counting
 /// up from it.
-pub fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError> {
+fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError> {
     let state_dir = &settings.state_dir;
     let _lock = lock(state_dir)?;
     let text = read_text(state_dir)?;

@@ -1198,6 +1198,32 @@ fn ctrl_c_while_a_run_starts_cancels_it_once_it_has() {
     assert_eq!(rows[0]["state"], "cancelled", "{rows:?}");
 }
 
+/// As a host does that kills its shell command, where nothing can be passed on.
+#[test]
+fn a_foreground_run_killed_outright_is_cancelled_once_its_lease_lapses() {
+    let sandbox = Sandbox::new();
+    let mut child = sandbox
+        .command(&["run", "opus", "job"])
+        .env(FAKE_SLEEP, "30")
+        .env("BRIGADE_LEASE_SECS", "3")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let harness = sandbox.harness_pid("claude");
+    // Longer than its lease, which the command holds as long as it lives.
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(is_alive(harness), "its lease lapsed while it was waited on");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        eventually(Duration::from_secs(10), || run_rows(&sandbox)[0]["state"]
+            == "cancelled"),
+        "the run outlived the killed command"
+    );
+    assert!(!is_alive(harness), "the harness outlived the killed command");
+}
+
 #[test]
 fn the_call_can_choose_the_model_and_otherwise_leaves_effort_to_the_harness() {
     let sandbox = Sandbox::new();
@@ -5794,6 +5820,84 @@ fn an_mcp_run_lives_while_its_server_does_and_its_end_comes_as_an_event() {
     );
 }
 
+/// As when a host is interrupted or killed, rather than ending its session.
+#[test]
+fn an_mcp_run_ends_with_its_server_whatever_ended_that() {
+    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGKILL] {
+        let sandbox = Sandbox::new();
+        let mut server = sandbox.command(&[]);
+        server.env(FAKE_SLEEP, "30").env("BRIGADE_LEASE_SECS", "2");
+        let mut mcp = Mcp::start(server);
+        let (started, failed) = mcp.call(
+            "run",
+            serde_json::json!({ "agent": "astra", "cwd": sandbox.work(), "task": "job" }),
+        );
+        assert!(!failed, "{started}");
+        let id = started["run"]["id"].as_str().unwrap();
+        let harness = sandbox.harness_pid("codex");
+        assert_eq!(unsafe { libc::kill(mcp.child.id() as i32, signal) }, 0);
+        mcp.child.wait().unwrap();
+        assert!(
+            eventually(Duration::from_secs(10), || run_state(&sandbox, id) == "cancelled"),
+            "the run outlived its server's signal {signal}"
+        );
+        assert!(!is_alive(harness), "the harness outlived its server's signal {signal}");
+    }
+}
+
+/// As when its worker is killed between recording the outcome and logging it.
+#[test]
+fn an_mcp_server_logs_the_end_of_a_run_its_worker_didnt_log() {
+    let sandbox = Sandbox::new();
+    let mut server = sandbox.command(&[]);
+    server.env(FAKE_HOLD, "1").env("BRIGADE_LEASE_SECS", "3");
+    let mut mcp = Mcp::start(server);
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "astra", "cwd": sandbox.work(), "task": "job" }),
+    );
+    assert!(!failed, "{started}");
+    let id = started["run"]["id"].as_str().unwrap();
+    sandbox.harness_pid("codex");
+    let outcome = serde_json::json!({ "status": "done", "message": "all done" });
+    fs::write(sandbox.run_dir(id).join("result.json"), outcome.to_string()).unwrap();
+
+    let (next, _) = mcp.call(
+        "next_event",
+        serde_json::json!({ "cursor": started["cursor"], "timeout": 20 }),
+    );
+    let event = &next["events"][0];
+    assert_eq!(
+        (&event["name"], &event["data"]["run"], &event["data"]["state"]),
+        (&"run_finished".into(), &id.into(), &"done".into()),
+        "{next}"
+    );
+    sandbox.release("codex");
+}
+
+#[test]
+fn a_cancel_that_cant_reach_the_run_says_why_and_leaves_it_going() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(&sandbox, &["astra", "job"], &[(FAKE_SLEEP, "30")]).id;
+    let dir = sandbox.run_dir(&id);
+    await_pid(&dir.join("harness.pid"));
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o500)).unwrap();
+    let (refused, failed) = mcp.call("cancel", serde_json::json!({ "run": id }));
+    let output = sandbox.brigade(&["cancel", &id]);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(failed, "{refused}");
+    assert_eq!(refused["error"]["kind"], "state", "{refused}");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.contains(dir.join("cancel").to_str().unwrap()), "{message}");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(stderr(&output), format!("brigade: {message}\n"));
+    assert_eq!(run_state(&sandbox, &id), "running");
+    assert!(sandbox.brigade(&["cancel", &id]).status.success());
+}
+
 #[test]
 fn an_mcp_run_without_a_cwd_starts_in_the_one_root_its_host_offers() {
     for offer in [RootsOffer::Initialize, RootsOffer::Meta] {
@@ -6702,6 +6806,21 @@ fn starting_a_run_prunes_week_old_events() {
     fs::write(&log, line(1) + &line(2)).unwrap();
     sandbox.brigade(&["run", "sol", "job"]);
     assert!(!fs::read_to_string(&log).unwrap().contains("\"id\":1,"));
+}
+
+#[test]
+fn runs_prune_drops_week_old_events_and_keeps_younger_ones() {
+    let sandbox = Sandbox::new();
+    let log = sandbox.root().join("state/brigade/events.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let line = |id: u32, at: u64| {
+        format!("{{\"id\":{id},\"at\":{at},\"name\":\"limit_lifted\",\"data\":{{\"account\":\"agy\"}}}}\n")
+    };
+    let day_old = now() - 24 * 60 * 60;
+    let young = line(2, day_old) + &line(3, day_old);
+    fs::write(&log, line(1, 1000) + &young).unwrap();
+    assert!(sandbox.brigade(&["runs", "--prune"]).status.success());
+    assert_eq!(fs::read_to_string(&log).unwrap(), young);
 }
 
 #[test]

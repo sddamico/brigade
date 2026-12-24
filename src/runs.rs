@@ -11,7 +11,7 @@
 use crate::access::Access;
 use crate::accounts::{Cause, ChangeError, Lifts, LimitInEffect, Scope, Unreadable};
 use crate::effort::{Effort, Efforts};
-use crate::events;
+use crate::events::{self, LogError};
 use crate::harness::{self, Harness};
 use crate::json;
 use crate::kinded::Kinded;
@@ -634,6 +634,43 @@ impl CancelOutcome {
     }
 }
 
+/// Why a run couldn't be cancelled. Each holds what went wrong, as the system
+/// said it.
+#[derive(Debug, PartialEq)]
+pub enum CancelError {
+    /// The request its worker looks for couldn't be written.
+    Request(String),
+    /// Its worker is gone, and the run couldn't be reaped.
+    Reap(String),
+}
+
+impl Kinded for CancelError {
+    fn kind(&self) -> &'static str {
+        match self {
+            CancelError::Request(_) | CancelError::Reap(_) => "state",
+        }
+    }
+}
+
+impl fmt::Display for CancelError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CancelError::Request(error) | CancelError::Reap(error) => f.write_str(error),
+        }
+    }
+}
+
+/// What `RunDir::keep_alive` couldn't do for a run.
+#[derive(Debug)]
+pub enum KeepError {
+    /// Its lease wasn't renewed. The next renewal is due long before it lapses.
+    Lease(String),
+    /// Its worker is gone, and the run couldn't be reaped.
+    Reap(String),
+    /// It ended, and the event log may not say so yet.
+    Log(LogError),
+}
+
 /// Why one of a run's files that is there can't be read.
 #[derive(Debug, PartialEq)]
 struct FileError {
@@ -856,18 +893,19 @@ impl RunDir {
 
     pub(crate) fn write_outcome(&self, outcome: &Outcome) -> Result<(), String> {
         write_atomic(&self.file("result.json"), json::pretty(outcome).as_bytes())?;
-        self.log_outcome(outcome);
+        if let Err(error) = self.log_outcome(outcome) {
+            note(&format!("couldn't log the run's outcome as an event: {error}"));
+        }
         Ok(())
     }
 
     /// Logs the run's `run_finished`, unless it's logged already. Whoever
     /// recorded the outcome may have been killed before it got to this, so
     /// anyone who finds the run finished may call it.
-    pub(crate) fn log_outcome(&self, outcome: &Outcome) {
-        if let Ok(record) = self.record()
-            && let Err(error) = events::runs_finished(&self.settings, vec![finished(&record, outcome)])
-        {
-            note(&format!("couldn't log the run's outcome as an event: {error}"));
+    fn log_outcome(&self, outcome: &Outcome) -> Result<(), LogError> {
+        match self.record() {
+            Ok(record) => events::runs_finished(&self.settings, vec![finished(&record, outcome)]),
+            Err(_) => Ok(()),
         }
     }
 
@@ -894,7 +932,7 @@ impl RunDir {
         }
     }
 
-    pub fn renew_lease(&self) -> Result<(), String> {
+    fn renew_lease(&self) -> Result<(), String> {
         write_atomic(&self.file("lease"), self.settings.now().to_string().as_bytes())
     }
 
@@ -971,21 +1009,35 @@ impl RunDir {
         })
     }
 
-    /// Waits for the run to finish, renewing its lease meanwhile. Returns
+    /// Does what whoever holds a run in `state` owes it each time they look:
+    /// renews its lease while it's going, reaps it if its worker died, and logs
+    /// how it ended if nobody has. Returns where that leaves it, and what
+    /// couldn't be done. Reaping can wait on another reaper or on git for
+    /// longer than a lease lasts, so whoever holds other runs too does it apart
+    /// from them.
+    pub fn keep_alive(&self, state: State) -> (State, Option<KeepError>) {
+        match state {
+            going @ (State::Running | State::Waiting) => (going, self.renew_lease().err().map(KeepError::Lease)),
+            State::Lost => match self.reap_lost() {
+                Ok(outcome) => (State::Finished(outcome), None),
+                Err(error) => (State::Lost, Some(KeepError::Reap(error))),
+            },
+            State::Finished(outcome) => {
+                let unlogged = self.log_outcome(&outcome).err().map(KeepError::Log);
+                (State::Finished(outcome), unlogged)
+            }
+        }
+    }
+
+    /// Waits for the run to finish, keeping it alive meanwhile. Returns
     /// `Running` once `timeout` passes, or as soon as `interrupted` says so.
     pub fn wait(&self, timeout: Option<Duration>, interrupted: &dyn Fn() -> bool) -> State {
         // A timeout too long to add is no timeout.
         let deadline = timeout.and_then(|t| Instant::now().checked_add(t));
         loop {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the next poll renews it, long before it lapses"
-            )]
-            let _ = self.renew_lease();
-            let state = match self.state() {
-                State::Lost => self.reap_lost().map_or(State::Lost, State::Finished),
-                state @ (State::Finished(_) | State::Waiting | State::Running) => state,
-            };
+            // The next poll renews a lease this one couldn't, long before it
+            // lapses, and the next start reaps and logs what this one couldn't.
+            let (state, _) = self.keep_alive(self.state());
             let going = matches!(state, State::Running | State::Waiting);
             if !going || interrupted() || deadline.is_some_and(|d| Instant::now() >= d) {
                 return state;
@@ -997,16 +1049,18 @@ impl RunDir {
     /// Asks the worker to stop the run, and waits up to `grace` for it to say
     /// it has. A run whose worker is gone has its harness stopped here instead;
     /// one whose worker is alive is left to it.
-    pub fn cancel(&self, reason: CancelReason, grace: Duration) -> Result<CancelOutcome, String> {
+    pub fn cancel(&self, reason: CancelReason, grace: Duration) -> Result<CancelOutcome, CancelError> {
         if let State::Finished(outcome) = self.state() {
             return Ok(CancelOutcome::AlreadyFinished(outcome));
         }
-        self.request_cancel(&reason)?;
+        self.request_cancel(&reason).map_err(CancelError::Request)?;
         let started = Instant::now();
         loop {
             match self.state() {
                 State::Finished(outcome) => return Ok(CancelOutcome::Stopped(outcome)),
-                State::Lost => return self.reap_lost().map(CancelOutcome::Stopped),
+                State::Lost => {
+                    return self.reap_lost().map(CancelOutcome::Stopped).map_err(CancelError::Reap);
+                }
                 State::Running | State::Waiting if started.elapsed() >= grace => {
                     return Ok(CancelOutcome::StillStopping);
                 }
@@ -1021,7 +1075,7 @@ impl RunDir {
     /// tidies its worktree unless the worker had, and records the run as
     /// failed. Returns the run's outcome, which is the worker's if it wrote
     /// one after all.
-    pub fn reap_lost(&self) -> Result<Outcome, String> {
+    fn reap_lost(&self) -> Result<Outcome, String> {
         // Waiters, a cancel, an MCP server and every run's start may reap the
         // same run at once. One after the first would find the worktree gone,
         // record it as kept and overwrite the outcome. The lock is on the
@@ -1154,17 +1208,23 @@ impl fmt::Display for StartError {
 }
 
 /// Starts a run: prunes old runs, allocates its directory, makes its worktree
-/// if it asked for one, writes the request and starts its worker with `spawn`.
-/// A run that can't start leaves nothing behind: no directory, and no worktree
-/// of its own.
-pub fn start(
+/// if it asked for one, writes the request and starts its worker. A run that
+/// can't start leaves nothing behind: no directory, and no worktree of its own.
+pub fn start(settings: &Settings, run: NewRun, task: &Task) -> Result<(RunRecord, RunDir), StartError> {
+    let (record, dir, mut worker) = start_with(settings, run, task, &spawn_worker)?;
+    // Reaped here so a worker that dies shows up as gone rather than as a zombie.
+    std::thread::spawn(move || worker.wait());
+    Ok((record, dir))
+}
+
+/// `start`, with the worker `spawn` starts, which is left to the caller to reap.
+fn start_with(
     settings: &Settings,
     run: NewRun,
     task: &Task,
     spawn: &dyn Fn(&RunRecord, &RunDir, FileLock) -> Result<Child, String>,
 ) -> Result<(RunRecord, RunDir, Child), StartError> {
     prune(settings, KEEP_RUNS, Some(&run.cwd));
-    events::prune_or_warn(settings, KEEP_RUNS);
     let (id, dir) = RunDir::allocate(settings, &run.agent).map_err(StartError::RunDir)?;
     let made_worktree = run.worktree;
     let placed = if made_worktree {
@@ -1236,8 +1296,8 @@ pub fn start(
 
 /// Starts the worker for a run in a session of its own, so it outlives the
 /// shell call that started it. `held` is its lock, which it keeps as its stdin
-/// for as long as it lives. `start` records its pid.
-pub fn spawn_worker(record: &RunRecord, dir: &RunDir, held: FileLock) -> Result<Child, String> {
+/// for as long as it lives. `start_with` records its pid.
+fn spawn_worker(record: &RunRecord, dir: &RunDir, held: FileLock) -> Result<Child, String> {
     let exe = std::env::current_exe().map_err(|e| format!("can't find the brigade binary: {e}"))?;
     let log = fs::File::create(dir.file("worker.log")).map_err(|e| format!("can't create the worker log: {e}"))?;
     let mut command = Command::new(exe);
@@ -1326,8 +1386,15 @@ fn dirs(settings: &Settings) -> Vec<RunDir> {
 /// A run's worktree goes with it if it's still clean at its starting commit:
 /// it was only kept so the run's session could be continued there. A worktree
 /// is kept while a run that stays uses it, or while `starting_in`, the cwd of
-/// a run about to start, is inside it.
+/// a run about to start, is inside it. Events are pruned once a finished run
+/// would be, whatever `keep` says.
 pub fn prune(settings: &Settings, keep: Duration, starting_in: Option<&Path>) -> usize {
+    let pruned = prune_runs(settings, keep, starting_in);
+    events::prune_or_warn(settings, KEEP_RUNS);
+    pruned
+}
+
+fn prune_runs(settings: &Settings, keep: Duration, starting_in: Option<&Path>) -> usize {
     // A run whose worker and waiter both died has nobody left to stop what it
     // started, so its first chance is here.
     for run in list(settings).iter().filter(|run| matches!(run.state, State::Lost)) {
@@ -1435,7 +1502,7 @@ mod tests {
         let cant_fork =
             |_: &RunRecord, _: &RunDir, _: FileLock| Err("can't start the worker: out of processes".to_string());
 
-        let started = start(&settings, run, &Task::new("go").unwrap(), &cant_fork);
+        let started = start_with(&settings, run, &Task::new("go").unwrap(), &cant_fork);
         assert_eq!(
             started.err(),
             Some(StartError::Worker("can't start the worker: out of processes".into()))
@@ -1473,7 +1540,7 @@ mod tests {
             Ok(child)
         };
 
-        assert!(start(&settings, run, &Task::new("go").unwrap(), &unrecorded).is_err());
+        assert!(start_with(&settings, run, &Task::new("go").unwrap(), &unrecorded).is_err());
         assert!(
             !is_alive(worker.get()),
             "a worker nobody could find again runs on unwatched"
@@ -1944,6 +2011,48 @@ mod tests {
         // Its length runs from the step, not from the renewal ahead of it.
         clock.set(6_401 + lease.as_secs());
         assert!(run.lease_lapsed(lease));
+    }
+
+    #[test]
+    fn a_run_is_kept_alive_until_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        let lease = settings.lease;
+        clock.set(1_000);
+        let (_, run) = waiting_run(&settings, &neon());
+        for look in 1..=3 {
+            clock.set(1_000 + look * lease.as_secs());
+            assert!(matches!(run.keep_alive(run.state()), (State::Waiting, None)));
+        }
+        clock.set(1_000 + 4 * lease.as_secs());
+        assert!(!run.lease_lapsed(lease), "each look renewed it");
+
+        run.write_pid(dead_pid()).unwrap();
+        let (state, error) = run.keep_alive(run.state());
+        assert!(
+            matches!(state, State::Finished(Outcome::Failed { .. })),
+            "its worker is gone: {state:?}"
+        );
+        assert!(error.is_none(), "{error:?}");
+    }
+
+    #[test]
+    fn whoever_holds_a_run_logs_the_end_its_worker_didnt_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (_, run) = waiting_run(&settings, &neon());
+        // Its worker recorded this and was killed before it logged it.
+        let done = Outcome::Done {
+            session: None,
+            message: "all done".into(),
+        };
+        write_atomic(&run.file("result.json"), json::pretty(&done).as_bytes()).unwrap();
+
+        for _ in 0..2 {
+            assert_eq!(run.wait(None, &|| false), State::Finished(done.clone()));
+            let logged = events::after(&settings, 0, None, 10, None, settings.now()).unwrap();
+            assert_eq!(logged.events.len(), 1, "{logged:?}");
+        }
     }
 
     #[test]

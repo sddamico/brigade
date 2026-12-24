@@ -1,7 +1,6 @@
 use brigade::access::Access;
 use brigade::capacity;
 use brigade::effort::Effort;
-use brigade::events;
 use brigade::install::{self, Change, Failed, Installed};
 use brigade::json;
 use brigade::output::{print, say};
@@ -12,7 +11,7 @@ use brigade::report::{self, EXIT_LIMITED, EXIT_STILL_RUNNING};
 use brigade::roster::Roster;
 use brigade::run_id::RunId;
 use brigade::run_status::RunStatus;
-use brigade::runs::{self, CancelOutcome, CancelReason, Outcome, RunDir, State};
+use brigade::runs::{self, CancelReason, Outcome, RunDir, State};
 use brigade::settings::{DEFAULT_LEASE_SECS, LEASE_VAR, Probes, Settings};
 use brigade::time::{DAY_SECS, SystemClock, system_zone};
 use brigade::vars::Env;
@@ -238,7 +237,9 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         }
         Command::Cancel { run, json } => {
             let (_, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
-            let cancelled = dir.cancel(CancelReason::User, runs::CANCEL_GRACE)?;
+            let cancelled = dir
+                .cancel(CancelReason::User, runs::CANCEL_GRACE)
+                .map_err(|e| e.to_string())?;
             let status = CancelStatus::of(&cancelled);
             let state = cancelled.state(&dir);
             let code = match status {
@@ -287,7 +288,6 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         }
         Command::Runs { prune: true, .. } => {
             let pruned = runs::prune(&settings, Duration::ZERO, None);
-            events::prune_or_warn(&settings, runs::KEEP_RUNS);
             let runs = if pruned == 1 { "run" } else { "runs" };
             print(format_args!("deleted {pruned} finished {runs}\n"))?;
             Ok(ExitCode::SUCCESS)
@@ -369,7 +369,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // doesn't wait for stdin to close.
     let task = plan::task(&read_task(&args.task)?).map_err(|e| e.to_string())?;
     if args.detach {
-        let (record, dir, _) = runs::start(settings, new_run, &task, &runs::spawn_worker).map_err(|e| e.to_string())?;
+        let (record, dir) = runs::start(settings, new_run, &task).map_err(|e| e.to_string())?;
         views::run::started(settings, &record, &dir, |run| {
             if args.json {
                 print_json(&run.view(None))
@@ -385,9 +385,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // comes while it starts cancels it once it has, rather than killing
     // brigade and leaving the worker unwatched.
     let signals = SignalTrap::install(&[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
-    let (_, dir, mut worker) = runs::start(settings, new_run, &task, &runs::spawn_worker).map_err(|e| e.to_string())?;
-    // Reaped here so a worker that dies shows up as gone rather than as a zombie.
-    std::thread::spawn(move || worker.wait());
+    let (_, dir) = runs::start(settings, new_run, &task).map_err(|e| e.to_string())?;
     let orphaned = orphan_check();
     let interrupted = || signals.signal().is_some() || orphaned();
     let started = Instant::now();
@@ -401,10 +399,10 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
             break state;
         }
         if let Some(signal) = signals.signal() {
-            break match dir.cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE)? {
-                CancelOutcome::Stopped(outcome) | CancelOutcome::AlreadyFinished(outcome) => State::Finished(outcome),
-                CancelOutcome::StillStopping => dir.state(),
-            };
+            let cancelled = dir
+                .cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE)
+                .map_err(|e| e.to_string())?;
+            break cancelled.state(&dir);
         }
         if orphaned() {
             break state;

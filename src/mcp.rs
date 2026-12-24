@@ -18,11 +18,12 @@ use crate::plan::{self, FallbackChoice, RunRequest};
 use crate::roster::{Roster, RosterError};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
-use crate::runs::{self, CancelReason, RunDir, State};
+use crate::runs::{self, CancelReason, KeepError, RunDir, State};
 use crate::settings::Settings;
 use crate::time::{DAY_SECS, utc_timestamp};
 use crate::views;
 use crate::views::run::{CancelStatus, CancelView};
+use crate::worker_log::note;
 use serde::de::value::StrDeserializer;
 use serde::de::{DeserializeOwned, Error as _, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -117,21 +118,6 @@ struct ToolError(Box<dyn Kinded>);
 impl<E: Kinded + 'static> From<E> for ToolError {
     fn from(error: E) -> ToolError {
         ToolError(Box::new(error))
-    }
-}
-
-/// brigade couldn't read or write its own state.
-struct StateError(String);
-
-impl fmt::Display for StateError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl Kinded for StateError {
-    fn kind(&self) -> &'static str {
-        "state"
     }
 }
 
@@ -619,14 +605,7 @@ impl Server {
         // the run finishing, however soon. A log that can't be read has no
         // cursor to give, which doesn't stop the run; `next_event` says why.
         let cursor = events::latest(&self.settings).ok();
-        let (record, dir, mut worker) = runs::start(&self.settings, new_run, &task, &runs::spawn_worker)?;
-        // Reaped here so a worker that dies shows up as gone rather than as a zombie.
-        std::thread::spawn(move || worker.wait());
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the run starts with a lease, and hold_leases renews it from here"
-        )]
-        let _ = dir.renew_lease();
+        let (record, dir) = runs::start(&self.settings, new_run, &task)?;
         lock(&self.held).insert(record.id.clone());
         let host = self.host();
         let mut started = views::run::started(&self.settings, &record, &dir, |run| json::value(&run.view(Some(&host))));
@@ -695,7 +674,7 @@ impl Server {
         let run = self.run_id(&args.run)?;
         lock(&self.held).remove(&run);
         let (_, dir) = RunDir::open(&self.settings, &run)?;
-        let cancelled = dir.cancel(CancelReason::User, runs::CANCEL_GRACE).map_err(StateError)?;
+        let cancelled = dir.cancel(CancelReason::User, runs::CANCEL_GRACE)?;
         let status = CancelStatus::of(&cancelled);
         self.run_view(&dir, &cancelled.state(&dir), Some(status))
     }
@@ -722,7 +701,7 @@ impl Server {
         while !self.closed.load(Ordering::SeqCst) {
             let held: Vec<RunId> = lock(&self.held).iter().cloned().collect();
             for run in held {
-                if !renew(&self.settings, &run) {
+                if !hold(&self.settings, &run) {
                     lock(&self.held).remove(&run);
                 }
             }
@@ -900,38 +879,34 @@ impl Server {
     }
 }
 
-/// Renews the lease of a run that's going, and says whether it is. A run
-/// whose worker died is reaped, though nobody waits on it, so its end is
-/// logged for `next_event` and what its harness left running is stopped. The
-/// reap gets a thread of its own: it can wait on another reaper or on git for
-/// longer than the other runs' leases last.
-fn renew(settings: &Settings, run: &RunId) -> bool {
+/// Keeps a run alive though nobody waits on it, and says whether to go on
+/// holding it. One whose worker died gets a thread of its own to be reaped
+/// in: that can take longer than the other runs' leases last.
+fn hold(settings: &Settings, run: &RunId) -> bool {
     let Ok((_, dir)) = RunDir::open(settings, run) else {
         return false;
     };
-    match dir.state() {
-        State::Running | State::Waiting => {
-            // The next renewal is due long before the lease lapses.
-            if let Err(error) = dir.renew_lease() {
-                say(format_args!("brigade: couldn't renew run {run}'s lease: {error}\n"));
-            }
-            true
-        }
-        State::Lost => {
-            let run = run.clone();
-            std::thread::spawn(move || {
-                if let Err(error) = dir.reap_lost() {
-                    say(format_args!(
-                        "brigade: couldn't reap run {run}, whose worker died: {error}\n"
-                    ));
-                }
-            });
-            false
-        }
-        State::Finished(outcome) => {
-            dir.log_outcome(&outcome);
-            false
-        }
+    let state = dir.state();
+    let going = matches!(state, State::Running | State::Waiting);
+    let lost = state == State::Lost;
+    let run = run.clone();
+    let keep = move || say_unkept(&run, dir.keep_alive(state).1);
+    if lost {
+        std::thread::spawn(keep);
+    } else {
+        keep();
+    }
+    going
+}
+
+fn say_unkept(run: &RunId, error: Option<KeepError>) {
+    match error {
+        None => {}
+        Some(KeepError::Lease(error)) => say(format_args!("brigade: couldn't renew run {run}'s lease: {error}\n")),
+        Some(KeepError::Reap(error)) => say(format_args!(
+            "brigade: couldn't reap run {run}, whose worker died: {error}\n"
+        )),
+        Some(KeepError::Log(error)) => note(&format!("couldn't log the run's outcome as an event: {error}")),
     }
 }
 
