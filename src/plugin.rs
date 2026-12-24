@@ -386,7 +386,7 @@ fn roster_table(agents: &[Listed]) -> String {
         "|---|---|---|---|".to_string(),
     ];
     for agent in agents {
-        let models: Vec<String> = distinct(agent.routes.iter().map(|route| route.model.as_str()))
+        let models: Vec<String> = distinct(agent.agent.routes.iter().map(|route| route.model.as_str()))
             .iter()
             .map(|model| format!("`{model}`"))
             .collect();

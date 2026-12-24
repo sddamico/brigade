@@ -76,7 +76,7 @@ fn run_from_json(output: &Output) -> Started {
 fn read_only_codex_run_prints_the_reply_and_how_to_continue() {
     let sandbox = Sandbox::new();
     let roster = Roster::built_in();
-    let model = &roster.routes("sol")[0].model;
+    let model = &roster.agent("sol").unwrap().routes.first.model;
     let output = sandbox.brigade(&["run", "sol", "--effort", "high", "find", "the", "bug"]);
     assert!(output.status.success(), "{}", stderr(&output));
 
@@ -1250,7 +1250,7 @@ fn the_call_can_choose_the_model_and_otherwise_leaves_effort_to_the_harness() {
 #[test]
 fn an_agy_model_id_with_an_effort_suffix_runs_at_that_effort() {
     let sandbox = Sandbox::new();
-    let model = sandbox.roster().routes("helium")[0].model.clone();
+    let model = sandbox.roster().agent("helium").unwrap().routes.first.model.clone();
     let low = format!("{model}-low");
     let output = sandbox.brigade(&["run", "helium", "--model", &low, "go"]);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -2284,7 +2284,7 @@ fn wait_and_cancel_refuse_an_id_that_points_outside_the_runs_directory() {
 fn an_agy_limit_is_on_its_model_alone() {
     let sandbox = Sandbox::new();
     let roster = sandbox.roster();
-    let model = &roster.routes("neon")[0].model;
+    let model = &roster.agent("neon").unwrap().routes.first.model;
     let limited = sandbox
         .command(&["run", "neon", "go"])
         .env(FAKE_LIMIT, "agy")
@@ -2329,7 +2329,7 @@ fn an_agy_limit_is_on_its_model_alone() {
 #[test]
 fn an_agy_limit_with_no_reset_time_holds_until_the_used_up_quota_covering_its_model_resets() {
     let sandbox = Sandbox::new();
-    let model = sandbox.roster().routes("neon")[0].model.clone();
+    let model = sandbox.roster().agent("neon").unwrap().routes.first.model.clone();
     let limited = sandbox
         .command(&["run", "neon", "--no-fallback", "--json", "go"])
         .env(FAKE_LIMIT, "agy")
@@ -2433,7 +2433,7 @@ fn a_claude_limit_with_no_reset_time_it_can_use_holds_until_a_used_up_quota_rese
 #[test]
 fn an_agy_limit_under_an_effort_suffixed_model_id_holds_the_model_at_every_effort() {
     let sandbox = Sandbox::new();
-    let model = sandbox.roster().routes("helium")[0].model.clone();
+    let model = sandbox.roster().agent("helium").unwrap().routes.first.model.clone();
     let low = format!("{model}-low");
     sandbox.hit_limit("agy", &["helium", "--model", &low, "go"]);
     let high = format!("{model}-high");
@@ -2455,7 +2455,7 @@ fn an_agy_limit_under_an_effort_suffixed_model_id_holds_the_model_at_every_effor
 fn a_models_own_limit_outlasts_a_shorter_account_limit_in_capacity_agents_and_the_run() {
     let sandbox = Sandbox::new();
     let roster = Roster::built_in();
-    let model = &roster.routes("opus")[0].model;
+    let model = &roster.agent("opus").unwrap().routes.first.model;
     let on_opus = sandbox
         .command(&["run", "opus", "go"])
         .env(FAKE_CASE, "model-limited")
@@ -2499,7 +2499,7 @@ fn a_models_own_limit_outlasts_a_shorter_account_limit_in_capacity_agents_and_th
 #[test]
 fn a_limited_reply_says_other_models_may_be_free_only_while_the_account_isnt_limited() {
     let sandbox = Sandbox::new();
-    let model = Roster::built_in().routes("opus")[0].model.clone();
+    let model = Roster::built_in().agent("opus").unwrap().routes.first.model.clone();
     let on_opus = sandbox
         .command(&["run", "opus", "go"])
         .env(FAKE_CASE, "model-limited")
@@ -2540,7 +2540,7 @@ fn stored_reset(sandbox: &Sandbox, account: &str) -> Option<u64> {
 fn a_codex_limit_for_one_model_holds_that_model_alone() {
     let sandbox = Sandbox::new();
     let roster = Roster::built_in();
-    let model = &roster.routes("sol")[0].model;
+    let model = &roster.agent("sol").unwrap().routes.first.model;
     let limited = sandbox
         .command(&["run", "sol", "go"])
         .env(FAKE_CASE, "model-limited")
@@ -2725,7 +2725,8 @@ fn a_full_account_holds_runs_until_a_slot_frees() {
     );
     let agents = stdout(&sandbox.brigade(&["agents"]));
     let roster = Roster::built_in();
-    let (sol, route) = (roster.agent("sol").unwrap(), roster.routes("sol")[0]);
+    let sol = roster.agent("sol").unwrap();
+    let route = &sol.routes.first;
     assert!(
         agents.contains(&format!(
             "sol: {}. Best for {}.",
@@ -2947,7 +2948,7 @@ agents = ["neon", "helium", "opus"]
 fn capacity_and_agents_show_a_probed_route_as_probing() {
     let sandbox = Sandbox::new();
     let roster = sandbox.roster();
-    let model = &roster.routes("neon")[0].model;
+    let model = &roster.agent("neon").unwrap().routes.first.model;
     sandbox.hit_limit("agy", &["neon", "go"]);
     run_out_backoffs(&sandbox, "agy", None);
 
@@ -3033,7 +3034,7 @@ fn capacity_and_agents_show_a_probed_route_as_probing() {
 fn capacity_json_has_no_backoff_internals() {
     let sandbox = Sandbox::new();
     let roster = sandbox.roster();
-    let model = &roster.routes("neon")[0].model;
+    let model = &roster.agent("neon").unwrap().routes.first.model;
     sandbox.hit_limit("agy", &["neon", "go"]);
     let Reset::Backoff { retry_at, .. } = account_state(&sandbox, "agy").models[model].reset else {
         panic!("agy gives no reset time, so brigade backs off")
@@ -3621,8 +3622,8 @@ models = { agy = "gemini-4-neon" }
 
     let agents = stdout(&sandbox.brigade(&["agents"]));
     let roster = Roster::built_in();
-    let sol_model = &roster.routes("sol")[0].model;
-    let opus_model = &roster.routes("opus")[0].model;
+    let sol_model = &roster.agent("sol").unwrap().routes.first.model;
+    let opus_model = &roster.agent("opus").unwrap().routes.first.model;
     assert!(
         agents.contains(&format!(
             "({sol_model}, the harness's default effort): limited until 2030-03-17"

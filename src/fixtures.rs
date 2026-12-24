@@ -42,7 +42,7 @@ pub(crate) fn settings(dir: &Path) -> (Settings, Arc<FixedClock>) {
 /// The built-in roster's route for neon.
 pub(crate) fn neon() -> StoredRoute {
     let roster = Roster::built_in();
-    let neon = roster.routes("neon")[0];
+    let neon = &roster.agent("neon").unwrap().routes.first;
     StoredRoute::from((neon, roster.account_of(neon)))
 }
 

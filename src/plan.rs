@@ -7,7 +7,7 @@ use crate::access::Access;
 use crate::effort::{Effort, Efforts};
 use crate::harness::Harness;
 use crate::kinded::{Kinded, RunOption};
-use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route, TurnOff, turned_off_by};
+use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route, Routes, TurnOff, turned_off_by};
 use crate::runs::{NewRun, StoredRoute, Task};
 use crate::settings::{MAX_DEPTH, Settings};
 use crate::vars::{Env, UnsetVar, is_blank};
@@ -392,11 +392,7 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
     let unset = |role: RouteRole| move |var: UnsetVar| PlanError::UnsetVar(Box::new(Unset { var, role }));
 
     let own = own_routes(roster, agent, &request)?;
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "an agent of the roster has a route, and own_routes refuses a run left with none"
-    )]
-    let first = own[0];
+    let first = own.first;
     let mut routes = Vec::new();
     for (i, route) in own.into_iter().enumerate() {
         let role = match i {
@@ -416,7 +412,7 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
 
     let fallback = match &request.fallback {
         FallbackChoice::Agent(name) => {
-            roster
+            let fallback = roster
                 .check_fallback(&agent.name, name)
                 .map_err(|error| PlanError::Fallback {
                     agent: agent.name.clone(),
@@ -426,17 +422,19 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
                 Some(roster_fallback) if roster_fallback == name => NamedBy::Roster,
                 _ => NamedBy::Call,
             };
-            Some((name.as_str(), named_by))
+            Some((fallback, named_by))
         }
         // A resumed session leaves the roster's fallback out, too.
-        FallbackChoice::Roster if request.resume.is_none() => {
-            agent.fallback.as_deref().map(|name| (name, NamedBy::Roster))
-        }
+        FallbackChoice::Roster if request.resume.is_none() => agent
+            .fallback
+            .as_deref()
+            .and_then(|name| roster.agent(name))
+            .map(|fallback| (fallback, NamedBy::Roster)),
         FallbackChoice::Roster | FallbackChoice::None => None,
     };
     // The fallback's own fallback isn't followed: a run switches agent once.
-    if let Some((name, named_by)) = fallback {
-        for route in roster.routes(name) {
+    if let Some((fallback, named_by)) = fallback {
+        for route in fallback.routes.iter() {
             let role = RouteRole::Fallback {
                 of: agent.name.clone(),
                 named_by,
@@ -471,56 +469,47 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
     })
 }
 
-/// The routes of `agent`, one of the roster's, that the run may take, in
-/// account order: at least one.
-fn own_routes<'a>(roster: &'a Roster, agent: &Agent, request: &RunRequest) -> Result<Vec<&'a Route>, PlanError> {
-    let agent = &agent.name;
-    let mut routes = roster.routes(agent);
+/// The routes of `agent`, one of the roster's, that the run may take.
+fn own_routes<'a>(roster: &Roster, agent: &'a Agent, request: &RunRequest) -> Result<Routes<&'a Route>, PlanError> {
+    let mut routes = agent.routes.as_ref();
     if let Some(account) = &request.account {
         roster.find_account(account).map_err(PlanError::NoAccount)?;
-        let offered_by = routes.iter().map(|route| route.account.clone()).collect();
-        routes.retain(|route| &route.account == account);
-        if routes.is_empty() {
-            return Err(PlanError::AccountDoesntOffer {
+        routes = routes
+            .filter(|route| &route.account == account)
+            .ok_or_else(|| PlanError::AccountDoesntOffer {
                 account: account.clone(),
-                agent: agent.clone(),
-                offered_by,
-                turned_off: roster.turned_off_on(account, agent).cloned().map(Box::new),
-            });
-        }
+                agent: agent.name.clone(),
+                offered_by: agent.routes.iter().map(|route| route.account.clone()).collect(),
+                turned_off: roster.turned_off_on(account, &agent.name).cloned().map(Box::new),
+            })?;
     }
-    if request.resume.is_some() && routes.len() > 1 {
+    if request.resume.is_some() && !routes.rest.is_empty() {
         return Err(PlanError::ResumeNeedsAccount {
-            agent: agent.clone(),
+            agent: agent.name.clone(),
             accounts: routes.iter().map(|route| route.account.clone()).collect(),
         });
     }
     // A chosen model belongs to one route's harness.
     if request.model.is_some() {
-        routes.truncate(1);
+        routes.rest.clear();
     }
-    if let Some(effort) = request.effort {
-        let takers: Vec<&Route> = routes
-            .iter()
-            .copied()
-            .filter(|route| route.efforts().supports(effort))
-            .collect();
-        if takers.is_empty() {
-            return Err(PlanError::EffortNotTaken {
-                agent: agent.clone(),
-                routes: routes
-                    .iter()
-                    .map(|route| RouteEfforts {
-                        account: route.account.clone(),
-                        harness: route.harness.clone(),
-                        takes: route.efforts.clone(),
-                    })
-                    .collect(),
-            });
-        }
-        routes = takers;
-    }
-    Ok(routes)
+    let Some(effort) = request.effort else {
+        return Ok(routes);
+    };
+    routes
+        .clone()
+        .filter(|route| route.efforts().supports(effort))
+        .ok_or_else(|| PlanError::EffortNotTaken {
+            agent: agent.name.clone(),
+            routes: routes
+                .iter()
+                .map(|route| RouteEfforts {
+                    account: route.account.clone(),
+                    harness: route.harness.clone(),
+                    takes: route.efforts.clone(),
+                })
+                .collect(),
+        })
 }
 
 /// The route as the run keeps it, with its model's variables expanded, so a

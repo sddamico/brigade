@@ -6,7 +6,7 @@
 use crate::accounts::{
     self, AccountState, At, Availability, ChangeError, Cleared, LimitInEffect, Quota, Scope, Unreadable, Usage,
 };
-use crate::roster::{Account, Benchmark, NoAccount, Origin, Roster, Route};
+use crate::roster::{Account, Agent, Benchmark, NoAccount, Origin, Roster, Route, Routes};
 use crate::run_id::RunId;
 use crate::runs::{self, State};
 use crate::settings::Settings;
@@ -231,7 +231,7 @@ pub struct ListedAgent<'a> {
     /// Whether a run that names only the agent would start now: on one of
     /// its routes, or on one of its fallback's once its own are all limited.
     pub free: bool,
-    pub routes: Vec<ListedRoute<'a>>,
+    pub routes: Routes<ListedRoute<'a>>,
 }
 
 #[derive(Debug)]
@@ -266,30 +266,36 @@ fn waiting(settings: &Settings) -> Result<BTreeMap<String, usize>, Unreadable> {
 /// Every agent, in roster order, with its routes in account order.
 pub fn agents<'a>(settings: &Settings, roster: &'a Roster, now: u64) -> Result<Vec<ListedAgent<'a>>, Unreadable> {
     let running = runs::running(settings);
-    let mut by_agent: BTreeMap<&str, Vec<ListedRoute>> = BTreeMap::new();
+    // Agents come in the order of their first routes, as the roster has them.
+    let mut listed: Vec<(&Agent, Routes<ListedRoute>)> = Vec::new();
     for account in roster.accounts() {
         let state = accounts::load(settings, &account.name)?;
-        for on_account in roster.routes_on(&account.name) {
-            by_agent
-                .entry(&on_account.agent)
-                .or_default()
-                .push(route(settings, on_account, account, &state, &running, now));
+        for (agent, on_account) in roster.offered_on(&account.name) {
+            let route = route(settings, on_account, account, &state, &running, now);
+            match listed.iter_mut().find(|(other, _)| other.name == agent.name) {
+                Some((_, routes)) => routes.rest.push(route),
+                None => listed.push((agent, Routes::only(route))),
+            }
         }
     }
-    let needs_unset_var: BTreeSet<&str> = by_agent
+    let needs_unset_var: BTreeSet<&str> = listed
         .iter()
         .filter(|(_, routes)| routes.iter().any(|route| route.state.is_unset_var()))
-        .map(|(agent, _)| *agent)
+        .map(|(agent, _)| agent.name.as_str())
         .collect();
     // A run that names only the agent looks at the agent's routes and then
     // its fallback's, by the rule its worker looks by.
     let mut starts_now: BTreeSet<&str> = BTreeSet::new();
-    for agent in roster.agents() {
-        let routes_of = |name: &str| by_agent.get(name).map_or(&[][..], Vec::as_slice);
-        let own = routes_of(&agent.name);
-        let fallback = agent.fallback.as_deref().map_or(&[][..], routes_of);
-        let planned: Vec<&RouteState> = own.iter().chain(fallback).map(|route| &route.state).collect();
-        let Ok(look) = worker::look_over::<_, Infallible>(own.len(), planned.len(), |route, _| {
+    for (agent, own) in &listed {
+        let fallback = agent
+            .fallback
+            .as_deref()
+            .and_then(|name| listed.iter().find(|(other, _)| other.name == name))
+            .map(|(_, routes)| routes);
+        let mut planned: Vec<&RouteState> = own.iter().map(|route| &route.state).collect();
+        let own_routes = planned.len();
+        planned.extend(fallback.into_iter().flat_map(Routes::iter).map(|route| &route.state));
+        let Ok(look) = worker::look_over::<_, Infallible>(own_routes, planned.len(), |route, _| {
             Ok(planned
                 .get(route)
                 .copied()
@@ -300,17 +306,15 @@ pub fn agents<'a>(settings: &Settings, roster: &'a Roster, now: u64) -> Result<V
             starts_now.insert(&agent.name);
         }
     }
-    let agents = roster
-        .agents()
-        .iter()
-        .map(|agent| {
-            let routes = by_agent.remove(agent.name.as_str()).unwrap_or_default();
+    let agents = listed
+        .into_iter()
+        .map(|(agent, routes)| {
             // The agent is described by the account of its first route, so
             // only what that account serves can describe it instead. A server
             // listing several models may list every one it can load, so the
             // list doesn't say which one runs.
-            let served = match routes.first().map(|route| route.serving.as_slice()) {
-                Some([id]) => roster.served_model(id),
+            let served = match routes.first.serving.as_slice() {
+                [id] => roster.served_model(id),
                 _ => None,
             };
             // The roster's best-for and benchmark are of the model it names,
@@ -508,7 +512,10 @@ mod tests {
             capacity(&unset, &roster, 0).unwrap()[0].agents[0].model,
             "example-$MODEL"
         );
-        assert_eq!(agents(&unset, &roster, 0).unwrap()[0].routes[0].model, "example-$MODEL");
+        assert_eq!(
+            agents(&unset, &roster, 0).unwrap()[0].routes.first.model,
+            "example-$MODEL"
+        );
 
         let (mut set, _) = settings(dir.path());
         set.env = Env::from_pairs([("MODEL", "model-30b")]);
@@ -517,9 +524,67 @@ mod tests {
             "example-model-30b"
         );
         assert_eq!(
-            agents(&set, &roster, 0).unwrap()[0].routes[0].model,
+            agents(&set, &roster, 0).unwrap()[0].routes.first.model,
             "example-model-30b"
         );
+    }
+
+    #[test]
+    fn agents_come_in_roster_order_and_an_accounts_in_the_order_it_offers_them() {
+        let roster = Roster::from_toml(
+            r#"
+            [[catalog]]
+            name = "reader"
+            description = "A test agent"
+            models = { claude = "example-model-30b" }
+
+            [[catalog]]
+            name = "writer"
+            description = "A test agent"
+            models = { claude = "example-model-70b" }
+
+            [[catalog]]
+            name = "editor"
+            description = "A test agent"
+            models = { claude = "example-model-9b" }
+
+            [[account]]
+            name = "home"
+            harness = "claude"
+            agents = ["reader", "writer"]
+
+            [[account]]
+            name = "work"
+            harness = "claude"
+            agents = ["editor", "writer", "reader"]
+        "#,
+            None,
+        )
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+
+        let listed: Vec<(&str, Vec<&str>)> = agents(&settings, &roster, 0)
+            .unwrap()
+            .iter()
+            .map(|agent| {
+                let accounts = agent.routes.iter().map(|route| route.account.name.as_str());
+                (agent.name, accounts.collect())
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("reader", vec!["home", "work"]),
+                ("writer", vec!["home", "work"]),
+                ("editor", vec!["work"]),
+            ]
+        );
+        assert_eq!(roster.names(), ["reader", "writer", "editor"]);
+
+        let accounts = capacity(&settings, &roster, 0).unwrap();
+        let on_work: Vec<&str> = accounts[1].agents.iter().map(|agent| agent.name.as_str()).collect();
+        assert_eq!(on_work, ["editor", "writer", "reader"]);
     }
 
     #[test]
@@ -572,8 +637,8 @@ mod tests {
 
         let listed = agents(&unset, &roster, 0).unwrap();
         let (reader, writer, editor) = (&listed[0], &listed[1], &listed[2]);
-        assert_eq!(reader.routes[0].state, RouteState::Free);
-        assert_eq!(reader.routes[1].state, needs_profile);
+        assert_eq!(reader.routes.first.state, RouteState::Free);
+        assert_eq!(reader.routes.rest[0].state, needs_profile);
         assert!(!reader.free, "a run on reader plans its work route too, and is refused");
         assert!(!writer.free, "and so is a run on writer, whose fallback is reader");
         assert!(editor.free);
@@ -630,7 +695,7 @@ mod tests {
 
         limit("lab");
         let listed = reader();
-        assert!(matches!(listed.routes[0].state, RouteState::Limited(_)));
+        assert!(matches!(listed.routes.first.state, RouteState::Limited(_)));
         assert!(listed.free, "a run on reader starts at once, on writer");
 
         limit("shop");

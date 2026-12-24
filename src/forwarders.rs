@@ -145,9 +145,7 @@ fn shell_tool(host: &Host) -> &str {
 
 /// An agent as a host's session sees it, over all its routes.
 pub(crate) struct Listed<'a> {
-    roster: &'a Roster,
     pub(crate) agent: &'a Agent,
-    pub(crate) routes: Vec<&'a Route>,
 }
 
 impl<'a> Listed<'a> {
@@ -156,16 +154,16 @@ impl<'a> Listed<'a> {
     }
 
     pub(crate) fn family_route(&self) -> &'a Route {
-        self.roster.family_route(self.agent)
+        &self.agent.routes.first
     }
 
     fn forwarded_in(&self, host: &Host) -> bool {
-        self.roster.forwards(host, self.agent)
+        self.agent.forwarded_in(host)
     }
 
     /// The products a run may land in, in route order.
     pub(crate) fn products(&self) -> String {
-        let products: Vec<&str> = distinct(self.routes.iter().map(|route| route.harness.product()));
+        let products: Vec<&str> = distinct(self.agent.routes.iter().map(|route| route.harness.product()));
         listing(&products, "or")
     }
 
@@ -173,6 +171,7 @@ impl<'a> Listed<'a> {
     /// routes that take it.
     fn efforts(&self) -> Vec<Effort> {
         let mut efforts: Vec<Effort> = self
+            .agent
             .routes
             .iter()
             .flat_map(|route| route.efforts.iter().copied())
@@ -189,15 +188,7 @@ pub(crate) fn distinct<'a>(items: impl Iterator<Item = &'a str>) -> Vec<&'a str>
 }
 
 pub(crate) fn listed(roster: &Roster) -> Vec<Listed<'_>> {
-    roster
-        .agents()
-        .iter()
-        .map(|agent| Listed {
-            roster,
-            agent,
-            routes: roster.routes(&agent.name),
-        })
-        .collect()
+    roster.agents().iter().map(|agent| Listed { agent }).collect()
 }
 
 pub(crate) fn forwarded<'a, 'b>(host: &Host, agents: &'b [Listed<'a>]) -> Vec<&'b Listed<'a>> {
