@@ -34,6 +34,8 @@ disallowed-methods = [
     { path = "std::fs::set_times_nofollow", reason = "a frontend touches no file: have brigade_backend do it" },
     { path = "std::fs::symlink_metadata", reason = "a frontend touches no file: ask brigade_backend for what it needs" },
     { path = "std::fs::write", reason = "a crash can leave half a file: have brigade_backend write it, with lock::write_atomic" },
+    { path = "std::os::unix::fs::chown", reason = "a frontend touches no file: have brigade_backend do it" },
+    { path = "std::os::unix::fs::symlink", reason = "a frontend touches no file: have brigade_backend do it" },
     { path = "std::path::Path::canonicalize", reason = "it reads the disk: ask brigade_backend for what it needs" },
     { path = "std::path::Path::exists", reason = "it reads the disk: ask brigade_backend for what it needs" },
     { path = "std::path::Path::is_dir", reason = "it reads the disk: ask brigade_backend for what it needs" },
@@ -46,6 +48,7 @@ disallowed-methods = [
     { path = "std::path::Path::try_exists", reason = "it reads the disk: ask brigade_backend for what it needs" },
 ]
 disallowed-types = [
+    { path = "std::fs::DirBuilder", reason = "a frontend touches no file: have brigade_backend do it" },
     { path = "std::fs::File", reason = "a frontend opens no file: have brigade_backend read or write it" },
     { path = "std::fs::OpenOptions", reason = "a frontend opens no file: have brigade_backend read or write it" },
     { path = "std::process::Command", reason = "a frontend starts no process: have brigade_backend run it" },

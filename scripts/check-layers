@@ -1,9 +1,16 @@
 #!/usr/bin/env bash
 # Checks the layer boundaries: the domain builds without std on a bare-metal
-# target and depends on nothing, and clap stays in the frontend.
+# target and depends on nothing, clap stays in the frontend, and every method
+# and type a clippy.toml bans exists: clippy only warns of one that doesn't.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 cargo check -p brigade-domain --all-features --target x86_64-unknown-none
 cargo deny check bans
 cargo deny --manifest-path crates/domain/Cargo.toml --config crates/domain/deny.toml --exclude-dev check bans
+
+clippy=$(cargo clippy --workspace --all-targets --color never 2>&1) || { echo "$clippy" >&2; exit 1; }
+if grep -A 1 -F 'does not refer to' <<< "$clippy" >&2; then
+  echo "a clippy.toml bans something that doesn't exist, so it bans nothing" >&2
+  exit 1
+fi
