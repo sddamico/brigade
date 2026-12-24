@@ -5,9 +5,10 @@
 //! when their reset time passes, so `reconcile` appends `limit_hit` and
 //! `limit_lifted` by comparing the accounts' state with what the log last said.
 
-use crate::accounts::{self, Cause, Lifts, LimitInEffect, Scope};
+use crate::accounts::{self, Cause, Lifts, LimitInEffect, Scope, Unreadable};
 use crate::invocation;
 use crate::json;
+use crate::kinded::Kinded;
 use crate::lock::write_atomic;
 use crate::output::say;
 use crate::roster::Roster;
@@ -17,8 +18,9 @@ use crate::settings::Settings;
 use serde::de::value::StrDeserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -103,8 +105,36 @@ fn log_file(state_dir: &Path) -> PathBuf {
     state_dir.join("events.jsonl")
 }
 
-fn lock(state_dir: &Path) -> Result<crate::lock::FileLock, String> {
-    crate::lock::lock(&state_dir.join("events.lock"))
+/// Why the event log couldn't be read or brought up to date.
+#[derive(Debug)]
+pub enum LogError {
+    /// The log is there and can't be read. Nothing is added to it then: its
+    /// newest id isn't known, so the next event could reuse one.
+    Unreadable { file: PathBuf, error: io::Error },
+    /// The log couldn't be locked or written.
+    Unwritten(String),
+    /// The limits to compare the log with couldn't be read.
+    Account(Unreadable),
+}
+
+impl fmt::Display for LogError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LogError::Unreadable { file, error } => write!(f, "can't read the event log {}: {error}", file.display()),
+            LogError::Unwritten(error) => f.write_str(error),
+            LogError::Account(unreadable) => unreadable.fmt(f),
+        }
+    }
+}
+
+impl Kinded for LogError {
+    fn kind(&self) -> &'static str {
+        "state"
+    }
+}
+
+fn lock(state_dir: &Path) -> Result<crate::lock::FileLock, LogError> {
+    crate::lock::lock(&state_dir.join("events.lock")).map_err(LogError::Unwritten)
 }
 
 /// The log as this brigade reads it.
@@ -134,12 +164,19 @@ fn stamped(text: &str) -> impl Iterator<Item = (&str, Stamp)> {
         .filter_map(|line| Some((line, serde_json::from_str(line).ok()?)))
 }
 
-fn read_text(state_dir: &Path) -> String {
-    fs::read_to_string(log_file(state_dir)).unwrap_or_default()
+/// The log's text, empty before the first event. A line cut short inside a
+/// character isn't UTF-8, and mustn't cost the lines around it.
+fn read_text(state_dir: &Path) -> Result<String, LogError> {
+    let file = log_file(state_dir);
+    match fs::read(&file) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(LogError::Unreadable { file, error }),
+    }
 }
 
-fn read(state_dir: &Path) -> Log {
-    let text = read_text(state_dir);
+fn read(state_dir: &Path) -> Result<Log, LogError> {
+    let text = read_text(state_dir)?;
     let mut log = Log {
         cut_short: !text.is_empty() && !text.ends_with('\n'),
         ..Log::default()
@@ -148,12 +185,12 @@ fn read(state_dir: &Path) -> Log {
         log.newest = log.newest.max(stamp.id);
         log.events.extend(serde_json::from_str(line).ok());
     }
-    log
+    Ok(log)
 }
 
 /// The newest event's id, or 0 before the first.
-pub fn latest(settings: &Settings) -> u64 {
-    read(&settings.state_dir).newest
+pub fn latest(settings: &Settings) -> Result<u64, LogError> {
+    Ok(read(&settings.state_dir)?.newest)
 }
 
 /// Some of the events after a cursor, and the cursor to ask again with.
@@ -178,8 +215,8 @@ pub fn after(
     max: usize,
     max_age: Option<Duration>,
     now: u64,
-) -> Page {
-    page(&read(&settings.state_dir), cursor, filter, max, max_age, now)
+) -> Result<Page, LogError> {
+    Ok(page(&read(&settings.state_dir)?, cursor, filter, max, max_age, now))
 }
 
 fn page(log: &Log, cursor: u64, filter: Option<EventName>, max: usize, max_age: Option<Duration>, now: u64) -> Page {
@@ -209,7 +246,7 @@ fn page(log: &Log, cursor: u64, filter: Option<EventName>, max: usize, max_age: 
 }
 
 /// Appends events for what happened, leaving out a run already reported.
-fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(), String> {
+fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(), LogError> {
     let reported: BTreeSet<&RunId> = log
         .events
         .iter()
@@ -247,32 +284,37 @@ fn append(state_dir: &Path, log: &Log, kinds: Vec<Kind>, now: u64) -> Result<(),
         .append(true)
         .mode(0o600)
         .open(&path)
-        .map_err(|e| format!("can't open {}: {e}", path.display()))?;
+        .map_err(|e| LogError::Unwritten(format!("can't open {}: {e}", path.display())))?;
     file.write_all(lines.as_bytes())
-        .map_err(|e| format!("can't write {}: {e}", path.display()))
+        .map_err(|e| LogError::Unwritten(format!("can't write {}: {e}", path.display())))
 }
 
 /// Appends a `run_finished` for each of `runs` that the log doesn't have yet.
-pub fn runs_finished(settings: &Settings, runs: Vec<Kind>) -> Result<(), String> {
+pub fn runs_finished(settings: &Settings, runs: Vec<Kind>) -> Result<(), LogError> {
     let state_dir = &settings.state_dir;
     let _lock = lock(state_dir)?;
-    append(state_dir, &read(state_dir), runs, settings.now())
+    append(state_dir, &read(state_dir)?, runs, settings.now())
 }
 
 /// Appends a `limit_hit` for each limit in effect that the log doesn't have
 /// as it is now, and a `limit_lifted` for each the log has that's no longer
 /// in effect, on the roster's accounts. A limit a run is probing is in
 /// effect: `alive` says whether a probe run is still going.
-pub fn reconcile(settings: &Settings, roster: &Roster, now: u64, alive: &dyn Fn(&RunId) -> bool) -> Result<(), String> {
+pub fn reconcile(
+    settings: &Settings,
+    roster: &Roster,
+    now: u64,
+    alive: &dyn Fn(&RunId) -> bool,
+) -> Result<(), LogError> {
     let _lock = lock(&settings.state_dir)?;
-    let log = read(&settings.state_dir);
+    let log = read(&settings.state_dir)?;
     let mut latest: BTreeMap<LimitKey, &Kind> = BTreeMap::new();
     for event in &log.events {
         if let Kind::LimitHit { account, scope, .. } | Kind::LimitLifted { account, scope } = &event.kind {
             latest.insert((account.clone(), scope.clone()), &event.kind);
         }
     }
-    let current = limits(settings, roster, now, alive)?;
+    let current = limits(settings, roster, now, alive).map_err(LogError::Account)?;
     let mut kinds = Vec::new();
     for (key, limit) in &current {
         let hit = Kind::LimitHit {
@@ -308,7 +350,7 @@ fn limits(
     roster: &Roster,
     now: u64,
     alive: &dyn Fn(&RunId) -> bool,
-) -> Result<BTreeMap<LimitKey, LimitInEffect>, String> {
+) -> Result<BTreeMap<LimitKey, LimitInEffect>, Unreadable> {
     let models: BTreeMap<String, Vec<String>> = roster
         .accounts()
         .iter()
@@ -329,7 +371,7 @@ fn limits(
         .collect();
     let mut limits = BTreeMap::new();
     for (account, routes) in models {
-        let state = accounts::load(settings, &account).map_err(|unreadable| unreadable.to_string())?;
+        let state = accounts::load(settings, &account)?;
         for limit in state.in_effect(routes.iter().map(String::as_str), now, alive) {
             limits.insert((account.clone(), limit.scope.clone()), limit);
         }
@@ -347,10 +389,10 @@ pub fn prune_or_warn(settings: &Settings, keep: Duration) {
 
 /// Drops lines older than `keep`, but never the newest, so ids keep counting
 /// up from it.
-pub fn prune(settings: &Settings, keep: Duration) -> Result<(), String> {
+pub fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError> {
     let state_dir = &settings.state_dir;
     let _lock = lock(state_dir)?;
-    let text = read_text(state_dir);
+    let text = read_text(state_dir)?;
     let cutoff = settings.now().saturating_sub(keep.as_secs());
     let newest = stamped(&text).map(|(_, stamp)| stamp.id).max();
     let kept: Vec<&str> = stamped(&text)
@@ -365,7 +407,7 @@ pub fn prune(settings: &Settings, keep: Duration) -> Result<(), String> {
         pruned.push_str(line);
         pruned.push('\n');
     }
-    write_atomic(&log_file(state_dir), pruned.as_bytes())
+    write_atomic(&log_file(state_dir), pruned.as_bytes()).map_err(LogError::Unwritten)
 }
 
 #[cfg(test)]
@@ -374,6 +416,7 @@ mod tests {
     use crate::accounts::{Lifts, UsedUp, Window};
 
     use crate::settings::test_settings as settings;
+    use std::os::unix::fs::PermissionsExt;
 
     fn going(_: &RunId) -> bool {
         true
@@ -393,7 +436,7 @@ mod tests {
         agent: &str,
         account: &str,
         state: RunStatus,
-    ) -> Result<(), String> {
+    ) -> Result<(), LogError> {
         let kind = Kind::RunFinished {
             run: run.clone(),
             agent: agent.into(),
@@ -404,7 +447,7 @@ mod tests {
     }
 
     fn all(settings: &Settings) -> Vec<Event> {
-        read(&settings.state_dir).events
+        read(&settings.state_dir).unwrap().events
     }
 
     fn logged(events: impl Into<Vec<Event>>) -> Log {
@@ -847,7 +890,7 @@ mod tests {
 
         clock.set(3_000);
         run_finished(&settings, &run("sol-00000c"), "sol", "codex", RunStatus::Done).unwrap();
-        assert_eq!(latest(&settings), 3);
+        assert_eq!(latest(&settings).unwrap(), 3);
     }
 
     #[test]
@@ -857,17 +900,71 @@ mod tests {
         clock.set(1_000);
         run_finished(&settings, &run("sol-00000a"), "sol", "codex", RunStatus::Done).unwrap();
         log_old_backoff_hit(&settings, 2, 1_000);
-        assert_eq!(latest(&settings), 2, "a cursor for now passes the line");
+        assert_eq!(latest(&settings).unwrap(), 2, "a cursor for now passes the line");
 
         run_finished(&settings, &run("sol-00000b"), "sol", "codex", RunStatus::Done).unwrap();
         let logged: Vec<u64> = all(&settings).iter().map(|e| e.id).collect();
         assert_eq!(logged, [1, 3]);
-        let page = after(&settings, 2, None, 10, None, 1_000);
+        let page = after(&settings, 2, None, 10, None, 1_000).unwrap();
         assert_eq!(
             ids(&page),
             [3],
             "a client holding the line's id hears of the next event"
         );
+    }
+
+    #[test]
+    fn a_line_cut_inside_a_character_loses_only_its_own_event() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, clock) = settings(dir.path());
+        let week = Duration::from_secs(7 * 24 * 60 * 60);
+        clock.set(1_000);
+        run_finished(&settings, &run("sol-00000a"), "sol", "codex", RunStatus::Done).unwrap();
+        clock.set(2_000);
+        run_finished(&settings, &run("sol-00000b"), "sol", "codex", RunStatus::Done).unwrap();
+        let log = log_file(&settings.state_dir);
+        let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+        file.write_all(b"{\"id\":3,\"at\":2000,\"name\":\"limit_hit\",\"data\":{\"message\":\"You\xe2\x80")
+            .unwrap();
+
+        for id in ["sol-00000b", "sol-00000c"] {
+            run_finished(&settings, &run(id), "sol", "codex", RunStatus::Done).unwrap();
+        }
+        let kinds: Vec<(u64, Kind)> = all(&settings).into_iter().map(|e| (e.id, e.kind)).collect();
+        assert_eq!(
+            kinds,
+            [
+                (1, finished("sol-00000a")),
+                (2, finished("sol-00000b")),
+                (3, finished("sol-00000c"))
+            ]
+        );
+
+        clock.set(1_000 + week.as_secs());
+        prune(&settings, week).unwrap();
+        let pruned = fs::read_to_string(&log).unwrap();
+        assert_eq!(pruned.lines().count(), 2, "{pruned}");
+        assert_eq!(all(&settings)[0].id, 2, "event 1 was pruned");
+    }
+
+    #[test]
+    fn a_log_that_cant_be_read_gets_no_events() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        run_finished(&settings, &run("sol-00000a"), "sol", "codex", RunStatus::Done).unwrap();
+        let log = log_file(&settings.state_dir);
+        let before = fs::read_to_string(&log).unwrap();
+        backoff(&settings);
+
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o200)).unwrap();
+        let finished = run_finished(&settings, &run("sol-00000b"), "sol", "codex", RunStatus::Done);
+        let reconciled = reconcile(&settings, &Roster::built_in(), 1_000, &going);
+        let cursor = latest(&settings);
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert_eq!(fs::read_to_string(&log).unwrap(), before);
+        assert!(finished.is_err() && reconciled.is_err());
+        assert!(cursor.is_err(), "a cursor of 0 would replay every event: {cursor:?}");
     }
 
     #[test]
@@ -881,7 +978,7 @@ mod tests {
         clock.set(2_000 + week.as_secs() + 1);
         prune(&settings, week).unwrap();
         run_finished(&settings, &run("sol-00000b"), "sol", "codex", RunStatus::Done).unwrap();
-        assert_eq!(latest(&settings), 3);
+        assert_eq!(latest(&settings).unwrap(), 3);
         assert_eq!(all(&settings)[0].id, 3, "event 1 was pruned");
     }
 

@@ -9,7 +9,7 @@
 use crate::access::Access;
 use crate::capacity;
 use crate::effort::Effort;
-use crate::events::{self, Event, EventName};
+use crate::events::{self, Event, EventName, LogError};
 use crate::json;
 use crate::kinded::Kinded;
 use crate::output::say;
@@ -46,6 +46,7 @@ const SUBSCRIPTION_ID: &str = "io.modelcontextprotocol/subscriptionId";
 const JSONRPC_PARSE_ERROR: i64 = -32700;
 const JSONRPC_METHOD_NOT_FOUND: i64 = -32601;
 const JSONRPC_INVALID_PARAMS: i64 = -32602;
+const JSONRPC_INTERNAL_ERROR: i64 = -32603;
 /// MCP's own codes, from revision 2026-07-28 and its Events extension.
 const UNSUPPORTED_VERSION: i64 = -32022;
 const UNKNOWN_EVENT: i64 = -32023;
@@ -99,6 +100,12 @@ impl Failure {
 
     fn invalid(message: impl Into<String>) -> Failure {
         Failure::new(JSONRPC_INVALID_PARAMS, message)
+    }
+}
+
+impl From<LogError> for Failure {
+    fn from(error: LogError) -> Failure {
+        Failure::new(JSONRPC_INTERNAL_ERROR, error.to_string())
     }
 }
 
@@ -605,8 +612,9 @@ impl Server {
         let new_run = plan::plan(&roster, &self.settings, request)?;
         let task = plan::task(&args.task)?;
         // Taken before the run starts, so passing it to next_event catches
-        // the run finishing, however soon.
-        let cursor = events::latest(&self.settings);
+        // the run finishing, however soon. A log that can't be read has no
+        // cursor to give, which doesn't stop the run; `next_event` says why.
+        let cursor = events::latest(&self.settings).ok();
         let (record, dir, mut worker) = runs::start(&self.settings, new_run, &task, &runs::spawn_worker)?;
         // Reaped here so a worker that dies shows up as gone rather than as a zombie.
         std::thread::spawn(move || worker.wait());
@@ -618,7 +626,9 @@ impl Server {
         lock(&self.held).insert(record.id.clone());
         let host = self.host();
         let mut started = views::started(&self.settings, &record, &dir, |run| json::value(&run.view(Some(&host))));
-        json::set(&mut started, "cursor", cursor.to_string());
+        if let Some(cursor) = cursor {
+            json::set(&mut started, "cursor", cursor.to_string());
+        }
         Ok(started)
     }
 
@@ -743,6 +753,7 @@ impl Server {
             events::reconcile(&self.settings, &roster, self.settings.now(), &|id| {
                 runs::is_going(&self.settings, id)
             })
+            .map_err(|e| e.to_string())
         });
         if let Err(error) = result
             && reconciliation.reported.insert(error.clone())
@@ -758,12 +769,12 @@ impl Server {
             json!({ "events": occurrences, "cursor": cursor.to_string(), "truncated": truncated })
         };
         let Some(cursor) = args.cursor else {
-            return Ok(page(&[], events::latest(&self.settings), false));
+            return Ok(page(&[], events::latest(&self.settings)?, false));
         };
         let cursor = parse_cursor(&cursor).map_err(|problem| InvalidArguments::of("cursor", problem))?;
         let (started, timeout) = (Instant::now(), Duration::from_secs(wait_secs(args.timeout)));
         loop {
-            let found = events::after(&self.settings, cursor, None, MAX_EVENTS, None, self.settings.now());
+            let found = events::after(&self.settings, cursor, None, MAX_EVENTS, None, self.settings.now())?;
             if !found.events.is_empty() || started.elapsed() >= timeout || self.closed.load(Ordering::SeqCst) {
                 return Ok(page(&found.events, found.next, found.truncated));
             }
@@ -777,7 +788,7 @@ impl Server {
         let Some(cursor) = params["cursor"].as_str() else {
             return Ok(json!({
                 "events": [],
-                "cursor": events::latest(&self.settings).to_string(),
+                "cursor": events::latest(&self.settings)?.to_string(),
                 "truncated": false,
                 "hasMore": false,
                 "nextPollMs": NEXT_POLL_MS,
@@ -790,7 +801,7 @@ impl Server {
             .max(1);
         self.reconcile();
         let now = self.settings.now();
-        let page = events::after(&self.settings, cursor, Some(name), max_events, max_age(params), now);
+        let page = events::after(&self.settings, cursor, Some(name), max_events, max_age(params), now)?;
         let occurrences: Vec<Value> = page.events.iter().map(occurrence).collect();
         Ok(json!({
             "events": occurrences,
@@ -807,7 +818,7 @@ impl Server {
         let name = event_name(params)?;
         let mut cursor = match params["cursor"].as_str() {
             Some(cursor) => parse_cursor(cursor).map_err(Failure::invalid)?,
-            None => events::latest(&self.settings),
+            None => events::latest(&self.settings)?,
         };
         let (low, default, high) = HEARTBEAT_MS;
         let heartbeat_ms = params["heartbeatMs"].as_u64().unwrap_or(default).clamp(low, high);
@@ -825,7 +836,7 @@ impl Server {
             )
         };
         self.reconcile();
-        let mut page = after(cursor, max_age(params));
+        let mut page = after(cursor, max_age(params))?;
         self.notify(
             "notifications/events/active",
             json!({
@@ -857,7 +868,7 @@ impl Server {
                 quiet_since = Instant::now();
             }
             std::thread::sleep(EVENT_POLL);
-            page = after(cursor, None);
+            page = after(cursor, None)?;
         }
     }
 }

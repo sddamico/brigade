@@ -6719,6 +6719,61 @@ fn starting_a_run_prunes_week_old_events() {
 }
 
 #[test]
+fn events_go_on_after_a_log_line_cut_inside_a_character() {
+    let sandbox = Sandbox::new();
+    assert!(sandbox.brigade(&["run", "sol", "first"]).status.success());
+    let log = sandbox.root().join("state/brigade/events.jsonl");
+    let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+    file.write_all(b"{\"id\":2,\"at\":1000,\"name\":\"limit_hit\",\"data\":{\"message\":\"You\xe2\x80")
+        .unwrap();
+
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "cwd": sandbox.work(), "task": "second" }),
+    );
+    assert!(!failed, "{started}");
+    assert_eq!(started["cursor"], "1", "{started}");
+    let (next, _) = mcp.call(
+        "next_event",
+        serde_json::json!({ "cursor": started["cursor"], "timeout": 20 }),
+    );
+    let events = next["events"].as_array().unwrap();
+    assert_eq!(events.len(), 1, "the first run's end was logged again: {next}");
+    assert_eq!(events[0]["data"]["run"], started["run"]["id"], "{next}");
+}
+
+#[test]
+fn a_run_starts_while_the_event_log_cant_be_read_and_next_event_says_why() {
+    let sandbox = Sandbox::new();
+    let log = sandbox.root().join("state/brigade/events.jsonl");
+    fs::create_dir_all(&log).unwrap();
+    let ran = sandbox.brigade(&["run", "sol", "job"]);
+    assert!(ran.status.success(), "{}", stderr(&ran));
+    let warnings = stderr(&ran);
+    let warnings: Vec<&str> = warnings.lines().filter(|line| line.starts_with("brigade: ")).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains(log.to_str().unwrap()), "{warnings:?}");
+
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "cwd": sandbox.work(), "task": "go" }),
+    );
+    assert!(!failed, "{started}");
+    assert!(started.get("cursor").is_none(), "no cursor is right: {started}");
+    for arguments in [serde_json::json!({}), serde_json::json!({ "cursor": "0" })] {
+        let (refused, failed) = mcp.call("next_event", arguments);
+        assert!(failed, "{refused}");
+        assert_eq!(refused["error"]["kind"], "state", "{refused}");
+        let message = refused["error"]["message"].as_str().unwrap();
+        assert!(message.contains(log.to_str().unwrap()), "{message}");
+    }
+    let polled = mcp.request("events/poll", serde_json::json!({ "name": "limit_hit", "cursor": "0" }));
+    assert_eq!(polled["error"]["code"], -32603, "{polled}");
+}
+
+#[test]
 fn a_worktree_whose_start_isnt_known_keeps_its_commits() {
     let sandbox = Sandbox::new();
     let work = sandbox.repo();
