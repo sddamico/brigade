@@ -18,6 +18,7 @@ use brigade::time::{DAY_SECS, SystemClock, system_zone};
 use brigade::vars::Env;
 use brigade::views::{self, CancelStatus, CancelView, Standing};
 use brigade::worker;
+use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand};
 use serde::Serialize;
 use std::cell::{Cell, RefCell};
@@ -86,7 +87,7 @@ enum Command {
     /// List runs, oldest first
     Runs {
         /// Only runs in this state
-        #[arg(long, value_enum)]
+        #[arg(long, value_parser = named(described_states(), RunStatus::parse))]
         state: Option<RunStatus>,
         #[arg(long, conflicts_with_all = ["state", "json"], help = prune_help())]
         prune: bool,
@@ -112,7 +113,7 @@ struct RunArgs {
     #[arg(long)]
     model: Option<String>,
     /// Reasoning effort; defaults to the agent's roster effort, or else the harness's own default
-    #[arg(long, value_enum)]
+    #[arg(long, value_parser = named(Effort::ALL.map(Effort::as_str), Effort::parse))]
     effort: Option<Effort>,
     /// Let the agent change files; runs are read-only otherwise
     #[arg(long)]
@@ -150,6 +151,22 @@ struct RunArgs {
     /// words in it like `--write` stay words. A task that starts with `-` goes after `--`
     #[arg(trailing_var_arg = true)]
     task: Vec<String>,
+}
+
+/// Takes one of `names` and reads it with `parse`. `--help` and a refusal list
+/// the names.
+fn named<T: Clone + Send + Sync + 'static>(
+    names: impl Into<PossibleValuesParser>,
+    parse: fn(&str) -> Option<T>,
+) -> impl TypedValueParser<Value = T> {
+    names
+        .into()
+        .try_map(move |name| parse(&name).ok_or("isn't a name brigade can read"))
+}
+
+/// Every state a run can be in, with what it means for `--help`.
+fn described_states() -> impl Into<PossibleValuesParser> {
+    RunStatus::ALL.map(|status| PossibleValue::new(status.as_str()).help(status.described()))
 }
 
 fn prune_help() -> String {

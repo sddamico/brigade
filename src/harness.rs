@@ -1,6 +1,5 @@
 use crate::custom::{CustomHarness, HostSpec};
 use crate::effort::{Effort, Efforts};
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -150,11 +149,11 @@ pub struct ModelId<'a> {
 /// model, whose usage runs out at every effort at once.
 pub fn model_id<'a>(harness: &Harness, id: &'a str) -> ModelId<'a> {
     let suffixed = match harness {
-        Harness::BuiltIn(BuiltIn::Agy) => Effort::value_variants().iter().find_map(|effort| {
+        Harness::BuiltIn(BuiltIn::Agy) => Effort::ALL.into_iter().find_map(|effort| {
             let model = id.strip_suffix(effort.as_str())?.strip_suffix('-')?;
             Some(ModelId {
                 model,
-                effort: Some(*effort),
+                effort: Some(effort),
             })
         }),
         Harness::BuiltIn(BuiltIn::Claude | BuiltIn::Codex) | Harness::Custom(_) => None,

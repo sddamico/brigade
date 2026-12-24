@@ -22,7 +22,6 @@ use crate::runs::{self, CancelReason, RunDir, State};
 use crate::settings::Settings;
 use crate::time::{DAY_SECS, utc_timestamp};
 use crate::views::{self, CancelStatus, CancelView};
-use clap::ValueEnum;
 use serde::de::value::StrDeserializer;
 use serde::de::{DeserializeOwned, Error as _, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -1167,7 +1166,7 @@ impl Tool {
                         },
                         "effort": {
                             "type": "string",
-                            "enum": Effort::value_variants(),
+                            "enum": Effort::ALL.map(Effort::as_str),
                             "description": "Reasoning effort; defaults to the agent's roster effort, or else the \
                                 harness's own default",
                         },
@@ -1229,8 +1228,8 @@ impl Tool {
                     "properties": {
                         "state": {
                             "type": "string",
-                            "enum": RunStatus::value_variants(),
-                            "description": format!("Only runs in this state. {}", RunStatus::described()),
+                            "enum": RunStatus::ALL.map(RunStatus::as_str),
+                            "description": format!("Only runs in this state. {}", described_states()),
                         },
                     },
                 },
@@ -1265,6 +1264,13 @@ impl Tool {
     }
 }
 
+/// Every state a run can be in and what it means.
+fn described_states() -> String {
+    RunStatus::ALL
+        .map(|status| format!("`{status}`: {}.", status.described()))
+        .join(" ")
+}
+
 fn event_types() -> Vec<Value> {
     EventName::ALL.into_iter().map(event_type).collect()
 }
@@ -1283,7 +1289,7 @@ fn event_type(name: EventName) -> Value {
                     "run": { "type": "string" },
                     "agent": { "type": "string" },
                     "account": { "type": "string" },
-                    "state": { "type": "string", "enum": RunStatus::FINISHED },
+                    "state": { "type": "string", "enum": RunStatus::FINISHED.map(RunStatus::as_str) },
                 },
             }),
         ),
