@@ -1,12 +1,10 @@
 use super::{Kinded, Reader};
 use crate::capacity::{ClearError, RefreshError, RefreshFailure, Refreshed};
-use crate::usage::ReadError;
 
 impl Kinded for RefreshFailure {
     fn kind(&self) -> &'static str {
-        match self.error {
-            RefreshError::Unread(ReadError::Unset(_)) => "unset_var",
-            RefreshError::Unread(_) => "unread",
+        match &self.error {
+            RefreshError::Unread(error) => error.kind(),
             RefreshError::Unrecorded(_) => "unrecorded",
         }
     }
@@ -18,10 +16,7 @@ impl Kinded for RefreshFailure {
             Refreshed::ServedModels => format!("which models the {account} account serves"),
         };
         match &self.error {
-            RefreshError::Unread(ReadError::Unset(unset)) => {
-                format!("couldn't read {what}: {}", unset.message(reader))
-            }
-            RefreshError::Unread(error) => format!("couldn't read {what}: {error}"),
+            RefreshError::Unread(error) => format!("couldn't read {what}: {}", error.message(reader)),
             RefreshError::Unrecorded(error) => format!("read {what} but couldn't record it: {error}"),
         }
     }
@@ -47,6 +42,7 @@ impl Kinded for ClearError {
 mod tests {
     use super::*;
     use crate::accounts::ChangeError;
+    use crate::usage::ReadError;
     use crate::vars::{NeededBy, UnsetVar, VarGap};
 
     #[test]

@@ -8,6 +8,8 @@ mod plan;
 mod roster;
 pub mod run_id;
 pub mod runs;
+mod usage;
+mod vars;
 mod worktree;
 
 /// Who reads a message, which decides how it names what they can do next.

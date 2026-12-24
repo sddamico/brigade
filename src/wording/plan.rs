@@ -37,7 +37,7 @@ impl Kinded for PlanError {
                 error: FallbackError::NoAgent(NoAgent::TurnedOff { .. }),
                 ..
             } => "fallback_turned_off",
-            PlanError::UnsetVar(_) => "unset_var",
+            PlanError::UnsetVar(unset) => unset.var.kind(),
             PlanError::Blank(Blank::Model) => "blank_model",
             PlanError::Blank(Blank::Resume) => "blank_resume",
             PlanError::WorktreeNeedsWrite => "worktree_needs_write",
