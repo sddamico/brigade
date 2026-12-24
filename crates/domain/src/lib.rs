@@ -16,6 +16,7 @@ pub mod events;
 pub mod harness;
 pub mod limits;
 pub mod names;
+pub mod plan;
 mod prelude;
 pub mod roster;
 pub mod routing;

@@ -1412,21 +1412,21 @@ impl RunDir {
     }
 }
 
-/// A run as `plan::plan` checked it; `start` adds its id, its worktree and
-/// when it started.
+/// A run as `plan::plan` checked it, which is the only way to one from
+/// outside the crate; `start` adds its id, its worktree and when it started.
 #[derive(Debug)]
 pub struct NewRun {
-    pub agent: String,
+    pub(crate) agent: String,
     /// Every route the run may take, in the order it tries them.
-    pub routes: Vec<StoredRoute>,
-    pub asked_model: Option<String>,
-    pub asked_effort: Option<Effort>,
-    pub access: Access,
-    pub cwd: PathBuf,
+    pub(crate) routes: Vec<StoredRoute>,
+    pub(crate) asked_model: Option<String>,
+    pub(crate) asked_effort: Option<Effort>,
+    pub(crate) access: Access,
+    pub(crate) cwd: PathBuf,
     /// Make the run a worktree of its own, from the HEAD of `cwd`'s repo.
-    pub worktree: bool,
-    pub resume: Option<String>,
-    pub wait: bool,
+    pub(crate) worktree: bool,
+    pub(crate) resume: Option<String>,
+    pub(crate) wait: bool,
 }
 
 /// What a run's agent is asked to do: the caller's words, trimmed, and never
@@ -1435,7 +1435,7 @@ pub struct NewRun {
 pub struct Task(String);
 
 impl Task {
-    pub fn new(text: &str) -> Option<Task> {
+    pub(crate) fn new(text: &str) -> Option<Task> {
         Some(text.trim())
             .filter(|task| !task.is_empty())
             .map(|task| Task(task.to_string()))

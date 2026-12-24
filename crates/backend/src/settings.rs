@@ -66,7 +66,7 @@ pub struct Settings {
     /// Whether brigade is running inside Codex's sandbox, where a detached run
     /// dies with the shell call that started it, and a harness may not reach
     /// its API.
-    pub in_codex_sandbox: bool,
+    pub(crate) in_codex_sandbox: bool,
 }
 
 impl Settings {

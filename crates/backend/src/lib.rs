@@ -13,6 +13,7 @@ pub mod install;
 pub mod invocation;
 pub mod json;
 pub mod lock;
+pub mod plan;
 pub mod process;
 pub mod roster_file;
 pub mod runs;

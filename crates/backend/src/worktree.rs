@@ -154,7 +154,7 @@ impl From<String> for CreateError {
 /// repo with a commit to branch from, which has `cwd` in it. The run runs in
 /// the same directory of the worktree, which starts from HEAD, so it has no
 /// directory that's empty or untracked there.
-pub fn branchable(cwd: &Path) -> Result<PathBuf, CantBranch> {
+pub(crate) fn branchable(cwd: &Path) -> Result<PathBuf, CantBranch> {
     let root = toplevel(cwd)
         .map_err(CantBranch::Git)?
         .ok_or_else(|| CantBranch::NotInARepo { cwd: cwd.to_path_buf() })?;

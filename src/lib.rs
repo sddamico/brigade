@@ -16,7 +16,12 @@ pub mod forwarders;
 pub mod mcp;
 pub mod options;
 pub mod output;
-pub mod plan;
+/// Planning a run: the domain's rules for the routes it may take, and the
+/// backend's for where it runs.
+pub mod plan {
+    pub use brigade_backend::plan::{PlanError, RunRequest, plan, task};
+    pub use brigade_domain::plan::{Blank, FallbackChoice, NamedBy, Refusal, RouteEfforts, RouteRole, Unset, bare};
+}
 #[cfg(test)]
 mod plugin;
 pub mod report;

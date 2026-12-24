@@ -1,16 +1,15 @@
 //! Planning a run: from what a caller asks for to the run `runs::start`
-//! starts. The rules for which routes a run may take, and every reason to
-//! refuse one before anything starts, are here, so the CLI and anything else
-//! that starts runs share them.
+//! starts. Every reason to refuse one before anything starts comes out of
+//! here, the domain's among them, so the CLI and anything else that starts
+//! runs share them.
 
-use crate::access::Access;
-use crate::effort::Effort;
-use crate::harness::Harness;
-use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route, Routes, TurnOff};
 use crate::runs::{NewRun, StoredRoute, Task};
 use crate::settings::{MAX_DEPTH, Settings};
-use crate::vars::{Env, UnsetVar, is_blank};
 use crate::worktree::{self, CantBranch};
+use brigade_domain::access::Access;
+use brigade_domain::effort::Effort;
+use brigade_domain::plan::{FallbackChoice, PlannedRoute, Refusal, Request, routes};
+use brigade_domain::roster::Roster;
 use std::path::PathBuf;
 
 /// What a caller asks for when it starts a run, but for the task, which
@@ -35,13 +34,19 @@ pub struct RunRequest {
     pub wait: bool,
 }
 
-/// Which agent takes the run over when none of its agent's routes can.
-#[derive(Clone, Debug, PartialEq)]
-pub enum FallbackChoice {
-    /// The one the roster gives the agent, if any.
-    Roster,
-    Agent(String),
-    None,
+impl RunRequest {
+    fn options(&self) -> Request<'_> {
+        Request {
+            agent: &self.agent,
+            model: self.model.as_deref(),
+            effort: self.effort,
+            access: self.access,
+            worktree: self.worktree,
+            resume: self.resume.as_deref(),
+            account: self.account.as_deref(),
+            fallback: &self.fallback,
+        }
+    }
 }
 
 /// Why a run can't start as asked.
@@ -52,100 +57,15 @@ pub enum PlanError {
     TooDeep {
         depth: u32,
     },
-    NoAgent(NoAgent),
-    NoAccount(NoAccount),
-    AccountDoesntOffer {
-        account: String,
-        agent: String,
-        /// The accounts that do, in account order.
-        offered_by: Vec<String>,
-        /// Set when the account offers it but turned it off.
-        turned_off: Option<Box<TurnOff>>,
-    },
-    /// A session is on one account, and the agent has routes through several.
-    ResumeNeedsAccount {
-        agent: String,
-        accounts: Vec<String>,
-    },
-    /// None of the routes the run could take takes the effort asked for.
-    EffortNotTaken {
-        agent: String,
-        routes: Vec<RouteEfforts>,
-    },
-    CantResume {
-        agent: String,
-        harness: Harness,
-    },
-    Fallback {
-        agent: String,
-        error: FallbackError,
-    },
-    UnsetVar(Box<Unset>),
-    /// The call gives an option whose value says nothing.
-    Blank(Blank),
-    WorktreeNeedsWrite,
-    WorktreeWithResume,
+    /// Over the options the call gives.
+    Refused(Refusal),
     /// The run asked for a worktree where there is nothing to make one from.
     Worktree(CantBranch),
-    FallbackWithResume,
     EmptyTask,
     BadCwd {
         cwd: PathBuf,
         why: String,
     },
-}
-
-impl From<Box<Unset>> for PlanError {
-    fn from(unset: Box<Unset>) -> PlanError {
-        PlanError::UnsetVar(unset)
-    }
-}
-
-/// An option of a run whose value names something, so can't be blank.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Blank {
-    Model,
-    Resume,
-}
-
-/// A variable the route of `agent` on `account` needs that isn't set.
-#[derive(Debug, PartialEq)]
-pub struct Unset {
-    pub agent: String,
-    pub account: String,
-    pub var: UnsetVar,
-    /// What the route is to the run.
-    pub role: RouteRole,
-}
-
-/// The efforts one route takes.
-#[derive(Debug, PartialEq)]
-pub struct RouteEfforts {
-    pub account: String,
-    pub harness: Harness,
-    pub takes: Vec<Effort>,
-}
-
-/// What a route that needs an unset variable is to the run, which decides
-/// how the run can go ahead without it.
-#[derive(Debug, PartialEq)]
-pub enum RouteRole {
-    /// The route the run tries first: the run needs it.
-    First,
-    /// Another route of the agent, which a run pinned to `first_account`
-    /// leaves out.
-    Later { first_account: String },
-    /// A route of the fallback of agent `of`.
-    Fallback { of: String, named_by: NamedBy },
-}
-
-/// Where a run's fallback was named, which decides what runs without it.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum NamedBy {
-    /// The call alone: without it, the run takes the roster's fallback, if any.
-    Call,
-    /// The roster, whether or not the call names the same agent.
-    Roster,
 }
 
 /// The task as a run takes it, or the refusal of an empty one.
@@ -163,34 +83,11 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
     if settings.depth >= MAX_DEPTH {
         return Err(PlanError::TooDeep { depth: settings.depth });
     }
-    for (blank, value) in [(Blank::Model, &request.model), (Blank::Resume, &request.resume)] {
-        if value.as_deref().is_some_and(is_blank) {
-            return Err(PlanError::Blank(blank));
-        }
-    }
-    if request.worktree && request.access != Access::Write {
-        return Err(PlanError::WorktreeNeedsWrite);
-    }
-    if request.worktree && request.resume.is_some() {
-        return Err(PlanError::WorktreeWithResume);
-    }
-    // A resumed session lives in its own harness, where no other agent can
-    // pick it up.
-    if request.resume.is_some() && matches!(request.fallback, FallbackChoice::Agent(_)) {
-        return Err(PlanError::FallbackWithResume);
-    }
-    let agent = roster.find_agent(&request.agent).map_err(PlanError::NoAgent)?;
-    let own = own_routes(roster, agent, &request)?;
-    let harness = &own.first.harness;
-    let routes = planned(roster, agent, &settings.env, own, || {
-        if request.resume.is_some() && !harness.can_resume() {
-            return Err(PlanError::CantResume {
-                agent: agent.name.clone(),
-                harness: harness.clone(),
-            });
-        }
-        asked_fallback(roster, agent, &request)
-    })?;
+    let routes = routes(roster, &settings.env, &request.options())
+        .map_err(PlanError::Refused)?
+        .into_iter()
+        .map(|planned| stored(roster, planned))
+        .collect();
 
     let cwd = request.cwd.canonicalize().map_err(|e| PlanError::BadCwd {
         cwd: request.cwd.clone(),
@@ -206,7 +103,7 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
         worktree::branchable(&cwd).map_err(PlanError::Worktree)?;
     }
     Ok(NewRun {
-        agent: agent.name.clone(),
+        agent: request.agent,
         routes,
         asked_model: request.model,
         asked_effort: request.effort,
@@ -218,135 +115,13 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
     })
 }
 
-/// The routes a run of `agent`, one of the roster's, tries when the call gives
-/// no options, or why it's refused. `plan` has the same answer for that call,
-/// once the caller and the directory allow a run at all.
-pub fn bare(roster: &Roster, agent: &Agent, env: &Env) -> Result<Vec<StoredRoute>, Box<Unset>> {
-    planned(roster, agent, env, agent.routes.as_ref(), || {
-        Ok(roster_fallback(roster, agent))
-    })
-}
-
-/// The routes a run of `agent` tries, in order: its `own`, then its
-/// fallback's. The run is refused when any of them needs a variable that isn't
-/// set, and the first that does says why. `fallback` is asked for only once
-/// every route of the agent's own has what it needs.
-fn planned<'a, E: From<Box<Unset>>>(
-    roster: &'a Roster,
-    agent: &Agent,
-    env: &Env,
-    own: Routes<&Route>,
-    fallback: impl FnOnce() -> Result<Option<(&'a Agent, NamedBy)>, E>,
-) -> Result<Vec<StoredRoute>, E> {
-    let first = own.first;
-    let mut routes = vec![stored(roster, first, env, RouteRole::First)?];
-    for route in own.rest {
-        let role = RouteRole::Later {
-            first_account: first.account.clone(),
-        };
-        routes.push(stored(roster, route, env, role)?);
-    }
-    // The fallback's own fallback isn't followed: a run switches agent once.
-    if let Some((fallback, named_by)) = fallback()? {
-        for route in fallback.routes.iter() {
-            let role = RouteRole::Fallback {
-                of: agent.name.clone(),
-                named_by,
-            };
-            routes.push(stored(roster, route, env, role)?);
-        }
-    }
-    Ok(routes)
-}
-
-fn roster_fallback<'a>(roster: &'a Roster, agent: &Agent) -> Option<(&'a Agent, NamedBy)> {
-    let fallback = roster.agent(agent.fallback.as_deref()?)?;
-    Some((fallback, NamedBy::Roster))
-}
-
-/// The fallback the run may switch to, and where it was named.
-fn asked_fallback<'a>(
-    roster: &'a Roster,
-    agent: &Agent,
-    request: &RunRequest,
-) -> Result<Option<(&'a Agent, NamedBy)>, PlanError> {
-    match &request.fallback {
-        FallbackChoice::Agent(name) => {
-            let fallback = roster
-                .check_fallback(&agent.name, name)
-                .map_err(|error| PlanError::Fallback {
-                    agent: agent.name.clone(),
-                    error,
-                })?;
-            let named_by = match agent.fallback.as_deref() {
-                Some(roster_fallback) if roster_fallback == name => NamedBy::Roster,
-                _ => NamedBy::Call,
-            };
-            Ok(Some((fallback, named_by)))
-        }
-        // A resumed session leaves the roster's fallback out, too.
-        FallbackChoice::Roster if request.resume.is_none() => Ok(roster_fallback(roster, agent)),
-        FallbackChoice::Roster | FallbackChoice::None => Ok(None),
-    }
-}
-
-/// The routes of `agent`, one of the roster's, that the run may take.
-fn own_routes<'a>(roster: &Roster, agent: &'a Agent, request: &RunRequest) -> Result<Routes<&'a Route>, PlanError> {
-    let mut routes = agent.routes.as_ref();
-    if let Some(account) = &request.account {
-        roster.find_account(account).map_err(PlanError::NoAccount)?;
-        routes = routes
-            .filter(|route| &route.account == account)
-            .ok_or_else(|| PlanError::AccountDoesntOffer {
-                account: account.clone(),
-                agent: agent.name.clone(),
-                offered_by: agent.routes.iter().map(|route| route.account.clone()).collect(),
-                turned_off: roster.turned_off_on(account, &agent.name).cloned().map(Box::new),
-            })?;
-    }
-    if request.resume.is_some() && !routes.rest.is_empty() {
-        return Err(PlanError::ResumeNeedsAccount {
-            agent: agent.name.clone(),
-            accounts: routes.iter().map(|route| route.account.clone()).collect(),
-        });
-    }
-    // A chosen model belongs to one route's harness.
-    if request.model.is_some() {
-        routes.rest.clear();
-    }
-    let Some(effort) = request.effort else {
-        return Ok(routes);
-    };
-    routes
-        .clone()
-        .filter(|route| route.efforts.contains(&effort))
-        .ok_or_else(|| PlanError::EffortNotTaken {
-            agent: agent.name.clone(),
-            routes: routes
-                .iter()
-                .map(|route| RouteEfforts {
-                    account: route.account.clone(),
-                    harness: route.harness.clone(),
-                    takes: route.efforts.clone(),
-                })
-                .collect(),
-        })
-}
-
-/// The route as the run keeps it, with its model's variables expanded, so a
-/// missing variable is reported before anything starts and the record names
-/// the model the harness really gets.
-fn stored(roster: &Roster, route: &Route, env: &Env, role: RouteRole) -> Result<StoredRoute, Box<Unset>> {
-    let resolved = route.resolve(env).map_err(|var| Unset {
-        agent: route.agent.clone(),
-        account: route.account.clone(),
-        var,
-        role,
-    })?;
-    Ok(StoredRoute {
-        model: resolved.model,
+/// The route as the run keeps it. Only its model's variables are expanded, so
+/// a credential its env or args take from one is never written to run.json.
+fn stored(roster: &Roster, PlannedRoute { route, model }: PlannedRoute<'_>) -> StoredRoute {
+    StoredRoute {
+        model,
         ..StoredRoute::from((route, roster.account_of(route)))
-    })
+    }
 }
 
 #[cfg(test)]
@@ -356,10 +131,12 @@ fn stored(roster: &Roster, route: &Route, env: &Env, role: RouteRole) -> Result<
 )]
 mod tests {
     use super::*;
-    use crate::harness::BuiltIn;
-    use crate::roster::{Origin, Switch};
+    use crate::fixtures::{git, settings};
     use crate::roster_file;
-    use crate::testing::{git, settings};
+    use brigade_domain::harness::BuiltIn;
+    use brigade_domain::plan::{Blank, NamedBy, RouteEfforts, RouteRole, bare};
+    use brigade_domain::roster::{FallbackError, NoAccount, NoAgent, Origin, Switch, TurnOff};
+    use brigade_domain::vars::Env;
     use std::path::Path;
 
     /// reader runs on two accounts, and falls back to writer, which falls
@@ -458,7 +235,7 @@ mod tests {
     #[test]
     fn an_asked_effort_keeps_only_the_agents_routes_that_take_it_and_errors_when_none_does() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let asking = |effort| {
             plan(
@@ -484,7 +261,7 @@ mod tests {
         use Effort::*;
         assert_eq!(
             asking(Ultra).unwrap_err(),
-            PlanError::EffortNotTaken {
+            PlanError::Refused(Refusal::EffortNotTaken {
                 agent: "reader".into(),
                 routes: vec![
                     RouteEfforts {
@@ -498,14 +275,14 @@ mod tests {
                         takes: vec![Low, Medium, High],
                     },
                 ],
-            }
+            })
         );
     }
 
     #[test]
     fn a_chosen_model_keeps_only_the_first_route() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let run = plan(
             &roster,
@@ -528,7 +305,7 @@ mod tests {
     #[test]
     fn a_blank_model_or_session_the_call_names_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         for blank in ["", " "] {
             let refused = plan(
@@ -539,7 +316,11 @@ mod tests {
                     ..request("reader", dir.path())
                 },
             );
-            assert_eq!(refused.unwrap_err(), PlanError::Blank(Blank::Model), "{blank:?}");
+            assert_eq!(
+                refused.unwrap_err(),
+                PlanError::Refused(Refusal::Blank(Blank::Model)),
+                "{blank:?}"
+            );
             let refused = plan(
                 &roster,
                 &settings,
@@ -549,14 +330,18 @@ mod tests {
                     ..request("reader", dir.path())
                 },
             );
-            assert_eq!(refused.unwrap_err(), PlanError::Blank(Blank::Resume), "{blank:?}");
+            assert_eq!(
+                refused.unwrap_err(),
+                PlanError::Refused(Refusal::Blank(Blank::Resume)),
+                "{blank:?}"
+            );
         }
     }
 
     #[test]
     fn a_resumed_session_runs_on_the_account_the_call_names() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let resuming = |account: Option<&str>| {
             plan(
@@ -571,27 +356,27 @@ mod tests {
         };
         assert_eq!(
             resuming(None).unwrap_err(),
-            PlanError::ResumeNeedsAccount {
+            PlanError::Refused(Refusal::ResumeNeedsAccount {
                 agent: "reader".into(),
                 accounts: vec!["work".into(), "home".into()],
-            }
+            })
         );
         assert_eq!(routes(&resuming(Some("home")).unwrap()), [("reader", "home")]);
         assert_eq!(
             resuming(Some("side")).unwrap_err(),
-            PlanError::AccountDoesntOffer {
+            PlanError::Refused(Refusal::AccountDoesntOffer {
                 account: "side".into(),
                 agent: "reader".into(),
                 offered_by: vec!["work".into(), "home".into()],
                 turned_off: None,
-            }
+            })
         );
     }
 
     #[test]
     fn an_account_that_doesnt_exist_is_told_apart_from_one_that_doesnt_offer_the_agent() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let on = |agent: &str, account: &str| {
             let request = RunRequest {
@@ -602,26 +387,26 @@ mod tests {
         };
         assert_eq!(
             on("reader", "nope"),
-            PlanError::NoAccount(NoAccount::Unknown {
+            PlanError::Refused(Refusal::NoAccount(NoAccount::Unknown {
                 name: "nope".into(),
                 known: vec!["work".into(), "home".into(), "side".into()],
-            })
+            }))
         );
         assert_eq!(
             on("writer", "work"),
-            PlanError::AccountDoesntOffer {
+            PlanError::Refused(Refusal::AccountDoesntOffer {
                 account: "work".into(),
                 agent: "writer".into(),
                 offered_by: vec!["side".into()],
                 turned_off: None,
-            }
+            })
         );
     }
 
     #[test]
     fn a_fallbacks_routes_come_after_the_agents_own_and_its_own_fallback_is_not_followed() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let run = plan(&roster, &settings, request("reader", dir.path())).unwrap();
         assert_eq!(
@@ -644,7 +429,7 @@ mod tests {
     #[test]
     fn an_agent_cant_fall_back_to_itself_from_the_roster_or_from_the_call() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let falling_back_to = |name: &str| {
             let request = RunRequest {
@@ -652,7 +437,7 @@ mod tests {
                 ..request("reader", dir.path())
             };
             match plan(&roster, &settings, request) {
-                Err(PlanError::Fallback { agent, error }) => (agent, error),
+                Err(PlanError::Refused(Refusal::Fallback { agent, error })) => (agent, error),
                 other => panic!("not a fallback error: {other:?}"),
             }
         };
@@ -677,7 +462,7 @@ mod tests {
     #[test]
     fn an_agent_no_account_offers_is_refused_as_not_offered() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(
             &format!(
                 "{ROSTER}\n[[catalog]]\nname = \"spare\"\ndescription = \"A test agent\"\nmodels = {{ agy = \"m\" }}\n"
@@ -690,7 +475,7 @@ mod tests {
             harnesses: vec!["agy".into()],
         };
         let refused = plan(&roster, &settings, request("spare", dir.path())).unwrap_err();
-        assert_eq!(refused, PlanError::NoAgent(not_offered.clone()));
+        assert_eq!(refused, PlanError::Refused(Refusal::NoAgent(not_offered.clone())));
         let request = RunRequest {
             fallback: FallbackChoice::Agent("spare".into()),
             ..request("reader", dir.path())
@@ -698,17 +483,17 @@ mod tests {
         let refused = plan(&roster, &settings, request).unwrap_err();
         assert_eq!(
             refused,
-            PlanError::Fallback {
+            PlanError::Refused(Refusal::Fallback {
                 agent: "reader".into(),
                 error: FallbackError::NoAgent(not_offered),
-            }
+            })
         );
     }
 
     #[test]
     fn an_agent_or_account_the_roster_turned_off_is_refused_as_turned_off() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(
             r#"
             [[catalog]]
@@ -760,52 +545,52 @@ mod tests {
         };
         assert_eq!(
             refused(request("checker", dir.path())),
-            PlanError::NoAgent(NoAgent::TurnedOff {
+            PlanError::Refused(Refusal::NoAgent(NoAgent::TurnedOff {
                 name: "checker".into(),
                 by: vec![on("home", Switch::Enabled)],
-            })
+            }))
         );
         assert_eq!(
             refused(RunRequest {
                 fallback: FallbackChoice::Agent("writer".into()),
                 ..request("reader", dir.path())
             }),
-            PlanError::Fallback {
+            PlanError::Refused(Refusal::Fallback {
                 agent: "reader".into(),
                 error: FallbackError::NoAgent(NoAgent::TurnedOff {
                     name: "writer".into(),
                     by: vec![on("side", Switch::DisabledAgents)],
                 }),
-            }
+            })
         );
         assert_eq!(
             refused(RunRequest {
                 account: Some("home".into()),
                 ..request("reader", dir.path())
             }),
-            PlanError::NoAccount(NoAccount::TurnedOff {
+            PlanError::Refused(Refusal::NoAccount(NoAccount::TurnedOff {
                 name: "home".into(),
                 origin: Origin::BuiltIn,
-            })
+            }))
         );
         assert_eq!(
             refused(RunRequest {
                 account: Some("lab".into()),
                 ..request("reader", dir.path())
             }),
-            PlanError::AccountDoesntOffer {
+            PlanError::Refused(Refusal::AccountDoesntOffer {
                 account: "lab".into(),
                 agent: "reader".into(),
                 offered_by: vec!["work".into()],
                 turned_off: Some(Box::new(on("lab", Switch::DisabledAgents))),
-            }
+            })
         );
     }
 
     #[test]
     fn a_resumed_session_never_falls_back() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let resumed = |fallback| RunRequest {
             resume: Some("session-1".into()),
@@ -820,7 +605,7 @@ mod tests {
         );
         assert_eq!(
             plan(&roster, &settings, resumed(FallbackChoice::Agent("checker".into()))).unwrap_err(),
-            PlanError::FallbackWithResume
+            PlanError::Refused(Refusal::FallbackWithResume)
         );
         let two_accounts = RunRequest {
             resume: Some("session-1".into()),
@@ -829,7 +614,7 @@ mod tests {
         };
         assert_eq!(
             plan(&roster, &settings, two_accounts).unwrap_err(),
-            PlanError::FallbackWithResume,
+            PlanError::Refused(Refusal::FallbackWithResume),
             "refused before the run is asked which account its session is on"
         );
     }
@@ -839,7 +624,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let at_depth = |depth| {
-            let mut settings = settings(dir.path());
+            let (mut settings, _) = settings(dir.path());
             settings.depth = depth;
             plan(&roster, &settings, request("writer", dir.path())).map(|_| ())
         };
@@ -851,7 +636,7 @@ mod tests {
     fn a_run_cant_start_inside_codexs_sandbox() {
         let dir = tempfile::tempdir().unwrap();
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
-        let mut settings = settings(dir.path());
+        let (mut settings, _) = settings(dir.path());
         settings.in_codex_sandbox = true;
         assert_eq!(
             plan(&roster, &settings, request("writer", dir.path())).unwrap_err(),
@@ -862,7 +647,7 @@ mod tests {
     #[test]
     fn a_worktree_needs_a_write_run() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let in_a_worktree = |access, resume: Option<&str>| {
             let request = RunRequest {
@@ -873,10 +658,13 @@ mod tests {
             };
             plan(&roster, &settings, request).unwrap_err()
         };
-        assert_eq!(in_a_worktree(Access::ReadOnly, None), PlanError::WorktreeNeedsWrite);
+        assert_eq!(
+            in_a_worktree(Access::ReadOnly, None),
+            PlanError::Refused(Refusal::WorktreeNeedsWrite)
+        );
         assert_eq!(
             in_a_worktree(Access::Write, Some("session-1")),
-            PlanError::WorktreeWithResume,
+            PlanError::Refused(Refusal::WorktreeWithResume),
             "a session continues where it ran"
         );
     }
@@ -886,7 +674,7 @@ mod tests {
         let roster = roster_file::from_toml(NEEDS_VARIABLES, None).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let with = |set: &[&str], fallback: FallbackChoice| {
-            let mut settings = settings(dir.path());
+            let (mut settings, _) = settings(dir.path());
             settings.env = Env::from_pairs(set.iter().map(|name| (*name, "example-model-30b")));
             let request = RunRequest {
                 fallback,
@@ -895,7 +683,7 @@ mod tests {
             plan(&roster, &settings, request)
         };
         let unset = |set: &[&str], fallback: FallbackChoice| match with(set, fallback) {
-            Err(PlanError::UnsetVar(unset)) => (unset.var.name, unset.role),
+            Err(PlanError::Refused(Refusal::UnsetVar(unset))) => (unset.var.name, unset.role),
             other => panic!("not an unset variable: {other:?}"),
         };
 
@@ -947,12 +735,14 @@ mod tests {
         let variables = ["FIRST_MODEL", "SECOND_MODEL", "SPARE_MODEL", "OTHER_MODEL"];
         for lacking in [None].into_iter().chain(variables.map(Some)) {
             let set = variables.into_iter().filter(|name| Some(*name) != lacking);
-            let mut settings = settings(dir.path());
+            let (mut settings, _) = settings(dir.path());
             settings.env = Env::from_pairs(set.map(|name| (name, "example-model-30b")));
             for agent in roster.agents() {
                 let called = plan(&roster, &settings, request(&agent.name, dir.path()));
                 assert_eq!(
-                    bare(&roster, agent, &settings.env).map_err(PlanError::from),
+                    bare(&roster, agent, &settings.env)
+                        .map(|routes| routes.into_iter().map(|planned| stored(&roster, planned)).collect())
+                        .map_err(|unset| PlanError::Refused(Refusal::UnsetVar(unset))),
                     called.map(|run| run.routes),
                     "{} without {lacking:?}",
                     agent.name
@@ -970,7 +760,7 @@ mod tests {
     #[test]
     fn a_run_needs_a_directory_to_run_in() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let running_in = |cwd: &Path| plan(&roster, &settings, request("writer", cwd)).map(|run| run.cwd);
         let here = dir.path().canonicalize().unwrap();
@@ -994,7 +784,7 @@ mod tests {
     #[test]
     fn a_worktree_needs_a_repo_with_a_commit_that_has_the_directory_it_runs_in() {
         let dir = tempfile::tempdir().unwrap();
-        let settings = settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();
@@ -1030,5 +820,277 @@ mod tests {
         git(&repo, &["add", "-A"]);
         git(&repo, &["commit", "-q", "-m", "add deep"]);
         assert_eq!(in_a_worktree_from(&deep), Ok(true));
+    }
+
+    /// `lab` runs on first, whose harness can't continue a session, and on
+    /// second, and falls back to `spare`. Each route needs a variable of its
+    /// own, and none takes the ultra effort.
+    const REFUSES: &str = r#"
+        [[harness]]
+        name = "plain"
+        program = "plain-cli"
+        args = ["--model", "{model}"]
+        read_only_args = ["--read-only"]
+        write_args = ["--write"]
+        [harness.output]
+        format = "text"
+
+        [[account]]
+        name = "first"
+        harness = "plain"
+        [[account.agent]]
+        name = "lab"
+        model = "$FIRST_MODEL"
+        description = "A test agent"
+
+        [[account]]
+        name = "second"
+        harness = "codex"
+        [[account.agent]]
+        name = "lab"
+        model = "$SECOND_MODEL"
+        efforts = ["low"]
+        description = "A test agent"
+
+        [[account]]
+        name = "third"
+        harness = "codex"
+        [[account.agent]]
+        name = "spare"
+        model = "$SPARE_MODEL"
+        efforts = ["low"]
+        description = "A test agent"
+
+        [fallbacks]
+        lab = "spare"
+    "#;
+
+    /// A call, and what brigade was started with.
+    struct Call {
+        request: RunRequest,
+        in_codex_sandbox: bool,
+        depth: u32,
+        unset: Vec<&'static str>,
+    }
+
+    impl Call {
+        /// One that starts a run of `lab` in `dir`.
+        fn that_starts(dir: &Path) -> Call {
+            Call {
+                request: RunRequest {
+                    access: Access::Write,
+                    ..request("lab", dir)
+                },
+                in_codex_sandbox: false,
+                depth: 0,
+                unset: Vec::new(),
+            }
+        }
+
+        fn plan(self, roster: &Roster, dir: &Path) -> Result<NewRun, PlanError> {
+            let set = ["FIRST_MODEL", "SECOND_MODEL", "SPARE_MODEL"]
+                .into_iter()
+                .filter(|name| !self.unset.contains(name));
+            let (mut settings, _) = settings(dir);
+            settings.env = Env::from_pairs(set.map(|name| (name, "example-model-30b")));
+            settings.in_codex_sandbox = self.in_codex_sandbox;
+            settings.depth = self.depth;
+            plan(roster, &settings, self.request)
+        }
+    }
+
+    /// Something wrong with a call, and the refusal of a call with nothing
+    /// else wrong.
+    struct Wrong {
+        what: &'static str,
+        put: fn(&mut Call),
+        refused: fn(&PlanError) -> bool,
+    }
+
+    /// Everything a call can be refused for, in the order `plan` looks.
+    const WRONGS: [Wrong; 19] = [
+        Wrong {
+            what: "Codex's sandbox",
+            put: |call| call.in_codex_sandbox = true,
+            refused: |error| *error == PlanError::InCodexSandbox,
+        },
+        Wrong {
+            what: "the depth",
+            put: |call| call.depth = MAX_DEPTH,
+            refused: |error| matches!(error, PlanError::TooDeep { .. }),
+        },
+        Wrong {
+            what: "a blank model",
+            put: |call| call.request.model = Some(" ".into()),
+            refused: |error| *error == PlanError::Refused(Refusal::Blank(Blank::Model)),
+        },
+        Wrong {
+            what: "a blank session",
+            put: |call| call.request.resume = Some(" ".into()),
+            refused: |error| *error == PlanError::Refused(Refusal::Blank(Blank::Resume)),
+        },
+        Wrong {
+            what: "a read-only worktree",
+            put: |call| {
+                call.request.worktree = true;
+                call.request.access = Access::ReadOnly;
+            },
+            refused: |error| *error == PlanError::Refused(Refusal::WorktreeNeedsWrite),
+        },
+        Wrong {
+            what: "a worktree for a session",
+            put: |call| {
+                call.request.worktree = true;
+                call.request.resume = Some("session-1".into());
+            },
+            refused: |error| *error == PlanError::Refused(Refusal::WorktreeWithResume),
+        },
+        Wrong {
+            what: "a fallback for a session",
+            put: |call| {
+                call.request.resume = Some("session-1".into());
+                if call.request.fallback == FallbackChoice::Roster {
+                    call.request.fallback = FallbackChoice::Agent("spare".into());
+                }
+            },
+            refused: |error| *error == PlanError::Refused(Refusal::FallbackWithResume),
+        },
+        Wrong {
+            what: "the agent",
+            put: |call| call.request.agent = "nope".into(),
+            refused: |error| matches!(error, PlanError::Refused(Refusal::NoAgent(_))),
+        },
+        Wrong {
+            what: "the account",
+            put: |call| call.request.account = Some("nope".into()),
+            refused: |error| matches!(error, PlanError::Refused(Refusal::NoAccount(_))),
+        },
+        Wrong {
+            what: "an account without the agent",
+            put: |call| call.request.account = Some("third".into()),
+            refused: |error| matches!(error, PlanError::Refused(Refusal::AccountDoesntOffer { .. })),
+        },
+        Wrong {
+            what: "a session on either account",
+            put: |call| {
+                call.request.resume = Some("session-1".into());
+                call.request.account = None;
+            },
+            refused: |error| matches!(error, PlanError::Refused(Refusal::ResumeNeedsAccount { .. })),
+        },
+        Wrong {
+            what: "the effort",
+            put: |call| call.request.effort = Some(Effort::Ultra),
+            refused: |error| matches!(error, PlanError::Refused(Refusal::EffortNotTaken { .. })),
+        },
+        Wrong {
+            what: "the first route's variable",
+            put: |call| call.unset.push("FIRST_MODEL"),
+            refused: |error| matches!(error, PlanError::Refused(Refusal::UnsetVar(unset)) if unset.role == RouteRole::First),
+        },
+        Wrong {
+            what: "a later route's variable",
+            put: |call| call.unset.push("SECOND_MODEL"),
+            refused: |error| matches!(error, PlanError::Refused(Refusal::UnsetVar(unset)) if matches!(unset.role, RouteRole::Later { .. })),
+        },
+        Wrong {
+            what: "a harness that can't continue a session",
+            put: |call| {
+                call.request.resume = Some("session-1".into());
+                call.request.account = Some("first".into());
+            },
+            refused: |error| matches!(error, PlanError::Refused(Refusal::CantResume { .. })),
+        },
+        Wrong {
+            what: "the fallback",
+            put: |call| call.request.fallback = FallbackChoice::Agent("nope".into()),
+            refused: |error| matches!(error, PlanError::Refused(Refusal::Fallback { .. })),
+        },
+        Wrong {
+            what: "the fallback's variable",
+            put: |call| call.unset.push("SPARE_MODEL"),
+            refused: |error| matches!(error, PlanError::Refused(Refusal::UnsetVar(unset)) if matches!(unset.role, RouteRole::Fallback { .. })),
+        },
+        Wrong {
+            what: "the directory",
+            put: |call| call.request.cwd.push("gone"),
+            refused: |error| matches!(error, PlanError::BadCwd { .. }),
+        },
+        Wrong {
+            what: "a directory with no repo",
+            put: |call| call.request.worktree = true,
+            refused: |error| matches!(error, PlanError::Worktree(_)),
+        },
+    ];
+
+    #[test]
+    fn a_call_with_several_things_wrong_is_refused_for_the_first_of_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let roster = roster_file::from_toml(REFUSES, None).unwrap();
+        let started = Call::that_starts(dir.path()).plan(&roster, dir.path());
+        assert!(started.is_ok(), "{started:?}");
+
+        // A call that continues a session has one route, and is refused for a
+        // fallback or a worktree of any kind, so it can't have the wrong one.
+        let never_together = [
+            ("a fallback for a session", "a directory with no repo"),
+            ("a session on either account", "the fallback"),
+            ("a session on either account", "a directory with no repo"),
+            ("a later route's variable", "a harness that can't continue a session"),
+            ("a harness that can't continue a session", "the fallback"),
+            ("a harness that can't continue a session", "a directory with no repo"),
+        ];
+        for (at, first) in WRONGS.iter().enumerate() {
+            let mut call = Call::that_starts(dir.path());
+            (first.put)(&mut call);
+            let refusal = call.plan(&roster, dir.path()).unwrap_err();
+            assert!((first.refused)(&refusal), "{} alone: {refusal:?}", first.what);
+
+            for second in &WRONGS[at + 1..] {
+                if never_together.contains(&(first.what, second.what)) {
+                    continue;
+                }
+                let mut call = Call::that_starts(dir.path());
+                // The first goes in last, so it stands where both set an option.
+                (second.put)(&mut call);
+                (first.put)(&mut call);
+                let refusal = call.plan(&roster, dir.path()).unwrap_err();
+                assert!(
+                    (first.refused)(&refusal),
+                    "{} before {}: {refusal:?}",
+                    first.what,
+                    second.what
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_needs_its_account_even_where_another_option_leaves_one_route() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let roster = roster_file::from_toml(ROSTER, None).unwrap();
+        let resumed = || RunRequest {
+            resume: Some("session-1".into()),
+            ..request("reader", dir.path())
+        };
+        let only_work_takes_it = RunRequest {
+            effort: Some(Effort::Max),
+            ..resumed()
+        };
+        let one_routes_model = RunRequest {
+            model: Some("example-model-90b".into()),
+            ..resumed()
+        };
+        for request in [only_work_takes_it, one_routes_model] {
+            assert_eq!(
+                plan(&roster, &settings, request).unwrap_err(),
+                PlanError::Refused(Refusal::ResumeNeedsAccount {
+                    agent: "reader".into(),
+                    accounts: vec!["work".into(), "home".into()],
+                }),
+                "the session may be on either account"
+            );
+        }
     }
 }
