@@ -169,6 +169,8 @@ fn installed(dir: &Path) -> Result<Vec<PathBuf>, InstallError> {
             ours.push(path);
         }
     }
+    // A directory lists its files in no set order.
+    ours.sort();
     Ok(ours)
 }
 
