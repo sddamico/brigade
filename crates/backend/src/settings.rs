@@ -10,7 +10,7 @@ use std::time::Duration;
 /// Past this depth brigade refuses, so a team can't fan out without bound.
 pub const MAX_DEPTH: u32 = 2;
 
-pub const DEPTH_VAR: &str = "BRIGADE_DEPTH";
+pub(crate) const DEPTH_VAR: &str = "BRIGADE_DEPTH";
 pub const LEASE_VAR: &str = "BRIGADE_LEASE_SECS";
 
 /// The variables `Settings` reads beyond HOME, apart from CODEX_SANDBOX, which
@@ -143,11 +143,11 @@ impl Settings {
         })
     }
 
-    pub fn runs_dir(&self) -> PathBuf {
+    pub(crate) fn runs_dir(&self) -> PathBuf {
         self.state_dir.join("runs")
     }
 
-    pub fn worktrees_dir(&self) -> PathBuf {
+    pub(crate) fn worktrees_dir(&self) -> PathBuf {
         self.state_dir.join("worktrees")
     }
 }

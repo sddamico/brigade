@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 /// Prepended to read-only tasks. Claude Code and agy keep their shell on a
 /// read-only run, so the agent is told as well as restricted.
-pub const READ_ONLY_NOTE: &str =
+const READ_ONLY_NOTE: &str =
     "This is a read-only run: investigate and report back, but don't create, edit or delete files.\n\n";
 
 const CLAUDE_EDIT_TOOLS: &str = "Edit,Write,NotebookEdit";
@@ -183,7 +183,7 @@ pub struct Output {
 
 /// The attempt's output: its stdout and stderr, from their logs, and the files
 /// the invocation asked the harness to write.
-pub fn read_output(invocation: &Invocation, stdout: &Path, stderr: &Path, succeeded: bool) -> Output {
+pub(crate) fn read_output(invocation: &Invocation, stdout: &Path, stderr: &Path, succeeded: bool) -> Output {
     Output {
         stdout: read_lossy(stdout).unwrap_or_default(),
         stderr: read_lossy(stderr).unwrap_or_default(),

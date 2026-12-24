@@ -8,27 +8,28 @@
 //! and a worker whose lease lapses cancels its run. Stopping a forwarder
 //! subagent, or the session it belongs to, stops the waiting and so the work.
 
-use crate::access::Access;
 use crate::accounts::{ChangeError, Unreadable};
-use crate::effort::Effort;
 use crate::events::{self, LogError};
-use crate::harness::{self, Harness};
 use crate::json;
-use crate::limits::{Cause, Lifts, LimitInEffect, Scope};
 use crate::lock::{FileLock, is_held, lock, lock_dir, write_atomic};
 use crate::process::{Tree, is_alive, signal_name};
-use crate::roster;
-use crate::run_id::RunId;
-use crate::run_status::RunStatus;
 use crate::settings::Settings;
 use crate::stored::limit::{StoredCause, StoredLifts, scope};
 use crate::stored::roster::{StoredOrigin, StoredSwitch, StoredTurnOff};
 use crate::stored::text;
 use crate::time::DAY_SECS;
-use crate::vars::{Env, NeededBy, Resolved, UnsetVar, VarGap};
 #[cfg(test)]
 use crate::worktree::WorktreeState;
 use crate::worktree::{self, CantBranch, CreateError, Finish, Worktree, WorktreeReport};
+use brigade_domain::access::Access;
+use brigade_domain::effort::Effort;
+use brigade_domain::events::Kind as EventKind;
+use brigade_domain::harness::{self, Harness};
+use brigade_domain::limits::{Cause, Lifts, LimitInEffect, Scope};
+use brigade_domain::roster;
+use brigade_domain::run_id::RunId;
+use brigade_domain::run_status::RunStatus;
+use brigade_domain::vars::{Env, NeededBy, Resolved, UnsetVar, VarGap};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -132,19 +133,19 @@ pub struct StoredRoute {
 }
 
 impl StoredRoute {
-    pub fn supports(&self, effort: Effort) -> bool {
+    pub(crate) fn supports(&self, effort: Effort) -> bool {
         self.efforts.contains(&effort)
     }
 
     /// The effort a run asking for `asked` gets on this route: that one if
     /// the route takes it, otherwise the route's own.
-    pub fn effort_for(&self, asked: Option<Effort>) -> Option<Effort> {
+    pub(crate) fn effort_for(&self, asked: Option<Effort>) -> Option<Effort> {
         asked.filter(|effort| self.supports(*effort)).or(self.effort)
     }
 
     /// The model this route's account keeps the limits and usage of a run on
     /// `model` by: the id without any effort suffix.
-    pub fn limit_model<'a>(&self, model: &'a str) -> &'a str {
+    pub(crate) fn limit_model<'a>(&self, model: &'a str) -> &'a str {
         harness::model_id(&self.harness, model).model
     }
 }
@@ -305,7 +306,7 @@ impl RunRecord {
 
     /// The run's model on its route, expanded when the run started, with
     /// the route's env and args expanded now.
-    pub fn resolve(&self, env: &Env) -> Result<Resolved, UnsetVar> {
+    pub(crate) fn resolve(&self, env: &Env) -> Result<Resolved, UnsetVar> {
         let route = self.route();
         NeededBy::route(&route.agent, &route.account).resolve(self.model().to_string(), &route.env, &route.args, env)
     }
@@ -313,7 +314,7 @@ impl RunRecord {
     /// The worktree the run commits to or tidies when it ends: a write run's.
     /// A read-only run in a worktree, such as a review of a team member's
     /// work, leaves whatever is in it alone.
-    pub fn owned_worktree(&self) -> Option<&Worktree> {
+    pub(crate) fn owned_worktree(&self) -> Option<&Worktree> {
         self.worktree.as_ref().filter(|_| self.access == Access::Write)
     }
 
@@ -345,7 +346,7 @@ impl RunRecord {
 
     /// The model the run uses on `routes[route]`. A model chosen on the call
     /// belongs to the first route's harness.
-    pub fn model_on(&self, route: usize) -> &str {
+    pub(crate) fn model_on(&self, route: usize) -> &str {
         match (route, &self.asked_model) {
             (0, Some(model)) => model,
             _ => &self.route_at(route).model,
@@ -354,7 +355,7 @@ impl RunRecord {
 
     /// The model `model_on(route)` names, which its account keeps the
     /// model's limits and usage by.
-    pub fn model_meant_on(&self, route: usize) -> &str {
+    pub(crate) fn model_meant_on(&self, route: usize) -> &str {
         self.route_at(route).limit_model(self.model_on(route))
     }
 
@@ -366,7 +367,7 @@ impl RunRecord {
     }
 
     /// None leaves the effort to the harness's own default.
-    pub fn effort(&self) -> Option<Effort> {
+    pub(crate) fn effort(&self) -> Option<Effort> {
         self.route().effort_for(self.asked_effort)
     }
 
@@ -653,7 +654,7 @@ mod stored_error {
         Ok(serde_json::from_value(cause).ok())
     }
 
-    pub fn serialize<S: Serializer>(error: &RunError, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<S: Serializer>(error: &RunError, serializer: S) -> Result<S::Ok, S::Error> {
         let (unreadable, cause) = match error {
             RunError::Said(_) => (None, None),
             RunError::State(unreadable) | RunError::AdvisedState { unreadable, .. } => {
@@ -682,7 +683,7 @@ mod stored_error {
         .serialize(serializer)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<RunError, D::Error> {
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<RunError, D::Error> {
         let StoredError {
             error: said,
             unreadable,
@@ -764,8 +765,8 @@ impl Limited {
 /// A limited run's cause as its outcome has it: the harness's words go under
 /// `error`, where a failed run has its error.
 mod cause_as_error {
-    use crate::limits::{Cause, UsedUp};
     use crate::stored::limit::StoredUsedUp;
+    use brigade_domain::limits::{Cause, UsedUp};
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
     #[derive(Serialize, Deserialize)]
@@ -775,7 +776,7 @@ mod cause_as_error {
         Quota(#[serde(with = "StoredUsedUp")] UsedUp),
     }
 
-    pub fn serialize<S: Serializer>(cause: &Cause, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<S: Serializer>(cause: &Cause, serializer: S) -> Result<S::Ok, S::Error> {
         let written = match cause.clone() {
             Cause::Message(message) => Written::Error(message),
             Cause::Quota(quota) => Written::Quota(quota),
@@ -783,7 +784,7 @@ mod cause_as_error {
         written.serialize(serializer)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Cause, D::Error> {
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Cause, D::Error> {
         Ok(match Written::deserialize(deserializer)? {
             Written::Error(message) => Cause::Message(message),
             Written::Quota(quota) => Cause::Quota(quota),
@@ -989,7 +990,7 @@ impl RunDir {
     /// Claims a fresh run id for `agent` and creates its directory.
     /// Run dirs hold the task and the harness's whole transcript, so only the
     /// user can read them.
-    pub fn allocate(settings: &Settings, agent: &str) -> Result<(RunId, RunDir), String> {
+    pub(crate) fn allocate(settings: &Settings, agent: &str) -> Result<(RunId, RunDir), String> {
         let runs = settings.runs_dir();
         fs::create_dir_all(&runs).map_err(|e| format!("can't create {}: {e}", runs.display()))?;
         #[expect(
@@ -1015,7 +1016,7 @@ impl RunDir {
     }
 
     /// The run as it stands, which names the fallback's route once it has switched.
-    pub fn record(&self) -> Result<RunRecord, OpenError> {
+    pub(crate) fn record(&self) -> Result<RunRecord, OpenError> {
         let run = || self.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         let unreadable = |error: &dyn fmt::Display| OpenError::Unreadable {
             run: run(),
@@ -1044,7 +1045,7 @@ impl RunDir {
         }
     }
 
-    pub fn path(&self) -> &Path {
+    pub(crate) fn path(&self) -> &Path {
         &self.path
     }
 
@@ -1075,7 +1076,7 @@ impl RunDir {
     }
 
     /// What became of the run's worktree, once it ended, if it owned one.
-    pub fn worktree_report(&self) -> Result<Option<WorktreeReport>, FileError> {
+    pub(crate) fn worktree_report(&self) -> Result<Option<WorktreeReport>, FileError> {
         read(&self.file("worktree.json"))
     }
 
@@ -1411,21 +1412,21 @@ impl RunDir {
     }
 }
 
-/// A run as `plan::plan` checked it, which is the only way to one from
-/// outside the library; `start` adds its id, its worktree and when it started.
+/// A run as `plan::plan` checked it; `start` adds its id, its worktree and
+/// when it started.
 #[derive(Debug)]
 pub struct NewRun {
-    pub(crate) agent: String,
+    pub agent: String,
     /// Every route the run may take, in the order it tries them.
-    pub(crate) routes: Vec<StoredRoute>,
-    pub(crate) asked_model: Option<String>,
-    pub(crate) asked_effort: Option<Effort>,
-    pub(crate) access: Access,
-    pub(crate) cwd: PathBuf,
+    pub routes: Vec<StoredRoute>,
+    pub asked_model: Option<String>,
+    pub asked_effort: Option<Effort>,
+    pub access: Access,
+    pub cwd: PathBuf,
     /// Make the run a worktree of its own, from the HEAD of `cwd`'s repo.
-    pub(crate) worktree: bool,
-    pub(crate) resume: Option<String>,
-    pub(crate) wait: bool,
+    pub worktree: bool,
+    pub resume: Option<String>,
+    pub wait: bool,
 }
 
 /// What a run's agent is asked to do: the caller's words, trimmed, and never
@@ -1572,8 +1573,8 @@ fn spawn_worker(record: &RunRecord, dir: &RunDir, held: FileLock) -> Result<Chil
 }
 
 /// The event of a run that ended with `outcome`.
-fn finished(record: &RunRecord, outcome: &Outcome) -> events::Kind {
-    events::Kind::RunFinished {
+fn finished(record: &RunRecord, outcome: &Outcome) -> EventKind {
+    EventKind::RunFinished {
         run: record.id.clone(),
         agent: record.route().agent.clone(),
         account: record.route().account.clone(),
@@ -1597,21 +1598,21 @@ pub fn is_going(settings: &Settings, id: &RunId) -> bool {
 }
 
 /// A run as `brigade runs` and the account checks see it.
-pub struct Run {
-    pub record: RunRecord,
-    pub dir: RunDir,
-    pub state: State,
+pub(crate) struct Run {
+    pub(crate) record: RunRecord,
+    pub(crate) dir: RunDir,
+    pub(crate) state: State,
 }
 
 /// The runs in `status`, or every run when none is asked for, oldest first.
-pub fn list_in(settings: &Settings, status: Option<RunStatus>) -> Vec<Run> {
+pub(crate) fn list_in(settings: &Settings, status: Option<RunStatus>) -> Vec<Run> {
     let mut runs = list(settings);
     runs.retain(|run| status.is_none_or(|status| run.state.status() == status));
     runs
 }
 
 /// Every run brigade can read, oldest first.
-pub fn list(settings: &Settings) -> Vec<Run> {
+pub(crate) fn list(settings: &Settings) -> Vec<Run> {
     let mut runs: Vec<Run> = dirs(settings)
         .into_iter()
         .filter_map(|dir| {
@@ -1732,9 +1733,9 @@ fn short_token() -> u32 {
 mod tests {
     use super::*;
     use crate::fixtures::{git, neon, record, settings, waiting_run, waiting_run_on};
-    use crate::limits::{UsedUp, Window};
     use crate::process::pid;
     use crate::stored_fixtures;
+    use brigade_domain::limits::{UsedUp, Window};
     use serde_json::json;
 
     #[test]

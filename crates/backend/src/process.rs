@@ -19,7 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 const START_SLACK: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Default)]
-pub struct Tree {
+pub(crate) struct Tree {
     pids: BTreeSet<i32>,
     groups: BTreeSet<i32>,
     /// Each process's start time as `ps` gives it, which tells a process apart
@@ -30,7 +30,7 @@ pub struct Tree {
 impl Tree {
     /// `root` and its descendants as `ps` sees them now, or why it can't be
     /// read.
-    pub fn of(root: i32) -> Result<Tree, String> {
+    pub(crate) fn of(root: i32) -> Result<Tree, String> {
         Tree::default().relisted(root)
     }
 
@@ -47,7 +47,7 @@ impl Tree {
     /// `root`, the processes of this tree that are still running, and the
     /// descendants of each, as `ps` sees them now. A process whose parent has
     /// exited is found only through this tree.
-    pub fn relisted(&self, root: i32) -> Result<Tree, String> {
+    pub(crate) fn relisted(&self, root: i32) -> Result<Tree, String> {
         let table = process_table()?;
         let mut children: HashMap<i32, Vec<i32>> = HashMap::new();
         let mut group_of = HashMap::new();
@@ -81,14 +81,14 @@ impl Tree {
         Ok(tree)
     }
 
-    pub fn merge(&mut self, other: Tree) {
+    pub(crate) fn merge(&mut self, other: Tree) {
         self.pids.extend(other.pids);
         self.groups.extend(other.groups);
         self.starts.extend(other.starts);
     }
 
     /// The tree's processes with their start times, to save and stop later.
-    pub fn saved(&self) -> Vec<(i32, String)> {
+    pub(crate) fn saved(&self) -> Vec<(i32, String)> {
         let mut saved: Vec<(i32, String)> = self.starts.iter().map(|(&pid, start)| (pid, start.clone())).collect();
         saved.sort();
         saved
@@ -103,7 +103,11 @@ impl Tree {
     /// tree. The harness is then known by having started by `recorded`, when
     /// the worker noted its pid, or None once the harness is known to be gone.
     /// Returns how many processes it stopped.
-    pub fn kill_left(saved: &[(i32, String)], harness: i32, recorded: Option<SystemTime>) -> Result<usize, String> {
+    pub(crate) fn kill_left(
+        saved: &[(i32, String)],
+        harness: i32,
+        recorded: Option<SystemTime>,
+    ) -> Result<usize, String> {
         Ok(Tree::kill_listed(&process_table()?, saved, harness, recorded))
     }
 
@@ -148,7 +152,7 @@ impl Tree {
         group.len().saturating_add(outside.len())
     }
 
-    pub fn signal(&self, signal: libc::c_int) {
+    pub(crate) fn signal(&self, signal: libc::c_int) {
         // SAFETY: kill and killpg only send signals; a process that is already
         // gone just fails with ESRCH.
         unsafe {
@@ -167,22 +171,22 @@ impl Tree {
     clippy::expect_used,
     reason = "std makes it from the kernel's own pid_t, which is an i32"
 )]
-pub fn pid(id: u32) -> i32 {
+pub(crate) fn pid(id: u32) -> i32 {
     i32::try_from(id).expect("a pid fits in pid_t")
 }
 
 /// What it took to stop a harness.
 #[derive(Debug)]
-pub struct Stopped {
+pub(crate) struct Stopped {
     /// It exited on SIGTERM, before it had to be killed.
-    pub on_sigterm: bool,
+    pub(crate) on_sigterm: bool,
     /// Why its processes couldn't be listed, which left only its process group
     /// to stop.
-    pub unlisted: Option<String>,
+    pub(crate) unlisted: Option<String>,
 }
 
 /// SIGTERM to everything the harness started, then SIGKILL to whatever is left.
-pub fn stop(child: &mut Child, grace: Duration) -> Stopped {
+pub(crate) fn stop(child: &mut Child, grace: Duration) -> Stopped {
     let pid = pid(child.id());
     let mut unlisted = None;
     let mut listed = || {
@@ -222,7 +226,7 @@ const RELIST: Duration = Duration::from_millis(500);
 
 /// How a program `run_until` ran came to its end.
 #[derive(Debug)]
-pub enum Ended<T> {
+pub(crate) enum Ended<T> {
     /// It printed the line that answers, and was stopped then.
     Answered(T),
     /// It exited without that line, having printed this.
@@ -240,7 +244,7 @@ pub enum Ended<T> {
 /// session begun less than `RELIST` before the program exits, and any session
 /// of its own when `ps` can't be read. The program gets `input` on its stdin,
 /// which stays open while it runs. The error is why it couldn't start.
-pub fn run_until<T>(
+pub(crate) fn run_until<T>(
     command: &mut Command,
     input: Option<String>,
     answer: impl Fn(&str) -> Option<T>,
@@ -396,7 +400,7 @@ pub fn signal_name(signal: i32) -> String {
     name.to_string()
 }
 
-pub fn is_alive(pid: i32) -> bool {
+pub(crate) fn is_alive(pid: i32) -> bool {
     // SAFETY: signal 0 only checks that the process exists.
     let result = unsafe { libc::kill(pid, 0) };
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)

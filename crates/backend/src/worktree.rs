@@ -271,7 +271,7 @@ pub fn existing(settings: &Settings, cwd: &Path) -> Result<Option<Worktree>, Str
 /// Removes the worktree made for `run`, which has no record: whatever started
 /// it was killed first. One that isn't as it was made stays, and so does one
 /// that isn't `unused`.
-pub fn tidy_unrecorded(settings: &Settings, run: &RunId, unused: impl Fn(&Path) -> bool) {
+pub(crate) fn tidy_unrecorded(settings: &Settings, run: &RunId, unused: impl Fn(&Path) -> bool) {
     let repos = std::fs::read_dir(settings.worktrees_dir()).into_iter().flatten();
     for path in repos.flatten().map(|repo| repo.path().join(run.as_str())) {
         if path.is_dir()
@@ -308,7 +308,7 @@ pub fn short_sha(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-pub fn checkout_change(worktree: &Worktree) -> Option<CheckoutChange> {
+fn checkout_change(worktree: &Worktree) -> Option<CheckoutChange> {
     let branch = current_branch(&worktree.checkout).ok()?;
     if branch != worktree.checkout_branch {
         return Some(CheckoutChange::Branch {
@@ -323,7 +323,7 @@ pub fn checkout_change(worktree: &Worktree) -> Option<CheckoutChange> {
 
 /// The task's first line as the subject, so the branch's log says what each
 /// run did.
-pub fn commit_message(task: &str, run: &RunId, agent: &str, account: &str) -> String {
+pub(crate) fn commit_message(task: &str, run: &RunId, agent: &str, account: &str) -> String {
     format!(
         "{}\n\nbrigade run {run}: {agent} on the {account} account\n",
         subject(task)
@@ -534,7 +534,7 @@ fn tidy(worktree: &Worktree) -> WorktreeState {
 /// Whoever did this before may have been killed once the worktree was gone and
 /// before its branch was, so a worktree that isn't there only has its branch
 /// left to remove.
-pub fn remove_if_clean(worktree: &Worktree, base: &str) -> WorktreeState {
+pub(crate) fn remove_if_clean(worktree: &Worktree, base: &str) -> WorktreeState {
     let there = worktree.path.exists();
     let clean = !there || has_changes(&worktree.path).is_ok_and(|changes| !changes);
     let at_base = |dir: &Path, at: &str| git(dir, &["rev-parse", at]).is_ok_and(|commit| commit.trim() == base);
@@ -677,7 +677,7 @@ fn printed(args: &[&str], output: &Output) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::git_fixture::git as run_git;
+    use crate::fixtures::git as run_git;
     use crate::json;
     use crate::settings::Probes;
     use crate::stored_fixtures;

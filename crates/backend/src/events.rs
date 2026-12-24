@@ -150,7 +150,7 @@ fn append(state_dir: &Path, file: &LogFile, kinds: Vec<Kind>, now: u64) -> Resul
 }
 
 /// Appends a `run_finished` for each of `runs` that the log doesn't have yet.
-pub fn runs_finished(settings: &Settings, runs: Vec<Kind>) -> Result<(), LogError> {
+pub(crate) fn runs_finished(settings: &Settings, runs: Vec<Kind>) -> Result<(), LogError> {
     let state_dir = &settings.state_dir;
     let _lock = lock(state_dir)?;
     append(state_dir, &read(state_dir)?, runs, settings.now())
@@ -202,7 +202,7 @@ fn limits(settings: &Settings, roster: &Roster, at: At<'_>) -> (BTreeMap<LimitKe
 
 /// Drops lines older than `keep`, but never the newest, so ids keep counting
 /// up from it.
-pub fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError> {
+pub(crate) fn prune(settings: &Settings, keep: Duration) -> Result<(), LogError> {
     let state_dir = &settings.state_dir;
     let _lock = lock(state_dir)?;
     let text = read_text(state_dir)?;

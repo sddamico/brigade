@@ -8,16 +8,16 @@ use brigade_domain::effort::Effort;
 use brigade_domain::harness::{BuiltIn, Harness};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-pub fn serialize<S: Serializer>(harness: &Harness, serializer: S) -> Result<S::Ok, S::Error> {
+pub(crate) fn serialize<S: Serializer>(harness: &Harness, serializer: S) -> Result<S::Ok, S::Error> {
     StoredHarness::serialize(harness, serializer)
 }
 
-pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Harness, D::Error> {
+pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Harness, D::Error> {
     StoredHarness::deserialize(deserializer)
 }
 
 /// A roster file's `[[harness]]` entries.
-pub fn customs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<CustomHarness>, D::Error> {
+pub(crate) fn customs<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<CustomHarness>, D::Error> {
     #[derive(Deserialize)]
     #[serde(transparent)]
     struct Entry(#[serde(with = "StoredCustomHarness")] CustomHarness);

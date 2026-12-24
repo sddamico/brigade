@@ -3,14 +3,8 @@
 use crate::accounts::{self, ChangeError, Unreadable, Update};
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::json;
-use crate::limits::{
-    AccountState, At, Availability, Cause, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Usage, UsageStatus, WEEK_MINS,
-    Window,
-};
 use crate::process::{SignalTrap, Tree, pid, stop};
-use crate::roster::TurnOff;
 use crate::roster_file;
-use crate::run_id::RunId;
 use crate::runs::{
     CancelReason, HarnessEnd, HarnessSession, LeftBehind, Limited, Outcome, POLL, RunDir, RunError, RunRecord,
     StoredRoute, TERM_GRACE, TurnedOffRoute, Waited, WaitedOn, Warned, Why, is_going, running,
@@ -19,6 +13,12 @@ use crate::settings::{DEPTH_VAR, Settings};
 use crate::usage;
 use crate::worker_log::WorkerLog;
 use crate::worktree::{self, Finish};
+use brigade_domain::limits::{
+    AccountState, At, Availability, Cause, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Usage, UsageStatus, WEEK_MINS,
+    Window,
+};
+use brigade_domain::roster::TurnOff;
+use brigade_domain::run_id::RunId;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -218,7 +218,7 @@ enum Holding {
 
 /// What keeps a route from taking a run, as `look_over` reads it, for the
 /// worker's own `Held` and for what a listing shows of a route.
-pub(crate) trait Holds {
+pub trait Holds {
     /// Whether it's the account running as many runs as it takes, which a
     /// run waits out, rather than a limit.
     fn is_full(&self) -> bool;
@@ -231,7 +231,7 @@ impl Holds for Held {
 }
 
 /// How a look at a run's routes came out.
-pub(crate) enum Look<H> {
+pub enum Look<H> {
     /// A route had capacity. The worker's look took its slot, and the run's
     /// record names the route.
     Free,
@@ -246,7 +246,7 @@ pub(crate) enum Look<H> {
 /// The fallback's routes are looked at only once every own route is limited.
 /// A full route frees a slot when a run on it ends, so the run waits there
 /// rather than hand its task to another agent.
-pub(crate) fn look_over<H: Holds, E>(
+pub fn look_over<H: Holds, E>(
     own: usize,
     routes: usize,
     mut look_at: impl FnMut(usize, &[H]) -> Result<Option<H>, E>,
@@ -318,7 +318,7 @@ pub struct Hold {
 /// What a waiting run waits on now, by the rule its worker looks by; None when
 /// its worker's next look takes a free route, or ends the run because every
 /// route is limited and it won't wait them out.
-pub fn waiting_for(settings: &Settings, record: &RunRecord) -> Result<Option<Hold>, Unreadable> {
+pub(crate) fn waiting_for(settings: &Settings, record: &RunRecord) -> Result<Option<Hold>, Unreadable> {
     Ok(holding_now(settings, record)?
         .filter(|holding| match holding {
             Holding::Slot { .. } | Holding::TurnedOff(_) => true,
@@ -330,7 +330,7 @@ pub fn waiting_for(settings: &Settings, record: &RunRecord) -> Result<Option<Hol
 /// What a run that hasn't taken a slot yet will wait on: None when a route is
 /// free, and also when every route is limited and the run won't wait them out,
 /// since its worker then ends it as limited.
-pub fn will_wait_for(settings: &Settings, record: &RunRecord) -> Result<Option<Hold>, Unreadable> {
+pub(crate) fn will_wait_for(settings: &Settings, record: &RunRecord) -> Result<Option<Hold>, Unreadable> {
     Ok(holding_now(settings, record)?
         .filter(|holding| holding.waits(record.wait))
         .map(|holding| hold_on(record, holding)))
@@ -904,10 +904,10 @@ mod route_choice;
 mod tests {
     use super::*;
     use crate::fixtures::{neon, settings, waiting_run, waiting_run_on};
-    use crate::limits::Reset;
-    use crate::roster::{Origin, Switch};
-    use crate::run_id::RunId;
     use crate::runs::State;
+    use brigade_domain::limits::Reset;
+    use brigade_domain::roster::{Origin, Switch};
+    use brigade_domain::run_id::RunId;
 
     /// Claims the slot on the run's first route as the worker does: what holds
     /// it back, or None once it has taken the slot.

@@ -356,10 +356,10 @@ fn stored(roster: &Roster, route: &Route, env: &Env, role: RouteRole) -> Result<
 )]
 mod tests {
     use super::*;
-    use crate::fixtures::{git, settings};
     use crate::harness::BuiltIn;
     use crate::roster::{Origin, Switch};
     use crate::roster_file;
+    use crate::testing::{git, settings};
     use std::path::Path;
 
     /// reader runs on two accounts, and falls back to writer, which falls
@@ -458,7 +458,7 @@ mod tests {
     #[test]
     fn an_asked_effort_keeps_only_the_agents_routes_that_take_it_and_errors_when_none_does() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let asking = |effort| {
             plan(
@@ -505,7 +505,7 @@ mod tests {
     #[test]
     fn a_chosen_model_keeps_only_the_first_route() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let run = plan(
             &roster,
@@ -528,7 +528,7 @@ mod tests {
     #[test]
     fn a_blank_model_or_session_the_call_names_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         for blank in ["", " "] {
             let refused = plan(
@@ -556,7 +556,7 @@ mod tests {
     #[test]
     fn a_resumed_session_runs_on_the_account_the_call_names() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let resuming = |account: Option<&str>| {
             plan(
@@ -591,7 +591,7 @@ mod tests {
     #[test]
     fn an_account_that_doesnt_exist_is_told_apart_from_one_that_doesnt_offer_the_agent() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let on = |agent: &str, account: &str| {
             let request = RunRequest {
@@ -621,7 +621,7 @@ mod tests {
     #[test]
     fn a_fallbacks_routes_come_after_the_agents_own_and_its_own_fallback_is_not_followed() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let run = plan(&roster, &settings, request("reader", dir.path())).unwrap();
         assert_eq!(
@@ -644,7 +644,7 @@ mod tests {
     #[test]
     fn an_agent_cant_fall_back_to_itself_from_the_roster_or_from_the_call() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let falling_back_to = |name: &str| {
             let request = RunRequest {
@@ -677,7 +677,7 @@ mod tests {
     #[test]
     fn an_agent_no_account_offers_is_refused_as_not_offered() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(
             &format!(
                 "{ROSTER}\n[[catalog]]\nname = \"spare\"\ndescription = \"A test agent\"\nmodels = {{ agy = \"m\" }}\n"
@@ -708,7 +708,7 @@ mod tests {
     #[test]
     fn an_agent_or_account_the_roster_turned_off_is_refused_as_turned_off() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(
             r#"
             [[catalog]]
@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn a_resumed_session_never_falls_back() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let resumed = |fallback| RunRequest {
             resume: Some("session-1".into()),
@@ -839,7 +839,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let at_depth = |depth| {
-            let (mut settings, _) = settings(dir.path());
+            let mut settings = settings(dir.path());
             settings.depth = depth;
             plan(&roster, &settings, request("writer", dir.path())).map(|_| ())
         };
@@ -851,7 +851,7 @@ mod tests {
     fn a_run_cant_start_inside_codexs_sandbox() {
         let dir = tempfile::tempdir().unwrap();
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
-        let (mut settings, _) = settings(dir.path());
+        let mut settings = settings(dir.path());
         settings.in_codex_sandbox = true;
         assert_eq!(
             plan(&roster, &settings, request("writer", dir.path())).unwrap_err(),
@@ -862,7 +862,7 @@ mod tests {
     #[test]
     fn a_worktree_needs_a_write_run() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let in_a_worktree = |access, resume: Option<&str>| {
             let request = RunRequest {
@@ -886,7 +886,7 @@ mod tests {
         let roster = roster_file::from_toml(NEEDS_VARIABLES, None).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let with = |set: &[&str], fallback: FallbackChoice| {
-            let (mut settings, _) = settings(dir.path());
+            let mut settings = settings(dir.path());
             settings.env = Env::from_pairs(set.iter().map(|name| (*name, "example-model-30b")));
             let request = RunRequest {
                 fallback,
@@ -947,7 +947,7 @@ mod tests {
         let variables = ["FIRST_MODEL", "SECOND_MODEL", "SPARE_MODEL", "OTHER_MODEL"];
         for lacking in [None].into_iter().chain(variables.map(Some)) {
             let set = variables.into_iter().filter(|name| Some(*name) != lacking);
-            let (mut settings, _) = settings(dir.path());
+            let mut settings = settings(dir.path());
             settings.env = Env::from_pairs(set.map(|name| (name, "example-model-30b")));
             for agent in roster.agents() {
                 let called = plan(&roster, &settings, request(&agent.name, dir.path()));
@@ -970,7 +970,7 @@ mod tests {
     #[test]
     fn a_run_needs_a_directory_to_run_in() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let running_in = |cwd: &Path| plan(&roster, &settings, request("writer", cwd)).map(|run| run.cwd);
         let here = dir.path().canonicalize().unwrap();
@@ -994,7 +994,7 @@ mod tests {
     #[test]
     fn a_worktree_needs_a_repo_with_a_commit_that_has_the_directory_it_runs_in() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = settings(dir.path());
+        let settings = settings(dir.path());
         let roster = roster_file::from_toml(ROSTER, None).unwrap();
         let repo = dir.path().join("repo");
         std::fs::create_dir_all(&repo).unwrap();

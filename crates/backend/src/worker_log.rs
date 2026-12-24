@@ -28,6 +28,7 @@ impl WorkerLog {
 
     /// One line, after the local time it was written.
     pub(crate) fn note(&self, line: &str) {
+        #[expect(clippy::disallowed_methods, reason = "a worker's stderr is worker.log")]
         #[expect(
             clippy::let_underscore_must_use,
             reason = "there's nowhere left to say that the log can't be written, and a run mustn't end over it"

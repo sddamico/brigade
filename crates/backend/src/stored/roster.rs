@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 #[serde(remote = "RosterFile", deny_unknown_fields)]
-pub struct StoredRosterFile {
+pub(crate) struct StoredRosterFile {
     #[serde(default, deserialize_with = "map")]
     benchmark_sources: BTreeMap<String, SourceEntry>,
     #[serde(default, deserialize_with = "list")]
@@ -191,7 +191,7 @@ where
 /// The key and the file, as a run's record names them.
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "TurnOff")]
-pub struct StoredTurnOff {
+pub(crate) struct StoredTurnOff {
     account: String,
     #[serde(rename = "key", with = "StoredSwitch")]
     by: Switch,
@@ -201,7 +201,7 @@ pub struct StoredTurnOff {
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Switch", rename_all = "snake_case")]
-pub enum StoredSwitch {
+pub(crate) enum StoredSwitch {
     Enabled,
     DisabledAgents,
 }
@@ -209,7 +209,7 @@ pub enum StoredSwitch {
 /// The file's path, and null for the built-in roster.
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Origin", untagged)]
-pub enum StoredOrigin {
+pub(crate) enum StoredOrigin {
     BuiltIn,
     User(String),
 }

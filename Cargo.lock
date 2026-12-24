@@ -129,6 +129,7 @@ version = "0.21.9"
 dependencies = [
  "brigade-domain",
  "libc",
+ "proptest",
  "serde",
  "serde_json",
  "tempfile",

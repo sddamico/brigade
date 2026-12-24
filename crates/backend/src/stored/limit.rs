@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 
 /// A scope as the model it's on, and null for the whole account. A field for
 /// one is left out for the whole account.
-pub mod scope {
+pub(crate) mod scope {
     use brigade_domain::limits::Scope;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub fn serialize<S: Serializer>(scope: &Scope, serializer: S) -> Result<S::Ok, S::Error> {
+    pub(crate) fn serialize<S: Serializer>(scope: &Scope, serializer: S) -> Result<S::Ok, S::Error> {
         let model = match scope {
             Scope::Account => None,
             Scope::Model(model) => Some(model),
@@ -22,7 +22,7 @@ pub mod scope {
         model.serialize(serializer)
     }
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Scope, D::Error> {
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Scope, D::Error> {
         let model = Option::<String>::deserialize(deserializer)?;
         Ok(model.map_or(Scope::Account, Scope::Model))
     }
@@ -31,14 +31,14 @@ pub mod scope {
 /// A cause as its `message` or `quota`.
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Cause", rename = "Cause", rename_all = "snake_case")]
-pub enum StoredCause {
+pub(crate) enum StoredCause {
     Message(String),
     Quota(#[serde(with = "StoredUsedUp")] UsedUp),
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "UsedUp")]
-pub struct StoredUsedUp {
+pub(crate) struct StoredUsedUp {
     name: String,
     #[serde(default, skip_serializing_if = "Window::is_unnamed", with = "StoredWindow")]
     window: Window,
@@ -47,7 +47,7 @@ pub struct StoredUsedUp {
 /// When a limit lifts, as one of `until`, `retry_at` and `probe`.
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Lifts", rename = "Lifts", rename_all = "snake_case")]
-pub enum StoredLifts {
+pub(crate) enum StoredLifts {
     Until(u64),
     RetryAt(u64),
     Probe(#[serde(with = "text")] RunId),
@@ -55,7 +55,7 @@ pub enum StoredLifts {
 
 #[derive(Serialize, Deserialize)]
 #[serde(remote = "Window", rename_all = "snake_case")]
-pub enum StoredWindow {
+pub(crate) enum StoredWindow {
     Minutes(u64),
     Named(String),
     Unnamed,

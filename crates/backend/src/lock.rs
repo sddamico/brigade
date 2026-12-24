@@ -7,11 +7,11 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub struct FileLock {
+pub(crate) struct FileLock {
     file: fs::File,
 }
 
-pub fn lock(path: &Path) -> Result<FileLock, String> {
+pub(crate) fn lock(path: &Path) -> Result<FileLock, String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
     }
@@ -25,7 +25,7 @@ pub fn lock(path: &Path) -> Result<FileLock, String> {
 }
 
 /// A lock on directory `dir` itself, which needs no write access to it.
-pub fn lock_dir(dir: &Path) -> Result<FileLock, String> {
+pub(crate) fn lock_dir(dir: &Path) -> Result<FileLock, String> {
     let file = fs::File::open(dir).map_err(|e| format!("can't open {}: {e}", dir.display()))?;
     hold(file, dir)
 }
@@ -40,7 +40,7 @@ fn hold(file: fs::File, path: &Path) -> Result<FileLock, String> {
 
 /// Whether a process holds the lock on the file `path`, or None when there's
 /// no file there to hold.
-pub fn is_held(path: &Path) -> Option<bool> {
+pub(crate) fn is_held(path: &Path) -> Option<bool> {
     let file = fs::File::open(path).ok()?;
     // SAFETY: flock on a file descriptor this function owns, which it closes,
     // and so unlocks, as it returns.

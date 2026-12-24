@@ -4,12 +4,12 @@
 //! together, and nobody else pairs a run's state with what holds it.
 
 use crate::accounts::{self, Unreadable};
-use crate::limits::{At, Scope};
-use crate::run_status::RunStatus;
 use crate::runs::{self, Limited, OpenError, Outcome, Run, RunDir, RunRecord, State, StoredRoute, Warning};
 use crate::settings::Settings;
 use crate::worker::{self, Hold};
 use crate::worktree::WorktreeReport;
+use brigade_domain::limits::{At, Scope};
+use brigade_domain::run_status::RunStatus;
 use std::path::PathBuf;
 
 /// A run where it stands, with everything there is to say about it.
@@ -156,10 +156,10 @@ mod tests {
     use crate::fixtures::{FixedClock, neon, settings, waiting_run_on};
     use crate::json;
     use crate::lock::write_atomic;
-    use crate::run_id::RunId;
     use crate::runs::{LeftBehind, RunError, Why};
     use crate::worker::Held;
     use crate::worktree::WorktreeState;
+    use brigade_domain::run_id::RunId;
     use std::fs;
 
     const FULL: Held = Held::Full { max_runs: 1 };

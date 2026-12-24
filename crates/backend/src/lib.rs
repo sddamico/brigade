@@ -9,18 +9,20 @@ pub mod accounts;
 pub mod events;
 #[cfg(test)]
 mod fixtures;
-#[cfg(test)]
-mod git_fixture;
 pub mod install;
 pub mod invocation;
 pub mod json;
 pub mod lock;
 pub mod process;
 pub mod roster_file;
+pub mod runs;
 pub mod settings;
-pub mod stored;
+pub mod standing;
+mod stored;
 #[cfg(test)]
 mod stored_fixtures;
 pub mod time;
 pub mod usage;
+pub mod worker;
+mod worker_log;
 pub mod worktree;
