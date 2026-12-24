@@ -4,6 +4,7 @@
 //! one is `invocation::custom`'s job.
 
 use crate::effort::Effort;
+use crate::stored::text;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -19,7 +20,7 @@ pub struct CustomHarness {
     /// argument; without it the task goes on stdin.
     pub args: Vec<String>,
     /// The levels of brigade's scale the CLI takes; none means no `--effort`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "text")]
     pub efforts: Vec<Effort>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub effort_args: Vec<String>,

@@ -7,6 +7,7 @@ use crate::custom::CustomHarness;
 use crate::effort::{self, Effort};
 use crate::harness::{self, BuiltIn, Harness, Host};
 use crate::names::{NAME_RULE, is_valid_name};
+use crate::stored::text;
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, is_blank};
 use crate::words::listing;
 use serde::{Deserialize, Serialize};
@@ -621,7 +622,7 @@ struct BenchmarkEntry {
     cost_per_task: Option<f64>,
     #[serde(default)]
     minutes_per_task: Option<f64>,
-    #[serde(default)]
+    #[serde(default, with = "text")]
     effort: Option<Effort>,
 }
 
@@ -651,7 +652,7 @@ struct CatalogEntry {
     models: BTreeMap<String, String>,
     /// Harness name to the efforts the model takes there: the harness's own
     /// where unset, and none where empty.
-    #[serde(default)]
+    #[serde(default, with = "text")]
     efforts: BTreeMap<String, Vec<Effort>>,
 }
 
@@ -734,11 +735,11 @@ struct OwnAgent {
     #[serde(default)]
     harness: Option<String>,
     model: String,
-    #[serde(default)]
+    #[serde(default, with = "text")]
     effort: Option<Effort>,
     /// The efforts its model takes: its harness's own when unset, and none when
     /// empty.
-    #[serde(default)]
+    #[serde(default, with = "text")]
     efforts: Option<Vec<Effort>>,
     description: String,
     #[serde(default)]
@@ -1975,6 +1976,55 @@ mod tests {
     fn rejects_unknown_fields() {
         let file = user_roster("[[account]]\nname = \"x\"\nsandbox = \"none\"\n");
         assert!(matches!(Roster::load(file.path()), Err(RosterError::Parse { .. })));
+    }
+
+    #[test]
+    fn an_effort_brigade_doesnt_know_is_refused_by_its_place_in_the_file() {
+        let catalog = "[[catalog]]\nname = \"n\"\ndescription = \"d\"\nmodels = { claude = \"m\" }\n";
+        let own = "[[account]]\nname = \"x\"\nharness = \"claude\"\n[[account.agent]]\nname = \"n\"\nmodel = \"m\"\n";
+        let harness = "[[harness]]\nname = \"h\"\nprogram = \"h\"\nargs = []\n";
+        let unknown = |name: &str| {
+            format!("unknown variant `{name}`, expected one of `low`, `medium`, `high`, `xhigh`, `max`, `ultra`")
+        };
+        for (before, line, at, problem) in [
+            (
+                catalog,
+                "efforts = { claude = [\"low\", \"hgih\"] }",
+                "\"hgih\"",
+                unknown("hgih"),
+            ),
+            (
+                catalog,
+                "benchmark = { source = \"aa\", intelligence = 1.0, effort = \"Low\" }",
+                "\"Low\"",
+                unknown("Low"),
+            ),
+            (own, "effort = \"\"", "\"\"", unknown("")),
+            (own, "effort = 3", "3", "wanted string or table".into()),
+            (own, "efforts = [\"extreme\"]", "\"extreme\"", unknown("extreme")),
+            (
+                own,
+                "efforts = \"low\"",
+                "\"low\"",
+                "invalid type: string \"low\", expected a sequence".into(),
+            ),
+            (harness, "efforts = [\"none\"]", "\"none\"", unknown("none")),
+        ] {
+            let number = before.lines().count() + 1;
+            let column = line.find(at).unwrap();
+            let marks = format!("{}{}", " ".repeat(column), "^".repeat(at.len()));
+            let error = Roster::from_toml(&format!("{before}{line}\n"), None)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                format!(
+                    "built-in roster: TOML parse error at line {number}, column {}\n  |\n{number} | {line}\n  | \
+                     {marks}\n{problem}\n",
+                    column + 1
+                )
+            );
+        }
     }
 
     /// The subject and problem of the error a user roster doesn't load with,

@@ -4,13 +4,12 @@
 //! the runs directory.
 
 use crate::names::is_valid_name;
-use serde::{Deserialize, Serialize};
-use std::fmt;
+use crate::prelude::*;
+use core::fmt;
 
 const TOKEN_DIGITS: usize = 6;
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RunId(String);
 
 #[derive(Debug, PartialEq)]
@@ -32,7 +31,7 @@ impl RunId {
 
     /// The id of a run of `agent`, a name the roster accepted, told apart
     /// from the agent's other runs by `token`'s low 24 bits.
-    pub(crate) fn new(agent: &str, token: u32) -> RunId {
+    pub fn new(agent: &str, token: u32) -> RunId {
         RunId(format!("{agent}-{:06x}", token & 0xff_ffff))
     }
 
@@ -44,14 +43,6 @@ impl RunId {
 impl fmt::Display for RunId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
-    }
-}
-
-impl TryFrom<String> for RunId {
-    type Error = InvalidRunId;
-
-    fn try_from(text: String) -> Result<RunId, InvalidRunId> {
-        RunId::parse(&text)
     }
 }
 
@@ -71,7 +62,7 @@ impl fmt::Display for InvalidRunId {
     }
 }
 
-impl std::error::Error for InvalidRunId {}
+impl core::error::Error for InvalidRunId {}
 
 #[cfg(test)]
 mod tests {

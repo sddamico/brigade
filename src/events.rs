@@ -12,6 +12,7 @@ use crate::roster::Roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
+use crate::stored::text;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -35,9 +36,11 @@ pub struct Event {
 pub enum Kind {
     /// A run recorded its outcome: done, failed, limited or cancelled.
     RunFinished {
+        #[serde(with = "text")]
         run: RunId,
         agent: String,
         account: String,
+        #[serde(with = "text")]
         state: RunStatus,
     },
     /// A usage limit took effect, on one model or with no model on the whole
@@ -1062,6 +1065,25 @@ mod tests {
         assert!(reconcile(&settings, &roster, at_going(1_200)).unwrap().is_empty());
         expected.push(("claude".to_string(), EventName::LimitLifted));
         assert_eq!(logged(), expected);
+    }
+
+    #[test]
+    fn a_finished_runs_line_with_an_id_or_state_brigade_doesnt_know_is_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let finished = |id: u64, run: &str, state: &str| {
+            format!(
+                r#"{{"id":{id},"at":1000,"name":"run_finished","data":{{"run":"{run}","agent":"neon","account":"agy","state":"{state}"}}}}"#
+            )
+        };
+        let lines = [
+            finished(1, "neon-000001", "done"),
+            finished(2, "../neon", "done"),
+            finished(3, "neon-000003", "Done"),
+            finished(4, "neon-000004", "lost"),
+        ];
+        write_atomic(&log_file(dir.path()), lines.join("\n").as_bytes()).unwrap();
+        let read: Vec<u64> = read(dir.path()).unwrap().events.iter().map(|event| event.id).collect();
+        assert_eq!(read, [1, 4]);
     }
 
     #[test]

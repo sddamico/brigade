@@ -20,8 +20,8 @@ use crate::roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
+use crate::stored::text;
 use crate::time::DAY_SECS;
-
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, VarGap};
 #[cfg(test)]
 use crate::worktree::WorktreeState;
@@ -62,6 +62,7 @@ pub const RUN_RECORD_VERSION: u32 = 2;
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunRecord {
     pub version: u32,
+    #[serde(with = "text")]
     pub id: RunId,
     /// Every route the run may take, in order: the agent's routes, then its
     /// fallback's. Each look for a slot starts from the first again, so a
@@ -74,8 +75,9 @@ pub struct RunRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub asked_model: Option<String>,
     /// The effort the call asked for, which carries over to a route that takes it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "text")]
     pub asked_effort: Option<Effort>,
+    #[serde(with = "text")]
     pub access: Access,
     pub cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -113,9 +115,10 @@ pub struct StoredRoute {
     /// With its variables expanded when the run started.
     pub model: String,
     /// The roster's effort for the route; None leaves it to the harness.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "text")]
     pub effort: Option<Effort>,
     /// The efforts the route takes: its model's in its harness.
+    #[serde(with = "text")]
     pub efforts: Vec<Effort>,
     /// As the roster writes them; the worker expands their variables.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -227,7 +230,10 @@ pub enum WaitedOn {
     /// A usage limit to reset.
     LimitReset,
     /// The run trying a limit whose backoff ran out, which holds the rest.
-    Probe { run: RunId },
+    Probe {
+        #[serde(with = "text")]
+        run: RunId,
+    },
 }
 
 /// Why a run was cancelled. The `cancel` file holds it for the worker.
@@ -1723,6 +1729,7 @@ mod tests {
     use crate::fixtures::{git, neon, record, settings, waiting_run, waiting_run_on};
     use crate::process::pid;
     use crate::stored_fixtures;
+    use serde_json::json;
 
     #[test]
     fn a_run_whose_worker_cant_start_leaves_no_run_and_no_worktree() {
@@ -2265,7 +2272,7 @@ mod tests {
         ];
         for outcome in &outcomes {
             let written = serde_json::to_value(outcome).unwrap();
-            assert_eq!(written["status"], serde_json::to_value(outcome.status()).unwrap());
+            assert_eq!(written["status"], outcome.status().as_str());
         }
         let statuses: Vec<RunStatus> = outcomes.iter().map(Outcome::status).collect();
         assert_eq!(statuses, RunStatus::FINISHED);
@@ -2439,6 +2446,85 @@ mod tests {
             ),
             "nobody typed this one: {refused:?}"
         );
+    }
+
+    /// What reading a run's record says once `field`, a JSON pointer, is
+    /// `value` in it, or gone from it.
+    fn read_with(field: &str, value: Option<serde_json::Value>) -> Result<RunRecord, String> {
+        let mut run = record("neon-00000a", vec![neon()]);
+        run.asked_effort = Some(Effort::High);
+        run.waited = Some(Waited {
+            secs: 5,
+            on: WaitedOn::Probe {
+                run: RunId::parse("neon-00000b").unwrap(),
+            },
+        });
+        let mut kept = serde_json::to_value(&run).unwrap();
+        let (holder, name) = field.rsplit_once('/').unwrap();
+        match (kept.pointer_mut(holder).unwrap(), value) {
+            (serde_json::Value::Object(holder), None) => drop(holder.remove(name)),
+            (holder, Some(value)) => holder[name] = value,
+            (holder, None) => panic!("{holder} isn't an object"),
+        }
+        serde_json::from_str(&kept.to_string()).map_err(|error| {
+            let error = error.to_string();
+            error.split(" at line ").next().unwrap().to_string()
+        })
+    }
+
+    #[test]
+    fn a_records_value_brigade_doesnt_know_is_refused_with_the_ones_it_does() {
+        let efforts = "expected one of `low`, `medium`, `high`, `xhigh`, `max`, `ultra`";
+        for (field, value, refused) in [
+            (
+                "/id",
+                json!(7),
+                "invalid type: integer `7`, expected a string".to_string(),
+            ),
+            ("/id", json!(null), "invalid type: null, expected a string".into()),
+            (
+                "/asked_effort",
+                json!("High"),
+                format!("unknown variant `High`, {efforts}"),
+            ),
+            ("/asked_effort", json!(3), "expected value".into()),
+            ("/routes/0/effort", json!(""), format!("unknown variant ``, {efforts}")),
+            (
+                "/routes/0/efforts",
+                json!(["low", "most"]),
+                format!("unknown variant `most`, {efforts}"),
+            ),
+            (
+                "/routes/0/efforts",
+                json!(null),
+                "invalid type: null, expected a sequence".into(),
+            ),
+            (
+                "/access",
+                json!("read_only"),
+                "unknown variant `read_only`, expected `read-only` or `write`".into(),
+            ),
+            ("/access", json!(null), "expected value".into()),
+            (
+                "/waited/run",
+                json!("neon"),
+                "`neon` isn't a run id: one is an agent's name, a hyphen and 6 hex digits".into(),
+            ),
+        ] {
+            assert_eq!(read_with(field, Some(value)).err(), Some(refused), "{field}");
+        }
+        for field in ["/id", "/access", "/routes/0/efforts", "/waited/run"] {
+            let name = field.rsplit('/').next().unwrap();
+            assert_eq!(read_with(field, None).err(), Some(format!("missing field `{name}`")));
+        }
+    }
+
+    #[test]
+    fn a_record_with_no_effort_reads_as_one_with_none() {
+        for value in [None, Some(json!(null))] {
+            assert_eq!(read_with("/asked_effort", value.clone()).unwrap().asked_effort, None);
+            assert_eq!(read_with("/routes/0/effort", value).unwrap().routes[0].effort, None);
+        }
     }
 
     #[test]

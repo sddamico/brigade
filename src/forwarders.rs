@@ -524,7 +524,7 @@ pub(crate) fn forwarder_file(host: BuiltIn, name: &str, description: &str, body:
                 name,
                 description,
                 model,
-                model_reasoning_effort: effort,
+                model_reasoning_effort: effort.as_str(),
                 developer_instructions: body,
             };
             #[expect(
@@ -542,6 +542,6 @@ struct CodexRole<'a> {
     name: &'a str,
     description: &'a str,
     model: &'a str,
-    model_reasoning_effort: Effort,
+    model_reasoning_effort: &'a str,
     developer_instructions: &'a str,
 }

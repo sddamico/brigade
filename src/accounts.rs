@@ -6,6 +6,7 @@ use crate::json;
 use crate::lock::{FileLock, write_atomic};
 use crate::run_id::RunId;
 use crate::settings::Settings;
+use crate::stored::text;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fmt;
@@ -364,7 +365,7 @@ pub enum Lifts {
     RetryAt(u64),
     /// The run trying it now that its backoff ran out. Brigade holds the rest
     /// until that run ends.
-    Probe(RunId),
+    Probe(#[serde(with = "text")] RunId),
 }
 
 impl Lifts {
@@ -753,7 +754,7 @@ pub enum Reset {
     Backoff {
         retry_at: u64,
         secs: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "text")]
         probe: Option<RunId>,
     },
 }
@@ -1907,6 +1908,24 @@ mod tests {
         let newer = format!(r#"{{"version": {}, "limit": "something else"}}"#, STATE_VERSION + 1);
         fs::write(&file, newer).unwrap();
         assert_eq!(load(&settings, "agy"), Ok(AccountState::default()));
+    }
+
+    #[test]
+    fn a_backoffs_probe_is_a_run_id_or_none() {
+        let read = |probe: &str| {
+            let reset = format!(r#"{{"backoff": {{"retry_at": 2000, "secs": 1800{probe}}}}}"#);
+            serde_json::from_str::<Reset>(&reset).map_err(|error| error.to_string())
+        };
+        let backoff = |probe| Reset::Backoff {
+            retry_at: 2_000,
+            secs: 1_800,
+            probe,
+        };
+        assert_eq!(read(r#", "probe": "neon-000001""#), Ok(backoff(Some(run("neon-1")))));
+        assert_eq!(read(r#", "probe": null"#), Ok(backoff(None)));
+        assert_eq!(read(""), Ok(backoff(None)));
+        let refused = read(r#", "probe": "../neon""#).unwrap_err();
+        assert!(refused.starts_with("`../neon` isn't a run id: "), "{refused}");
     }
 
     #[test]

@@ -1,8 +1,7 @@
-use serde::{Deserialize, Serialize};
-use std::fmt;
+use crate::prelude::*;
+use core::fmt;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Effort {
     Low,
     Medium,
@@ -60,16 +59,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_effort_has_one_name_everywhere() {
+    fn every_effort_is_known_by_its_name() {
+        let after = |effort: &Effort| match effort {
+            Effort::Low => Some(Effort::Medium),
+            Effort::Medium => Some(Effort::High),
+            Effort::High => Some(Effort::Xhigh),
+            Effort::Xhigh => Some(Effort::Max),
+            Effort::Max => Some(Effort::Ultra),
+            Effort::Ultra => None,
+        };
+        let every: Vec<Effort> = std::iter::successors(Some(Effort::Low), after).collect();
+        assert_eq!(Effort::ALL.to_vec(), every);
         for effort in Effort::ALL {
-            assert_eq!(serde_json::to_value(effort).unwrap(), effort.as_str());
             assert_eq!(Effort::parse(effort.as_str()), Some(effort));
         }
-        let names = Effort::ALL.map(|effort| format!("`{effort}`")).join(", ");
-        let refused = serde_json::from_str::<Effort>("\"\"").unwrap_err().to_string();
-        assert!(
-            refused.contains(&format!("expected one of {names} at ")),
-            "serde lists every variant: {refused}"
-        );
     }
 }

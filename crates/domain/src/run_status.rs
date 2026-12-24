@@ -1,11 +1,9 @@
 //! Where a run stands, as `brigade runs`, the `--json` views and the event log
 //! name it.
 
-use serde::{Deserialize, Serialize};
-use std::fmt;
+use core::fmt;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunStatus {
     Waiting,
     Running,
@@ -79,16 +77,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_status_has_one_name_everywhere() {
+    fn every_status_is_known_by_its_name() {
+        let after = |status: &RunStatus| match status {
+            RunStatus::Waiting => Some(RunStatus::Running),
+            RunStatus::Running => Some(RunStatus::Done),
+            RunStatus::Done => Some(RunStatus::Failed),
+            RunStatus::Failed => Some(RunStatus::Limited),
+            RunStatus::Limited => Some(RunStatus::Cancelled),
+            RunStatus::Cancelled => Some(RunStatus::Lost),
+            RunStatus::Lost => None,
+        };
+        let every: Vec<RunStatus> = std::iter::successors(Some(RunStatus::Waiting), after).collect();
+        assert_eq!(RunStatus::ALL.to_vec(), every);
         for status in RunStatus::ALL {
-            assert_eq!(serde_json::to_value(status).unwrap(), status.as_str());
             assert_eq!(RunStatus::parse(status.as_str()), Some(status));
         }
-        let names = RunStatus::ALL.map(|status| format!("`{status}`")).join(", ");
-        let refused = serde_json::from_str::<RunStatus>("\"\"").unwrap_err().to_string();
-        assert!(
-            refused.contains(&format!("expected one of {names} at ")),
-            "serde lists every variant: {refused}"
-        );
     }
 }

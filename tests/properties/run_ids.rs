@@ -3,8 +3,12 @@
 //! lead outside the runs directory.
 
 use brigade::run_id::RunId;
+use brigade::runs::RunRecord;
 use proptest::prelude::*;
 use std::path::{Component, Path};
+
+/// A run.json as brigade stores one, but for its id.
+const STORED_RUN: &str = include_str!("../fixtures/stored/run/waiting.json");
 
 /// Ids, and what an id with something wrong with it looks like.
 fn text() -> impl Strategy<Value = String> {
@@ -44,10 +48,12 @@ proptest! {
     #[test]
     fn every_way_in_takes_the_same_ids(text in text()) {
         let parsed = RunId::parse(&text);
-        let read = serde_json::from_value::<RunId>(text.clone().into()).ok();
-        prop_assert_eq!(read.as_ref(), parsed.as_ref().ok());
-        if let Ok(id) = parsed {
-            prop_assert_eq!(serde_json::to_value(&id).unwrap(), serde_json::Value::from(text));
+        let mut stored: serde_json::Value = serde_json::from_str(STORED_RUN).unwrap();
+        stored["id"] = text.into();
+        let read = serde_json::from_value::<RunRecord>(stored.clone()).ok();
+        prop_assert_eq!(read.as_ref().map(|run| &run.id), parsed.as_ref().ok());
+        if let Some(run) = read {
+            prop_assert_eq!(serde_json::to_value(&run).unwrap(), stored);
         }
     }
 
