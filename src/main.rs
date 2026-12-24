@@ -1,5 +1,5 @@
 use brigade::access::Access;
-use brigade::capacity::{self, RefreshFailureView};
+use brigade::capacity;
 use brigade::effort::Effort;
 use brigade::events;
 use brigade::install::{self, Change, Failed, Installed};
@@ -16,7 +16,9 @@ use brigade::runs::{self, CancelOutcome, CancelReason, Outcome, RunDir, State};
 use brigade::settings::{DEFAULT_LEASE_SECS, LEASE_VAR, Probes, Settings};
 use brigade::time::{DAY_SECS, SystemClock, system_zone};
 use brigade::vars::Env;
-use brigade::views::{self, CancelStatus, CancelView, Standing};
+use brigade::views;
+use brigade::views::capacity::RefreshFailureView;
+use brigade::views::run::{CancelStatus, CancelView, Standing};
 use brigade::worker;
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand};
@@ -211,7 +213,8 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
     match command {
         Command::Agents { refresh, json } => {
             let roster = load_roster(&settings)?;
-            let report = capacity::agents_report(&settings, &roster, refresh, None).map_err(|e| e.to_string())?;
+            let report =
+                views::capacity::agents_report(&settings, &roster, refresh, None).map_err(|e| e.to_string())?;
             if json {
                 print_json(&report)?;
             } else {
@@ -244,7 +247,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 CancelStatus::AlreadyFinished => exit_code(&state),
                 CancelStatus::StillStopping => ExitCode::from(EXIT_STILL_RUNNING),
             };
-            views::standing(&settings, &dir, &state, |run| match status {
+            views::run::standing(&settings, &dir, &state, |run| match status {
                 _ if json => print_json(&CancelView {
                     run: run.view(None),
                     cancel: status,
@@ -264,7 +267,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             if let Some(account) = clear {
                 let cleared = capacity::clear(&settings, &roster, &account).map_err(|e| e.to_string())?;
                 if json {
-                    let report = capacity::cleared_report(&settings, &roster, account, cleared, None)
+                    let report = views::capacity::cleared_report(&settings, &roster, account, cleared, None)
                         .map_err(|e| e.to_string())?;
                     print_json(&report)?;
                 } else {
@@ -272,7 +275,8 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
-            let report = capacity::capacity_report(&settings, &roster, refresh, None).map_err(|e| e.to_string())?;
+            let report =
+                views::capacity::capacity_report(&settings, &roster, refresh, None).map_err(|e| e.to_string())?;
             if json {
                 print_json(&report)?;
             } else {
@@ -290,7 +294,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         }
         Command::Runs { state, json, .. } => {
             let runs = runs::list_in(&settings, state);
-            let rows = views::rows(&settings, &runs).map_err(|e| e.to_string())?;
+            let rows = views::run::rows(&settings, &runs).map_err(|e| e.to_string())?;
             if json {
                 print_json(&rows)?;
             } else {
@@ -366,7 +370,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     let task = plan::task(&read_task(&args.task)?).map_err(|e| e.to_string())?;
     if args.detach {
         let (record, dir, _) = runs::start(settings, new_run, &task, &runs::spawn_worker).map_err(|e| e.to_string())?;
-        views::started(settings, &record, &dir, |run| {
+        views::run::started(settings, &record, &dir, |run| {
             if args.json {
                 print_json(&run.view(None))
             } else {
@@ -406,7 +410,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
             break state;
         }
         if state == State::Waiting
-            && let Ok(Some(line)) = views::standing(settings, &dir, &state, |run| report::waiting(run.record, run.hold))
+            && let Ok(Some(line)) = views::run::standing(settings, &dir, &state, |run| report::waiting(run.record, run.hold))
             && said.as_ref() != Some(&line)
             // The worker may take its slot while the hold is read, and its
             // own run would then fill the account.
@@ -480,7 +484,7 @@ fn orphan_check() -> impl Fn() -> bool {
 }
 
 fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, waited: u64) -> Result<(), String> {
-    views::standing(settings, dir, state, |run| {
+    views::run::standing(settings, dir, state, |run| {
         if json {
             print_json(&run.view(None))
         } else {

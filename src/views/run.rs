@@ -4,7 +4,6 @@
 
 use crate::access::Access;
 use crate::accounts::{self, At, Scope, Unreadable};
-use crate::capacity::LimitHold;
 use crate::effort::Effort;
 use crate::kinded::Kinded;
 use crate::roster::{Origin, Switch};
@@ -15,6 +14,7 @@ use crate::runs::{
     Why,
 };
 use crate::settings::Settings;
+use crate::views::capacity::LimitHold;
 use crate::worker::{self, Held, Hold};
 use crate::worktree::{AgentBranch, CheckoutChange, WorktreeReport, WorktreeState};
 use serde::Serialize;

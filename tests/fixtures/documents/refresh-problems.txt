@@ -1,0 +1,653 @@
+$ brigade agents --refresh
+exit 0
+--- stdout
+Scores (example): Example Index v1 (https://example.com/index), read 2026-01-02.
+
+planner: Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task. A run is refused while its route on the claude account needs $LAB_HOME, which isn't set.
+  claude account: Claude Code (example-planner, the harness's default effort, from your roster): needs $LAB_HOME, which isn't set
+  agy account: Antigravity (example-planner-agy, the harness's default effort, from your roster): free
+builder: Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task.
+  codex account: Codex (example-builder, the harness's default effort, from your roster): limited until 2030-03-17 17:46 UTC, 0 of 1 runs going: codex, 5-hour is used up; codex, 5-hour: 100% used; codex, weekly: 40% used (read <a moment> ago)
+scout: Is it fast? Yes!
+  agy account: Antigravity (gemini-helium, the harness's default effort, from your roster): free
+--- stderr
+brigade: read which models the agy account serves but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)
+brigade: couldn't read the claude account's usage: the claude account needs $LAB_HOME, which isn't set
+brigade: read the agy account's usage but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)
+
+$ brigade agents --refresh --json
+exit 0
+--- stdout
+{
+  "agents": [
+    {
+      "name": "planner",
+      "description": "Example Planner",
+      "best_for": "long plans",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 62.0,
+        "cost_per_task": 3.5,
+        "minutes_per_task": 20.4,
+        "effort": "max"
+      },
+      "free": false,
+      "routes": [
+        {
+          "account": "claude",
+          "harness": "claude",
+          "product": "Claude Code",
+          "model": "example-planner",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "source": "user",
+          "state": "unset_var",
+          "var": "LAB_HOME",
+          "running": 0
+        },
+        {
+          "account": "agy",
+          "harness": "agy",
+          "product": "Antigravity",
+          "model": "example-planner-agy",
+          "efforts": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    },
+    {
+      "name": "builder",
+      "description": "Example Builder",
+      "best_for": "everyday work",
+      "benchmark": {
+        "source": {
+          "key": "example",
+          "name": "Example Index v1",
+          "url": "https://example.com/index",
+          "read": "2026-01-02"
+        },
+        "intelligence": 54.5,
+        "cost_per_task": 1.14
+      },
+      "free": false,
+      "routes": [
+        {
+          "account": "codex",
+          "harness": "codex",
+          "product": "Codex",
+          "model": "example-builder",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+          ],
+          "source": "user",
+          "state": "limited",
+          "limit": {
+            "since": <now>,
+            "quota": {
+              "name": "codex",
+              "window": {
+                "minutes": 300
+              }
+            },
+            "until": 1900000000
+          },
+          "running": 0,
+          "max_runs": 1,
+          "quotas": [
+            {
+              "name": "codex",
+              "window": {
+                "minutes": 300
+              },
+              "used": 1.0,
+              "resets_at": 1900000000
+            },
+            {
+              "name": "codex",
+              "window": {
+                "minutes": 10080
+              },
+              "used": 0.4,
+              "resets_at": 1900100000
+            }
+          ],
+          "quotas_read_at": <now>
+        }
+      ]
+    },
+    {
+      "name": "scout",
+      "description": "Is it fast? Yes!",
+      "free": true,
+      "routes": [
+        {
+          "account": "agy",
+          "harness": "agy",
+          "product": "Antigravity",
+          "model": "gemini-helium",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh"
+          ],
+          "source": "user",
+          "state": "free",
+          "running": 0
+        }
+      ]
+    }
+  ],
+  "refresh_failures": [
+    {
+      "account": "agy",
+      "what": "served_models",
+      "kind": "unrecorded",
+      "message": "read which models the agy account serves but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)"
+    },
+    {
+      "account": "claude",
+      "what": "usage",
+      "kind": "unset_var",
+      "message": "couldn't read the claude account's usage: the claude account needs $LAB_HOME, which isn't set"
+    },
+    {
+      "account": "agy",
+      "what": "usage",
+      "kind": "unrecorded",
+      "message": "read the agy account's usage but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)"
+    }
+  ],
+  "roster_warnings": []
+}
+
+> {"id":1,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"refresh":true},"name":"agents"}}
+{
+  "id": 1,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "agents": [
+              {
+                "benchmark": {
+                  "cost_per_task": 3.5,
+                  "effort": "max",
+                  "intelligence": 62.0,
+                  "minutes_per_task": 20.4,
+                  "source": {
+                    "key": "example",
+                    "name": "Example Index v1",
+                    "read": "2026-01-02",
+                    "url": "https://example.com/index"
+                  }
+                },
+                "best_for": "long plans",
+                "description": "Example Planner",
+                "free": false,
+                "name": "planner",
+                "routes": [
+                  {
+                    "account": "claude",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max"
+                    ],
+                    "harness": "claude",
+                    "model": "example-planner",
+                    "product": "Claude Code",
+                    "running": 0,
+                    "source": "user",
+                    "state": "unset_var",
+                    "var": "LAB_HOME"
+                  },
+                  {
+                    "account": "agy",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high"
+                    ],
+                    "harness": "agy",
+                    "model": "example-planner-agy",
+                    "product": "Antigravity",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  }
+                ]
+              },
+              {
+                "benchmark": {
+                  "cost_per_task": 1.14,
+                  "intelligence": 54.5,
+                  "source": {
+                    "key": "example",
+                    "name": "Example Index v1",
+                    "read": "2026-01-02",
+                    "url": "https://example.com/index"
+                  }
+                },
+                "best_for": "everyday work",
+                "description": "Example Builder",
+                "free": false,
+                "name": "builder",
+                "routes": [
+                  {
+                    "account": "codex",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh",
+                      "max",
+                      "ultra"
+                    ],
+                    "harness": "codex",
+                    "limit": {
+                      "quota": {
+                        "name": "codex",
+                        "window": {
+                          "minutes": 300
+                        }
+                      },
+                      "since": <now>,
+                      "until": 1900000000
+                    },
+                    "max_runs": 1,
+                    "model": "example-builder",
+                    "product": "Codex",
+                    "quotas": [
+                      {
+                        "name": "codex",
+                        "resets_at": 1900000000,
+                        "used": 1.0,
+                        "window": {
+                          "minutes": 300
+                        }
+                      },
+                      {
+                        "name": "codex",
+                        "resets_at": 1900100000,
+                        "used": 0.4,
+                        "window": {
+                          "minutes": 10080
+                        }
+                      }
+                    ],
+                    "quotas_read_at": <now>,
+                    "running": 0,
+                    "source": "user",
+                    "state": "limited"
+                  }
+                ]
+              },
+              {
+                "description": "Is it fast? Yes!",
+                "free": true,
+                "name": "scout",
+                "routes": [
+                  {
+                    "account": "agy",
+                    "efforts": [
+                      "low",
+                      "medium",
+                      "high",
+                      "xhigh"
+                    ],
+                    "harness": "agy",
+                    "model": "gemini-helium",
+                    "product": "Antigravity",
+                    "running": 0,
+                    "source": "user",
+                    "state": "free"
+                  }
+                ]
+              }
+            ],
+            "refresh_failures": [
+              {
+                "account": "agy",
+                "kind": "unrecorded",
+                "message": "read which models the agy account serves but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)",
+                "what": "served_models"
+              },
+              {
+                "account": "claude",
+                "kind": "unset_var",
+                "message": "couldn't read the claude account's usage: the claude account needs $LAB_HOME, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster",
+                "what": "usage"
+              },
+              {
+                "account": "agy",
+                "kind": "unrecorded",
+                "message": "read the agy account's usage but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)",
+                "what": "usage"
+              }
+            ],
+            "roster_warnings": []
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+$ brigade capacity --refresh
+exit 0
+--- stdout
+claude (planner): every agent needs a variable that isn't set or is blank, 0 running
+  planner (example-planner): needs $LAB_HOME, which isn't set
+codex (builder): limited until 2030-03-17 17:46 UTC, 0 of 1 runs going
+  codex, 5-hour is used up
+  codex, 5-hour: 100% used, resets 2030-03-17 17:46 UTC (read <a moment> ago)
+  codex, weekly: 40% used, resets 2030-03-18 21:33 UTC (read <a moment> ago)
+agy (scout, planner): free, 0 running
+--- stderr
+brigade: read which models the agy account serves but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)
+brigade: couldn't read the claude account's usage: the claude account needs $LAB_HOME, which isn't set
+brigade: read the agy account's usage but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)
+
+$ brigade capacity --refresh --json
+exit 0
+--- stdout
+{
+  "accounts": [
+    {
+      "account": "claude",
+      "agents": [
+        {
+          "name": "planner",
+          "model": "example-planner",
+          "state": "unset_var",
+          "var": "LAB_HOME"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "every_agent_unset_var"
+    },
+    {
+      "account": "codex",
+      "agents": [
+        {
+          "name": "builder",
+          "model": "example-builder",
+          "state": "limited",
+          "limit": {
+            "since": <now>,
+            "quota": {
+              "name": "codex",
+              "window": {
+                "minutes": 300
+              }
+            },
+            "until": 1900000000
+          }
+        }
+      ],
+      "max_runs": 1,
+      "running": 0,
+      "waiting": 0,
+      "state": "limited",
+      "limit": {
+        "since": <now>,
+        "quota": {
+          "name": "codex",
+          "window": {
+            "minutes": 300
+          }
+        },
+        "until": 1900000000
+      },
+      "quotas": [
+        {
+          "name": "codex",
+          "window": {
+            "minutes": 300
+          },
+          "used": 1.0,
+          "resets_at": 1900000000
+        },
+        {
+          "name": "codex",
+          "window": {
+            "minutes": 10080
+          },
+          "used": 0.4,
+          "resets_at": 1900100000
+        }
+      ],
+      "quotas_read_at": <now>
+    },
+    {
+      "account": "agy",
+      "agents": [
+        {
+          "name": "scout",
+          "model": "gemini-helium",
+          "state": "free"
+        },
+        {
+          "name": "planner",
+          "model": "example-planner-agy",
+          "state": "free"
+        }
+      ],
+      "running": 0,
+      "waiting": 0,
+      "state": "free"
+    }
+  ],
+  "refresh_failures": [
+    {
+      "account": "agy",
+      "what": "served_models",
+      "kind": "unrecorded",
+      "message": "read which models the agy account serves but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)"
+    },
+    {
+      "account": "claude",
+      "what": "usage",
+      "kind": "unset_var",
+      "message": "couldn't read the claude account's usage: the claude account needs $LAB_HOME, which isn't set"
+    },
+    {
+      "account": "agy",
+      "what": "usage",
+      "kind": "unrecorded",
+      "message": "read the agy account's usage but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)"
+    }
+  ],
+  "roster_warnings": []
+}
+
+> {"id":2,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"refresh":true},"name":"capacity"}}
+{
+  "id": 2,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "accounts": [
+              {
+                "account": "claude",
+                "agents": [
+                  {
+                    "model": "example-planner",
+                    "name": "planner",
+                    "state": "unset_var",
+                    "var": "LAB_HOME"
+                  }
+                ],
+                "running": 0,
+                "state": "every_agent_unset_var",
+                "waiting": 0
+              },
+              {
+                "account": "codex",
+                "agents": [
+                  {
+                    "limit": {
+                      "quota": {
+                        "name": "codex",
+                        "window": {
+                          "minutes": 300
+                        }
+                      },
+                      "since": <now>,
+                      "until": 1900000000
+                    },
+                    "model": "example-builder",
+                    "name": "builder",
+                    "state": "limited"
+                  }
+                ],
+                "limit": {
+                  "quota": {
+                    "name": "codex",
+                    "window": {
+                      "minutes": 300
+                    }
+                  },
+                  "since": <now>,
+                  "until": 1900000000
+                },
+                "max_runs": 1,
+                "quotas": [
+                  {
+                    "name": "codex",
+                    "resets_at": 1900000000,
+                    "used": 1.0,
+                    "window": {
+                      "minutes": 300
+                    }
+                  },
+                  {
+                    "name": "codex",
+                    "resets_at": 1900100000,
+                    "used": 0.4,
+                    "window": {
+                      "minutes": 10080
+                    }
+                  }
+                ],
+                "quotas_read_at": <now>,
+                "running": 0,
+                "state": "limited",
+                "waiting": 0
+              },
+              {
+                "account": "agy",
+                "agents": [
+                  {
+                    "model": "gemini-helium",
+                    "name": "scout",
+                    "state": "free"
+                  },
+                  {
+                    "model": "example-planner-agy",
+                    "name": "planner",
+                    "state": "free"
+                  }
+                ],
+                "running": 0,
+                "state": "free",
+                "waiting": 0
+              }
+            ],
+            "refresh_failures": [
+              {
+                "account": "agy",
+                "kind": "unrecorded",
+                "message": "read which models the agy account serves but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)",
+                "what": "served_models"
+              },
+              {
+                "account": "claude",
+                "kind": "unset_var",
+                "message": "couldn't read the claude account's usage: the claude account needs $LAB_HOME, which isn't set in the environment the MCP host gave brigade's MCP server, so write the value into the roster",
+                "what": "usage"
+              },
+              {
+                "account": "agy",
+                "kind": "unrecorded",
+                "message": "read the agy account's usage but couldn't record it: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)",
+                "what": "usage"
+              }
+            ],
+            "roster_warnings": []
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": false,
+    "resultType": "complete"
+  }
+}
+
+$ brigade capacity --clear agy
+exit 1
+--- stderr
+brigade: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)
+
+$ brigade capacity --clear agy --json
+exit 1
+--- stderr
+brigade: can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)
+
+> {"id":3,"jsonrpc":"2.0","method":"tools/call","params":{"arguments":{"account":"agy"},"name":"clear_limits"}}
+{
+  "id": 3,
+  "jsonrpc": "2.0",
+  "result": {
+    "content": [
+      {
+        "text": |||
+          {
+            "error": {
+              "kind": "state",
+              "message": "can't open <root>/state/brigade/accounts/agy.lock: Is a directory (os error 21)"
+            }
+          }
+        |||,
+        "type": "text"
+      }
+    ],
+    "isError": true,
+    "resultType": "complete"
+  }
+}
+

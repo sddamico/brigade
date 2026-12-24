@@ -1176,6 +1176,31 @@ fn an_accounts_usage_and_limits_until_they_are_cleared() {
     document.matches_checked_in();
 }
 
+/// What a refresh can't read or record, and a clear that can't save, as each
+/// command and tool says it.
+#[test]
+fn a_refresh_or_a_clear_that_fails() {
+    let sandbox = Sandbox::new();
+    let served = sandbox.root().join("models.json");
+    fs::write(&served, r#"{ "data": [{ "id": "example-model-30b" }] }"#).unwrap();
+    let models_url = format!("models_url = \"file://{}\"\n", served.display());
+    let needs_variable = "env = { LAB_HOME = \"$LAB_HOME\" }\n";
+    sandbox.user_roster(&[CATALOG, CLAUDE, needs_variable, CODEX, AGY, &models_url].concat());
+    // A directory in the place of its lock keeps the account from changing.
+    fs::create_dir_all(sandbox.root().join("state/brigade/accounts/agy.lock")).unwrap();
+    let mut document = Document::new(&sandbox, "refresh-problems.txt");
+    let mut server = document.serve(&[]);
+    for listing in ["agents", "capacity"] {
+        document.brigade(&[listing, "--refresh"]);
+        document.brigade(&[listing, "--refresh", "--json"]);
+        document.call(&mut server, listing, json!({ "refresh": true }));
+    }
+    document.brigade(&["capacity", "--clear", "agy"]);
+    document.brigade(&["capacity", "--clear", "agy", "--json"]);
+    document.call(&mut server, "clear_limits", json!({ "account": "agy" }));
+    document.matches_checked_in();
+}
+
 /// Every reason a run is refused for before it starts, as the command line
 /// and as the `run` tool say it.
 #[test]

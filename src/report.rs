@@ -3,7 +3,6 @@
 
 use crate::access::Access;
 use crate::accounts::{Cause, Cleared, Lifts, Quota, Scope, Unreadable, Usage, UsageStatus, WEEK_MINS, Window};
-use crate::capacity::{AccountAvailability, AccountCapacity, AgentView, ClearError, LimitView, RouteState, RouteView};
 use crate::effort::Effort;
 use crate::process::signal_name;
 use crate::roster::{Benchmark, BenchmarkSource, Source, TurnOff, turned_off_by};
@@ -11,7 +10,10 @@ use crate::run_status::RunStatus;
 use crate::runs::{CancelReason, Limited, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
 use crate::vars::needs;
-use crate::views::RunRow;
+use crate::views::capacity::{
+    AccountStateView, AccountView, AgentView, LimitView, RouteStateView, RouteView, percent_used,
+};
+use crate::views::run::RunRow;
 use crate::words::listing;
 use crate::worker::{Held, Hold};
 use crate::worktree::{
@@ -529,8 +531,8 @@ pub fn agents(agents: &[AgentView], now: u64) -> String {
 fn refused(agent: &AgentView, agents: &[AgentView]) -> String {
     let lacking = |routes: &[RouteView]| {
         routes.iter().enumerate().find_map(|(i, route)| match &route.state {
-            RouteState::UnsetVar { var, gap } => Some((i, route.account.clone(), needs(var, *gap))),
-            RouteState::Free | RouteState::Full | RouteState::Held(_) => None,
+            RouteStateView::UnsetVar { var, gap } => Some((i, route.account.clone(), needs(var, *gap))),
+            RouteStateView::Free | RouteStateView::Full | RouteStateView::Held(_) => None,
         })
     };
     let fallback = agent
@@ -572,12 +574,12 @@ fn route_line(route: &RouteView, now: u64) -> String {
         None => String::new(),
     };
     let state = match &route.state {
-        RouteState::Free => format!("free{slots}"),
-        RouteState::Full => format!("full{slots}"),
-        RouteState::UnsetVar { var, gap } => format!("{}{slots}", needs(var, *gap)),
+        RouteStateView::Free => format!("free{slots}"),
+        RouteStateView::Full => format!("full{slots}"),
+        RouteStateView::UnsetVar { var, gap } => format!("{}{slots}", needs(var, *gap)),
         // The harness's message runs to the end of what it says, so the
         // slots come before it.
-        RouteState::Held(held) => format!(
+        RouteStateView::Held(held) => format!(
             "{}{slots}: {}",
             held_until(&held.limit().lifts),
             said(&held.limit().cause)
@@ -614,7 +616,7 @@ fn score(benchmark: &Benchmark) -> String {
     )
 }
 
-pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
+pub fn capacity(accounts: &[AccountView], now: u64) -> String {
     let mut out = String::new();
     for account in accounts {
         let slots = match account.max_runs {
@@ -622,15 +624,15 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
             None => format!("{} running", account.running),
         };
         let state = match &account.state {
-            AccountAvailability::Held(held) => held_until(&held.limit().lifts),
-            AccountAvailability::EveryModelLimited => "every model limited".to_string(),
-            AccountAvailability::EveryAgentUnsetVar => {
+            AccountStateView::Held(held) => held_until(&held.limit().lifts),
+            AccountStateView::EveryModelLimited => "every model limited".to_string(),
+            AccountStateView::EveryAgentUnsetVar => {
                 "every agent needs a variable that isn't set or is blank".to_string()
             }
-            AccountAvailability::NoAgents => "no agents".to_string(),
-            AccountAvailability::TurnedOff { origin } => format!("turned off by `enabled = false` in {origin}"),
-            AccountAvailability::Full => "full".to_string(),
-            AccountAvailability::Free => "free".to_string(),
+            AccountStateView::NoAgents => "no agents".to_string(),
+            AccountStateView::TurnedOff { origin } => format!("turned off by `enabled = false` in {origin}"),
+            AccountStateView::Full => "full".to_string(),
+            AccountStateView::Free => "free".to_string(),
         };
         let names: Vec<&str> = account.agents.iter().map(|a| a.name.as_str()).collect();
         let agents = match names.as_slice() {
@@ -645,15 +647,15 @@ pub fn capacity(accounts: &[AccountCapacity], now: u64) -> String {
             out.push_str(&format!(", {} waiting", account.waiting));
         }
         out.push('\n');
-        if let AccountAvailability::Held(held) = &account.state {
+        if let AccountStateView::Held(held) = &account.state {
             out.push_str(&format!("  {}\n", said(&held.limit().cause)));
         }
         for agent in &account.agents {
             let held = match &agent.state {
-                RouteState::UnsetVar { var, gap } => needs(var, *gap),
+                RouteStateView::UnsetVar { var, gap } => needs(var, *gap),
                 // A limit on the whole account is the account's to show.
-                RouteState::Held(held) if !held.limit().model.is_account() => held_by(held.limit()),
-                RouteState::Free | RouteState::Full | RouteState::Held(_) => continue,
+                RouteStateView::Held(held) if !held.limit().model.is_account() => held_by(held.limit()),
+                RouteStateView::Free | RouteStateView::Full | RouteStateView::Held(_) => continue,
             };
             out.push_str(&format!("  {} ({}): {held}\n", agent.name, agent.model));
         }
@@ -698,14 +700,6 @@ fn quota_used(quota: &Quota) -> String {
         quota_label(&quota.name, &quota.window),
         percent_used(quota.used)
     )
-}
-
-/// A share of a window as a whole percentage: "40% used". A window with any
-/// room left never reads as 100%, which is what holds runs back.
-fn percent_used(share: f64) -> String {
-    let nearest = (share * 100.0).round();
-    let shown = if share < 1.0 { nearest.min(99.0) } else { nearest };
-    format!("{shown:.0}% used")
 }
 
 /// What people call a quota: "codex, 5-hour", "Gemini Models, weekly".
@@ -807,16 +801,6 @@ pub fn cleared(account: &str, cleared: &Cleared) -> String {
     format!("forgot {} on the {account} account", listing(&forgot, "and"))
 }
 
-/// Why `capacity --clear` did nothing.
-impl std::fmt::Display for ClearError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ClearError::NoAccount(no_account) => write!(f, "{no_account}"),
-            ClearError::State(error) => f.write_str(error),
-        }
-    }
-}
-
 /// `state` is the filter the listing was asked for, named when it found nothing.
 pub fn runs(rows: &[RunRow], state: Option<RunStatus>, now: u64) -> String {
     if rows.is_empty() {
@@ -872,16 +856,16 @@ fn age(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        AccountAvailability, AccountCapacity, AgentView, Cause, Cleared, Lifts, Quota, RouteState, RouteView, Scope,
+        AccountStateView, AccountView, AgentView, Cause, Cleared, Lifts, Quota, RouteStateView, RouteView, Scope,
         Source, Unreadable, Window, age, agents, capacity, cleared, listing, percent_used, quota_label, quota_used,
         route_line, said, shell_quote, usage_line,
     };
     use crate::accounts::{Covers, Forgot, LimitInEffect, Usage, UsageStatus, UsedUp};
-    use crate::capacity::{AgentCapacity, LimitHold};
     use crate::roster::{Benchmark, BenchmarkSource};
     use crate::vars::VarGap;
+    use crate::views::capacity::{AccountAgentView, LimitHold};
 
-    fn route(state: RouteState) -> RouteView {
+    fn route(state: RouteStateView) -> RouteView {
         RouteView {
             account: "lab".into(),
             harness: "claude".into(),
@@ -899,8 +883,8 @@ mod tests {
         }
     }
 
-    fn account(state: AccountAvailability) -> AccountCapacity {
-        AccountCapacity {
+    fn account(state: AccountStateView) -> AccountView {
+        AccountView {
             account: "lab".into(),
             agents: Vec::new(),
             max_runs: None,
@@ -998,10 +982,10 @@ mod tests {
         };
         assert_eq!(usage_line(&usage, TWO_DAYS), "5-hour window: 50% used (read 2d ago)");
 
-        let read = AccountCapacity {
+        let read = AccountView {
             quotas: vec![quota("codex", Window::Minutes(300), 0.4)],
             quotas_read_at: Some(0),
-            ..account(AccountAvailability::Free)
+            ..account(AccountStateView::Free)
         };
         assert_eq!(
             capacity(&[read], TWO_DAYS),
@@ -1011,7 +995,7 @@ mod tests {
         let on_route = RouteView {
             quotas: vec![quota("codex", Window::Minutes(300), 0.4)],
             quotas_read_at: Some(0),
-            ..route(RouteState::Free)
+            ..route(RouteStateView::Free)
         };
         assert!(
             route_line(&on_route, TWO_DAYS).ends_with("(read 2d ago)"),
@@ -1032,8 +1016,8 @@ mod tests {
                 ],
                 quotas_read_at: Some(0),
                 max_runs: Some(1),
-                state: RouteState::Held(held("example-model-30b")),
-                ..route(RouteState::Free)
+                state: RouteStateView::Held(held("example-model-30b")),
+                ..route(RouteStateView::Free)
             },
             0,
         );
@@ -1050,7 +1034,7 @@ mod tests {
     fn a_users_route_says_its_from_their_roster_not_where_the_file_is() {
         let users = RouteView {
             source: Source::User,
-            ..route(RouteState::Free)
+            ..route(RouteStateView::Free)
         };
         assert_eq!(
             route_line(&users, 0),
@@ -1060,7 +1044,7 @@ mod tests {
 
     #[test]
     fn a_route_that_needs_an_unset_variable_says_which() {
-        let unset = || RouteState::UnsetVar {
+        let unset = || RouteStateView::UnsetVar {
             var: "LAB_MODEL".into(),
             gap: VarGap::Unset,
         };
@@ -1069,13 +1053,13 @@ mod tests {
             "lab account: Claude Code (example-model-30b, the harness's default effort): needs $LAB_MODEL, which \
              isn't set"
         );
-        let listed = AccountCapacity {
-            agents: vec![AgentCapacity {
+        let listed = AccountView {
+            agents: vec![AccountAgentView {
                 name: "reader".into(),
                 model: "$LAB_MODEL".into(),
                 state: unset(),
             }],
-            ..account(AccountAvailability::EveryAgentUnsetVar)
+            ..account(AccountStateView::EveryAgentUnsetVar)
         };
         assert_eq!(
             capacity(&[listed], 0),
@@ -1086,9 +1070,9 @@ mod tests {
 
     #[test]
     fn a_limit_on_a_model_no_agent_uses_has_a_line_under_its_account() {
-        let listed = AccountCapacity {
+        let listed = AccountView {
             other_limits: vec![held("example-model-70b")],
-            ..account(AccountAvailability::Free)
+            ..account(AccountStateView::Free)
         };
         assert_eq!(
             capacity(&[listed], 0),
@@ -1099,7 +1083,7 @@ mod tests {
 
     #[test]
     fn an_agent_whose_fallback_needs_an_unset_variable_says_why_a_run_is_refused() {
-        let agent = |name: &str, fallback: Option<&str>, state: RouteState| AgentView {
+        let agent = |name: &str, fallback: Option<&str>, state: RouteStateView| AgentView {
             name: name.into(),
             description: "A test agent".into(),
             best_for: None,
@@ -1109,13 +1093,13 @@ mod tests {
             free: false,
             routes: vec![route(state)],
         };
-        let unset = RouteState::UnsetVar {
+        let unset = RouteStateView::UnsetVar {
             var: "LAB_MODEL".into(),
             gap: VarGap::Unset,
         };
         let listed = agents(
             &[
-                agent("reader", Some("writer"), RouteState::Free),
+                agent("reader", Some("writer"), RouteStateView::Free),
                 agent("writer", None, unset),
             ],
             0,
@@ -1130,8 +1114,8 @@ mod tests {
 
         let set = agents(
             &[
-                agent("reader", Some("writer"), RouteState::Free),
-                agent("writer", None, RouteState::Full),
+                agent("reader", Some("writer"), RouteStateView::Free),
+                agent("writer", None, RouteStateView::Full),
             ],
             0,
         );
@@ -1143,11 +1127,11 @@ mod tests {
 
     #[test]
     fn an_agent_whose_own_route_needs_an_unset_variable_says_why_a_run_is_refused() {
-        let on = |account: &str, state: RouteState| RouteView {
+        let on = |account: &str, state: RouteStateView| RouteView {
             account: account.into(),
             ..route(state)
         };
-        let unset = || RouteState::UnsetVar {
+        let unset = || RouteStateView::UnsetVar {
             var: "LAB_MODEL".into(),
             gap: VarGap::Unset,
         };
@@ -1166,18 +1150,18 @@ mod tests {
             listed.lines().next().unwrap().to_string()
         };
         assert_eq!(
-            line(vec![on("home", RouteState::Free), on("lab", unset())]),
+            line(vec![on("home", RouteStateView::Free), on("lab", unset())]),
             "reader: A test agent. A run is refused while its route on the lab account needs $LAB_MODEL, which \
              isn't set: --account home runs without it."
         );
         assert_eq!(
-            line(vec![on("lab", unset()), on("home", RouteState::Free)]),
+            line(vec![on("lab", unset()), on("home", RouteStateView::Free)]),
             "reader: A test agent. A run is refused while its route on the lab account needs $LAB_MODEL, which \
              isn't set.",
             "a run tries its first route first, so pinning that account leaves nothing out"
         );
         assert_eq!(
-            line(vec![on("home", RouteState::Full), on("lab", RouteState::Free)]),
+            line(vec![on("home", RouteStateView::Full), on("lab", RouteStateView::Free)]),
             "reader: A test agent."
         );
         assert_eq!(
@@ -1481,7 +1465,7 @@ mod tests {
 
     #[test]
     fn runs_are_listed_in_aligned_columns_under_a_header() {
-        use crate::{run_id::RunId, run_status::RunStatus, views::RunRow};
+        use crate::{run_id::RunId, run_status::RunStatus, views::run::RunRow};
         use std::path::Path;
         let (short, long) = (
             RunId::parse("neon-0a1b2c").unwrap(),

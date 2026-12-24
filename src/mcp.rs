@@ -21,7 +21,8 @@ use crate::run_status::RunStatus;
 use crate::runs::{self, CancelReason, RunDir, State};
 use crate::settings::Settings;
 use crate::time::{DAY_SECS, utc_timestamp};
-use crate::views::{self, CancelStatus, CancelView};
+use crate::views;
+use crate::views::run::{CancelStatus, CancelView};
 use serde::de::value::StrDeserializer;
 use serde::de::{DeserializeOwned, Error as _, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -578,20 +579,21 @@ impl Server {
 
     fn agents(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host();
-        let report = capacity::agents_report(&self.settings, &self.roster()?, args.refresh, Some(&host))?;
+        let report = views::capacity::agents_report(&self.settings, &self.roster()?, args.refresh, Some(&host))?;
         Ok(json::value(&report))
     }
 
     fn capacity(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host();
-        let report = capacity::capacity_report(&self.settings, &self.roster()?, args.refresh, Some(&host))?;
+        let report = views::capacity::capacity_report(&self.settings, &self.roster()?, args.refresh, Some(&host))?;
         Ok(json::value(&report))
     }
 
     fn clear_limits(&self, args: ClearLimitsToolArgs) -> Result<Value, ToolError> {
         let roster = self.roster()?;
         let cleared = capacity::clear(&self.settings, &roster, &args.account)?;
-        let report = capacity::cleared_report(&self.settings, &roster, args.account, cleared, Some(&self.host()))?;
+        let report =
+            views::capacity::cleared_report(&self.settings, &roster, args.account, cleared, Some(&self.host()))?;
         Ok(json::value(&report))
     }
 
@@ -627,7 +629,7 @@ impl Server {
         let _ = dir.renew_lease();
         lock(&self.held).insert(record.id.clone());
         let host = self.host();
-        let mut started = views::started(&self.settings, &record, &dir, |run| json::value(&run.view(Some(&host))));
+        let mut started = views::run::started(&self.settings, &record, &dir, |run| json::value(&run.view(Some(&host))));
         if let Some(cursor) = cursor {
             json::set(&mut started, "cursor", cursor.to_string());
         }
@@ -700,13 +702,13 @@ impl Server {
 
     fn runs(&self, args: RunsToolArgs) -> Result<Value, ToolError> {
         let runs = runs::list_in(&self.settings, args.state);
-        let rows = views::rows(&self.settings, &runs)?;
+        let rows = views::run::rows(&self.settings, &runs)?;
         Ok(json::value(&rows))
     }
 
     fn run_view(&self, dir: &RunDir, state: &State, cancel: Option<CancelStatus>) -> Result<Value, ToolError> {
         let host = self.host();
-        let view = views::standing(&self.settings, dir, state, |run| match cancel {
+        let view = views::run::standing(&self.settings, dir, state, |run| match cancel {
             Some(cancel) => json::value(&CancelView {
                 run: run.view(Some(&host)),
                 cancel,
