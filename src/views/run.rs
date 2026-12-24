@@ -5,7 +5,6 @@
 use crate::access::Access;
 use crate::accounts::{self, At, Scope, Unreadable};
 use crate::effort::Effort;
-use crate::kinded::Kinded;
 use crate::roster::{Origin, Switch};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
@@ -15,6 +14,7 @@ use crate::runs::{
 };
 use crate::settings::Settings;
 use crate::views::capacity::LimitHold;
+use crate::wording::{self, Kinded, Reader};
 use crate::worker::{self, Held, Hold};
 use crate::worktree::{AgentBranch, CheckoutChange, WorktreeReport, WorktreeState};
 use serde::Serialize;
@@ -40,10 +40,8 @@ pub struct Standing<'a> {
 }
 
 impl<'a> Standing<'a> {
-    /// The run as a session in `mcp_host` reads it, or as `--json` prints it
-    /// when there is none.
-    pub fn view(&self, mcp_host: Option<&str>) -> RunView<'a> {
-        RunView::new(self, mcp_host)
+    pub fn view(&self, reader: Reader<'_>) -> RunView<'a> {
+        RunView::new(self, reader)
     }
 }
 
@@ -63,17 +61,17 @@ impl Kinded for StandingError {
         }
     }
 
-    fn message_for(&self, mcp_host: Option<&str>) -> String {
+    fn message(&self, reader: Reader<'_>) -> String {
         match self {
-            StandingError::Record(error) => error.message_for(mcp_host),
-            StandingError::Account(error) => error.message_for(mcp_host),
+            StandingError::Record(error) => error.message(reader),
+            StandingError::Account(error) => error.message(reader),
         }
     }
 }
 
 impl fmt::Display for StandingError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message_for(None))
+        f.write_str(&self.message(Reader::CommandLine))
     }
 }
 
@@ -350,7 +348,7 @@ pub struct RunRow<'a> {
 }
 
 impl<'a> RunView<'a> {
-    fn new(standing: &Standing<'a>, mcp_host: Option<&str>) -> RunView<'a> {
+    fn new(standing: &Standing<'a>, reader: Reader<'_>) -> RunView<'a> {
         let Standing {
             record,
             state,
@@ -365,7 +363,7 @@ impl<'a> RunView<'a> {
             state: match state {
                 State::Finished(Outcome::Failed { error }) => StateView::Failed {
                     status: state.status(),
-                    error: error.message_for(mcp_host),
+                    error: wording::runs::failure(error, reader),
                 },
                 State::Finished(outcome) => StateView::Finished(outcome),
                 unfinished @ (State::Running | State::Waiting | State::Lost) => StateView::Unfinished {

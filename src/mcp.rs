@@ -12,7 +12,6 @@ use crate::capacity;
 use crate::effort::Effort;
 use crate::events::{self, Event, EventName, LogError};
 use crate::json;
-use crate::kinded::Kinded;
 use crate::output::{heed, say, warn};
 use crate::plan::{self, FallbackChoice, RunRequest};
 use crate::roster::{Roster, RosterError};
@@ -23,6 +22,7 @@ use crate::settings::Settings;
 use crate::time::{DAY_SECS, utc_timestamp};
 use crate::views;
 use crate::views::run::{CancelStatus, CancelView};
+use crate::wording::{Kinded, Reader};
 use serde::de::value::StrDeserializer;
 use serde::de::{DeserializeOwned, Error as _, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -137,18 +137,16 @@ impl InvalidArguments {
     }
 }
 
-impl fmt::Display for InvalidArguments {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match &self.argument {
-            Some(argument) => write!(f, "`{argument}`: {}", self.problem),
-            None => f.write_str(&self.problem),
-        }
-    }
-}
-
 impl Kinded for InvalidArguments {
     fn kind(&self) -> &'static str {
         "invalid_arguments"
+    }
+
+    fn message(&self, _: Reader<'_>) -> String {
+        match &self.argument {
+            Some(argument) => format!("`{argument}`: {}", self.problem),
+            None => self.problem.clone(),
+        }
     }
 }
 
@@ -545,7 +543,7 @@ impl Server {
         Ok(match done {
             Ok(value) => tool_result(value, false),
             Err(ToolError(error)) => {
-                let message = error.message_for(Some(&self.host()));
+                let message = error.message(Reader::Session { host: &self.host() });
                 tool_result(json!({ "error": { "kind": error.kind(), "message": message } }), true)
             }
         })
@@ -564,21 +562,36 @@ impl Server {
 
     fn agents(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host();
-        let report = views::capacity::agents_report(&self.settings, &self.roster()?, args.refresh, Some(&host))?;
+        let report = views::capacity::agents_report(
+            &self.settings,
+            &self.roster()?,
+            args.refresh,
+            Reader::Session { host: &host },
+        )?;
         Ok(json::value(&report))
     }
 
     fn capacity(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host();
-        let report = views::capacity::capacity_report(&self.settings, &self.roster()?, args.refresh, Some(&host))?;
+        let report = views::capacity::capacity_report(
+            &self.settings,
+            &self.roster()?,
+            args.refresh,
+            Reader::Session { host: &host },
+        )?;
         Ok(json::value(&report))
     }
 
     fn clear_limits(&self, args: ClearLimitsToolArgs) -> Result<Value, ToolError> {
         let roster = self.roster()?;
         let cleared = capacity::clear(&self.settings, &roster, &args.account)?;
-        let report =
-            views::capacity::cleared_report(&self.settings, &roster, args.account, cleared, Some(&self.host()))?;
+        let report = views::capacity::cleared_report(
+            &self.settings,
+            &roster,
+            args.account,
+            cleared,
+            Reader::Session { host: &self.host() },
+        )?;
         Ok(json::value(&report))
     }
 
@@ -607,7 +620,9 @@ impl Server {
         let (record, dir) = heed(runs::start(&self.settings, new_run, &task))?;
         lock(&self.held).insert(record.id.clone());
         let host = self.host();
-        let mut started = views::run::started(&self.settings, &record, &dir, |run| json::value(&run.view(Some(&host))));
+        let mut started = views::run::started(&self.settings, &record, &dir, |run| {
+            json::value(&run.view(Reader::Session { host: &host }))
+        });
         if let Some(cursor) = cursor {
             json::set(&mut started, "cursor", cursor.to_string());
         }
@@ -659,7 +674,8 @@ impl Server {
 
     /// The run a call names.
     fn run_id(&self, given: &str) -> Result<RunId, InvalidArguments> {
-        RunId::parse(given).map_err(|invalid| InvalidArguments::of("run", invalid.message_for(Some(&self.host()))))
+        RunId::parse(given)
+            .map_err(|invalid| InvalidArguments::of("run", invalid.message(Reader::Session { host: &self.host() })))
     }
 
     fn wait(&self, args: WaitToolArgs, id: &Value) -> Result<Value, ToolError> {
@@ -686,14 +702,15 @@ impl Server {
 
     fn run_view(&self, dir: &RunDir, state: &State, cancel: Option<CancelStatus>) -> Result<Value, ToolError> {
         let host = self.host();
+        let reader = Reader::Session { host: &host };
         let view = views::run::standing(&self.settings, dir, state, |run| {
             run.warning.into_iter().for_each(warn);
             match cancel {
                 Some(cancel) => json::value(&CancelView {
-                    run: run.view(Some(&host)),
+                    run: run.view(reader),
                     cancel,
                 }),
-                None => json::value(&run.view(Some(&host))),
+                None => json::value(&run.view(reader)),
             }
         });
         Ok(view?)
@@ -770,7 +787,7 @@ impl Server {
             if !unreadable.is_empty() {
                 let accounts: Vec<Value> = unreadable
                     .iter()
-                    .map(|u| json!({ "account": u.account, "message": u.message_for(Some(&host)) }))
+                    .map(|u| json!({ "account": u.account, "message": u.message(Reader::Session { host: &host }) }))
                     .collect();
                 json::set(&mut reply, "unreadable_accounts", json!(accounts));
             }
@@ -1515,7 +1532,7 @@ mod tests {
     #[test]
     fn an_argument_of_the_wrong_type_is_named_in_the_refusal() {
         let refusal = |given: Value| match arguments::<WaitToolArgs>(&given) {
-            Err(ToolError(error)) => (error.kind(), error.to_string()),
+            Err(ToolError(error)) => (error.kind(), error.message(Reader::Session { host: "Codex" })),
             Ok(_) => panic!("took {given}"),
         };
         let wait = |timeout: Value| json!({ "run": "sol-000001", "timeout": timeout });
@@ -1537,7 +1554,7 @@ mod tests {
         let run = json!({ "agent": "sol", "task": "go", "write": "true" });
         match arguments::<RunToolArgs>(&run) {
             Err(ToolError(error)) => assert_eq!(
-                error.to_string(),
+                error.message(Reader::Session { host: "Codex" }),
                 "`write`: invalid type: string \"true\", expected a boolean"
             ),
             Ok(_) => panic!("took a string for a boolean"),

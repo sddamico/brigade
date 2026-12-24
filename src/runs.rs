@@ -14,7 +14,6 @@ use crate::effort::{Effort, Efforts};
 use crate::events::{self, LogError};
 use crate::harness::{self, Harness};
 use crate::json;
-use crate::kinded::Kinded;
 use crate::lock::{FileLock, is_held, lock, lock_dir, write_atomic};
 use crate::process::{Tree, is_alive};
 use crate::roster;
@@ -22,6 +21,7 @@ use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
 use crate::time::DAY_SECS;
+use crate::wording::{Kinded, Reader};
 
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
 #[cfg(test)]
@@ -620,9 +620,9 @@ impl Kinded for OpenError {
         }
     }
 
-    fn message_for(&self, mcp_host: Option<&str>) -> String {
-        match (self, mcp_host) {
-            (OpenError::NoSuchRun { run }, Some(_)) => no_such_run(run, "the `runs` tool"),
+    fn message(&self, reader: Reader<'_>) -> String {
+        match (self, reader) {
+            (OpenError::NoSuchRun { run }, Reader::Session { .. }) => no_such_run(run, "the `runs` tool"),
             _ => self.to_string(),
         }
     }
@@ -690,6 +690,10 @@ impl Kinded for CancelError {
         match self {
             CancelError::Request(_) | CancelError::Reap(_) => "state",
         }
+    }
+
+    fn message(&self, _: Reader<'_>) -> String {
+        self.to_string()
     }
 }
 
@@ -1309,9 +1313,9 @@ impl Kinded for StartError {
         }
     }
 
-    fn message_for(&self, mcp_host: Option<&str>) -> String {
+    fn message(&self, reader: Reader<'_>) -> String {
         match self {
-            StartError::CantBranch(cant) => cant.message_for(mcp_host),
+            StartError::CantBranch(cant) => cant.message(reader),
             other @ (StartError::RunDir(_) | StartError::Worktree(_) | StartError::Worker(_)) => other.to_string(),
         }
     }

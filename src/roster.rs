@@ -6,9 +6,9 @@
 use crate::custom::CustomHarness;
 use crate::effort::{Effort, Efforts};
 use crate::harness::{self, BuiltIn, Harness, Host};
-use crate::kinded::Kinded;
 use crate::names::{NAME_RULE, is_valid_name};
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, is_blank};
+use crate::wording::{Kinded, Reader};
 use crate::words::listing;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -293,6 +293,10 @@ impl Kinded for RosterWarning {
             RosterWarning::ChangesNothing { .. } => "changes_nothing",
         }
     }
+
+    fn message(&self, _: Reader<'_>) -> String {
+        self.to_string()
+    }
 }
 
 impl fmt::Display for RosterWarning {
@@ -498,6 +502,10 @@ impl Kinded for NoAccount {
             NoAccount::TurnedOff { .. } => "account_turned_off",
         }
     }
+
+    fn message(&self, _: Reader<'_>) -> String {
+        self.to_string()
+    }
 }
 
 impl fmt::Display for NoAccount {
@@ -577,6 +585,10 @@ impl Kinded for RosterError {
             RosterError::Parse { .. } => "roster_not_toml",
             RosterError::Invalid { .. } => "roster_invalid",
         }
+    }
+
+    fn message(&self, _: Reader<'_>) -> String {
+        self.to_string()
     }
 }
 

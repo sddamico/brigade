@@ -3,7 +3,6 @@
 //! limit. Runs on a limited account end or wait without spending a call.
 
 use crate::json;
-use crate::kinded::Kinded;
 use crate::lock::{FileLock, write_atomic};
 use crate::run_id::RunId;
 use crate::settings::Settings;
@@ -429,14 +428,10 @@ pub struct Unreadable {
     pub error: String,
 }
 
-impl Kinded for Unreadable {
-    fn kind(&self) -> &'static str {
-        "state"
-    }
-
+impl Unreadable {
     /// Names the way out its reader can take: the command line's flag, or
     /// the MCP tool's argument.
-    fn message_for(&self, mcp_host: Option<&str>) -> String {
+    pub(crate) fn message_for(&self, mcp_host: Option<&str>) -> String {
         let Unreadable { account, file, error } = self;
         let clear = match mcp_host {
             Some(_) => format!("The `clear_limits` tool with `\"account\": \"{account}\"`"),

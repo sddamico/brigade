@@ -1,3 +1,4 @@
+use crate::wording::Reader;
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -130,18 +131,17 @@ pub fn needs(name: &str, gap: VarGap) -> String {
 }
 
 impl UnsetVar {
-    /// What isn't set and what needs it, as a session in `mcp_host` reads it,
-    /// or as the command line says it when there is none. A host may pass
-    /// its MCP server fewer variables than the user's shell has, and nothing
-    /// in the session can change which, so the fix is in the roster.
-    pub fn message_for(&self, mcp_host: Option<&str>) -> String {
-        match mcp_host {
-            Some(host) => {
+    /// What isn't set and what needs it. A host may pass its MCP server fewer
+    /// variables than the user's shell has, and nothing in the session can
+    /// change which, so the fix is in the roster.
+    pub fn message(&self, reader: Reader<'_>) -> String {
+        match reader {
+            Reader::Session { host } => {
                 format!(
                     "{self} in the environment {host} gave brigade's MCP server, so write the value into the roster"
                 )
             }
-            None => self.to_string(),
+            Reader::CommandLine => self.to_string(),
         }
     }
 }
@@ -233,12 +233,12 @@ mod tests {
             .expand("$SERVER/v1/models", &Env::default())
             .unwrap_err();
         assert_eq!(
-            unset.message_for(Some("Codex")),
+            unset.message(Reader::Session { host: "Codex" }),
             "the lab account's models_url needs $SERVER, which isn't set in the environment Codex gave brigade's \
              MCP server, so write the value into the roster"
         );
         assert_eq!(
-            unset.message_for(None),
+            unset.message(Reader::CommandLine),
             "the lab account's models_url needs $SERVER, which isn't set",
             "the command line has the user's own environment"
         );

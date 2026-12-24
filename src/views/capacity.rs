@@ -8,11 +8,11 @@ use crate::capacity::{
     RefreshFailure, Refreshed, RouteState,
 };
 use crate::effort::Effort;
-use crate::kinded::Kinded;
 use crate::roster::{Benchmark, Origin, Roster, Source};
 use crate::settings::Settings;
 use crate::usage::ReadError;
 use crate::vars::VarGap;
+use crate::wording::{Kinded, Reader};
 use serde::Serialize;
 use std::fmt;
 
@@ -314,10 +314,10 @@ pub struct RefreshFailureView {
 }
 
 impl RefreshFailureView {
-    fn new(failure: RefreshFailure, mcp_host: Option<&str>) -> RefreshFailureView {
+    fn new(failure: RefreshFailure, reader: Reader<'_>) -> RefreshFailureView {
         RefreshFailureView {
             kind: failure.kind(),
-            message: failure.message_for(mcp_host),
+            message: failure.message(reader),
             account: failure.account,
             what: match failure.what {
                 Refreshed::Usage => "usage",
@@ -336,7 +336,7 @@ impl Kinded for RefreshFailure {
         }
     }
 
-    fn message_for(&self, mcp_host: Option<&str>) -> String {
+    fn message(&self, reader: Reader<'_>) -> String {
         let account = &self.account;
         let what = match self.what {
             Refreshed::Usage => format!("the {account} account's usage"),
@@ -344,7 +344,7 @@ impl Kinded for RefreshFailure {
         };
         match &self.error {
             RefreshError::Unread(ReadError::Unset(unset)) => {
-                format!("couldn't read {what}: {}", unset.message_for(mcp_host))
+                format!("couldn't read {what}: {}", unset.message(reader))
             }
             RefreshError::Unread(error) => format!("couldn't read {what}: {error}"),
             RefreshError::Unrecorded(error) => format!("read {what} but couldn't record it: {error}"),
@@ -354,7 +354,7 @@ impl Kinded for RefreshFailure {
 
 impl fmt::Display for RefreshFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message_for(None))
+        f.write_str(&self.message(Reader::CommandLine))
     }
 }
 
@@ -365,13 +365,13 @@ pub struct RosterWarningView {
     pub message: String,
 }
 
-fn roster_warnings(roster: &Roster, mcp_host: Option<&str>) -> Vec<RosterWarningView> {
+fn roster_warnings(roster: &Roster, reader: Reader<'_>) -> Vec<RosterWarningView> {
     roster
         .warnings()
         .iter()
         .map(|warning| RosterWarningView {
             kind: warning.kind(),
-            message: warning.message_for(mcp_host),
+            message: warning.message(reader),
         })
         .collect()
 }
@@ -411,37 +411,36 @@ pub struct ClearedView {
 }
 
 /// Every agent as it stands now, after reading every account's quotas when
-/// `refresh` asks. `mcp_host` is the host of the session the report is for,
-/// when it's for one.
+/// `refresh` asks.
 pub fn agents_report(
     settings: &Settings,
     roster: &Roster,
     refresh: bool,
-    mcp_host: Option<&str>,
+    reader: Reader<'_>,
 ) -> Result<AgentsReport, Unreadable> {
-    let refresh_failures = refreshed(settings, roster, refresh, mcp_host);
+    let refresh_failures = refreshed(settings, roster, refresh, reader);
     let agents = capacity::agents(settings, roster, settings.now())?;
     Ok(AgentsReport {
         agents: agents.into_iter().map(AgentView::new).collect(),
         refresh_failures,
-        roster_warnings: roster_warnings(roster, mcp_host),
+        roster_warnings: roster_warnings(roster, reader),
     })
 }
 
 /// Every account as it stands now, after reading its quotas when `refresh`
-/// asks, for a session in `mcp_host` when it's for one.
+/// asks.
 pub fn capacity_report(
     settings: &Settings,
     roster: &Roster,
     refresh: bool,
-    mcp_host: Option<&str>,
+    reader: Reader<'_>,
 ) -> Result<CapacityReport, Unreadable> {
-    let refresh_failures = refreshed(settings, roster, refresh, mcp_host);
+    let refresh_failures = refreshed(settings, roster, refresh, reader);
     let accounts = capacity::capacity(settings, roster, settings.now())?;
     Ok(CapacityReport {
         accounts: accounts.into_iter().map(AccountView::new).collect(),
         refresh_failures,
-        roster_warnings: roster_warnings(roster, mcp_host),
+        roster_warnings: roster_warnings(roster, reader),
     })
 }
 
@@ -451,21 +450,21 @@ pub fn cleared_report(
     roster: &Roster,
     account: String,
     cleared: Cleared,
-    mcp_host: Option<&str>,
+    reader: Reader<'_>,
 ) -> Result<ClearedReport, Unreadable> {
     Ok(ClearedReport {
-        report: capacity_report(settings, roster, false, mcp_host)?,
+        report: capacity_report(settings, roster, false, reader)?,
         cleared: ClearedView { account, cleared },
     })
 }
 
-fn refreshed(settings: &Settings, roster: &Roster, refresh: bool, mcp_host: Option<&str>) -> Vec<RefreshFailureView> {
+fn refreshed(settings: &Settings, roster: &Roster, refresh: bool, reader: Reader<'_>) -> Vec<RefreshFailureView> {
     if !refresh {
         return Vec::new();
     }
     capacity::refresh(settings, roster, settings.now())
         .into_iter()
-        .map(|failure| RefreshFailureView::new(failure, mcp_host))
+        .map(|failure| RefreshFailureView::new(failure, reader))
         .collect()
 }
 
@@ -475,6 +474,10 @@ impl Kinded for ClearError {
             ClearError::NoAccount(no_account) => no_account.kind(),
             ClearError::State(_) => "state",
         }
+    }
+
+    fn message(&self, _: Reader<'_>) -> String {
+        self.to_string()
     }
 }
 
@@ -560,9 +563,13 @@ mod tests {
         .unwrap();
         let used = |quotas: &[Quota]| -> Vec<f64> { quotas.iter().map(|quota| quota.used).collect() };
 
-        let lab = &capacity_report(&settings, &roster, false, None).unwrap().accounts[0];
+        let lab = &capacity_report(&settings, &roster, false, Reader::CommandLine)
+            .unwrap()
+            .accounts[0];
         assert_eq!(used(&lab.quotas), [0.07, 0.9999, 1.0]);
-        let reader = &agents_report(&settings, &roster, false, None).unwrap().agents[0];
+        let reader = &agents_report(&settings, &roster, false, Reader::CommandLine)
+            .unwrap()
+            .agents[0];
         assert_eq!(used(&reader.routes[0].quotas), [0.07, 0.9999, 1.0]);
     }
 
@@ -581,7 +588,9 @@ mod tests {
         })
         .saved()
         .unwrap();
-        let lab = &capacity_report(&settings, &roster, false, None).unwrap().accounts[0];
+        let lab = &capacity_report(&settings, &roster, false, Reader::CommandLine)
+            .unwrap()
+            .accounts[0];
         assert_eq!(
             to_value(lab).unwrap(),
             json!({
@@ -683,7 +692,7 @@ mod tests {
             "couldn't read the agy account's usage: the agy account needs $AGY_HOME, which isn't set"
         );
         assert_eq!(
-            failure.message_for(Some("Codex")),
+            failure.message(Reader::Session { host: "Codex" }),
             "couldn't read the agy account's usage: the agy account needs $AGY_HOME, which isn't set in the \
              environment Codex gave brigade's MCP server, so write the value into the roster"
         );

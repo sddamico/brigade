@@ -7,12 +7,12 @@
 
 use crate::accounts::{self, At, Cause, Lifts, LimitInEffect, Scope, Unreadable};
 use crate::json;
-use crate::kinded::Kinded;
 use crate::lock::write_atomic;
 use crate::roster::Roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
+use crate::wording::{Kinded, Reader};
 use serde::de::value::StrDeserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -125,6 +125,10 @@ impl fmt::Display for LogError {
 impl Kinded for LogError {
     fn kind(&self) -> &'static str {
         "state"
+    }
+
+    fn message(&self, _: Reader<'_>) -> String {
+        self.to_string()
     }
 }
 

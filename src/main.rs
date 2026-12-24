@@ -18,6 +18,7 @@ use brigade::vars::Env;
 use brigade::views;
 use brigade::views::capacity::RefreshFailureView;
 use brigade::views::run::{CancelStatus, CancelView, Standing};
+use brigade::wording::{Kinded, Reader};
 use brigade::worker;
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand};
@@ -213,7 +214,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         Command::Agents { refresh, json } => {
             let roster = load_roster(&settings)?;
             let report =
-                views::capacity::agents_report(&settings, &roster, refresh, None).map_err(|e| e.to_string())?;
+                views::capacity::agents_report(&settings, &roster, refresh, Reader::CommandLine).map_err(message)?;
             if json {
                 print_json(&report)?;
             } else {
@@ -229,15 +230,15 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Wait { run, timeout, json } => {
-            let (_, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
+            let (_, dir) = RunDir::open(&settings, &run).map_err(message)?;
             let started = Instant::now();
             let state = heed(dir.wait(timeout.map(Duration::from_secs), &orphan_check()));
             print_state(&settings, &dir, &state, json, started.elapsed().as_secs())?;
             Ok(exit_code(&state))
         }
         Command::Cancel { run, json } => {
-            let (_, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
-            let cancelled = heed(dir.cancel(CancelReason::User, runs::CANCEL_GRACE)).map_err(|e| e.to_string())?;
+            let (_, dir) = RunDir::open(&settings, &run).map_err(message)?;
+            let cancelled = heed(dir.cancel(CancelReason::User, runs::CANCEL_GRACE)).map_err(message)?;
             let status = CancelStatus::of(&cancelled);
             let state = cancelled.state(&dir);
             let code = match status {
@@ -250,7 +251,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 run.warning.into_iter().for_each(warn);
                 match status {
                     _ if json => print_json(&CancelView {
-                        run: run.view(None),
+                        run: run.view(Reader::CommandLine),
                         cancel: status,
                     }),
                     CancelStatus::Stopped => print_text(run, 0),
@@ -261,16 +262,17 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                     CancelStatus::StillStopping => print(report::still_stopping(run.record)),
                 }
             })
-            .map_err(|e| e.to_string())??;
+            .map_err(message)??;
             Ok(code)
         }
         Command::Capacity { clear, refresh, json } => {
             let roster = load_roster(&settings)?;
             if let Some(account) = clear {
-                let cleared = capacity::clear(&settings, &roster, &account).map_err(|e| e.to_string())?;
+                let cleared = capacity::clear(&settings, &roster, &account).map_err(message)?;
                 if json {
-                    let report = views::capacity::cleared_report(&settings, &roster, account, cleared, None)
-                        .map_err(|e| e.to_string())?;
+                    let report =
+                        views::capacity::cleared_report(&settings, &roster, account, cleared, Reader::CommandLine)
+                            .map_err(message)?;
                     print_json(&report)?;
                 } else {
                     print(report::cleared(&account, &cleared))?;
@@ -278,7 +280,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 return Ok(ExitCode::SUCCESS);
             }
             let report =
-                views::capacity::capacity_report(&settings, &roster, refresh, None).map_err(|e| e.to_string())?;
+                views::capacity::capacity_report(&settings, &roster, refresh, Reader::CommandLine).map_err(message)?;
             if json {
                 print_json(&report)?;
             } else {
@@ -294,7 +296,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         }
         Command::Runs { state, json, .. } => {
             let runs = runs::list_in(&settings, state);
-            let rows = views::run::rows(&settings, &runs).map_err(|e| e.to_string())?;
+            let rows = views::run::rows(&settings, &runs).map_err(message)?;
             if json {
                 print_json(&rows)?;
             } else {
@@ -331,7 +333,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Exec { run } => {
-            let (record, dir) = RunDir::open(&settings, &run).map_err(|e| e.to_string())?;
+            let (record, dir) = RunDir::open(&settings, &run).map_err(message)?;
             if !matches!(dir.state(), State::Finished(_)) {
                 worker::execute(&settings, record, &dir, settings.lease);
             }
@@ -343,7 +345,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
 fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     let roster = load_roster(settings)?;
     let request = RunRequest {
-        fallback: FallbackChoice::from_options(args.fallback, args.no_fallback).map_err(|e| e.to_string())?,
+        fallback: FallbackChoice::from_options(args.fallback, args.no_fallback).map_err(message)?,
         cwd: args
             .cwd
             .map(Ok)
@@ -358,15 +360,15 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
         account: args.account,
         wait: args.wait,
     };
-    let new_run = plan(&roster, settings, request).map_err(|e| e.to_string())?;
+    let new_run = plan(&roster, settings, request).map_err(message)?;
     // Read once the run is known to be one that can start, so a refusal
     // doesn't wait for stdin to close.
-    let task = plan::task(&read_task(&args.task)?).map_err(|e| e.to_string())?;
+    let task = plan::task(&read_task(&args.task)?).map_err(message)?;
     if args.detach {
-        let (record, dir) = heed(runs::start(settings, new_run, &task)).map_err(|e| e.to_string())?;
+        let (record, dir) = heed(runs::start(settings, new_run, &task)).map_err(message)?;
         views::run::started(settings, &record, &dir, |run| {
             if args.json {
-                print_json(&run.view(None))
+                print_json(&run.view(Reader::CommandLine))
             } else {
                 print(report::started(run.record, run.hold))
             }
@@ -379,7 +381,7 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     // comes while it starts cancels it once it has, rather than killing
     // brigade and leaving the worker unwatched.
     let signals = SignalTrap::install(&[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
-    let (_, dir) = heed(runs::start(settings, new_run, &task)).map_err(|e| e.to_string())?;
+    let (_, dir) = heed(runs::start(settings, new_run, &task)).map_err(message)?;
     let orphaned = orphan_check();
     let interrupted = || signals.signal().is_some() || orphaned();
     let started = Instant::now();
@@ -393,8 +395,8 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
             break state;
         }
         if let Some(signal) = signals.signal() {
-            let cancelled = heed(dir.cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE))
-                .map_err(|e| e.to_string())?;
+            let cancelled =
+                heed(dir.cancel(CancelReason::Interrupted { signal }, runs::CANCEL_GRACE)).map_err(message)?;
             break cancelled.state(&dir);
         }
         if orphaned() {
@@ -423,9 +425,13 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     })
 }
 
+fn message(error: impl Kinded) -> String {
+    error.message(Reader::CommandLine)
+}
+
 /// The roster, with a line on stderr for each warning it loaded with.
 fn load_roster(settings: &Settings) -> Result<Roster, String> {
-    let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
+    let roster = Roster::load(&settings.roster_file).map_err(message)?;
     for warning in roster.warnings() {
         say(format_args!("brigade: warning: {warning}\n"));
     }
@@ -478,12 +484,12 @@ fn print_state(settings: &Settings, dir: &RunDir, state: &State, json: bool, wai
     views::run::standing(settings, dir, state, |run| {
         run.warning.into_iter().for_each(warn);
         if json {
-            print_json(&run.view(None))
+            print_json(&run.view(Reader::CommandLine))
         } else {
             print_text(run, waited)
         }
     })
-    .map_err(|e| e.to_string())?
+    .map_err(message)?
 }
 
 /// `waited` is how long the caller has waited on the run, in seconds.

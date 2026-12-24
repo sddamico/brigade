@@ -4,6 +4,7 @@
 //! the runs directory.
 
 use crate::names::is_valid_name;
+use crate::wording::Reader;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::str::FromStr;
@@ -71,12 +72,11 @@ impl From<RunId> for String {
 }
 
 impl InvalidRunId {
-    /// The refusal as a session in `mcp_host` reads it, pointing at where its
-    /// run ids come from, or as the command line says it when there is none.
-    pub fn message_for(&self, mcp_host: Option<&str>) -> String {
-        let given_by = match mcp_host {
-            Some(_) => "as `run` or `runs` gave it",
-            None => "as `brigade run --detach` or `brigade runs` prints it",
+    /// The refusal, pointing at where the reader's run ids come from.
+    pub fn message(&self, reader: Reader<'_>) -> String {
+        let given_by = match reader {
+            Reader::Session { .. } => "as `run` or `runs` gave it",
+            Reader::CommandLine => "as `brigade run --detach` or `brigade runs` prints it",
         };
         format!(
             "`{}` isn't a run id: one is an agent's name, a hyphen and {TOKEN_DIGITS} hex digits, {given_by}",
@@ -87,7 +87,7 @@ impl InvalidRunId {
 
 impl fmt::Display for InvalidRunId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message_for(None))
+        f.write_str(&self.message(Reader::CommandLine))
     }
 }
 

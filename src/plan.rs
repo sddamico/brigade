@@ -6,11 +6,11 @@
 use crate::access::Access;
 use crate::effort::{Effort, Efforts};
 use crate::harness::Harness;
-use crate::kinded::{Kinded, RunOption};
 use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route, Routes, TurnOff, turned_off_by};
 use crate::runs::{NewRun, StoredRoute, Task};
 use crate::settings::{MAX_DEPTH, Settings};
 use crate::vars::{Env, UnsetVar, is_blank};
+use crate::wording::{Kinded, Reader, RunOption};
 use crate::words::listing;
 use crate::worktree::{self, CantBranch};
 use std::fmt;
@@ -219,8 +219,8 @@ impl Kinded for PlanError {
     }
 
     /// Each option the refusal names is named as its reader passes it.
-    fn message_for(&self, mcp_host: Option<&str>) -> String {
-        let option = |option: RunOption| option.named_for(mcp_host);
+    fn message(&self, reader: Reader<'_>) -> String {
+        let option = |option: RunOption| option.named_for(reader);
         match self {
             PlanError::InCodexSandbox => String::from(
                 "can't start a run inside Codex's sandbox, where a run ends with the shell call that started it and \
@@ -282,7 +282,7 @@ impl Kinded for PlanError {
                 format!("{agent} runs in {harness}, which can't continue a session: its harness has no resume_args")
             }
             PlanError::Fallback { agent, error } => format!("{agent} {error}"),
-            PlanError::UnsetVar(unset) => unset.message_for(mcp_host),
+            PlanError::UnsetVar(unset) => unset.message(reader),
             PlanError::Blank(blank) => format!(
                 "{} is blank; leave it out to {}",
                 option(blank.option()),
@@ -298,7 +298,7 @@ impl Kinded for PlanError {
                 option(RunOption::Worktree),
                 option(RunOption::Resume)
             ),
-            PlanError::Worktree(cant) => cant.message_for(mcp_host),
+            PlanError::Worktree(cant) => cant.message(reader),
             PlanError::FallbackWithResume => format!(
                 "{} can't go with {}: only the session's own harness can continue it",
                 option(RunOption::Fallback),
@@ -318,27 +318,27 @@ impl Kinded for PlanError {
 impl Unset {
     /// The variable, in whose environment, and how the run can go ahead
     /// without the route that needs it.
-    fn message_for(&self, mcp_host: Option<&str>) -> String {
-        let unset = self.var.message_for(mcp_host);
+    fn message(&self, reader: Reader<'_>) -> String {
+        let unset = self.var.message(reader);
         match &self.role {
             RouteRole::First => unset,
             RouteRole::Later { first_account } => format!(
                 "{unset}; {} runs without that route",
-                RunOption::Account.given_for(first_account, mcp_host)
+                RunOption::Account.given_for(first_account, reader)
             ),
             RouteRole::Fallback {
                 of,
                 named_by: NamedBy::Call,
             } => format!(
                 "{unset}; it's {of}'s fallback, so leave out {} to run without it",
-                RunOption::Fallback.named_for(mcp_host)
+                RunOption::Fallback.named_for(reader)
             ),
             RouteRole::Fallback {
                 of,
                 named_by: NamedBy::Roster,
             } => format!(
                 "{unset}; it's {of}'s fallback, so {} runs without it",
-                RunOption::NoFallback.named_for(mcp_host)
+                RunOption::NoFallback.named_for(reader)
             ),
         }
     }
@@ -347,7 +347,7 @@ impl Unset {
 /// The error as the command line says it.
 impl fmt::Display for PlanError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message_for(None))
+        f.write_str(&self.message(Reader::CommandLine))
     }
 }
 
@@ -1211,12 +1211,12 @@ mod tests {
             },
         ];
         for refusal in &refusals {
-            assert_eq!(refusal.message_for(None), refusal.to_string());
-            let for_codex = refusal.message_for(Some("Codex"));
+            assert_eq!(refusal.message(Reader::CommandLine), refusal.to_string());
+            let for_codex = refusal.message(Reader::Session { host: "Codex" });
             assert!(!for_codex.contains("--"), "{for_codex}");
         }
 
-        let both = |refusal: &PlanError| (refusal.to_string(), refusal.message_for(Some("Codex")));
+        let both = |refusal: &PlanError| (refusal.to_string(), refusal.message(Reader::Session { host: "Codex" }));
         assert_eq!(
             both(&PlanError::WorktreeNeedsWrite),
             (

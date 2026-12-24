@@ -1,9 +1,9 @@
 //! Worktrees give each writer on a team its own checkout, on a branch of its
 //! own, so their changes can be reviewed and merged one at a time.
 
-use crate::kinded::{Kinded, RunOption};
 use crate::run_id::RunId;
 use crate::settings::Settings;
+use crate::wording::{Kinded, Reader, RunOption};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -148,8 +148,8 @@ impl Kinded for CantBranch {
         }
     }
 
-    fn message_for(&self, mcp_host: Option<&str>) -> String {
-        let worktree = RunOption::Worktree.named_for(mcp_host);
+    fn message(&self, reader: Reader<'_>) -> String {
+        let worktree = RunOption::Worktree.named_for(reader);
         match self {
             CantBranch::NotInARepo { cwd } => {
                 format!("{worktree} needs a git repo, and {} isn't in one", cwd.display())
@@ -187,7 +187,7 @@ impl From<String> for CreateError {
 /// The refusal as the command line says it.
 impl fmt::Display for CantBranch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message_for(None))
+        f.write_str(&self.message(Reader::CommandLine))
     }
 }
 
