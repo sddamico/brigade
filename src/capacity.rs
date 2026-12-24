@@ -760,12 +760,13 @@ pub fn clear(settings: &Settings, roster: &Roster, account: &str) -> Result<Clea
 mod tests {
     use super::*;
     use crate::accounts::{Forgot, UsedUp, Window};
-    use crate::settings::test_settings;
+    use crate::fixtures::settings;
+    use crate::testing;
     use crate::vars::{Env, NeededBy, UnsetVar};
 
     #[test]
     fn a_route_whose_model_variable_is_unset_is_listed_under_its_template() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
             [[account]]
             name = "lab"
@@ -775,16 +776,18 @@ mod tests {
             model = "example-$MODEL"
             description = "A lab agent"
         "#,
-        );
+            None,
+        )
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let (unset, _) = test_settings(dir.path());
+        let (unset, _) = settings(dir.path());
         assert_eq!(
             capacity(&unset, &roster, 0).unwrap()[0].agents[0].model,
             "example-$MODEL"
         );
         assert_eq!(agents(&unset, &roster, 0).unwrap()[0].routes[0].model, "example-$MODEL");
 
-        let (mut set, _) = test_settings(dir.path());
+        let (mut set, _) = settings(dir.path());
         set.env = Env::from_pairs([("MODEL", "model-30b")]);
         assert_eq!(
             capacity(&set, &roster, 0).unwrap()[0].agents[0].model,
@@ -798,7 +801,7 @@ mod tests {
 
     #[test]
     fn a_route_that_needs_an_unset_variable_is_listed_as_unable_to_start() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
             [[catalog]]
             name = "reader"
@@ -829,9 +832,11 @@ mod tests {
             [fallbacks]
             writer = "reader"
         "#,
-        );
+            None,
+        )
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let (unset, _) = test_settings(dir.path());
+        let (unset, _) = settings(dir.path());
         let needs_profile = RouteState::UnsetVar {
             var: "WORK_PROFILE".into(),
             gap: VarGap::Unset,
@@ -850,7 +855,7 @@ mod tests {
         assert!(!writer.free, "and so is a run on writer, whose fallback is reader");
         assert!(editor.free);
 
-        let (mut set, _) = test_settings(dir.path());
+        let (mut set, _) = settings(dir.path());
         set.env = Env::from_pairs([("WORK_PROFILE", "day")]);
         assert_eq!(capacity(&set, &roster, 0).unwrap()[1].agents[0].state, RouteState::Free);
         assert!(agents(&set, &roster, 0).unwrap().iter().all(|agent| agent.free));
@@ -871,7 +876,7 @@ mod tests {
     /// reader on the lab account, then writer on the shop account, with
     /// writer as reader's fallback.
     fn reader_falling_back_to_writer() -> Roster {
-        Roster::from_test_toml(
+        Roster::from_toml(
             r#"
             [[account]]
             name = "lab"
@@ -892,14 +897,16 @@ mod tests {
             [fallbacks]
             reader = "writer"
         "#,
+            None,
         )
+        .unwrap()
     }
 
     #[test]
     fn an_agent_is_free_when_its_routes_are_all_limited_and_its_fallback_has_room() {
         let roster = reader_falling_back_to_writer();
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = test_settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let limit = |account: &str| {
             accounts::update(&settings, account, |state| {
                 state.record_limit(&Scope::Account, "out of usage", Some(9_000), 1_000);
@@ -947,7 +954,7 @@ mod tests {
     fn a_listing_shows_a_quotas_use_to_four_places_and_never_as_used_up_with_room_left() {
         let roster = reader_falling_back_to_writer();
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = test_settings(dir.path());
+        let settings = testing::settings(dir.path());
         let quota = |name: &str, remaining: f64| Quota {
             name: name.into(),
             window: Window::Unnamed,
@@ -977,7 +984,7 @@ mod tests {
 
     #[test]
     fn a_limit_on_a_model_no_route_uses_is_listed_under_its_account() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
             [[account]]
             name = "lab"
@@ -987,9 +994,11 @@ mod tests {
             model = "example-model-30b"
             description = "A lab agent"
         "#,
-        );
+            None,
+        )
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = test_settings(dir.path());
+        let settings = testing::settings(dir.path());
         accounts::update(&settings, "lab", |state| {
             state.record_limit(
                 &Scope::Model("example-model-70b".into()),
@@ -1029,7 +1038,7 @@ mod tests {
     /// without: `proxy` offers the catalog's reader second, and `local` offers
     /// an agent of its own first.
     fn served_roster() -> Roster {
-        Roster::from_test_toml(
+        Roster::from_toml(
             r#"
             [benchmark_sources.mine]
             name = "My own runs"
@@ -1075,7 +1084,9 @@ mod tests {
             best_for = "whatever is loaded"
             benchmark = { source = "mine", intelligence = 44 }
         "#,
+            None,
         )
+        .unwrap()
     }
 
     fn serving(settings: &Settings, account: &str, model: &str) {
@@ -1087,7 +1098,7 @@ mod tests {
     #[test]
     fn a_served_model_describes_an_agent_only_through_its_first_route() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = test_settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = served_roster();
         serving(&settings, "proxy", "example-model-30b");
         serving(&settings, "local", "example-model-30b");
@@ -1110,7 +1121,7 @@ mod tests {
     #[test]
     fn a_served_models_entry_gives_best_for_and_benchmark_whole() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = test_settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = served_roster();
         let lab = |settings: &Settings| agents(settings, &roster, 0).unwrap().remove(1);
 
@@ -1131,7 +1142,7 @@ mod tests {
 
     #[test]
     fn capacity_lists_each_roster_account_once_with_its_routes() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
             [[catalog]]
             name = "reader"
@@ -1157,9 +1168,11 @@ mod tests {
             name = "idle"
             max_runs = 1
         "#,
-        );
+            None,
+        )
+        .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = test_settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let accounts = capacity(&settings, &roster, 0).unwrap();
         let listed: Vec<_> = accounts
             .iter()
@@ -1364,7 +1377,7 @@ mod tests {
     #[test]
     fn clear_takes_only_an_account_of_the_roster() {
         let dir = tempfile::tempdir().unwrap();
-        let (settings, _) = test_settings(dir.path());
+        let (settings, _) = settings(dir.path());
         let roster = Roster::built_in();
         let no_such = |account: &str| {
             Err(ClearError::NoAccount(NoAccount::Unknown {

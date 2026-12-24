@@ -903,10 +903,10 @@ mod route_choice;
 mod tests {
     use super::*;
     use crate::accounts::Reset;
+    use crate::fixtures::{neon, settings, waiting_run, waiting_run_on};
     use crate::roster::{Origin, Switch};
     use crate::run_id::RunId;
     use crate::runs::State;
-    use crate::runs::tests::{neon, settings, waiting_run, waiting_run_on};
 
     /// Claims the slot on the run's first route as the worker does: what holds
     /// it back, or None once it has taken the slot.

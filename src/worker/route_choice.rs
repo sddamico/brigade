@@ -3,8 +3,8 @@
 //! files and a real roster.
 
 use super::*;
+use crate::fixtures::{neon, settings, waiting_run, waiting_run_on};
 use crate::lock::write_atomic;
-use crate::runs::tests::{neon, settings, waiting_run, waiting_run_on};
 use proptest::prelude::*;
 use std::fmt::Write as _;
 

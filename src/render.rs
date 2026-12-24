@@ -957,7 +957,7 @@ mod tests {
 
     /// One agent of its own on each built-in harness, and two on Codex.
     fn three_hosts() -> Roster {
-        Roster::from_test_toml(
+        Roster::from_toml(
             r#"
 [[account]]
 name = "claude"
@@ -987,7 +987,9 @@ name = "agy-test"
 model = "agy-model"
 description = "Test agent for agy"
 "#,
+            None,
         )
+        .unwrap()
     }
 
     fn file<'a>(files: &'a [(PathBuf, String)], path: &str) -> &'a str {
@@ -1118,7 +1120,6 @@ description = "Test agent for agy"
 
     #[test]
     fn the_codex_plugin_passes_every_variable_settings_reads() {
-        use crate::settings::{Probes, Settings};
         use crate::vars::Env;
         let manifest: serde_json::Value = serde_json::from_str(&codex_manifest("0.0.0")).unwrap();
         let passed: Vec<&str> = manifest["mcpServers"]["brigade"]["env_vars"]
@@ -1137,8 +1138,7 @@ description = "Test agent for agy"
             ("CODEX_HOME", "/home/u/codex"),
         ];
         let read = |pairs: Vec<(&str, &str)>| {
-            let clock = std::sync::Arc::new(crate::time::FixedClock::at(0));
-            let s = Settings::new(Env::from_pairs(pairs), Probes::default(), clock).unwrap();
+            let s = crate::testing::settings_from(Env::from_pairs(pairs));
             let agents_dirs = [BuiltIn::Claude, BuiltIn::Codex].map(|host| s.agents_dir(&Host::BuiltIn(host)).unwrap());
             (s.roster_file, s.state_dir, s.depth, s.lease, agents_dirs)
         };
@@ -1181,7 +1181,7 @@ description = "Test agent for agy"
 
     #[test]
     fn a_forwarder_names_every_harness_and_effort_its_agents_routes_have() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
 [[account]]
 name = "first"
@@ -1201,7 +1201,9 @@ model = "lab-agy"
 description = "Test agent"
 efforts = ["high"]
 "#,
-        );
+            None,
+        )
+        .unwrap();
         let files = plugin_files(&roster, "0.0.0", &templates()).unwrap();
         let forwarder = file(&files, "plugin/codex/agents/lab.toml");
         assert!(
@@ -1218,7 +1220,7 @@ efforts = ["high"]
 
     #[test]
     fn a_forwarder_never_passes_an_effort_to_an_agent_that_takes_none() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
 [[account]]
 name = "local"
@@ -1229,7 +1231,9 @@ model = "example-model-30b"
 description = "Test agent"
 efforts = []
 "#,
-        );
+            None,
+        )
+        .unwrap();
         let files = plugin_files(&roster, "0.0.0", &templates()).unwrap();
         let forwarder = file(&files, "plugin/codex/agents/lab.toml");
         assert!(

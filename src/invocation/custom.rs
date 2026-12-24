@@ -120,8 +120,8 @@ fn stderr_line(stderr: &str, signs: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::custom::tests::{muse, pointers};
     use crate::effort::Effort;
+    use crate::fixtures::{muse, pointers};
     use crate::harness::{BuiltIn, Harness};
     use crate::invocation::{HarnessLimit, LimitScope, Parsed, parse};
     use crate::vars::Resolved;

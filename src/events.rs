@@ -398,7 +398,7 @@ mod tests {
     use super::*;
     use crate::accounts::{Lifts, UsedUp, Window};
 
-    use crate::settings::test_settings as settings;
+    use crate::fixtures::settings;
     use std::os::unix::fs::PermissionsExt;
 
     fn going(_: &RunId) -> bool {

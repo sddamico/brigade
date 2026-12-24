@@ -688,6 +688,7 @@ fn printed(args: &[&str], output: &Output) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fixtures::git as run_git;
     use crate::json;
     use crate::settings::Probes;
     use crate::stored_fixtures;
@@ -696,25 +697,6 @@ mod tests {
     use std::sync::Arc;
 
     const BRANCH: &str = "brigade/sol-0a1b2c";
-
-    fn run_git(dir: &Path, args: &[&str]) -> String {
-        let done = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
-        String::from_utf8_lossy(&done.stdout).trim().to_string()
-    }
 
     /// A repo on a run's branch with one commit, standing in for its worktree.
     fn on_a_runs_branch(path: &Path) -> Worktree {

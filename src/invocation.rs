@@ -652,7 +652,7 @@ fn strings(items: &[&str]) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::custom::OutputSpec;
-    use crate::custom::tests::{muse, pointers};
+    use crate::fixtures::{muse, pointers};
     use crate::time::{local_epoch_for_tests, local_time};
 
     /// Before every reset time the fixtures give.

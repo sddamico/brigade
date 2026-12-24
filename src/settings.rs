@@ -145,24 +145,16 @@ impl Settings {
     }
 }
 
-/// Settings under `dir`, on a clock at 1,000 that the test can set.
-#[cfg(test)]
-pub(crate) fn test_settings(dir: &std::path::Path) -> (Settings, Arc<crate::time::FixedClock>) {
-    let clock = Arc::new(crate::time::FixedClock::at(1_000));
-    let env = Env::from_pairs([("HOME", dir.to_str().unwrap())]);
-    let settings = Settings::new(env, Probes::default(), clock.clone()).unwrap();
-    (settings, clock)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::SystemClock;
 
     #[test]
     fn a_lease_of_zero_seconds_is_refused() {
         let lease = |value: &str| {
             let env = Env::from_pairs([("HOME", "/home/u"), (LEASE_VAR, value)]);
-            Settings::new(env, Probes::default(), Arc::new(crate::time::FixedClock::at(0))).map(|s| s.lease)
+            Settings::new(env, Probes::default(), Arc::new(SystemClock)).map(|s| s.lease)
         };
         assert_eq!(
             lease("0").err().as_deref(),

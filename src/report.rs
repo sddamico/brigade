@@ -1321,14 +1321,12 @@ mod tests {
     /// The `[brigade]` lines a run's reply ends with.
     mod replies {
         use crate::accounts::{Cause, Lifts, LimitInEffect, Scope};
-        use crate::custom::OutputSpec;
-        use crate::custom::tests::{muse, pointers};
-        use crate::harness::Harness;
         use crate::report::{cancelled, done, failed, limited, started, still_running, still_waiting, waiting};
         use crate::run_id::RunId;
-        use crate::runs::tests::{neon, record};
-        use crate::runs::{CancelReason, HarnessSession, LeftBehind, Limited, RunRecord, StoredRoute, Why};
+        use crate::runs::{CancelReason, Limited, RunRecord};
+        use crate::testing;
         use crate::worker::{Held, Hold};
+        use serde_json::json;
         use std::path::Path;
 
         fn limit(scope: Scope, lifts: Lifts) -> LimitInEffect {
@@ -1350,20 +1348,23 @@ mod tests {
 
         #[test]
         fn every_reply_line_names_the_harness_by_its_product() {
-            let poet = StoredRoute {
-                agent: "poet".into(),
-                account: "studio".into(),
-                harness: Harness::Custom(Box::new(muse(OutputSpec::Json(pointers())))),
-                model: "poet-model".into(),
-                ..neon()
-            };
-            let run = RunRecord {
-                harness_session: Some(HarnessSession {
-                    route: 0,
-                    id: "s-1".into(),
-                }),
-                ..record("poet-00000a", vec![poet])
-            };
+            let run = testing::run(json!({
+                "id": "poet-00000a",
+                "routes": [{
+                    "agent": "poet",
+                    "account": "studio",
+                    "harness": {
+                        "name": "muse",
+                        "product": "Muse Code",
+                        "program": "muse-code",
+                        "args": ["exec", "--model", "{model}"],
+                        "output": { "format": "text" },
+                    },
+                    "model": "poet-model",
+                    "efforts": [],
+                }],
+                "harness_session": { "route": 0, "id": "s-1" },
+            }));
             let logs = Path::new("/runs/poet-00000a");
             let replies = [
                 done(&run, Some("s-1"), "hi", None),
@@ -1386,7 +1387,7 @@ mod tests {
 
         #[test]
         fn a_run_waiting_on_one_models_limit_names_the_model() {
-            let run = record("neon-00000a", vec![neon()]);
+            let run = testing::run(json!({}));
             let on_model = held_by(&run, limit(Scope::Model("gemini-4-neon".into()), Lifts::Until(0)));
             let line = still_waiting(&run, Some(&on_model), 1);
             assert!(
@@ -1408,7 +1409,7 @@ mod tests {
 
         #[test]
         fn a_run_waiting_on_a_probe_reads_as_probing() {
-            let run = record("neon-00000a", vec![neon()]);
+            let run = testing::run(json!({}));
             let probe = RunId::parse("neon-00000b").unwrap();
             let hold = held_by(&run, limit(Scope::Model("gemini-4-neon".into()), Lifts::Probe(probe)));
             let line = still_waiting(&run, Some(&hold), 1);
@@ -1423,7 +1424,7 @@ mod tests {
 
         #[test]
         fn a_wait_that_gives_up_says_the_time_was_its_own() {
-            let run = record("neon-00000a", vec![neon()]);
+            let run = testing::run(json!({}));
             for line in [still_running(&run, 5), still_waiting(&run, None, 5)] {
                 assert!(
                     line.contains("; this wait gave up after 5s. Wait again with: "),
@@ -1434,7 +1435,7 @@ mod tests {
 
         #[test]
         fn the_limited_advice_rules_out_retrying_switching_and_answering_each_by_name() {
-            let run = record("neon-00000a", vec![neon()]);
+            let run = testing::run(json!({}));
             let held = Limited::new(true, limit(Scope::Account, Lifts::Until(0)));
             let reply = limited(&run, &held, false, Path::new("/runs/neon-00000a"), None);
             for rule in [
@@ -1448,19 +1449,27 @@ mod tests {
 
         #[test]
         fn a_route_left_for_a_limit_isnt_said_to_have_been_hit() {
-            let opus = StoredRoute {
-                agent: "opus".into(),
-                account: "claude".into(),
-                ..neon()
-            };
-            let why = Why::Limited {
-                cause: Cause::Message("session limit".into()),
-            };
-            let run = RunRecord {
-                current: 1,
-                fell_back_from: vec![LeftBehind::new(&opus, why)],
-                ..record("opus-00000a", vec![opus.clone(), neon()])
-            };
+            let run = testing::run(json!({
+                "id": "opus-00000a",
+                "routes": [
+                    {
+                        "agent": "opus",
+                        "account": "claude",
+                        "harness": "claude",
+                        "model": "example-model",
+                        "efforts": [],
+                    },
+                    testing::neon(),
+                ],
+                "current": 1,
+                "fell_back_from": [{
+                    "agent": "opus",
+                    "account": "claude",
+                    "harness": "claude",
+                    "why": "limited",
+                    "message": "session limit",
+                }],
+            }));
             let reply = done(&run, None, "the answer", None);
             assert!(
                 reply.contains("[brigade] opus on the claude account is limited: session limit\n"),

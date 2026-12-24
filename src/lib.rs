@@ -7,6 +7,8 @@ pub mod capacity;
 pub mod custom;
 pub mod effort;
 pub mod events;
+#[cfg(test)]
+mod fixtures;
 pub mod harness;
 pub mod install;
 pub mod invocation;
@@ -24,6 +26,8 @@ pub mod runs;
 pub mod settings;
 #[cfg(test)]
 mod stored_fixtures;
+#[cfg(test)]
+mod testing;
 pub mod time;
 pub mod usage;
 pub mod vars;

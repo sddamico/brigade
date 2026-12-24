@@ -777,7 +777,7 @@ impl RunDir {
 
     /// A new run waits until its worker takes a slot on the account, so it
     /// isn't counted against the account's runs before then.
-    fn write_request(&self, record: &RunRecord, task: &str) -> Result<(), String> {
+    pub(crate) fn write_request(&self, record: &RunRecord, task: &str) -> Result<(), String> {
         self.renew_lease()?;
         write_atomic(&self.file("waiting"), b"")?;
         write_atomic(&self.file("task.txt"), task.as_bytes())?;
@@ -1404,77 +1404,12 @@ fn short_token() -> u32 {
     clippy::disallowed_methods,
     reason = "a test writes its fixtures straight to its own directory"
 )]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use crate::accounts::{UsedUp, Window};
+    use crate::fixtures::{git, neon, record, settings, waiting_run, waiting_run_on};
     use crate::process::pid;
-    use crate::roster::Roster;
     use crate::stored_fixtures;
-
-    pub(crate) use crate::settings::test_settings as settings;
-
-    /// A read-only run `id` on `routes`, that hasn't run yet.
-    pub(crate) fn record(id: &str, routes: Vec<StoredRoute>) -> RunRecord {
-        RunRecord {
-            version: RUN_RECORD_VERSION,
-            id: RunId::parse(id).unwrap(),
-            routes,
-            current: 0,
-            asked_model: None,
-            asked_effort: None,
-            access: Access::ReadOnly,
-            cwd: PathBuf::from("/"),
-            worktree: None,
-            resume: None,
-            depth: 1,
-            started_at: 0,
-            fell_back_from: Vec::new(),
-            waited: None,
-            harness_session: None,
-            wait: false,
-        }
-    }
-
-    /// A run brigade accepted for `route` now, waiting for a slot, with this
-    /// test process standing in as its worker.
-    pub(crate) fn waiting_run(settings: &Settings, route: &StoredRoute) -> (RunId, RunDir) {
-        waiting_run_on(settings, vec![route.clone()])
-    }
-
-    /// The same, on `routes`.
-    pub(crate) fn waiting_run_on(settings: &Settings, routes: Vec<StoredRoute>) -> (RunId, RunDir) {
-        let (id, dir) = RunDir::allocate(settings, &routes[0].agent).unwrap();
-        let record = RunRecord {
-            started_at: settings.now(),
-            ..record(id.as_str(), routes)
-        };
-        dir.write_request(&record, "go").unwrap();
-        dir.write_pid(std::process::id()).unwrap();
-        (id, dir)
-    }
-
-    fn git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(dir)
-            .args([
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
 
     #[test]
     fn a_run_whose_worker_cant_start_leaves_no_run_and_no_worktree() {
@@ -1750,12 +1685,6 @@ pub(crate) mod tests {
         );
         assert_eq!(run.outcome(), None, "the worker records the outcome itself");
         assert_eq!(run.cancel_reason(), Some(CancelReason::User), "and has the request");
-    }
-
-    pub(crate) fn neon() -> StoredRoute {
-        let roster = Roster::built_in();
-        let neon = roster.routes("neon")[0];
-        StoredRoute::from((neon, roster.account_of(neon)))
     }
 
     /// `agent` on `account`, taking `efforts` and set to `effort`.

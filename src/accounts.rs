@@ -982,7 +982,7 @@ fn state_file(settings: &Settings, account: &str) -> PathBuf {
 )]
 mod tests {
     use super::*;
-    use crate::settings::test_settings as settings;
+    use crate::fixtures::settings;
 
     fn going(_: &RunId) -> bool {
         true

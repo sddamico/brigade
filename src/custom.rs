@@ -220,10 +220,10 @@ fn listed(names: &[&str]) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
 
-    pub(crate) fn pointers() -> Pointers {
+    fn pointers() -> Pointers {
         Pointers {
             reply: "/result".into(),
             session: Some("/session_id".into()),
@@ -232,7 +232,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn muse(output: OutputSpec) -> CustomHarness {
+    fn muse(output: OutputSpec) -> CustomHarness {
         CustomHarness {
             name: "muse".into(),
             product: Some("Muse Code".into()),

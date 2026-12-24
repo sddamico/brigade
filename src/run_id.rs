@@ -96,7 +96,6 @@ impl std::error::Error for InvalidRunId {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::roster::Roster;
 
     #[test]
     fn a_run_id_is_an_agent_name_and_a_token_and_nothing_else() {
@@ -118,18 +117,6 @@ mod tests {
             "",
         ] {
             assert_eq!(RunId::parse(id), Err(InvalidRunId(id.to_string())), "{id}");
-        }
-    }
-
-    #[test]
-    fn every_agent_name_makes_a_valid_run_id() {
-        let roster = Roster::built_in();
-        let names = roster.names().into_iter().chain(["a", "lab-claude", "x9-"]);
-        for name in names {
-            for token in [0, 0xab_cdef, u32::MAX] {
-                let id = RunId::new(name, token);
-                assert_eq!(RunId::parse(id.as_str()), Ok(id.clone()), "{id}");
-            }
         }
     }
 }

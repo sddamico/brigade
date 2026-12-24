@@ -827,26 +827,16 @@ impl Roster {
             clippy::panic,
             reason = "it's embedded in the binary, and every test that loads a roster loads it"
         )]
-        let roster = parse(BUILT_IN, Origin::BuiltIn)
-            .map_err(|e| e.to_string())
-            .and_then(|built_in| Roster::build(&built_in, None).map_err(|e| e.to_string()))
-            .unwrap_or_else(|e| panic!("the built-in roster is invalid: {e}"));
+        let roster =
+            Roster::from_toml(BUILT_IN, None).unwrap_or_else(|e| panic!("the built-in roster is invalid: {e}"));
         roster
     }
 
-    /// `text` alone, standing in for the built-in roster.
-    #[cfg(test)]
-    pub(crate) fn from_test_toml(text: &str) -> Roster {
-        Roster::build(&parse(text, Origin::BuiltIn).unwrap(), None).unwrap()
-    }
-
-    /// The built-in roster with the user roster at `user_file` laid over it:
-    /// its catalog entries and accounts replace the built-in ones of the same
-    /// name and add the rest. A missing user roster is not an error.
+    /// The built-in roster with the user roster at `user_file` laid over it.
+    /// A missing user roster is not an error.
     pub fn load(user_file: &Path) -> Result<Roster, RosterError> {
-        let built_in = parse(BUILT_IN, Origin::BuiltIn)?;
         let user = match std::fs::read_to_string(user_file) {
-            Ok(text) => Some(parse(&text, Origin::User(user_file.to_path_buf()))?),
+            Ok(text) => Some(text),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => {
                 return Err(RosterError::Read {
@@ -855,6 +845,17 @@ impl Roster {
                 });
             }
         };
+        Roster::from_toml(BUILT_IN, user.as_deref().map(|text| (user_file, text)))
+    }
+
+    /// The roster `built_in` writes, with the user's, given as its file and
+    /// text, laid over it: the user's catalog entries and accounts replace
+    /// the built-in ones of the same name and add the rest.
+    pub fn from_toml(built_in: &str, user: Option<(&Path, &str)>) -> Result<Roster, RosterError> {
+        let built_in = parse(built_in, Origin::BuiltIn)?;
+        let user = user
+            .map(|(file, text)| parse(text, Origin::User(file.to_path_buf())))
+            .transpose()?;
         Roster::build(&built_in, user.as_ref())
     }
 
@@ -1524,6 +1525,7 @@ fn check_efforts(listed: &[Effort], harness: &Harness) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run_id::RunId;
     use std::io::Write;
 
     #[test]
@@ -1584,7 +1586,7 @@ mod tests {
 
     #[test]
     fn an_agent_two_accounts_define_is_what_the_first_says_it_is() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
             [[account]]
             name = "first"
@@ -1604,7 +1606,9 @@ mod tests {
             description = "The second account's words"
             best_for = "writing"
             "#,
-        );
+            None,
+        )
+        .unwrap();
         let [reader] = roster.agents() else { panic!("one agent") };
         assert_eq!(reader.description, "The first account's words");
         assert_eq!(reader.best_for.as_deref(), Some("reading"));
@@ -1667,7 +1671,7 @@ mod tests {
 
     #[test]
     fn an_accounts_max_runs_is_read_from_the_account() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
             [[account]]
             name = "local"
@@ -1682,7 +1686,9 @@ mod tests {
             name = "idle"
             max_runs = 3
             "#,
-        );
+            None,
+        )
+        .unwrap();
         let reader = roster.routes("reader")[0];
         assert_eq!(roster.account_of(reader).max_runs, Some(2));
         assert_eq!(
@@ -1864,7 +1870,7 @@ mod tests {
 
     #[test]
     fn an_agent_whose_efforts_are_empty_takes_none_and_one_without_them_takes_its_harnesss() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
             [[catalog]]
             name = "listed"
@@ -1891,7 +1897,9 @@ mod tests {
             harness = "codex"
             agents = ["listed"]
             "#,
-        );
+            None,
+        )
+        .unwrap();
         assert_eq!(roster.routes("none")[0].efforts, []);
         assert_eq!(roster.routes("unset")[0].efforts, BuiltIn::Claude.efforts().as_slice());
         let [on_claude, on_codex] = roster.routes("listed")[..] else {
@@ -2273,7 +2281,7 @@ mod tests {
 
     #[test]
     fn a_catalog_agent_no_account_offers_is_told_apart_from_a_name_the_roster_doesnt_know() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
             [[catalog]]
             name = "offered"
@@ -2290,7 +2298,9 @@ mod tests {
             harness = "claude"
             agents = ["offered"]
             "#,
-        );
+            None,
+        )
+        .unwrap();
         assert_eq!(
             roster.find_agent("nope").unwrap_err().to_string(),
             "no agent `nope` in the roster; try one of: offered"
@@ -2365,7 +2375,7 @@ mod tests {
 
     #[test]
     fn a_routes_limit_model_and_an_accounts_model_ids_expand_variables_and_strip_effort_suffixes() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
 [[account]]
 name = "agy"
@@ -2379,7 +2389,9 @@ name = "unset"
 model = "$MISSING"
 description = "Unset"
 "#,
-        );
+            None,
+        )
+        .unwrap();
         let env = Env::from_pairs([("LAB_MODEL", "claude-opus-5-5-low")]);
         let custom = roster.routes("custom")[0];
         let unset = roster.routes("unset")[0];
@@ -2399,7 +2411,7 @@ description = "Unset"
 
     #[test]
     fn a_host_gets_no_forwarder_for_a_plain_agent_of_its_own_family() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
 [[catalog]]
 name = "plain"
@@ -2416,7 +2428,9 @@ name = "codex"
 harness = "codex"
 agents = ["plain"]
 "#,
-        );
+            None,
+        )
+        .unwrap();
         assert_eq!(forwarded_in(&roster, BuiltIn::Claude), Vec::<&str>::new());
         assert_eq!(
             forwarded_in(&roster, BuiltIn::Codex),
@@ -2428,7 +2442,7 @@ agents = ["plain"]
 
     #[test]
     fn a_catalog_agent_stays_native_in_its_own_host_on_another_login() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
 [[catalog]]
 name = "plain"
@@ -2441,14 +2455,16 @@ harness = "claude"
 env = { CLAUDE_CONFIG_DIR = "$HOME/.claude-second" }
 agents = ["plain"]
 "#,
-        );
+            None,
+        )
+        .unwrap();
         assert_eq!(forwarded_in(&roster, BuiltIn::Claude), Vec::<&str>::new());
         assert_eq!(forwarded_in(&roster, BuiltIn::Codex), ["plain"]);
     }
 
     #[test]
     fn an_agent_its_env_or_args_set_apart_keeps_its_forwarder_in_its_own_family() {
-        let roster = Roster::from_test_toml(
+        let roster = Roster::from_toml(
             r#"
 [[account]]
 name = "second-login"
@@ -2474,10 +2490,107 @@ model = "claude-model"
 description = "Test agent"
 args = ["--example-flag"]
 "#,
-        );
+            None,
+        )
+        .unwrap();
         assert_eq!(
             forwarded_in(&roster, BuiltIn::Claude),
             ["second-claude", "local-claude", "flagged-claude"]
         );
+    }
+
+    /// An agent whose model, env and args all need variables.
+    const LAB: &str = r#"
+        [[account]]
+        name = "lab"
+        harness = "claude"
+        env = { ENDPOINT = "${SERVER}/v1" }
+        args = ["--endpoint=$SERVER"]
+        [[account.agent]]
+        name = "reader"
+        model = "$MODEL"
+        description = "A lab agent"
+    "#;
+
+    #[test]
+    fn a_routes_model_env_and_args_expand_from_the_environment() {
+        let roster = Roster::from_toml(LAB, None).unwrap();
+        let vars = Env::from_pairs([("MODEL", "example-model"), ("SERVER", "https://example.org")]);
+        let route = roster.routes("reader")[0].resolve(&vars).unwrap();
+        assert_eq!(route.model, "example-model");
+        assert_eq!(route.env, [("ENDPOINT".into(), "https://example.org/v1".into())]);
+        assert_eq!(route.args, ["--endpoint=https://example.org"]);
+    }
+
+    #[test]
+    fn an_unset_variable_is_named_with_the_route_or_account_that_needs_it() {
+        let roster = Roster::from_toml(LAB, None).unwrap();
+        let vars = Env::from_pairs([("MODEL", "example-model")]);
+        let route = roster.routes("reader")[0].resolve(&vars).unwrap_err();
+        assert_eq!(
+            route.to_string(),
+            "`reader` on the lab account needs $SERVER, which isn't set"
+        );
+        let account = roster.accounts()[0].resolve(&vars).unwrap_err();
+        assert_eq!(account.to_string(), "the lab account needs $SERVER, which isn't set");
+    }
+
+    #[test]
+    fn a_model_its_variable_leaves_blank_is_refused_naming_the_variable() {
+        let roster = Roster::from_toml(LAB, None).unwrap();
+        let route = roster.routes("reader")[0];
+        for blank in ["", "  "] {
+            let vars = Env::from_pairs([("MODEL", blank), ("SERVER", "https://example.org")]);
+            let refused = route.resolve(&vars).unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                "`reader` on the lab account needs $MODEL, which is blank"
+            );
+            assert_eq!(route.listed_model(&vars), "$MODEL");
+        }
+        let vars = Env::from_pairs([("SERVER", "")]);
+        let account = roster.accounts()[0].resolve(&vars).unwrap();
+        assert_eq!(
+            account.args,
+            ["--endpoint="],
+            "only a model needs its variables to say something"
+        );
+    }
+
+    #[test]
+    fn a_route_whose_values_escape_a_dollar_needs_no_variable() {
+        let roster = Roster::from_toml(
+            r#"
+            [[account]]
+            name = "lab"
+            harness = "claude"
+            env = { PASSWORD = "pa$$word" }
+            args = ["--price=$$5"]
+            [[account.agent]]
+            name = "reader"
+            model = "model-$$HOME"
+            description = "A lab agent"
+            "#,
+            None,
+        )
+        .unwrap();
+        let route = roster.routes("reader")[0];
+        let resolved = route.resolve(&Env::default()).unwrap();
+        assert_eq!(resolved.model, "model-$HOME");
+        assert_eq!(resolved.env, [("PASSWORD".into(), "pa$word".into())]);
+        assert_eq!(resolved.args, ["--price=$5"]);
+        assert_eq!(route.listed_model(&Env::default()), "model-$HOME");
+    }
+
+    #[test]
+    fn every_agent_name_makes_a_valid_run_id() {
+        let roster = Roster::built_in();
+        let names = roster.names().into_iter().chain(["a", "lab-claude", "x9-"]);
+        for name in names {
+            for token in [0, 0xab_cdef, u32::MAX] {
+                let id = RunId::new(name, token);
+                assert_eq!(RunId::parse(id.as_str()), Ok(id.clone()), "{id}");
+            }
+        }
     }
 }

@@ -227,65 +227,6 @@ pub(crate) fn expand<'a>(value: &'a str, env: &Env) -> Result<String, &'a str> {
 mod tests {
     use super::*;
 
-    use crate::roster::Roster;
-
-    const ROSTER: &str = r#"
-        [[account]]
-        name = "lab"
-        harness = "claude"
-        env = { ENDPOINT = "${SERVER}/v1" }
-        args = ["--endpoint=$SERVER"]
-        [[account.agent]]
-        name = "reader"
-        model = "$MODEL"
-        description = "A lab agent"
-    "#;
-
-    #[test]
-    fn a_routes_model_env_and_args_expand_from_the_environment() {
-        let roster = Roster::from_test_toml(ROSTER);
-        let vars = Env::from_pairs([("MODEL", "example-model"), ("SERVER", "https://example.org")]);
-        let route = roster.routes("reader")[0].resolve(&vars).unwrap();
-        assert_eq!(route.model, "example-model");
-        assert_eq!(route.env, [("ENDPOINT".into(), "https://example.org/v1".into())]);
-        assert_eq!(route.args, ["--endpoint=https://example.org"]);
-    }
-
-    #[test]
-    fn an_unset_variable_is_named_with_the_route_or_account_that_needs_it() {
-        let roster = Roster::from_test_toml(ROSTER);
-        let vars = Env::from_pairs([("MODEL", "example-model")]);
-        let route = roster.routes("reader")[0].resolve(&vars).unwrap_err();
-        assert_eq!(
-            route.to_string(),
-            "`reader` on the lab account needs $SERVER, which isn't set"
-        );
-        let account = roster.accounts()[0].resolve(&vars).unwrap_err();
-        assert_eq!(account.to_string(), "the lab account needs $SERVER, which isn't set");
-    }
-
-    #[test]
-    fn a_model_its_variable_leaves_blank_is_refused_naming_the_variable() {
-        let roster = Roster::from_test_toml(ROSTER);
-        let route = roster.routes("reader")[0];
-        for blank in ["", "  "] {
-            let vars = Env::from_pairs([("MODEL", blank), ("SERVER", "https://example.org")]);
-            let refused = route.resolve(&vars).unwrap_err();
-            assert_eq!(
-                refused.to_string(),
-                "`reader` on the lab account needs $MODEL, which is blank"
-            );
-            assert_eq!(route.listed_model(&vars), "$MODEL");
-        }
-        let vars = Env::from_pairs([("SERVER", "")]);
-        let account = roster.accounts()[0].resolve(&vars).unwrap();
-        assert_eq!(
-            account.args,
-            ["--endpoint="],
-            "only a model needs its variables to say something"
-        );
-    }
-
     #[test]
     fn an_unset_variable_names_the_mcp_host_whose_environment_lacked_it() {
         let unset = NeededBy::ModelsUrl("lab".into())
@@ -323,28 +264,5 @@ mod tests {
         assert_eq!(expand("$$HOME $HOME", &vars).unwrap(), "$HOME /home/someone");
         assert_eq!(expand("$$${HOME}", &vars).unwrap(), "$/home/someone");
         assert_eq!(expand("cost $$$ 5", &Env::default()).unwrap(), "cost $$ 5");
-    }
-
-    #[test]
-    fn a_route_whose_values_escape_a_dollar_needs_no_variable() {
-        let roster = Roster::from_test_toml(
-            r#"
-            [[account]]
-            name = "lab"
-            harness = "claude"
-            env = { PASSWORD = "pa$$word" }
-            args = ["--price=$$5"]
-            [[account.agent]]
-            name = "reader"
-            model = "model-$$HOME"
-            description = "A lab agent"
-            "#,
-        );
-        let route = roster.routes("reader")[0];
-        let resolved = route.resolve(&Env::default()).unwrap();
-        assert_eq!(resolved.model, "model-$HOME");
-        assert_eq!(resolved.env, [("PASSWORD".into(), "pa$word".into())]);
-        assert_eq!(resolved.args, ["--price=$5"]);
-        assert_eq!(route.listed_model(&Env::default()), "model-$HOME");
     }
 }

@@ -4,13 +4,18 @@
 //! with `assert_kept`, so a change to a byte of what's stored fails there.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The formats with a test that reads their directory.
 const FORMATS: [&str; 5] = ["account", "events", "result", "run", "worktree"];
 
+/// The directory is the workspace's, above whichever crate this is built in.
 fn stored() -> PathBuf {
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/stored"))
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .map(|dir| dir.join("tests/fixtures/stored"))
+        .find(|dir| dir.is_dir())
+        .expect("tests/fixtures/stored in the workspace")
 }
 
 fn listed(dir: PathBuf) -> Vec<PathBuf> {

@@ -21,28 +21,6 @@ impl Clock for SystemClock {
     }
 }
 
-#[cfg(test)]
-#[derive(Debug)]
-pub struct FixedClock(std::sync::atomic::AtomicU64);
-
-#[cfg(test)]
-impl FixedClock {
-    pub fn at(now: u64) -> Self {
-        Self(std::sync::atomic::AtomicU64::new(now))
-    }
-
-    pub fn set(&self, now: u64) {
-        self.0.store(now, std::sync::atomic::Ordering::SeqCst);
-    }
-}
-
-#[cfg(test)]
-impl Clock for FixedClock {
-    fn now(&self) -> u64 {
-        self.0.load(std::sync::atomic::Ordering::SeqCst)
-    }
-}
-
 /// The local (year, 0-based month, day) of an epoch time.
 pub(crate) fn local_date(epoch: u64) -> (i32, i32, i32) {
     let tm = broken_down(epoch, false);
