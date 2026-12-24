@@ -67,6 +67,21 @@ pub struct QuotaReading {
     pub quotas: Vec<Quota>,
 }
 
+impl QuotaReading {
+    /// Whether the quota with the least room, of those `on` picks out, reset
+    /// after `since` and by `now`. That quota is the likeliest one behind a
+    /// limit hit at `since`. Of several with as little room, all of them.
+    fn fullest_has_reset(&self, on: &dyn Fn(&Covers) -> bool, since: u64, now: u64) -> bool {
+        let covering = || self.quotas.iter().filter(|quota| on(&quota.covers));
+        let Some(fullest) = covering().map(|quota| quota.used).reduce(f64::max) else {
+            return false;
+        };
+        covering()
+            .filter(|quota| quota.used >= fullest)
+            .all(|quota| quota.resets_at.is_some_and(|at| since < at && at <= now))
+    }
+}
+
 /// What a limit is on: the whole account, or one model on it. Written as
 /// the model, and left out for the whole account.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -682,8 +697,23 @@ impl AccountState {
         }
     }
 
+    /// Keeps the quotas read at `now`, and ends each limit with no reset time
+    /// they show to be over: the quota behind it, by the reading before, has
+    /// reset since a run last hit the limit.
     pub fn record_quotas(&mut self, quotas: Vec<Quota>, now: u64) {
-        self.quotas = Some(QuotaReading { read_at: now, quotas });
+        let before = self.quotas.replace(QuotaReading {
+            read_at: now,
+            quotas: quotas.clone(),
+        });
+        let Some(before) = before else { return };
+        let is_over = |limit: &Limit, on: &dyn Fn(&Covers) -> bool| {
+            matches!(limit.reset, Reset::Backoff { .. })
+                && quotas.iter().any(|quota| on(&quota.covers))
+                && before.fullest_has_reset(on, limit.last_hit, now)
+        };
+        self.limit = self.limit.take().filter(|limit| !is_over(limit, &Covers::is_all));
+        self.models
+            .retain(|model, limit| !is_over(limit, &|covers| covers.includes(model)));
     }
 
     /// Forgets every limit and every used-up quota still holding runs back,
@@ -1518,6 +1548,71 @@ mod tests {
              route's to show"
         );
         assert!(state.in_effect_off_routes(&routed, 8_000, &going).is_empty());
+    }
+
+    /// Neon on a limit it hit at 2,000 with no reset time, with `before` the
+    /// quotas read just after.
+    fn backing_off(before: Vec<Quota>) -> AccountState {
+        let mut state = AccountState::default();
+        state.record_limit(&model("neon"), "credits too low", None, 2_000);
+        state.record_quotas(before, 2_000);
+        state
+    }
+
+    fn weekly(used: f64, resets_at: u64) -> Quota {
+        quota("Weekly", used, Some(resets_at), covering(&["neon", "helium"]))
+    }
+
+    #[test]
+    fn a_backoff_ends_once_the_quota_behind_it_is_read_after_its_reset() {
+        let mut state = backing_off(vec![weekly(0.99, 3_000)]);
+        state.record_quotas(vec![weekly(0.99, 3_000)], 2_999);
+        assert!(state.models.contains_key("neon"), "the week it was hit in goes on");
+        state.record_quotas(vec![weekly(0.01, 9_000)], 3_000);
+        assert_eq!(available(&state, "neon", 3_000), Availability::Free);
+    }
+
+    #[test]
+    fn a_run_trying_a_limit_holds_nothing_back_once_its_quota_has_reset() {
+        let mut state = backing_off(vec![weekly(0.99, 90_000)]);
+        state.claim_probe("neon", &run("neon-1"), 80_000);
+        assert!(matches!(
+            available(&state, "neon", 90_000),
+            Availability::Limited(LimitInEffect {
+                lifts: Lifts::Probe(_),
+                ..
+            })
+        ));
+        state.record_quotas(vec![weekly(0.01, 99_000)], 90_000);
+        assert_eq!(available(&state, "neon", 90_000), Availability::Free);
+    }
+
+    #[test]
+    fn a_backoff_outlasts_the_reset_of_a_quota_that_had_more_room_than_another() {
+        let five_hour = |used, resets_at| quota("Five-hour", used, Some(resets_at), covering(&["neon"]));
+        let mut state = backing_off(vec![weekly(0.99, 9_000), five_hour(0.2, 3_000)]);
+        state.record_quotas(vec![weekly(0.99, 9_000), five_hour(0.0, 6_000)], 3_000);
+        assert!(state.models.contains_key("neon"));
+    }
+
+    #[test]
+    fn quotas_read_after_a_reset_end_only_the_limits_they_cover() {
+        let mut state = backing_off(vec![weekly(0.99, 3_000)]);
+        for scope in [model("opus"), Scope::Account] {
+            state.record_limit(&scope, "credits too low", None, 2_000);
+        }
+        state.record_limit(&model("helium"), "back at 5,000", Some(5_000), 2_000);
+        state.record_quotas(vec![weekly(0.01, 9_000)], 3_000);
+        assert_eq!(state.models.keys().collect::<Vec<_>>(), ["helium", "opus"]);
+        assert!(state.limit.is_some());
+    }
+
+    #[test]
+    fn a_limit_hit_since_a_quota_reset_backs_off() {
+        let mut state = backing_off(vec![weekly(0.99, 3_000)]);
+        state.record_limit(&model("neon"), "credits too low", None, 3_500);
+        state.record_quotas(vec![weekly(0.01, 9_000)], 3_500);
+        assert!(state.models.contains_key("neon"));
     }
 
     #[test]

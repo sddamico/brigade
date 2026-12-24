@@ -55,6 +55,13 @@ struct QuotaRead {
     model: Option<&'static str>,
 }
 
+impl QuotaRead {
+    fn covers(&self) -> Covers {
+        self.model
+            .map_or(Covers::All, |model| Covers::Models(vec![model.into()]))
+    }
+}
+
 fn secs() -> impl Strategy<Value = u64> {
     prop_oneof![
         1..10_u64,
@@ -103,8 +110,9 @@ struct Said {
     last_hit: u64,
     /// No run may start on the scope before this.
     not_before: u64,
-    /// It gave no reset time, so one run at a time finds out if it's over.
-    untimed: bool,
+    /// How long runs are held at a time when it gave no reset time, and one
+    /// run at a time finds out if it's over.
+    backoff: Option<u64>,
 }
 
 struct Account {
@@ -195,7 +203,10 @@ impl Account {
                 self.state
                     .clear(self.now, &|run| self.going.keys().any(|who| id(*who) == *run));
                 self.said.clear();
-                self.quotas.clear();
+                // One with room holds nothing back, so it's kept.
+                let (now, read_at) = (self.now, self.quotas_read_at);
+                self.quotas
+                    .retain(|quota| quota.used < 1.0 || quota.resets_at.unwrap_or(read_at + FIRST_BACKOFF) <= now);
                 for model in MODELS {
                     let after = self.availability(model, None);
                     prop_assert!(
@@ -222,7 +233,7 @@ impl Account {
             );
             let trying = self.is_trying(&scope, |_| true);
             prop_assert!(
-                !(said.untimed && trying),
+                !(said.backoff.is_some() && trying),
                 "a second run is trying the limit on {scope:?}"
             );
         }
@@ -264,15 +275,23 @@ impl Account {
                 };
                 let until = resets_in.map(|secs| self.now + secs);
                 self.state.record_limit(&scope, "out of usage", until, self.now);
-                let ahead = self
-                    .said
-                    .get(&scope)
-                    .map(|said| said.not_before)
-                    .filter(|at| *at > self.now);
+                let previous = self.said.get(&scope);
+                let (not_before, backoff) = match (until, previous) {
+                    (Some(until), _) => (until, None),
+                    (None, Some(said)) if self.now < said.not_before => {
+                        (said.not_before, said.backoff.or(Some(FIRST_BACKOFF)))
+                    }
+                    (None, previous) => {
+                        let secs = previous
+                            .and_then(|said| said.backoff)
+                            .map_or(FIRST_BACKOFF, |secs| LONGEST_BACKOFF.min(2 * secs));
+                        (self.now + secs, Some(secs))
+                    }
+                };
                 let said = Said {
                     last_hit: self.now,
-                    not_before: until.or(ahead).unwrap_or(self.now + FIRST_BACKOFF),
-                    untimed: until.is_none(),
+                    not_before,
+                    backoff,
                 };
                 self.said.insert(scope, said);
             }
@@ -281,7 +300,39 @@ impl Account {
         self.ended.push(who);
     }
 
+    /// Whether quotas read now, which cover `covered`, show the limit on
+    /// `scope` to be over: the fullest quota on it when last read has reset
+    /// since the limit was last hit.
+    fn has_reset(&self, scope: &Scope, covered: &[Covers]) -> bool {
+        let on = |covers: &Covers| match (scope, covers) {
+            (_, Covers::All) => true,
+            (Scope::Account, Covers::Models(_)) => false,
+            (Scope::Model(model), Covers::Models(models)) => models.contains(model),
+        };
+        let before: Vec<&Quota> = self.quotas.iter().filter(|quota| on(&quota.covers)).collect();
+        let any_used_up = before.iter().any(|quota| quota.used >= 1.0);
+        let mut fullest = before
+            .iter()
+            .filter(|quota| !any_used_up || quota.used >= 1.0)
+            .peekable();
+        let said = &self.said[scope];
+        said.backoff.is_some()
+            && covered.iter().any(on)
+            && fullest.peek().is_some()
+            && fullest.all(|quota| quota.resets_at.is_some_and(|at| at > said.last_hit && at <= self.now))
+    }
+
     fn read_quotas(&mut self, read: &[QuotaRead]) {
+        let covered: Vec<Covers> = read.iter().map(QuotaRead::covers).collect();
+        let over: Vec<Scope> = self
+            .said
+            .keys()
+            .filter(|scope| self.has_reset(scope, &covered))
+            .cloned()
+            .collect();
+        for scope in over {
+            self.said.remove(&scope);
+        }
         self.quotas = read
             .iter()
             .map(|quota| Quota {
@@ -289,9 +340,7 @@ impl Account {
                 window: Window::Unnamed,
                 used: if quota.used_up { 1.0 } else { 0.99 },
                 resets_at: quota.resets_in.map(|secs| self.now + secs),
-                covers: quota
-                    .model
-                    .map_or(Covers::All, |model| Covers::Models(vec![model.into()])),
+                covers: quota.covers(),
             })
             .collect();
         self.quotas_read_at = self.now;
@@ -306,6 +355,13 @@ impl Account {
         for model in MODELS {
             if self.availability(model, None) == Availability::Free {
                 self.may_start(model)?;
+            }
+            for scope in scopes(model) {
+                let remembered = match &scope {
+                    Scope::Account => self.state.limit.is_some(),
+                    Scope::Model(model) => self.state.models.contains_key(model),
+                };
+                prop_assert_eq!(remembered, self.said.contains_key(&scope), "the limit on {:?}", scope);
             }
             let held = self.state.holding(model, None, self.now, &alive);
             let listed = self.state.in_effect([model], self.now, &alive);
@@ -334,10 +390,7 @@ impl Account {
 
     /// The latest any of it can hold a run back once no run is going.
     fn over_by(&self) -> u64 {
-        let limits = self.said.values().map(|said| match said.untimed {
-            true => said.not_before.max(said.last_hit + LONGEST_BACKOFF),
-            false => said.not_before,
-        });
+        let limits = self.said.values().map(|said| said.not_before);
         let quotas = self
             .quotas
             .iter()
