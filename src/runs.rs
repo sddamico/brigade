@@ -15,14 +15,14 @@ use crate::events::{self, LogError};
 use crate::harness::{self, Harness};
 use crate::json;
 use crate::lock::{FileLock, is_held, lock, lock_dir, write_atomic};
-use crate::process::{Tree, is_alive};
+use crate::process::{Tree, is_alive, signal_name};
 use crate::roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
 use crate::time::DAY_SECS;
 
-use crate::vars::{Env, NeededBy, Resolved, UnsetVar};
+use crate::vars::{Env, NeededBy, Resolved, UnsetVar, VarGap};
 #[cfg(test)]
 use crate::worktree::WorktreeState;
 use crate::worktree::{self, CantBranch, CreateError, Finish, Worktree, WorktreeReport};
@@ -33,9 +33,9 @@ use std::fmt;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(crate) const POLL: Duration = Duration::from_millis(500);
@@ -412,7 +412,7 @@ pub enum Outcome {
         message: String,
     },
     Failed {
-        #[serde(flatten)]
+        #[serde(flatten, with = "stored_error")]
         error: RunError,
     },
     /// The harness's account ran out of usage, so retrying now would fail too.
@@ -424,35 +424,187 @@ pub enum Outcome {
 
 /// Why a run failed.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(from = "StoredError", into = "StoredError")]
+#[serde(rename_all = "snake_case")]
 pub enum RunError {
-    /// What the harness or the system said, which reads the same everywhere.
+    /// What the harness said, or whatever a result.json with no cause says.
     Said(String),
-    /// The state of an account it could run on, whose way out is worded for
-    /// whoever reads it.
-    State(Unreadable),
+    /// The state of an account the run could take can't be read.
+    State(#[serde(with = "StoredUnreadable")] Unreadable),
+    /// A `State` from a brigade that kept its advice for the command line in
+    /// the sentence, `said`.
+    AdvisedState {
+        said: String,
+        #[serde(with = "StoredUnreadable")]
+        unreadable: Unreadable,
+    },
+    /// A state file or one of the run's own couldn't be locked or written.
+    File {
+        error: String,
+    },
+    /// One of the run's files couldn't be read.
+    UnreadableFile(FileError),
+    UnreadableTask {
+        error: String,
+    },
+    UnsetVar(#[serde(with = "StoredUnsetVar")] UnsetVar),
+    /// The harness takes the task as an argument, which would be `bytes`
+    /// long, where the system takes fewer than `max`.
+    TaskTooLong {
+        program: String,
+        bytes: usize,
+        max: usize,
+    },
+    /// The files for the harness's output couldn't be created.
+    Logs {
+        error: String,
+    },
+    /// The run's directory was gone by the time the harness was to start.
+    CwdGone {
+        cwd: PathBuf,
+    },
+    NotOnPath {
+        program: String,
+    },
+    CantStart {
+        program: String,
+        error: String,
+    },
+    /// The harness started, and then brigade couldn't tell whether it was
+    /// still running.
+    LostTrack {
+        program: String,
+        error: String,
+    },
+    /// Asked to continue one session, the harness started another.
+    OtherSession {
+        product: String,
+        asked: String,
+        started: String,
+    },
+    /// The harness ended without a result. `problem` is what its output
+    /// lacked, and `stderr` the end of what it wrote there.
+    NoResult {
+        program: String,
+        problem: String,
+        ended: HarnessEnd,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        stderr: String,
+    },
+    /// The worker died before it recorded an outcome.
+    WorkerDied {
+        left_running: LeftRunning,
+    },
+    /// Whatever started the run stopped before the run got a worker.
+    NeverStarted,
 }
 
-impl RunError {
-    /// The error as a session in `mcp_host` reads it, or as the command line
-    /// says it when there is none.
-    pub fn message_for(&self, mcp_host: Option<&str>) -> String {
+/// How a harness that brigade didn't stop ended.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessEnd {
+    Code(i32),
+    Signal(i32),
+    /// Neither, as the system words it.
+    Other(String),
+}
+
+/// What became of the processes a dead worker's harness had left running.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeftRunning {
+    /// brigade stopped this many.
+    Stopped(usize),
+    CantStop {
+        error: String,
+    },
+}
+
+impl From<ExitStatus> for HarnessEnd {
+    fn from(status: ExitStatus) -> HarnessEnd {
+        match (status.signal(), status.code()) {
+            (Some(signal), _) => HarnessEnd::Signal(signal),
+            (None, Some(code)) => HarnessEnd::Code(code),
+            (None, None) => HarnessEnd::Other(status.to_string()),
+        }
+    }
+}
+
+/// To follow the harness's name: "exited with code 1", "was killed by SIGKILL".
+impl fmt::Display for HarnessEnd {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            RunError::Said(error) => error.clone(),
-            RunError::State(unreadable) => unreadable.message_for(mcp_host),
+            HarnessEnd::Code(code) => write!(f, "exited with code {code}"),
+            HarnessEnd::Signal(signal) => write!(f, "was killed by {}", signal_name(*signal)),
+            HarnessEnd::Other(status) => write!(f, "ended with {status}"),
         }
     }
 }
 
 impl fmt::Display for RunError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message_for(None))
-    }
-}
-
-impl From<String> for RunError {
-    fn from(error: String) -> RunError {
-        RunError::Said(error)
+        match self {
+            RunError::Said(said) | RunError::AdvisedState { said, .. } => f.write_str(said),
+            RunError::State(unreadable) => unreadable.fmt(f),
+            RunError::File { error } => f.write_str(error),
+            RunError::UnreadableFile(error) => error.fmt(f),
+            RunError::UnreadableTask { error } => write!(f, "can't read the run's task: {error}"),
+            RunError::UnsetVar(unset) => unset.fmt(f),
+            RunError::TaskTooLong { program, bytes, max } => write!(
+                f,
+                "`{program}` takes the task as a command-line argument, and this one is {bytes} bytes, where the \
+                 system takes fewer than {max}"
+            ),
+            RunError::Logs { error } => write!(f, "can't create the run's logs: {error}"),
+            RunError::CwdGone { cwd } => write!(f, "can't run in {}: it no longer exists", cwd.display()),
+            RunError::NotOnPath { program } => write!(f, "`{program}` isn't on PATH"),
+            RunError::CantStart { program, error } => write!(f, "can't start `{program}`: {error}"),
+            RunError::LostTrack { program, error } => write!(f, "lost track of `{program}`: {error}"),
+            RunError::OtherSession {
+                product,
+                asked,
+                started,
+            } => write!(
+                f,
+                "{product} didn't continue session {asked}; it started session {started} instead, so the earlier \
+                 conversation isn't in it"
+            ),
+            // A harness that ended well has nothing more to say about it.
+            RunError::NoResult {
+                problem,
+                ended: HarnessEnd::Code(0),
+                ..
+            } => f.write_str(problem),
+            RunError::NoResult {
+                program,
+                problem,
+                ended,
+                stderr,
+            } => {
+                write!(f, "`{program}` {ended}: {problem}")?;
+                match stderr.as_str() {
+                    "" => Ok(()),
+                    stderr => write!(f, "\n{stderr}"),
+                }
+            }
+            RunError::WorkerDied { left_running } => {
+                f.write_str("brigade's worker process died before the run finished")?;
+                match left_running {
+                    LeftRunning::Stopped(0) => f.write_str("; nothing it had started was still running"),
+                    LeftRunning::Stopped(1) => {
+                        f.write_str("; brigade stopped the 1 process the harness had left running")
+                    }
+                    LeftRunning::Stopped(n) => {
+                        write!(f, "; brigade stopped the {n} processes the harness had left running")
+                    }
+                    LeftRunning::CantStop { error } => {
+                        write!(f, ", and brigade couldn't stop what the harness left running: {error}")
+                    }
+                }
+            }
+            RunError::NeverStarted => {
+                f.write_str("brigade never started the run's worker: whatever started the run stopped first")
+            }
+        }
     }
 }
 
@@ -460,46 +612,112 @@ impl From<ChangeError> for RunError {
     fn from(error: ChangeError) -> RunError {
         match error {
             ChangeError::Unreadable(unreadable) => RunError::State(unreadable),
-            ChangeError::File(error) => RunError::Said(error),
+            ChangeError::File(error) => RunError::File { error },
         }
     }
 }
 
-/// A run's error in result.json. `error` is always the whole message, which
-/// is all that a brigade from before `unreadable` reads.
-#[derive(Serialize, Deserialize)]
-struct StoredError {
-    error: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    unreadable: Option<StoredUnreadable>,
+/// A run's error as result.json has it: `error` is the whole sentence, which
+/// is all that a brigade from before `cause` reads, and `cause` what it says.
+mod stored_error {
+    use super::{RunError, StoredUnreadable, Unreadable};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct StoredError {
+        error: String,
+        /// The cause of a `State`, which brigades kept before any other.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unreadable: Option<UnreadableState>,
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "known")]
+        cause: Option<RunError>,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct UnreadableState(#[serde(with = "StoredUnreadable")] Unreadable);
+
+    /// The cause, unless a later brigade kept one this one doesn't know.
+    fn known<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<RunError>, D::Error> {
+        let cause = serde_json::Value::deserialize(deserializer)?;
+        Ok(serde_json::from_value(cause).ok())
+    }
+
+    pub fn serialize<S: Serializer>(error: &RunError, serializer: S) -> Result<S::Ok, S::Error> {
+        let (unreadable, cause) = match error {
+            RunError::Said(_) => (None, None),
+            RunError::State(unreadable) | RunError::AdvisedState { unreadable, .. } => {
+                (Some(UnreadableState(unreadable.clone())), None)
+            }
+            RunError::File { .. }
+            | RunError::UnreadableFile(_)
+            | RunError::UnreadableTask { .. }
+            | RunError::UnsetVar(_)
+            | RunError::TaskTooLong { .. }
+            | RunError::Logs { .. }
+            | RunError::CwdGone { .. }
+            | RunError::NotOnPath { .. }
+            | RunError::CantStart { .. }
+            | RunError::LostTrack { .. }
+            | RunError::OtherSession { .. }
+            | RunError::NoResult { .. }
+            | RunError::WorkerDied { .. }
+            | RunError::NeverStarted => (None, Some(error.clone())),
+        };
+        StoredError {
+            error: error.to_string(),
+            unreadable,
+            cause,
+        }
+        .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<RunError, D::Error> {
+        let StoredError {
+            error: said,
+            unreadable,
+            cause,
+        } = StoredError::deserialize(deserializer)?;
+        Ok(match (cause, unreadable) {
+            (Some(cause), _) => cause,
+            (None, Some(UnreadableState(unreadable))) if said == unreadable.to_string() => RunError::State(unreadable),
+            (None, Some(UnreadableState(unreadable))) => RunError::AdvisedState { said, unreadable },
+            (None, None) => RunError::Said(said),
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(remote = "Unreadable")]
 struct StoredUnreadable {
     account: String,
     file: PathBuf,
     error: String,
 }
 
-impl From<RunError> for StoredError {
-    fn from(error: RunError) -> StoredError {
-        StoredError {
-            error: error.to_string(),
-            unreadable: match error {
-                RunError::Said(_) => None,
-                RunError::State(Unreadable { account, file, error }) => Some(StoredUnreadable { account, file, error }),
-            },
-        }
-    }
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "UnsetVar")]
+struct StoredUnsetVar {
+    name: String,
+    #[serde(with = "StoredNeededBy")]
+    needed_by: NeededBy,
+    #[serde(with = "StoredVarGap")]
+    gap: VarGap,
 }
 
-impl From<StoredError> for RunError {
-    fn from(stored: StoredError) -> RunError {
-        match stored.unreadable {
-            None => RunError::Said(stored.error),
-            Some(StoredUnreadable { account, file, error }) => RunError::State(Unreadable { account, file, error }),
-        }
-    }
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "NeededBy", rename_all = "snake_case")]
+enum StoredNeededBy {
+    Route { agent: String, account: String },
+    Account(String),
+    Harness(String),
+    ModelsUrl(String),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "VarGap", rename_all = "snake_case")]
+enum StoredVarGap {
+    Unset,
+    Blank,
 }
 
 /// How a run that a usage limit ended is told about it.
@@ -715,10 +933,10 @@ impl<T> Warned<T> {
 }
 
 /// Why one of a run's files that is there can't be read.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FileError {
-    path: PathBuf,
-    error: String,
+    pub path: PathBuf,
+    pub error: String,
 }
 
 impl fmt::Display for FileError {
@@ -888,8 +1106,8 @@ impl RunDir {
         write_atomic(&self.file("run.json"), json::pretty(record).as_bytes())
     }
 
-    pub(crate) fn task(&self) -> Result<String, String> {
-        fs::read_to_string(self.file("task.txt")).map_err(|e| format!("can't read the run's task: {e}"))
+    pub(crate) fn task(&self) -> Result<String, RunError> {
+        fs::read_to_string(self.file("task.txt")).map_err(|e| RunError::UnreadableTask { error: e.to_string() })
     }
 
     /// The current attempt's logs.
@@ -962,7 +1180,7 @@ impl RunDir {
     pub(crate) fn outcome(&self) -> Option<Outcome> {
         read(&self.file("result.json")).unwrap_or_else(|error| {
             Some(Outcome::Failed {
-                error: RunError::Said(error.to_string()),
+                error: RunError::UnreadableFile(error),
             })
         })
     }
@@ -1149,23 +1367,15 @@ impl RunDir {
             warnings.extend(self.finish_worktree(&record, Finish::Tidy).warnings);
         }
         let outcome = Outcome::Failed {
-            error: RunError::Said(match stopped {
-                _ if self.pid("pid") == Ok(None) => {
-                    "brigade never started the run's worker: whatever started the run stopped first".to_string()
-                }
-                Ok(stopped) => format!(
-                    "brigade's worker process died before the run finished; {}",
-                    match stopped {
-                        0 => "nothing it had started was still running".to_string(),
-                        1 => "brigade stopped the 1 process the harness had left running".to_string(),
-                        n => format!("brigade stopped the {n} processes the harness had left running"),
-                    }
-                ),
-                Err(error) => format!(
-                    "brigade's worker process died before the run finished, and brigade couldn't stop what the \
-                     harness left running: {error}"
-                ),
-            }),
+            error: match stopped {
+                _ if self.pid("pid") == Ok(None) => RunError::NeverStarted,
+                Ok(stopped) => RunError::WorkerDied {
+                    left_running: LeftRunning::Stopped(stopped),
+                },
+                Err(error) => RunError::WorkerDied {
+                    left_running: LeftRunning::CantStop { error },
+                },
+            },
         };
         let written = self.write_outcome(&outcome);
         warnings.extend(written.warnings);
@@ -1600,9 +1810,9 @@ mod tests {
         clock.set(1_001 + START_WINDOW.as_secs());
         assert_eq!(run.state(), State::Lost);
         match run.cancel(CancelReason::User, Duration::from_millis(100)).value {
-            Ok(CancelOutcome::Stopped(Outcome::Failed { error })) => {
-                assert!(error.to_string().contains("never started the run's worker"), "{error}")
-            }
+            Ok(CancelOutcome::Stopped(Outcome::Failed {
+                error: RunError::NeverStarted,
+            })) => {}
             other => panic!("cancel should reap it: {other:?}"),
         }
     }
@@ -1672,11 +1882,9 @@ mod tests {
         fs::write(run.file("result.json"), half).unwrap();
 
         match run.wait(None, &|| false).value {
-            State::Finished(Outcome::Failed { error }) => {
-                let file = run.file("result.json");
-                let cant_read = format!("can't read {}: ", file.display());
-                assert!(error.to_string().starts_with(&cant_read), "{error}");
-            }
+            State::Finished(Outcome::Failed {
+                error: RunError::UnreadableFile(error),
+            }) => assert_eq!(error.path, run.file("result.json")),
             other @ (State::Finished(_) | State::Waiting | State::Running | State::Lost) => {
                 panic!("the run ended, and how can't be read: {other:?}")
             }
@@ -1733,14 +1941,12 @@ mod tests {
         run.write_pid(dead_pid()).unwrap();
         fs::write(run.file("harness.pid"), "").unwrap();
         match run.reap_lost(&mut Vec::new()) {
-            Ok(Outcome::Failed { error }) => {
-                assert!(
-                    error
-                        .to_string()
-                        .contains("couldn't stop what the harness left running"),
-                    "{error}"
-                );
-            }
+            Ok(Outcome::Failed {
+                error:
+                    RunError::WorkerDied {
+                        left_running: LeftRunning::CantStop { .. },
+                    },
+            }) => {}
             other => panic!("a lost run is recorded as failed: {other:?}"),
         }
     }
@@ -1969,29 +2175,72 @@ mod tests {
         assert_eq!(serde_json::from_value::<Why>(written).unwrap(), why);
     }
 
+    /// What result.json holds for a run that failed with `error`, once it's
+    /// known to read back as the same.
+    fn stored_failure(error: RunError) -> serde_json::Value {
+        let outcome = Outcome::Failed { error };
+        let written = json::value(&outcome);
+        assert_eq!(serde_json::from_value::<Outcome>(written.clone()).unwrap(), outcome);
+        written
+    }
+
     #[test]
-    fn a_failure_is_stored_with_its_message_for_a_brigade_that_reads_only_that() {
-        let unreadable = Outcome::Failed {
-            error: RunError::State(Unreadable {
+    fn a_failure_is_stored_with_its_sentence_for_a_brigade_that_reads_only_that() {
+        assert_eq!(
+            stored_failure(RunError::NotOnPath {
+                program: "codex".into()
+            }),
+            serde_json::json!({
+                "status": "failed",
+                "error": "`codex` isn't on PATH",
+                "cause": { "not_on_path": { "program": "codex" } },
+            })
+        );
+        assert_eq!(
+            stored_failure(RunError::Said("disk full".into())),
+            serde_json::json!({ "status": "failed", "error": "disk full" }),
+            "the harness's words are their own cause"
+        );
+        // Brigades from before `cause` know this one, and give its advice.
+        assert_eq!(
+            stored_failure(RunError::State(Unreadable {
                 account: "agy".into(),
                 file: "/state/agy.json".into(),
                 error: "expected value".into(),
-            }),
-        };
-        let mut written = json::value(&unreadable);
-        let message = "can't read the agy account's state in /state/agy.json: expected value. `brigade capacity \
-                       --clear agy` replaces it, forgetting the account's limits";
-        assert_eq!(written["error"], message);
-        assert_eq!(serde_json::from_value::<Outcome>(written.clone()).unwrap(), unreadable);
+            })),
+            serde_json::json!({
+                "status": "failed",
+                "error": "can't read the agy account's state in /state/agy.json: expected value",
+                "unreadable": { "account": "agy", "file": "/state/agy.json", "error": "expected value" },
+            })
+        );
+    }
 
-        // As a brigade from before the cause was kept wrote it.
-        written.as_object_mut().unwrap().remove("unreadable");
+    #[test]
+    fn a_failure_a_later_brigade_stored_still_reads() {
+        let read = |cause: serde_json::Value| {
+            let stored = serde_json::json!({
+                "status": "failed", "error": "`codex` isn't on PATH", "cause": cause, "since": 1,
+            });
+            match serde_json::from_value(stored).unwrap() {
+                Outcome::Failed { error } => error,
+                other @ (Outcome::Done { .. } | Outcome::Limited(_) | Outcome::Cancelled { .. }) => panic!("{other:?}"),
+            }
+        };
+        let said = RunError::Said("`codex` isn't on PATH".into());
         assert_eq!(
-            serde_json::from_value::<Outcome>(written).unwrap(),
-            Outcome::Failed {
-                error: RunError::Said(message.into())
+            read(serde_json::json!({ "not_on_path": { "program": "codex", "path": "/usr/bin" } })),
+            RunError::NotOnPath {
+                program: "codex".into()
             }
         );
+        for unknown in [
+            serde_json::json!({ "moved": { "to": "elsewhere" } }),
+            serde_json::json!({ "not_on_path": { "binary": "codex" } }),
+            serde_json::json!("asleep"),
+        ] {
+            assert_eq!(read(unknown), said);
+        }
     }
 
     #[test]

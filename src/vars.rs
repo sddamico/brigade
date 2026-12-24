@@ -105,7 +105,7 @@ impl NeededBy {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct UnsetVar {
     pub name: String,
     pub needed_by: NeededBy,

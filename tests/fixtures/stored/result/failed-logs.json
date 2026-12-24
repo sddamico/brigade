@@ -1,0 +1,9 @@
+{
+  "status": "failed",
+  "error": "can't create the run's logs: No space left on device (os error 28)",
+  "cause": {
+    "logs": {
+      "error": "No space left on device (os error 28)"
+    }
+  }
+}

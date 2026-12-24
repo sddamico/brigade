@@ -1,0 +1,10 @@
+{
+  "status": "failed",
+  "error": "lost track of `codex`: No child processes (os error 10)",
+  "cause": {
+    "lost_track": {
+      "program": "codex",
+      "error": "No child processes (os error 10)"
+    }
+  }
+}

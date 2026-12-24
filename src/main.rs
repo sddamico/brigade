@@ -20,7 +20,7 @@ use brigade::vars::Env;
 use brigade::views;
 use brigade::views::capacity::RefreshFailureView;
 use brigade::views::run::{CancelStatus, CancelView, RunView};
-use brigade::wording::{Kinded, Reader};
+use brigade::wording::{self, Kinded, Reader};
 use brigade::worker;
 use clap::builder::{PossibleValue, PossibleValuesParser, TypedValueParser};
 use clap::{Args, Parser, Subcommand};
@@ -343,7 +343,9 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         Command::Exec { run } => {
             let (record, dir) = RunDir::open(&settings, &run).map_err(message)?;
             if !matches!(dir.state(), State::Finished(_)) {
-                worker::execute(&settings, record, &dir, settings.lease);
+                worker::execute(&settings, record, &dir, settings.lease, |error| {
+                    error.message(Reader::CommandLine)
+                });
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -502,7 +504,12 @@ fn print_text(run: &Standing, waited: u64) -> Result<(), String> {
             let follow_up = record.follow_up(&run.state);
             return print(report::done(record, follow_up.as_ref(), message, worktree));
         }
-        State::Finished(Outcome::Failed { error }) => report::failed(record, &error.to_string(), logs, worktree),
+        State::Finished(Outcome::Failed { error }) => report::failed(
+            record,
+            &wording::runs::failure(error, Reader::CommandLine),
+            logs,
+            worktree,
+        ),
         State::Finished(Outcome::Limited(limited)) => {
             report::limited(record, limited, run.account_limited, logs, worktree)
         }

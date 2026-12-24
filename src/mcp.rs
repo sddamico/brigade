@@ -755,7 +755,7 @@ impl Server {
         });
         let (unreadable, errors) = match result {
             Ok(unreadable) => {
-                let errors = unreadable.iter().map(Unreadable::to_string).collect();
+                let errors = unreadable.iter().map(|u| u.message(Reader::CommandLine)).collect();
                 (unreadable, errors)
             }
             Err(error) => (Vec::new(), vec![error]),

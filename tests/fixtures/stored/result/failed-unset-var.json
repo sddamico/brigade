@@ -1,0 +1,16 @@
+{
+  "status": "failed",
+  "error": "`local` on the home account needs $MY_MODEL_SERVER, which isn't set",
+  "cause": {
+    "unset_var": {
+      "name": "MY_MODEL_SERVER",
+      "needed_by": {
+        "route": {
+          "agent": "local",
+          "account": "home"
+        }
+      },
+      "gap": "unset"
+    }
+  }
+}

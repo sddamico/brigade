@@ -17,7 +17,9 @@ impl Kinded for RefreshFailure {
         };
         match &self.error {
             RefreshError::Unread(error) => format!("couldn't read {what}: {}", error.message(reader)),
-            RefreshError::Unrecorded(error) => format!("read {what} but couldn't record it: {error}"),
+            RefreshError::Unrecorded(error) => {
+                format!("read {what} but couldn't record it: {}", error.message(reader))
+            }
         }
     }
 }
@@ -41,7 +43,7 @@ impl Kinded for ClearError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::ChangeError;
+    use crate::accounts::{ChangeError, Unreadable};
     use crate::usage::ReadError;
     use crate::vars::{NeededBy, UnsetVar, VarGap};
 
@@ -92,6 +94,31 @@ mod tests {
             failure.message(Reader::Session { host: "Codex" }),
             "couldn't read the agy account's usage: the agy account needs $AGY_HOME, which isn't set in the \
              environment Codex gave brigade's MCP server, so write the value into the roster"
+        );
+    }
+
+    #[test]
+    fn an_unrecorded_refresh_over_an_unreadable_state_names_the_readers_clear() {
+        let failure = RefreshFailure {
+            account: "agy".into(),
+            what: Refreshed::Usage,
+            error: RefreshError::Unrecorded(ChangeError::Unreadable(Unreadable {
+                account: "agy".into(),
+                file: "/state/agy.json".into(),
+                error: "expected value".into(),
+            })),
+        };
+        assert_eq!(
+            failure.message(Reader::CommandLine),
+            "read the agy account's usage but couldn't record it: can't read the agy account's state in \
+             /state/agy.json: expected value. `brigade capacity --clear agy` replaces it, forgetting the \
+             account's limits"
+        );
+        assert_eq!(
+            failure.message(Reader::Session { host: "Codex" }),
+            "read the agy account's usage but couldn't record it: can't read the agy account's state in \
+             /state/agy.json: expected value. The `clear_limits` tool with `\"account\": \"agy\"` replaces it, \
+             forgetting the account's limits"
         );
     }
 }

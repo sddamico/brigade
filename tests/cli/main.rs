@@ -31,6 +31,7 @@ mod support;
 
 mod documents;
 mod events;
+mod failures;
 mod fallback;
 mod install;
 mod leases;

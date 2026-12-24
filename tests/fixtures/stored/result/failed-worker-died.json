@@ -1,0 +1,11 @@
+{
+  "status": "failed",
+  "error": "brigade's worker process died before the run finished; brigade stopped the 2 processes the harness had left running",
+  "cause": {
+    "worker_died": {
+      "left_running": {
+        "stopped": 2
+      }
+    }
+  }
+}

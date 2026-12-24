@@ -428,26 +428,15 @@ pub struct Unreadable {
     pub error: String,
 }
 
-impl Unreadable {
-    /// Names the way out its reader can take: the command line's flag, or
-    /// the MCP tool's argument.
-    pub(crate) fn message_for(&self, mcp_host: Option<&str>) -> String {
-        let Unreadable { account, file, error } = self;
-        let clear = match mcp_host {
-            Some(_) => format!("The `clear_limits` tool with `\"account\": \"{account}\"`"),
-            None => format!("`brigade capacity --clear {account}`"),
-        };
-        format!(
-            "can't read the {account} account's state in {}: {error}. {clear} replaces it, forgetting the \
-             account's limits",
-            file.display()
-        )
-    }
-}
-
 impl fmt::Display for Unreadable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message_for(None))
+        write!(
+            f,
+            "can't read the {} account's state in {}: {}",
+            self.account,
+            self.file.display(),
+            self.error
+        )
     }
 }
 
@@ -1874,8 +1863,10 @@ mod tests {
         let unreadable = load(&settings, "agy").unwrap_err();
         assert_eq!((unreadable.account.as_str(), &unreadable.file), ("agy", &file));
         assert!(
-            unreadable.to_string().contains("`brigade capacity --clear agy`"),
-            "the error names the way out: {unreadable}"
+            unreadable
+                .to_string()
+                .starts_with(&format!("can't read the agy account's state in {}: ", file.display())),
+            "{unreadable}"
         );
         assert!(
             matches!(
@@ -1885,24 +1876,6 @@ mod tests {
             "a change would overwrite what the file holds"
         );
         assert_eq!(fs::read_to_string(&file).unwrap(), broken);
-    }
-
-    #[test]
-    fn an_unreadable_state_names_the_clear_its_reader_can_make() {
-        let unreadable = Unreadable {
-            account: "agy".into(),
-            file: "/state/agy.json".into(),
-            error: "expected value".into(),
-        };
-        let cli = "can't read the agy account's state in /state/agy.json: expected value. \
-                   `brigade capacity --clear agy` replaces it, forgetting the account's limits";
-        assert_eq!(unreadable.message_for(None), cli);
-        assert_eq!(unreadable.to_string(), cli);
-        assert_eq!(
-            unreadable.message_for(Some("Codex")),
-            "can't read the agy account's state in /state/agy.json: expected value. The `clear_limits` tool \
-             with `\"account\": \"agy\"` replaces it, forgetting the account's limits"
-        );
     }
 
     #[test]

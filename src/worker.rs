@@ -1,17 +1,17 @@
 //! Takes a slot on the run's account and supervises the harness.
 
 use crate::accounts::{
-    self, AccountState, At, Availability, Cause, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Unreadable, Update,
-    Usage, UsageStatus, WEEK_MINS, Window,
+    self, AccountState, At, Availability, Cause, ChangeError, FIVE_HOURS_MINS, Lifts, LimitInEffect, Scope, Unreadable,
+    Update, Usage, UsageStatus, WEEK_MINS, Window,
 };
 use crate::invocation::{self, HarnessLimit, LimitScope, ParseFailure, Request, RunUsage, UsageWindow};
 use crate::json;
-use crate::process::{SignalTrap, Tree, pid, signal_name, stop};
+use crate::process::{SignalTrap, Tree, pid, stop};
 use crate::roster::{Roster, TurnOff};
 use crate::run_id::RunId;
 use crate::runs::{
-    CancelReason, HarnessSession, LeftBehind, Limited, Outcome, POLL, RunDir, RunError, RunRecord, StoredRoute,
-    TERM_GRACE, TurnedOffRoute, Waited, WaitedOn, Warned, Why, is_going, running,
+    CancelReason, HarnessEnd, HarnessSession, LeftBehind, Limited, Outcome, POLL, RunDir, RunError, RunRecord,
+    StoredRoute, TERM_GRACE, TurnedOffRoute, Waited, WaitedOn, Warned, Why, is_going, running,
 };
 use crate::settings::{DEPTH_VAR, Settings};
 use crate::usage;
@@ -38,9 +38,16 @@ const SLOT_POLL: Duration = Duration::from_secs(2);
 /// capacity, its fallback's only once every route of its own agent is
 /// limited, runs the harness CLI until it exits, the run is cancelled or its
 /// lease lapses, and records the outcome. A limit hit during the run sends it
-/// back to look at its routes again.
-pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Duration) {
-    let log = &WorkerLog::new(settings);
+/// back to look at its routes again. `word_change` is what its log says of an
+/// account's state that couldn't be changed.
+pub fn execute(
+    settings: &Settings,
+    record: RunRecord,
+    dir: &RunDir,
+    lease: Duration,
+    word_change: fn(&ChangeError) -> String,
+) {
+    let log = &WorkerLog::new(settings, word_change);
     let signals = SignalTrap::install(&[libc::SIGTERM, libc::SIGHUP]);
     let mut record = record;
     let task = dir.task();
@@ -48,9 +55,7 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
     // again and no route can take it.
     let mut hit: Option<Cause> = None;
     let outcome = match &task {
-        Err(error) => Outcome::Failed {
-            error: error.clone().into(),
-        },
+        Err(error) => Outcome::Failed { error: error.clone() },
         Ok(task) => loop {
             let outcome = match (
                 take_slot(settings, &mut record, hit.as_ref(), dir, lease, &signals, log),
@@ -85,7 +90,9 @@ pub fn execute(settings: &Settings, record: RunRecord, dir: &RunDir, lease: Dura
                 Outcome::Limited(Limited { cause, ran: true, .. }) if record.routes.len() > 1 || record.wait => {
                     // The run gives up its slot and looks at every route again.
                     if let Err(error) = dir.give_up_slot(&record, left_on_hitting(&record, cause)) {
-                        break Outcome::Failed { error: error.into() };
+                        break Outcome::Failed {
+                            error: RunError::File { error },
+                        };
                     }
                     hit = Some(cause.clone());
                 }
@@ -516,7 +523,7 @@ fn claim(
     });
     // A probe nobody can see would let every waiting run try the limit too,
     // so the claim only counts once it's in the file.
-    claimed.saved()?.map_err(RunError::Said)
+    claimed.saved()?.map_err(|error| RunError::File { error })
 }
 
 fn stop_reason(dir: &RunDir, lease: Duration, signals: &SignalTrap, log: &WorkerLog) -> Option<CancelReason> {
@@ -565,12 +572,12 @@ fn run_harness_once(
     signals: &SignalTrap,
     log: &WorkerLog,
 ) -> (Outcome, Option<String>) {
-    let failed = |error: String| (Outcome::Failed { error: error.into() }, None);
+    let failed = |error: RunError| (Outcome::Failed { error }, None);
     let logs = noted(dir.fresh_harness_logs(), log);
     let route = record.route();
     let resolved = match record.resolve(&settings.env) {
         Ok(resolved) => resolved,
-        Err(error) => return failed(error.to_string()),
+        Err(unset) => return failed(RunError::UnsetVar(unset)),
     };
     let invocation = invocation::build(
         Request {
@@ -587,16 +594,15 @@ fn run_harness_once(
     );
 
     if let Some(arg) = invocation.args.iter().find(|a| a.len() >= MAX_ARG_BYTES) {
-        return failed(format!(
-            "`{}` takes the task as a command-line argument, and this one is {} bytes, where the system \
-             takes fewer than {MAX_ARG_BYTES}; put the long part in a file and point the task at it",
-            invocation.program,
-            arg.len(),
-        ));
+        return failed(RunError::TaskTooLong {
+            bytes: arg.len(),
+            max: MAX_ARG_BYTES,
+            program: invocation.program,
+        });
     }
     let (stdout, stderr) = match (fs::File::create(&logs.stdout), fs::File::create(&logs.stderr)) {
         (Ok(out), Ok(err)) => (out, err),
-        (Err(e), _) | (_, Err(e)) => return failed(format!("can't create the run's logs: {e}")),
+        (Err(e), _) | (_, Err(e)) => return failed(RunError::Logs { error: e.to_string() }),
     };
     let mut command = Command::new(&invocation.program);
     command
@@ -624,15 +630,19 @@ fn run_harness_once(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) if e.kind() == ErrorKind::NotFound && !invocation.cwd.is_dir() => {
-            return failed(format!(
-                "can't run in {}: it no longer exists",
-                invocation.cwd.display()
-            ));
+            return failed(RunError::CwdGone { cwd: invocation.cwd });
         }
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            return failed(format!("`{}` isn't on PATH", invocation.program));
+            return failed(RunError::NotOnPath {
+                program: invocation.program,
+            });
         }
-        Err(e) => return failed(format!("can't start `{}`: {e}", invocation.program)),
+        Err(e) => {
+            return failed(RunError::CantStart {
+                program: invocation.program,
+                error: e.to_string(),
+            });
+        }
     };
     // Without its pid or its tree, nobody could stop the harness if this
     // worker died.
@@ -669,7 +679,12 @@ fn run_harness_once(
         match child.try_wait() {
             Ok(Some(status)) => break HarnessExit::Exited(status),
             Ok(None) => {}
-            Err(e) => return failed(format!("lost track of `{}`: {e}", invocation.program)),
+            Err(e) => {
+                return failed(RunError::LostTrack {
+                    program: invocation.program,
+                    error: e.to_string(),
+                });
+            }
         }
         if let Some(reason) = stop_reason(dir, lease, signals, log) {
             log.note(&format!("stopping it: {}", json::compact(&reason)));
@@ -694,7 +709,8 @@ fn run_harness_once(
         // A stopped harness may already have named the conversation it began.
         HarnessExit::Stopped(reason) => return (Outcome::Cancelled { reason }, parsed.session),
     };
-    log.note(&format!("it {}", ending(status)));
+    let ended = HarnessEnd::from(status);
+    log.note(&format!("it {ended}"));
     // A harness a signal killed never got to stop the commands it was
     // running. One that exits by itself chose what to leave, such as a server
     // the task asked it to start.
@@ -706,12 +722,11 @@ fn run_harness_once(
     let attempt = match parsed.result {
         Ok(reply) => Attempt::Ended(match (&record.resume, &parsed.session) {
             (Some(asked), Some(got)) if asked != got => Outcome::Failed {
-                error: format!(
-                    "{} didn't continue session {asked}; it started session {got} instead, so the earlier \
-                     conversation isn't in it",
-                    route.harness.product()
-                )
-                .into(),
+                error: RunError::OtherSession {
+                    product: route.harness.product().to_string(),
+                    asked: asked.clone(),
+                    started: got.clone(),
+                },
             },
             _ => Outcome::Done {
                 session: parsed.session.clone(),
@@ -720,21 +735,17 @@ fn run_harness_once(
         }),
         // The harness's own error already says it all; its stderr would repeat it.
         Err(ParseFailure::Limited(limit)) => Attempt::HitLimit(limit),
-        Err(ParseFailure::Reported(error)) => Attempt::Ended(Outcome::Failed { error: error.into() }),
-        Err(ParseFailure::NoResult(error)) if status.success() => {
-            Attempt::Ended(Outcome::Failed { error: error.into() })
-        }
-        Err(ParseFailure::NoResult(error)) => {
-            let tail = tail_lines(&output.stderr, 20);
-            let detail = if tail.is_empty() {
-                String::new()
-            } else {
-                format!("\n{tail}")
-            };
-            Attempt::Ended(Outcome::Failed {
-                error: format!("`{}` {}: {error}{detail}", invocation.program, ending(status)).into(),
-            })
-        }
+        Err(ParseFailure::Reported(error)) => Attempt::Ended(Outcome::Failed {
+            error: RunError::Said(error),
+        }),
+        Err(ParseFailure::NoResult(problem)) => Attempt::Ended(Outcome::Failed {
+            error: RunError::NoResult {
+                program: invocation.program,
+                problem,
+                ended,
+                stderr: tail_lines(&output.stderr, 20),
+            },
+        }),
     };
     (
         note_account(settings, record, attempt, started, parsed.usage, log),
@@ -750,16 +761,6 @@ fn note_unlisted(error: &str, log: &WorkerLog) {
         log.note(&format!(
             "can't list the harness's processes, so only its process group is stopped: {error}"
         ));
-    }
-}
-
-/// How a harness that wasn't stopped ended, to follow its name: "exited with
-/// code 1", "was killed by SIGKILL".
-fn ending(status: ExitStatus) -> String {
-    match (status.signal(), status.code()) {
-        (Some(signal), _) => format!("was killed by {}", signal_name(signal)),
-        (None, Some(code)) => format!("exited with code {code}"),
-        (None, None) => format!("ended with {status}"),
     }
 }
 
@@ -883,7 +884,7 @@ fn record_on_account<T>(settings: &Settings, account: &str, log: &WorkerLog, f: 
             value
         }
         Update::NotRun(error) => {
-            log.note(&format!("couldn't record what the run showed: {error}"));
+            log.note(&format!("couldn't record what the run showed: {}", log.change(&error)));
             f(&mut AccountState::default())
         }
     }
@@ -918,9 +919,12 @@ mod tests {
     /// it does, and returns when it runs out.
     fn backoff(settings: &Settings, route: &StoredRoute) -> u64 {
         let scope = Scope::Model(route.model.clone());
-        let limit = record_on_account(settings, &route.account, &WorkerLog::new(settings), |state| {
-            state.record_limit(&scope, "credits too low", None, settings.now())
-        });
+        let limit = record_on_account(
+            settings,
+            &route.account,
+            &WorkerLog::new(settings, ChangeError::to_string),
+            |state| state.record_limit(&scope, "credits too low", None, settings.now()),
+        );
         match limit.lifts {
             Lifts::RetryAt(at) => at,
             lifts @ (Lifts::Until(_) | Lifts::Probe(_)) => panic!("a limit with no reset time backs off: {lifts:?}"),
@@ -1077,7 +1081,7 @@ mod tests {
         // The probe hits the limit again, as the worker records it.
         clock.set(ran_out + 60);
         backoff(&settings, &neon);
-        let log = WorkerLog::new(&settings);
+        let log = WorkerLog::new(&settings, ChangeError::to_string);
         record_on_account(&settings, &neon.account, &log, |state| state.release_probe(probe));
         for run in &runs[1..] {
             assert!(backed_off(try_claim(run)), "the new backoff holds the rest");

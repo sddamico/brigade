@@ -1,0 +1,14 @@
+{
+  "status": "failed",
+  "error": "`codex` exited with code 1: Codex stopped before finishing the turn\nerror: disk full\nerror: giving up",
+  "cause": {
+    "no_result": {
+      "program": "codex",
+      "problem": "Codex stopped before finishing the turn",
+      "ended": {
+        "code": 1
+      },
+      "stderr": "error: disk full\nerror: giving up"
+    }
+  }
+}

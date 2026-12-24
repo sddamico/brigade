@@ -1,0 +1,9 @@
+{
+  "status": "failed",
+  "error": "can't read the run's task: Input/output error (os error 5)",
+  "cause": {
+    "unreadable_task": {
+      "error": "Input/output error (os error 5)"
+    }
+  }
+}

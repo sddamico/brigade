@@ -1,0 +1,11 @@
+{
+  "status": "failed",
+  "error": "Codex didn't continue session codex-thread; it started session new-codex-session instead, so the earlier conversation isn't in it",
+  "cause": {
+    "other_session": {
+      "product": "Codex",
+      "asked": "codex-thread",
+      "started": "new-codex-session"
+    }
+  }
+}

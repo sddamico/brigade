@@ -184,7 +184,7 @@ proptest! {
             if let Some(hit) = &account.limit {
                 let scope = hit.on.map_or(Scope::Account, |agent| Scope::Model(format!("{agent}-model")));
                 let until = (!hit.may_try).then_some(1_000_000);
-                record_on_account(&settings, ACCOUNTS[index], &WorkerLog::new(&settings), |state| {
+                record_on_account(&settings, ACCOUNTS[index], &WorkerLog::new(&settings, ChangeError::to_string), |state| {
                     state.record_limit(&scope, "out of usage", until, settings.now())
                 });
             }

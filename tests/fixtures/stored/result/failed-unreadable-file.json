@@ -1,0 +1,10 @@
+{
+  "status": "failed",
+  "error": "can't read /home/user/.local/state/brigade/runs/sol-0a1b2c/result.json: EOF while parsing a string at line 1 column 24",
+  "cause": {
+    "unreadable_file": {
+      "path": "/home/user/.local/state/brigade/runs/sol-0a1b2c/result.json",
+      "error": "EOF while parsing a string at line 1 column 24"
+    }
+  }
+}

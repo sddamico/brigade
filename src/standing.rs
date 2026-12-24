@@ -156,7 +156,7 @@ mod tests {
     use crate::json;
     use crate::lock::write_atomic;
     use crate::run_id::RunId;
-    use crate::runs::{LeftBehind, Why};
+    use crate::runs::{LeftBehind, RunError, Why};
     use crate::worker::Held;
     use crate::worktree::WorktreeState;
     use std::fs;
@@ -295,7 +295,7 @@ mod tests {
             checkout_changed: None,
         };
         let outcome = Outcome::Failed {
-            error: "it broke".to_string().into(),
+            error: RunError::NeverStarted,
         };
         let (written, ended) = (json::pretty(&report), outcome.clone());
         meanwhile(&settings, &clock, &id, move |_, worker| {

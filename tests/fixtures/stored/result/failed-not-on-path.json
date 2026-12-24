@@ -1,0 +1,9 @@
+{
+  "status": "failed",
+  "error": "`codex` isn't on PATH",
+  "cause": {
+    "not_on_path": {
+      "program": "codex"
+    }
+  }
+}

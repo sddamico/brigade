@@ -1,0 +1,10 @@
+{
+  "status": "failed",
+  "error": "can't start `codex`: Permission denied (os error 13)",
+  "cause": {
+    "cant_start": {
+      "program": "codex",
+      "error": "Permission denied (os error 13)"
+    }
+  }
+}

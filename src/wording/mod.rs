@@ -23,15 +23,6 @@ pub enum Reader<'a> {
     },
 }
 
-impl<'a> Reader<'a> {
-    fn mcp_host(self) -> Option<&'a str> {
-        match self {
-            Reader::CommandLine => None,
-            Reader::Session { host } => Some(host),
-        }
-    }
-}
-
 /// An error a caller can tell apart without reading its wording, which is how
 /// an MCP client learns what went wrong with a tool call.
 pub trait Kinded {

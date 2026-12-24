@@ -1,0 +1,5 @@
+{
+  "status": "failed",
+  "error": "brigade never started the run's worker: whatever started the run stopped first",
+  "cause": "never_started"
+}

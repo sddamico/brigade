@@ -1,0 +1,13 @@
+{
+  "status": "failed",
+  "error": "brigade's worker process died before the run finished, and brigade couldn't stop what the harness left running: can't read /home/user/.local/state/brigade/runs/sol-0a1b2c/harness.pid: EOF while parsing a value at line 1 column 0",
+  "cause": {
+    "worker_died": {
+      "left_running": {
+        "cant_stop": {
+          "error": "can't read /home/user/.local/state/brigade/runs/sol-0a1b2c/harness.pid: EOF while parsing a value at line 1 column 0"
+        }
+      }
+    }
+  }
+}

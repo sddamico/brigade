@@ -1,0 +1,9 @@
+{
+  "status": "failed",
+  "error": "can't run in /home/user/project: it no longer exists",
+  "cause": {
+    "cwd_gone": {
+      "cwd": "/home/user/project"
+    }
+  }
+}

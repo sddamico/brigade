@@ -1,0 +1,13 @@
+{
+  "status": "failed",
+  "error": "Codex stopped before finishing the turn",
+  "cause": {
+    "no_result": {
+      "program": "codex",
+      "problem": "Codex stopped before finishing the turn",
+      "ended": {
+        "code": 0
+      }
+    }
+  }
+}

@@ -351,11 +351,12 @@ impl<'a> RunRow<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runs::RunError;
 
     #[test]
     fn a_cancel_that_gave_up_on_a_run_that_has_ended_since_says_it_stopped() {
         let ended = State::Finished(Outcome::Failed {
-            error: "it broke".to_string().into(),
+            error: RunError::NeverStarted,
         });
         let still = CancelOutcome::StillStopping;
         assert_eq!(CancelStatus::of(&still, &ended), CancelStatus::Stopped);

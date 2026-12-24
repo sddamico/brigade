@@ -1,0 +1,13 @@
+{
+  "status": "failed",
+  "error": "`codex` ended with stopped (not terminated) by signal: 19 (SIGSTOP): Codex stopped before finishing the turn",
+  "cause": {
+    "no_result": {
+      "program": "codex",
+      "problem": "Codex stopped before finishing the turn",
+      "ended": {
+        "other": "stopped (not terminated) by signal: 19 (SIGSTOP)"
+      }
+    }
+  }
+}

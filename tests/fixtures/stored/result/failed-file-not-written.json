@@ -1,0 +1,9 @@
+{
+  "status": "failed",
+  "error": "can't write /home/user/.local/state/brigade/runs/sol-0a1b2c/run.json: No space left on device (os error 28)",
+  "cause": {
+    "file": {
+      "error": "can't write /home/user/.local/state/brigade/runs/sol-0a1b2c/run.json: No space left on device (os error 28)"
+    }
+  }
+}
