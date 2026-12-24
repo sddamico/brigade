@@ -203,11 +203,11 @@ impl Quota {
     /// The quota with each model it covers named by the one of `ids` that is
     /// the same model spelled another way, so what it holds back is named as
     /// runs name it.
-    pub fn naming_models_by(mut self, ids: &[&str]) -> Quota {
+    pub fn naming_models_by(mut self, ids: &[impl AsRef<str>]) -> Quota {
         if let Covers::Models(models) = &mut self.covers {
             for named in models {
-                if let Some(id) = ids.iter().find(|id| is_same_model(named, id)) {
-                    *named = id.to_string();
+                if let Some(id) = ids.iter().find(|id| is_same_model(named, id.as_ref())) {
+                    *named = id.as_ref().to_string();
                 }
             }
         }

@@ -60,7 +60,7 @@ pub fn read(
 ) -> Result<Vec<Quota>, ReadError> {
     let Resolved { env, args, .. } = account.resolve(&settings.env).map_err(ReadError::Unset)?;
     let quotas = harness_quotas(harness, env, args, settings.local_zone.as_deref(), now).map_err(ReadError::Failed)?;
-    let model_ids = roster.model_ids(account);
+    let model_ids = roster.model_ids(account, &settings.env);
     Ok(quotas
         .into_iter()
         .map(|quota| quota.naming_models_by(&model_ids))

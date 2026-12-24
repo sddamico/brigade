@@ -12,8 +12,7 @@ use crate::access::Access;
 use crate::accounts::{Cause, ChangeError, Lifts, LimitInEffect, Scope, Unreadable};
 use crate::effort::{Effort, Efforts};
 use crate::events;
-use crate::harness::Harness;
-use crate::invocation;
+use crate::harness::{self, Harness};
 use crate::json;
 use crate::kinded::Kinded;
 use crate::lock::{FileLock, is_held, lock, lock_dir, write_atomic};
@@ -136,6 +135,12 @@ impl StoredRoute {
     /// the route takes it, otherwise the route's own.
     pub fn effort_for(&self, asked: Option<Effort>) -> Option<Effort> {
         asked.filter(|effort| self.supports(*effort)).or(self.effort)
+    }
+
+    /// The model this route's account keeps the limits and usage of a run on
+    /// `model` by: the id without any effort suffix.
+    pub fn limit_model<'a>(&self, model: &'a str) -> &'a str {
+        harness::model_id(&self.harness, model).model
     }
 }
 
@@ -305,7 +310,7 @@ impl RunRecord {
     /// The model `model_on(route)` names, which its account keeps the
     /// model's limits and usage by.
     pub fn model_meant_on(&self, route: usize) -> &str {
-        invocation::model_id(&self.route_at(route).harness, self.model_on(route)).model
+        self.route_at(route).limit_model(self.model_on(route))
     }
 
     /// How many of the run's routes, from the first, are its own agent's. The
@@ -324,7 +329,7 @@ impl RunRecord {
     /// its model id picks. None is the harness's own default.
     pub fn runs_at(&self) -> Option<Effort> {
         self.effort()
-            .or(invocation::model_id(&self.route().harness, self.model()).effort)
+            .or(harness::model_id(&self.route().harness, self.model()).effort)
     }
 
     /// Notes a route the run left behind, unless it has already. Says
@@ -2110,5 +2115,25 @@ pub(crate) mod tests {
             RunDir::open(&settings, &id).err(),
             Some(OpenError::Unreadable { .. })
         ));
+    }
+
+    #[test]
+    fn a_runs_limits_are_kept_by_its_model_without_agys_effort_suffix() {
+        let on_agy = |model: &str| StoredRoute {
+            model: model.into(),
+            ..neon()
+        };
+        let mut run = record(
+            "neon-000001",
+            vec![on_agy("gemini-4-neon-low"), on_agy("gemini-helium-high")],
+        );
+        assert_eq!(run.model_meant_on(0), "gemini-4-neon");
+        run.asked_model = Some("claude-opus-5-5-high".into());
+        assert_eq!(run.model_meant_on(0), "claude-opus-5-5");
+        assert_eq!(
+            run.model_meant_on(1),
+            "gemini-helium",
+            "the model asked for is the first route's"
+        );
     }
 }

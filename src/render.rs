@@ -939,7 +939,7 @@ description = "Test agent for agy"
             ),
             "{forward}"
         );
-        let suffixed = crate::invocation::model_id(&crate::harness::Harness::BuiltIn(BuiltIn::Agy), "agy-model-low");
+        let suffixed = crate::harness::model_id(&crate::harness::Harness::BuiltIn(BuiltIn::Agy), "agy-model-low");
         assert_eq!(
             suffixed.model, "agy-model",
             "the example is an id agy's rule reads as the model"

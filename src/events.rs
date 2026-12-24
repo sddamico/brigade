@@ -6,7 +6,6 @@
 //! `limit_lifted` by comparing the accounts' state with what the log last said.
 
 use crate::accounts::{self, Cause, Lifts, LimitInEffect, Scope, Unreadable};
-use crate::invocation;
 use crate::json;
 use crate::kinded::Kinded;
 use crate::lock::write_atomic;
@@ -360,11 +359,7 @@ fn limits(
                 account.name.clone(),
                 routes
                     .iter()
-                    .map(|route| {
-                        invocation::model_id(&route.harness, &route.listed_model(&settings.env))
-                            .model
-                            .to_string()
-                    })
+                    .filter_map(|route| route.limit_model(&settings.env).ok())
                     .collect(),
             )
         })

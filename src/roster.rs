@@ -5,7 +5,7 @@
 
 use crate::custom::CustomHarness;
 use crate::effort::{Effort, Efforts};
-use crate::harness::{BuiltIn, Harness, Host};
+use crate::harness::{self, BuiltIn, Harness, Host};
 use crate::kinded::Kinded;
 use crate::names::{NAME_RULE, is_valid_name};
 use crate::vars::{Env, NeededBy, Resolved, UnsetVar, is_blank};
@@ -102,6 +102,13 @@ impl Route {
         NeededBy::route(&self.agent, &self.account)
             .expand_model(&self.model, vars)
             .unwrap_or_else(|_| self.model.clone())
+    }
+
+    /// The model this route's account keeps limits and usage by: its model
+    /// with variables expanded, and with any effort suffix stripped.
+    pub fn limit_model(&self, vars: &Env) -> Result<String, UnsetVar> {
+        let model = NeededBy::route(&self.agent, &self.account).expand_model(&self.model, vars)?;
+        Ok(harness::model_id(&self.harness, &model).model.to_string())
     }
 }
 
@@ -1027,19 +1034,21 @@ impl Roster {
         self.routes.iter().filter(|route| route.account == account).collect()
     }
 
-    /// The model ids runs on the account can name: its routes' models, then
-    /// the catalog's in its harness.
-    pub fn model_ids(&self, account: &Account) -> Vec<&str> {
+    /// The model ids runs on the account can name: its routes' models, with
+    /// variables expanded and any effort suffix stripped, then the catalog's
+    /// in its harness.
+    pub fn model_ids(&self, account: &Account, env: &Env) -> Vec<String> {
         let catalog = account
             .harness
             .as_ref()
             .and_then(|harness| self.catalog_models.get(harness.name()))
             .into_iter()
-            .flatten();
+            .flatten()
+            .cloned();
         self.routes_on(&account.name)
             .into_iter()
-            .map(|route| route.model.as_str())
-            .chain(catalog.map(String::as_str))
+            .filter_map(|route| route.limit_model(env).ok())
+            .chain(catalog)
             .collect()
     }
 }
@@ -2328,5 +2337,32 @@ mod tests {
                 "the file the error is about, named once"
             );
         }
+    }
+
+    #[test]
+    fn a_routes_limit_model_and_an_accounts_model_ids_expand_variables_and_strip_effort_suffixes() {
+        let roster = Roster::from_test_toml(
+            r#"
+[[account]]
+name = "agy"
+harness = "agy"
+[[account.agent]]
+name = "custom"
+model = "$LAB_MODEL"
+description = "Custom"
+[[account.agent]]
+name = "unset"
+model = "$MISSING"
+description = "Unset"
+"#,
+        );
+        let env = Env::from_pairs([("LAB_MODEL", "claude-opus-5-5-low")]);
+        let custom = roster.routes("custom")[0];
+        let unset = roster.routes("unset")[0];
+        assert_eq!(custom.limit_model(&env).unwrap(), "claude-opus-5-5");
+        assert!(unset.limit_model(&env).is_err());
+
+        let account = roster.find_account("agy").unwrap();
+        assert_eq!(roster.model_ids(account, &env), ["claude-opus-5-5"]);
     }
 }

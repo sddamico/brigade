@@ -1,5 +1,6 @@
 use crate::custom::{CustomHarness, HostSpec};
 use crate::effort::{Effort, Efforts};
+use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -252,5 +253,63 @@ impl Host {
             Host::BuiltIn(built_in) => built_in.host_facts().shell_tool,
             Host::Custom { spec, .. } => &spec.shell_tool,
         }
+    }
+}
+
+/// What a model id names in its harness: the model, and the effort the id
+/// picks when it picks one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelId<'a> {
+    pub model: &'a str,
+    pub effort: Option<Effort>,
+}
+
+/// agy lists each model once per effort (`gemini-helium-low` and so on)
+/// beside the bare id the catalog names with `--effort`. Each is the one
+/// model, whose usage runs out at every effort at once.
+pub fn model_id<'a>(harness: &Harness, id: &'a str) -> ModelId<'a> {
+    let suffixed = match harness {
+        Harness::BuiltIn(BuiltIn::Agy) => Effort::value_variants().iter().find_map(|effort| {
+            let model = id.strip_suffix(effort.as_str())?.strip_suffix('-')?;
+            Some(ModelId {
+                model,
+                effort: Some(*effort),
+            })
+        }),
+        Harness::BuiltIn(BuiltIn::Claude | BuiltIn::Codex) | Harness::Custom(_) => None,
+    };
+    suffixed.unwrap_or(ModelId {
+        model: id,
+        effort: None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const CLAUDE: Harness = Harness::BuiltIn(BuiltIn::Claude);
+    const AGY: Harness = Harness::BuiltIn(BuiltIn::Agy);
+
+    #[test]
+    fn an_agy_model_id_with_an_effort_suffix_names_the_bare_model_at_that_effort() {
+        let named = |harness, id| {
+            let ModelId { model, effort } = model_id(harness, id);
+            (model, effort)
+        };
+        assert_eq!(
+            named(&AGY, "claude-opus-5-5-low"),
+            ("claude-opus-5-5", Some(Effort::Low))
+        );
+        assert_eq!(
+            named(&AGY, "gemini-helium-xhigh"),
+            ("gemini-helium", Some(Effort::Xhigh))
+        );
+        assert_eq!(named(&AGY, "gemini-helium"), ("gemini-helium", None));
+        assert_eq!(
+            named(&AGY, "gemini-pro-orchestrator"),
+            ("gemini-pro-orchestrator", None)
+        );
+        assert_eq!(named(&CLAUDE, "example-model-high"), ("example-model-high", None));
     }
 }

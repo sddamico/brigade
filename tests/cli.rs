@@ -3700,6 +3700,48 @@ fn a_used_up_quota_names_a_model_no_route_uses_as_a_run_on_it_does() {
 }
 
 #[test]
+fn a_quota_on_an_own_agent_with_a_variable_model_names_the_expanded_model_id() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+[[catalog]]
+name = "opus"
+description = "Claude Opus"
+models = { claude = "opus" }
+
+[[account]]
+name = "agy"
+harness = "agy"
+agents = ["neon"]
+[[account.agent]]
+name = "custom"
+model = "$LAB_MODEL"
+description = "Custom Opus"
+"#,
+    );
+    let refreshed = sandbox
+        .command(&["capacity", "--refresh", "--json"])
+        .env("LAB_MODEL", "claude-opus-5-5")
+        .output()
+        .unwrap();
+    assert!(refreshed.status.success(), "{}", stderr(&refreshed));
+    let report = json_of(&refreshed);
+    let agy = report["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|account| account["account"] == "agy")
+        .unwrap();
+    let claude_quota = agy["quotas"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|quota| quota["name"] == "Claude and GPT models")
+        .unwrap();
+    assert_eq!(claude_quota["models"], serde_json::json!(["claude-opus-5-5"]), "{agy}");
+}
+
+#[test]
 fn a_run_held_by_a_probe_says_it_waited_for_that_run() {
     let sandbox = Sandbox::new();
     let limited = sandbox

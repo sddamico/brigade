@@ -555,7 +555,7 @@ mod signed_in {
         agy.arg("models");
         let listed = text(&finish(agy));
         let account = roster.find_account("agy").unwrap();
-        for model in roster.model_ids(account) {
+        for model in roster.model_ids(account, &brigade::vars::Env::default()) {
             // agy lists a model once per effort.
             assert!(listed.contains(&format!("{model}-")), "no {model} in:\n{listed}");
         }

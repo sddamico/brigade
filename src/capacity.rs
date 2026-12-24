@@ -5,7 +5,6 @@ use crate::accounts::{
     self, AccountState, Availability, Cause, Cleared, Lifts, LimitInEffect, Quota, Scope, Unreadable, Usage,
 };
 use crate::effort::Effort;
-use crate::invocation;
 use crate::kinded::Kinded;
 use crate::roster::{Account, Benchmark, NoAccount, Origin, Roster, Route, Source};
 use crate::run_id::RunId;
@@ -144,15 +143,17 @@ fn listed(
     now: u64,
 ) -> (String, RouteState) {
     let model = route.listed_model(&settings.env);
-    let route_state = match route.resolve(&settings.env) {
+    let route_state = match route
+        .resolve(&settings.env)
+        .and_then(|_| route.limit_model(&settings.env))
+    {
         Err(unset) => RouteState::UnsetVar {
             var: unset.name,
             gap: unset.gap,
         },
-        Ok(_) => {
+        Ok(meant) => {
             let alive = |id: &RunId| runs::is_going(settings, id);
-            let meant = invocation::model_id(&route.harness, &model).model;
-            RouteState::of(state.availability(meant, None, &|| running, max_runs, now, &alive))
+            RouteState::of(state.availability(&meant, None, &|| running, max_runs, now, &alive))
         }
     };
     (model, route_state)
@@ -263,11 +264,11 @@ pub fn capacity(settings: &Settings, roster: &Roster, now: u64) -> Result<Vec<Ac
                 }
             })
             .collect();
-        let routed: Vec<&str> = routes
+        let routed: Vec<String> = routes
             .iter()
-            .zip(&agents)
-            .map(|(route, agent)| invocation::model_id(&route.harness, &agent.model).model)
+            .filter_map(|route| route.limit_model(&settings.env).ok())
             .collect();
+        let routed: Vec<&str> = routed.iter().map(String::as_str).collect();
         let other_limits = state
             .in_effect_off_routes(&routed, now, &alive)
             .into_iter()
@@ -457,9 +458,10 @@ fn route(
 ) -> RouteView {
     let running = running.get(&account.name).copied().unwrap_or(0);
     let (model, route_state) = listed(settings, route, state, running, account.max_runs, now);
+    let meant = route.limit_model(&settings.env).ok();
     let quotas: Vec<Quota> = shown_quotas(state, now)
         .into_iter()
-        .filter(|q| q.covers.includes(&model))
+        .filter(|q| meant.as_deref().map_or(q.covers.is_all(), |m| q.covers.includes(m)))
         .collect();
     RouteView {
         account: account.name.clone(),
