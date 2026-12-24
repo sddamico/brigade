@@ -599,7 +599,8 @@ impl AccountState {
         };
         let reset = match (until, previous.map(|limit| &limit.reset)) {
             (Some(until), _) => Reset::At(until),
-            // The one run let through after the backoff was limited too.
+            // The limit outlasted its backoff, whether the probe found out or a
+            // run that was already going.
             (None, Some(Reset::Backoff { retry_at, secs, .. })) if now >= *retry_at => {
                 let secs = secs.saturating_mul(2).min(MAX_BACKOFF_SECS);
                 Reset::Backoff {

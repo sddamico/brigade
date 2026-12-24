@@ -1064,8 +1064,9 @@ impl Tool {
                 "description": format!(
                     "Every account, in `accounts`: its `state` (free; full; limited or probing, with the `limit` \
                      on the whole account; every_model_limited; every_agent_unset_var, when each of its agents \
-                     needs a variable that isn't set; no_agents), its agents and what holds each back (a limit, or \
-                     unset_var with the `var` it needs), runs going against its max_runs, its quotas, and in \
+                     needs a variable that isn't set; no_agents; or turned_off, \
+                     listed only until the runs still on it end), its agents and what holds each back (a limit, \
+                     or unset_var with the `var` it needs), runs going against its max_runs, its quotas, and in \
                      `other_limits` the limits on models no route uses, each with its `state` (limited or probing) \
                      and `limit`: `model`, `since`, `message` or `quota`, and `until`, `retry_at` or `probe`. \
                      {refresh_failures}"

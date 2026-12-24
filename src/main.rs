@@ -406,8 +406,6 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     })
 }
 
-/// In text, what a refresh couldn't read goes to stderr, apart from what it
-/// could.
 /// The roster, with a line on stderr for each warning it loaded with.
 fn load_roster(settings: &Settings) -> Result<Roster, String> {
     let roster = Roster::load(&settings.roster_file).map_err(|e| e.to_string())?;
@@ -417,6 +415,8 @@ fn load_roster(settings: &Settings) -> Result<Roster, String> {
     Ok(roster)
 }
 
+/// In text, what a refresh couldn't read goes to stderr, apart from what it
+/// could.
 fn warn_of(failures: &[RefreshFailureView]) {
     for failure in failures {
         say(format_args!("brigade: {}\n", failure.message));

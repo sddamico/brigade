@@ -107,8 +107,9 @@ pub struct HostFacts {
     /// thing that doubles up worktrees is said there.
     pub worktree_hint: &'static str,
     pub native: Native,
-    /// Forwarders only pass a task along, so each host runs them on a small
-    /// model, the smallest that relays replies faithfully.
+    /// Forwarders only pass a task along, so each host runs them on the
+    /// smallest model that relays replies faithfully, or on the session's own
+    /// (`inherit`) where no smaller one does.
     pub forwarder_model: &'static str,
 }
 

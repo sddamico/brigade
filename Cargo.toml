@@ -6,7 +6,7 @@ description = "Tag in named agents (sol, opus, astra...) that run in their own C
 license = "MIT"
 repository = "https://github.com/sddamico/brigade"
 readme = "README.md"
-# The plugin, skill and docs ship through the marketplace, not the crate.
+# The plugin ships through the marketplaces, not the crate.
 exclude = ["plugin/", ".beads/", ".claude-plugin/"]
 
 [dependencies]

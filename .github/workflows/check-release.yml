@@ -21,12 +21,26 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           gh release download "$TAG" --dir release
           cd release && sha256sum --check SHA256SUMS
+      - name: Check that every archive has a platform to test it on
+        run: |
+          cd release
+          for archive in *.tar.gz; do
+            target=${archive#"brigade-$TAG-"}
+            target=${target%.tar.gz}
+            if ! grep -qF -- "- { target: $target," ../.github/workflows/check-release.yml; then
+              echo "::error::$archive would ship untested: add $target to this workflow's matrix"
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v7
         with:
           name: release
