@@ -24,7 +24,11 @@ case "$name:$1:${2:-}" in
     if [ "$name" = codex ]; then head -n 3 > /dev/null; fi
     # Claude names no year, so a recorded date would be past before long. It
     # leaves the date out of a reset within the day, which is always to come.
-    fixture "$usage.stdout" | sed 's/resets [A-Z][a-z]* [0-9]*, /resets /'
+    # This hour in the other half of the day is never less than 11 hours off,
+    # so no backoff outlasts it whatever time the tests run.
+    case $(date +%H) in 0*|1[01]) half=pm ;; *) half=am ;; esac
+    hour=$(date +%I)
+    fixture "$usage.stdout" | sed "s/resets [A-Z][a-z]* [0-9]*, [0-9]*[ap]m/resets ${hour#0}$half/"
     exit 0 ;;
 esac
 
