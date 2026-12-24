@@ -401,7 +401,7 @@ fn lifting_last_on_each_scope(held: Vec<LimitInEffect>) -> Vec<LimitInEffect> {
 }
 
 /// What a clear forgot that was holding runs back or reading as used up.
-#[derive(Debug, Default, PartialEq, Serialize)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Forgot {
     pub limits: usize,
     pub quotas: usize,
@@ -410,8 +410,7 @@ pub struct Forgot {
 }
 
 /// What `clear` did to an account's stored state.
-#[derive(Debug, PartialEq, Serialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
+#[derive(Debug, PartialEq)]
 pub enum Cleared {
     Forgot(Forgot),
     /// The state couldn't be read, so a fresh one took its place.
@@ -419,10 +418,8 @@ pub enum Cleared {
 }
 
 /// An account's state file that can't be used as it is.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Unreadable {
-    /// A clear's report names the account whatever the outcome.
-    #[serde(skip)]
     pub account: String,
     pub file: PathBuf,
     pub error: String,

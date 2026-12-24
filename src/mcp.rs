@@ -21,12 +21,13 @@ use crate::run_status::RunStatus;
 use crate::runs::{self, CancelReason, KeepError, RunDir, State, Warned, Warning};
 use crate::settings::Settings;
 use crate::standing::{self, Standing, standing};
-use crate::time::{DAY_SECS, utc_timestamp};
+use crate::time::DAY_SECS;
 use crate::views;
+use crate::views::event::EventView;
 use crate::views::run::{CancelStatus, CancelView, RunView};
 use crate::wording::{Kinded, Reader};
 use serde::de::value::StrDeserializer;
-use serde::de::{DeserializeOwned, Error as _, Unexpected, Visitor};
+use serde::de::{DeserializeOwned, EnumAccess, Error as _, Unexpected, VariantAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -212,7 +213,8 @@ struct RunToolArgs {
     worktree: bool,
     #[serde(default, deserialize_with = "blank_is_none")]
     model: Option<String>,
-    #[serde(default, deserialize_with = "blank_is_none")]
+    #[serde(default, deserialize_with = "effort")]
+    #[cfg_attr(test, serde(serialize_with = "as_name"))]
     effort: Option<Effort>,
     #[serde(default, deserialize_with = "blank_is_none")]
     resume: Option<String>,
@@ -248,7 +250,8 @@ struct CancelToolArgs {
 #[cfg_attr(test, derive(Serialize))]
 #[serde(deny_unknown_fields)]
 struct RunsToolArgs {
-    #[serde(default, deserialize_with = "blank_is_none")]
+    #[serde(default, deserialize_with = "run_status")]
+    #[cfg_attr(test, serde(serialize_with = "as_name"))]
     state: Option<RunStatus>,
 }
 
@@ -262,14 +265,58 @@ struct NextEventToolArgs {
     timeout: Option<u64>,
 }
 
-/// No option's value is an empty string, so one means the option was left
-/// out.
 fn blank_is_none<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<Option<T>, D::Error> {
+    given(deserializer, serde_json::from_value)
+}
+
+fn effort<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Effort>, D::Error> {
+    named(deserializer, options::effort)
+}
+
+fn run_status<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<RunStatus>, D::Error> {
+    named(deserializer, options::run_status)
+}
+
+/// One of a fixed set of values, by the name `read` knows it by. It's read as
+/// serde reads an enum, so what isn't a name is refused in serde's words too.
+fn named<'de, D: Deserializer<'de>, T>(
+    deserializer: D,
+    read: fn(&str) -> Result<T, String>,
+) -> Result<Option<T>, D::Error> {
+    struct Name<T>(fn(&str) -> Result<T, String>);
+    impl<'de, T> Visitor<'de> for Name<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a name")
+        }
+
+        fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<T, A::Error> {
+            let (name, rest) = data.variant::<String>()?;
+            let named = self.0(&name).map_err(A::Error::custom)?;
+            rest.unit_variant()?;
+            Ok(named)
+        }
+    }
+    given(deserializer, |value| value.deserialize_enum("", &[], Name(read)))
+}
+
+/// An option's value as `read` reads it. No option's value is an empty
+/// string, so one means the option was left out.
+fn given<'de, D: Deserializer<'de>, T>(
+    deserializer: D,
+    read: impl FnOnce(Value) -> serde_json::Result<T>,
+) -> Result<Option<T>, D::Error> {
     match Option::<Value>::deserialize(deserializer)? {
         None => Ok(None),
         Some(Value::String(text)) if text.is_empty() => Ok(None),
-        Some(value) => serde_json::from_value(value).map(Some).map_err(D::Error::custom),
+        Some(value) => read(value).map(Some).map_err(D::Error::custom),
     }
+}
+
+#[cfg(test)]
+fn as_name<T: fmt::Display, S: serde::Serializer>(value: &Option<T>, serializer: S) -> Result<S::Ok, S::Error> {
+    value.as_ref().map(T::to_string).serialize(serializer)
 }
 
 /// A number of seconds, refused in words a model reads rather than as `u64`.
@@ -1034,12 +1081,7 @@ fn max_age(params: &Value) -> Option<Duration> {
 }
 
 fn occurrence(event: &Event) -> Value {
-    json!({
-        "eventId": event.id.to_string(),
-        "name": event.kind.name(),
-        "timestamp": utc_timestamp(event.at),
-        "data": event.kind.data(),
-    })
+    json::value(&EventView::new(event))
 }
 
 fn tools() -> Vec<Value> {
@@ -1270,7 +1312,7 @@ fn event_types() -> Vec<Value> {
 }
 
 /// An event as `events/list` describes it. Its `payloadSchema` lists the
-/// fields `events::Kind` gives the event.
+/// fields `views::event` gives the event.
 fn event_type(name: EventName) -> Value {
     let model = json!({ "type": "string", "description": "The model it's on; absent when it's on the whole account" });
     let (description, payload) = match name {
@@ -1341,7 +1383,7 @@ fn event_type(name: EventName) -> Value {
         ),
     };
     json!({
-        "name": name,
+        "name": name.as_str(),
         "description": description,
         "delivery": ["poll", "push"],
         "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
@@ -1354,6 +1396,7 @@ mod tests {
     use super::*;
     use crate::accounts::{Cause, Lifts, Scope, UsedUp, Window};
     use crate::events::Kind;
+    use crate::views::event::EventDataView;
     use crate::views::run::FollowUpView;
     use std::path::Path;
 
@@ -1490,7 +1533,7 @@ mod tests {
             resume: "session-1",
             cwd: Path::new("/work"),
             model: Some("example-model-30b"),
-            effort: Some(Effort::High),
+            effort: Some(Effort::High.as_str()),
             write: true,
         });
         let schema = Tool::Run.schema();
@@ -1555,6 +1598,49 @@ mod tests {
         }
     }
 
+    /// The refusal of a call whose `argument` is `given`, or None when the
+    /// tool takes it.
+    fn refusal_of<T: DeserializeOwned>(required: Value, argument: &str, given: Value) -> Option<String> {
+        let mut call = required;
+        json::set(&mut call, argument, given);
+        match arguments::<T>(&call) {
+            Ok(_) => None,
+            Err(ToolError(error)) => Some(error.message(Reader::Session { host: "Codex" })),
+        }
+    }
+
+    #[test]
+    fn an_effort_or_state_that_isnt_one_is_refused_with_the_ones_there_are() {
+        let effort = |given| refusal_of::<RunToolArgs>(json!({ "agent": "sol", "task": "go" }), "effort", given);
+        let state = |given| refusal_of::<RunsToolArgs>(json!({}), "state", given);
+        for effort in [json!("low"), json!(""), json!(null)].map(effort) {
+            assert_eq!(effort, None);
+        }
+        for state in [json!("lost"), json!(""), json!(null)].map(state) {
+            assert_eq!(state, None);
+        }
+        assert_eq!(
+            effort(json!("extreme")).unwrap(),
+            "`effort`: unknown variant `extreme`, expected one of `low`, `medium`, `high`, `xhigh`, `max`, `ultra`"
+        );
+        assert_eq!(
+            state(json!("Done")).unwrap(),
+            "`state`: unknown variant `Done`, expected one of `waiting`, `running`, `done`, `failed`, `limited`, \
+             `cancelled`, `lost`"
+        );
+        for (given, problem) in [
+            (json!(3), "invalid type: integer `3`, expected string or map"),
+            (json!(-3), "invalid type: integer `-3`, expected string or map"),
+            (json!(1.5), "invalid type: floating point `1.5`, expected string or map"),
+            (json!(true), "invalid type: boolean `true`, expected string or map"),
+            (json!(["low"]), "invalid type: sequence, expected string or map"),
+            (json!({}), "invalid value: map, expected map with a single key"),
+        ] {
+            assert_eq!(effort(given.clone()).unwrap(), format!("`effort`: {problem}"));
+            assert_eq!(state(given).unwrap(), format!("`state`: {problem}"));
+        }
+    }
+
     /// Events of one name that between them have every field it can have.
     fn events_named(name: EventName) -> Vec<Kind> {
         let on_a_model = || Scope::Model("example-model-30b".into());
@@ -1610,7 +1696,7 @@ mod tests {
                 .iter()
                 .map(|kind| {
                     assert_eq!(kind.name(), name);
-                    kind.data()
+                    json::value(&EventDataView::of(kind))
                 })
                 .collect();
             let had: BTreeSet<&str> = data.iter().flat_map(keys).collect();

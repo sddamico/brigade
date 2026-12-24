@@ -2,17 +2,17 @@
 //! footer carries everything the orchestrating agent needs to continue a run.
 
 use crate::access::Access;
-use crate::accounts::{Cause, Cleared, Lifts, Quota, Scope, Unreadable, Usage, UsageStatus, WEEK_MINS, Window};
+use crate::accounts::{Cleared, Lifts, Scope, Unreadable, WEEK_MINS};
 use crate::effort::Effort;
 use crate::install::Change;
 use crate::process::signal_name;
-use crate::roster::{Benchmark, BenchmarkSource, Source, Switch, TurnOff, turned_off_by};
+use crate::roster::{Origin, Switch, TurnOff, turned_off_by};
 use crate::run_status::RunStatus;
 use crate::runs::{CancelReason, FollowUp, Limited, RunRecord, WaitedOn, Why};
 use crate::time::local_time;
-use crate::vars::needs;
 use crate::views::capacity::{
-    AccountStateView, AccountView, AgentView, LimitView, RouteStateView, RouteView, percent_used,
+    AccountStateView, AccountView, AgentView, BenchmarkSourceView, BenchmarkView, CauseView, LiftsView, LimitView,
+    QuotaView, RouteStateView, RouteView, SourceView, UsageStatusView, UsageView, WindowView, percent_used,
 };
 use crate::views::run::RunRow;
 use crate::words::listing;
@@ -46,7 +46,7 @@ pub fn done(
         route.harness.product(),
         route.account,
         record.model(),
-        effort_label(record.runs_at()),
+        effort_label(record.runs_at().map(Effort::as_str)),
         record.access.as_str(),
         record.id,
     );
@@ -151,7 +151,7 @@ pub fn limited(
         scope,
         lifts,
     } = limited;
-    let error = said(cause);
+    let error = said(&CauseView::of(cause.clone()));
     let route = record.route();
     let (agent, harness, account) = (&route.agent, route.harness.product(), &route.account);
     let limited = limited_on(scope, account);
@@ -204,7 +204,7 @@ fn fell_back(record: &RunRecord) -> String {
             // brigade already knew of, without spending a call.
             Why::Limited { cause } => format!(
                 "[brigade] {agent} on the {account} account is limited: {}\n",
-                said(cause)
+                said(&CauseView::of(cause.clone()))
             ),
             Why::Full => format!(
                 "[brigade] {agent} on the {account} account was passed over: the account was running as many runs \
@@ -368,7 +368,7 @@ fn checkout_change(change: &CheckoutChange) -> String {
     }
 }
 
-fn effort_label(effort: Option<Effort>) -> String {
+fn effort_label(effort: Option<&str>) -> String {
     match effort {
         Some(effort) => format!("effort {effort}"),
         None => "the harness's default effort".to_string(),
@@ -494,7 +494,7 @@ pub fn lost(record: &RunRecord, logs: &Path) -> String {
 /// fallback), then one per route: the account, product and model it runs on
 /// there, and whether it would take a run now.
 pub fn agents(agents: &[AgentView], now: u64) -> String {
-    let mut sources: Vec<&BenchmarkSource> = Vec::new();
+    let mut sources: Vec<&BenchmarkSourceView> = Vec::new();
     for benchmark in agents.iter().filter_map(|a| a.benchmark.as_ref()) {
         if !sources.iter().any(|s| s.key == benchmark.source.key) {
             sources.push(&benchmark.source);
@@ -549,7 +549,7 @@ pub fn agents(agents: &[AgentView], now: u64) -> String {
 fn refused(agent: &AgentView, agents: &[AgentView]) -> String {
     let lacking = |routes: &[RouteView]| {
         routes.iter().enumerate().find_map(|(i, route)| match &route.state {
-            RouteStateView::UnsetVar { var, gap } => Some((i, route.account.clone(), needs(var, *gap))),
+            RouteStateView::UnsetVar { var: _, needs } => Some((i, route.account.clone(), needs.clone())),
             RouteStateView::Free | RouteStateView::Full | RouteStateView::Held(_) => None,
         })
     };
@@ -580,8 +580,8 @@ fn refused(agent: &AgentView, agents: &[AgentView]) -> String {
 
 fn route_line(route: &RouteView, now: u64) -> String {
     let source = match route.source {
-        Source::BuiltIn => "",
-        Source::User => ", from your roster",
+        SourceView::BuiltIn => "",
+        SourceView::User => ", from your roster",
     };
     let serves = match route.serving.as_slice() {
         [] => String::new(),
@@ -594,7 +594,7 @@ fn route_line(route: &RouteView, now: u64) -> String {
     let state = match &route.state {
         RouteStateView::Free => format!("free{slots}"),
         RouteStateView::Full => format!("full{slots}"),
-        RouteStateView::UnsetVar { var, gap } => format!("{}{slots}", needs(var, *gap)),
+        RouteStateView::UnsetVar { var: _, needs } => format!("{needs}{slots}"),
         // The harness's message runs to the end of what it says, so the
         // slots come before it.
         RouteStateView::Held(held) => format!(
@@ -620,7 +620,7 @@ fn route_line(route: &RouteView, now: u64) -> String {
     )
 }
 
-fn score(benchmark: &Benchmark) -> String {
+fn score(benchmark: &BenchmarkView) -> String {
     let effort = benchmark.effort.map(|e| format!(" at effort {e}")).unwrap_or_default();
     let per_task = match (benchmark.cost_per_task, benchmark.minutes_per_task) {
         (Some(cost), Some(minutes)) => format!(", ${cost:.2} and {minutes:.0} min a task"),
@@ -648,7 +648,10 @@ pub fn capacity(accounts: &[AccountView], now: u64) -> String {
                 "every agent needs a variable that isn't set or is blank".to_string()
             }
             AccountStateView::NoAgents => "no agents".to_string(),
-            AccountStateView::TurnedOff { origin } => format!("turned off by {} in {origin}", Switch::Enabled),
+            AccountStateView::TurnedOff { file } => {
+                let origin = file.clone().map_or(Origin::BuiltIn, Origin::User);
+                format!("turned off by {} in {origin}", Switch::Enabled)
+            }
             AccountStateView::Full => "full".to_string(),
             AccountStateView::Free => "free".to_string(),
         };
@@ -670,16 +673,16 @@ pub fn capacity(accounts: &[AccountView], now: u64) -> String {
         }
         for agent in &account.agents {
             let held = match &agent.state {
-                RouteStateView::UnsetVar { var, gap } => needs(var, *gap),
+                RouteStateView::UnsetVar { var: _, needs } => needs.clone(),
                 // A limit on the whole account is the account's to show.
-                RouteStateView::Held(held) if !held.limit().model.is_account() => held_by(held.limit()),
+                RouteStateView::Held(held) if held.limit().model.is_some() => held_by(held.limit()),
                 RouteStateView::Free | RouteStateView::Full | RouteStateView::Held(_) => continue,
             };
             out.push_str(&format!("  {} ({}): {held}\n", agent.name, agent.model));
         }
         for held in &account.other_limits {
             let limit = held.limit();
-            if let Scope::Model(model) = &limit.model {
+            if let Some(model) = &limit.model {
                 out.push_str(&format!(
                     "  {model} (no agent on this account uses it): {}\n",
                     held_by(limit)
@@ -704,25 +707,25 @@ pub fn capacity(accounts: &[AccountView], now: u64) -> String {
 
 /// What a limit in effect says for itself: the harness's own words, or which
 /// quota is used up.
-fn said(cause: &Cause) -> String {
+fn said(cause: &CauseView) -> String {
     match cause {
-        Cause::Message(message) => message.clone(),
-        Cause::Quota(quota) => format!("{} is used up", quota_label(&quota.name, &quota.window)),
+        CauseView::Message(message) => message.clone(),
+        CauseView::Quota(quota) => format!("{} is used up", quota_label(&quota.name, quota.window.as_ref())),
     }
 }
 
 /// How much of a quota is gone: "codex, 5-hour: 40% used".
-fn quota_used(quota: &Quota) -> String {
+fn quota_used(quota: &QuotaView) -> String {
     format!(
         "{}: {}",
-        quota_label(&quota.name, &quota.window),
+        quota_label(&quota.name, quota.window.as_ref()),
         percent_used(quota.used)
     )
 }
 
 /// What people call a quota: "codex, 5-hour", "Gemini Models, weekly".
-fn quota_label(name: &str, window: &Window) -> String {
-    match window_label(window) {
+fn quota_label(name: &str, window: Option<&WindowView>) -> String {
+    match window.map(window_label) {
         Some(window) => format!("{name}, {window}"),
         None => name.to_string(),
     }
@@ -730,20 +733,19 @@ fn quota_label(name: &str, window: &Window) -> String {
 
 /// What people call a window: "5-hour", "weekly", or the harness's own word
 /// when it doesn't say how long the window is.
-fn window_label(window: &Window) -> Option<String> {
+fn window_label(window: &WindowView) -> String {
     let minutes = match window {
-        Window::Minutes(minutes) => *minutes,
-        Window::Named(word) => match hours(word) {
+        WindowView::Minutes(minutes) => *minutes,
+        WindowView::Named(word) => match hours(word) {
             Some(hours) => hours.saturating_mul(60),
-            None => return Some(word.clone()),
+            None => return word.clone(),
         },
-        Window::Unnamed => return None,
     };
-    Some(match minutes {
+    match minutes {
         WEEK_MINS => "weekly".to_string(),
         whole if whole % 60 == 0 => format!("{}-hour", whole / 60),
         minutes => format!("{minutes}-minute"),
-    })
+    }
 }
 
 /// The length of a window a harness names by its hours, as agy's "5h" is.
@@ -752,14 +754,17 @@ fn hours(word: &str) -> Option<u64> {
 }
 
 /// The account's latest usage report: "weekly window: 82% used, resets ...".
-fn usage_line(usage: &Usage, now: u64) -> String {
-    let window = window_label(&usage.window).map_or_else(|| "usage".to_string(), |window| format!("{window} window"));
+fn usage_line(usage: &UsageView, now: u64) -> String {
+    let window = usage.window.as_ref().map_or_else(
+        || "usage".to_string(),
+        |window| format!("{} window", window_label(window)),
+    );
     let used = match (usage.utilization, &usage.status) {
         (Some(used), _) => percent_used(used),
-        (None, UsageStatus::Allowed) => "within its limit".to_string(),
-        (None, UsageStatus::AllowedWarning) => "close to its limit".to_string(),
-        (None, UsageStatus::Rejected) => "used up".to_string(),
-        (None, UsageStatus::Other(status)) => status.clone(),
+        (None, UsageStatusView::Allowed) => "within its limit".to_string(),
+        (None, UsageStatusView::AllowedWarning) => "close to its limit".to_string(),
+        (None, UsageStatusView::Rejected) => "used up".to_string(),
+        (None, UsageStatusView::Other(status)) => status.clone(),
     };
     let resets = usage
         .resets_at
@@ -779,11 +784,11 @@ fn held_by(limit: &LimitView) -> String {
 }
 
 /// A limit holding a route or an account back, by when it lifts.
-fn held_until(lifts: &Lifts) -> String {
+fn held_until(lifts: &LiftsView) -> String {
     match lifts {
-        Lifts::Until(until) => format!("limited until {}", local_time(*until)),
-        Lifts::RetryAt(retry) => format!("limited, tries again after {}", local_time(*retry)),
-        Lifts::Probe(probe) => format!("probing, run {probe} is trying it now"),
+        LiftsView::Until(until) => format!("limited until {}", local_time(*until)),
+        LiftsView::RetryAt(retry) => format!("limited, tries again after {}", local_time(*retry)),
+        LiftsView::Probe(probe) => format!("probing, run {probe} is trying it now"),
     }
 }
 
@@ -903,15 +908,14 @@ fn age(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        AccountStateView, AccountView, AgentView, Cause, Cleared, Lifts, Quota, RouteStateView, RouteView, Scope,
-        Source, Unreadable, Window, age, agents, capacity, cleared, listing, percent_used, quota_label, quota_used,
-        route_line, said, shell_quote, usage_line,
+        AccountStateView, AccountView, AgentView, BenchmarkSourceView, BenchmarkView, CauseView, Cleared, Lifts,
+        QuotaView, RouteStateView, RouteView, Scope, SourceView, Unreadable, UsageStatusView, UsageView, WindowView,
+        age, agents, capacity, cleared, listing, percent_used, quota_label, quota_used, route_line, said, shell_quote,
+        usage_line,
     };
-    use crate::accounts::{Covers, Forgot, LimitInEffect, Usage, UsageStatus, UsedUp};
-    use crate::roster::{Benchmark, BenchmarkSource};
+    use crate::accounts::{Cause, Forgot, LimitInEffect};
     use crate::run_id::RunId;
-    use crate::vars::VarGap;
-    use crate::views::capacity::{AccountAgentView, LimitHold};
+    use crate::views::capacity::{AccountAgentView, LimitHold, UsedUpView};
 
     fn route(state: RouteStateView) -> RouteView {
         RouteView {
@@ -921,7 +925,7 @@ mod tests {
             model: "example-model-30b".into(),
             effort: None,
             efforts: Vec::new(),
-            source: Source::BuiltIn,
+            source: SourceView::BuiltIn,
             state,
             running: 0,
             max_runs: None,
@@ -947,13 +951,13 @@ mod tests {
         }
     }
 
-    fn quota(name: &str, window: Window, used: f64) -> Quota {
-        Quota {
+    fn quota(name: &str, window: WindowView, used: f64) -> QuotaView {
+        QuotaView {
             name: name.into(),
-            window,
+            window: Some(window),
             used,
             resets_at: None,
-            covers: Covers::All,
+            models: None,
         }
     }
 
@@ -1001,17 +1005,17 @@ mod tests {
 
     #[test]
     fn a_usage_report_reads_its_window_as_quotas_do_and_its_status_in_words() {
-        let usage = Usage {
+        let usage = UsageView {
             at: 0,
-            status: UsageStatus::Rejected,
-            window: Window::Minutes(300),
+            status: UsageStatusView::Rejected,
+            window: Some(WindowView::Minutes(300)),
             utilization: None,
             resets_at: None,
         };
         assert_eq!(usage_line(&usage, 120), "5-hour window: used up (read 2m ago)");
-        let weekly = Usage {
-            status: UsageStatus::AllowedWarning,
-            window: Window::Minutes(10_080),
+        let weekly = UsageView {
+            status: UsageStatusView::AllowedWarning,
+            window: Some(WindowView::Minutes(10_080)),
             utilization: Some(0.82),
             ..usage
         };
@@ -1021,17 +1025,17 @@ mod tests {
     #[test]
     fn an_age_reads_the_same_in_every_listing() {
         const TWO_DAYS: u64 = 2 * 24 * 60 * 60;
-        let usage = Usage {
+        let usage = UsageView {
             at: 0,
-            status: UsageStatus::Allowed,
-            window: Window::Minutes(300),
+            status: UsageStatusView::Allowed,
+            window: Some(WindowView::Minutes(300)),
             utilization: Some(0.5),
             resets_at: None,
         };
         assert_eq!(usage_line(&usage, TWO_DAYS), "5-hour window: 50% used (read 2d ago)");
 
         let read = AccountView {
-            quotas: vec![quota("codex", Window::Minutes(300), 0.4)],
+            quotas: vec![quota("codex", WindowView::Minutes(300), 0.4)],
             quotas_read_at: Some(0),
             ..account(AccountStateView::Free)
         };
@@ -1041,7 +1045,7 @@ mod tests {
         );
 
         let on_route = RouteView {
-            quotas: vec![quota("codex", Window::Minutes(300), 0.4)],
+            quotas: vec![quota("codex", WindowView::Minutes(300), 0.4)],
             quotas_read_at: Some(0),
             ..route(RouteStateView::Free)
         };
@@ -1059,8 +1063,8 @@ mod tests {
         let line = route_line(
             &RouteView {
                 quotas: vec![
-                    quota("codex", Window::Minutes(300), 1.0),
-                    quota("codex", Window::Minutes(10_080), 0.4),
+                    quota("codex", WindowView::Minutes(300), 1.0),
+                    quota("codex", WindowView::Minutes(10_080), 0.4),
                 ],
                 quotas_read_at: Some(0),
                 max_runs: Some(1),
@@ -1081,7 +1085,7 @@ mod tests {
     #[test]
     fn a_users_route_says_its_from_their_roster_not_where_the_file_is() {
         let users = RouteView {
-            source: Source::User,
+            source: SourceView::User,
             ..route(RouteStateView::Free)
         };
         assert_eq!(
@@ -1094,7 +1098,7 @@ mod tests {
     fn a_route_that_needs_an_unset_variable_says_which() {
         let unset = || RouteStateView::UnsetVar {
             var: "LAB_MODEL".into(),
-            gap: VarGap::Unset,
+            needs: "needs $LAB_MODEL, which isn't set".into(),
         };
         assert_eq!(
             route_line(&route(unset()), 0),
@@ -1143,7 +1147,7 @@ mod tests {
         };
         let unset = RouteStateView::UnsetVar {
             var: "LAB_MODEL".into(),
-            gap: VarGap::Unset,
+            needs: "needs $LAB_MODEL, which isn't set".into(),
         };
         let listed = agents(
             &[
@@ -1181,7 +1185,7 @@ mod tests {
         };
         let unset = || RouteStateView::UnsetVar {
             var: "LAB_MODEL".into(),
-            gap: VarGap::Unset,
+            needs: "needs $LAB_MODEL, which isn't set".into(),
         };
         let line = |routes: Vec<RouteView>| {
             let agent = AgentView {
@@ -1225,8 +1229,8 @@ mod tests {
             name: "reader".into(),
             description: "A test agent".into(),
             best_for: None,
-            benchmark: Some(Benchmark {
-                source: BenchmarkSource {
+            benchmark: Some(BenchmarkView {
+                source: BenchmarkSourceView {
                     key: "mine".into(),
                     name: "My own runs of the index's tasks".into(),
                     url: "https://example.com/evals".into(),
@@ -1264,12 +1268,12 @@ mod tests {
         );
         assert_eq!(percent_used(0.826), "83% used");
 
-        let nearly = quota("codex", Window::Minutes(300), 0.996);
+        let nearly = quota("codex", WindowView::Minutes(300), 0.996);
         assert_eq!(quota_used(&nearly), "codex, 5-hour: 99% used");
-        let usage = Usage {
+        let usage = UsageView {
             at: 0,
-            status: UsageStatus::AllowedWarning,
-            window: Window::Minutes(300),
+            status: UsageStatusView::AllowedWarning,
+            window: Some(WindowView::Minutes(300)),
             utilization: Some(0.996),
             resets_at: None,
         };
@@ -1278,37 +1282,40 @@ mod tests {
 
     #[test]
     fn a_window_reads_by_its_length_whichever_way_the_harness_gave_it() {
-        assert_eq!(quota_label("codex", &Window::Minutes(300)), "codex, 5-hour");
-        assert_eq!(quota_label("codex", &Window::Minutes(10_080)), "codex, weekly");
-        assert_eq!(quota_label("codex", &Window::Minutes(90)), "codex, 90-minute");
+        assert_eq!(quota_label("codex", Some(&WindowView::Minutes(300))), "codex, 5-hour");
         assert_eq!(
-            quota_label("Gemini Models", &Window::Named("5h".into())),
+            quota_label("codex", Some(&WindowView::Minutes(10_080))),
+            "codex, weekly"
+        );
+        assert_eq!(quota_label("codex", Some(&WindowView::Minutes(90))), "codex, 90-minute");
+        assert_eq!(
+            quota_label("Gemini Models", Some(&WindowView::Named("5h".into()))),
             "Gemini Models, 5-hour",
             "agy's word for the window Codex gives as 300 minutes"
         );
         assert_eq!(
-            quota_label("Gemini Models", &Window::Named("weekly".into())),
+            quota_label("Gemini Models", Some(&WindowView::Named("weekly".into()))),
             "Gemini Models, weekly"
         );
         assert_eq!(
-            quota_label("Opus", &Window::Named("seven_day_opus".into())),
+            quota_label("Opus", Some(&WindowView::Named("seven_day_opus".into()))),
             "Opus, seven_day_opus",
             "a word that gives no length stays the harness's own"
         );
         assert_eq!(
-            quota_label("Current week (all models)", &Window::Unnamed),
+            quota_label("Current week (all models)", None),
             "Current week (all models)"
         );
     }
 
     #[test]
     fn a_limit_from_a_quota_reads_as_that_quota_being_used_up() {
-        let quota = Cause::Quota(UsedUp {
+        let quota = CauseView::Quota(UsedUpView {
             name: "codex".into(),
-            window: Window::Minutes(300),
+            window: Some(WindowView::Minutes(300)),
         });
         assert_eq!(said(&quota), "codex, 5-hour is used up");
-        assert_eq!(said(&Cause::Message("credits too low".into())), "credits too low");
+        assert_eq!(said(&CauseView::Message("credits too low".into())), "credits too low");
     }
 
     #[test]
@@ -1519,10 +1526,7 @@ mod tests {
     fn runs_are_listed_in_aligned_columns_under_a_header() {
         use crate::{run_status::RunStatus, views::run::RunRow};
         use std::path::Path;
-        let (short, long) = (
-            RunId::parse("neon-0a1b2c").unwrap(),
-            RunId::parse("hydrogen-3d4e5f").unwrap(),
-        );
+        let (short, long) = ("neon-0a1b2c", "hydrogen-3d4e5f");
         let row = |id, agent, account, state, started_at| RunRow {
             id,
             agent,
@@ -1532,8 +1536,8 @@ mod tests {
             cwd: Path::new("/work"),
         };
         let rows = [
-            row(&short, "neon", "agy", RunStatus::Done, 940),
-            row(&long, "hydrogen", "one-slot-account", RunStatus::Waiting, 999),
+            row(short, "neon", "agy", RunStatus::Done.as_str(), 940),
+            row(long, "hydrogen", "one-slot-account", RunStatus::Waiting.as_str(), 999),
         ];
         assert_eq!(
             super::runs(&rows, None, 1000),

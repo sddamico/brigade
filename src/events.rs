@@ -12,7 +12,6 @@ use crate::roster::Roster;
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::settings::Settings;
-use serde::de::value::StrDeserializer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -63,8 +62,7 @@ pub enum Kind {
 }
 
 /// What each kind of event is called in the log and over MCP.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EventName {
     RunFinished,
     LimitHit,
@@ -76,7 +74,15 @@ impl EventName {
 
     /// The event called `name`, as an MCP client names it.
     pub fn parse(name: &str) -> Option<EventName> {
-        EventName::deserialize(StrDeserializer::<serde::de::value::Error>::new(name)).ok()
+        EventName::ALL.into_iter().find(|event| event.as_str() == name)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            EventName::RunFinished => "run_finished",
+            EventName::LimitHit => "limit_hit",
+            EventName::LimitLifted => "limit_lifted",
+        }
     }
 }
 
@@ -87,11 +93,6 @@ impl Kind {
             Kind::LimitHit { .. } => EventName::LimitHit,
             Kind::LimitLifted { .. } => EventName::LimitLifted,
         }
-    }
-
-    /// The event's own fields, without its name.
-    pub fn data(&self) -> serde_json::Value {
-        json::at(&json::value(self), &["data"]).clone()
     }
 }
 
@@ -586,7 +587,7 @@ mod tests {
         all(settings)
             .iter()
             .filter(|e| e.kind.name() == EventName::LimitHit)
-            .map(|e| e.kind.data())
+            .map(|e| json::at(&json::value(&e.kind), &["data"]).clone())
             .collect()
     }
 
@@ -843,7 +844,7 @@ mod tests {
         ];
         for kind in kinds {
             let logged = serde_json::to_value(&kind).unwrap();
-            assert_eq!(logged["name"], serde_json::to_value(kind.name()).unwrap());
+            assert_eq!(logged["name"], kind.name().as_str());
             assert_eq!(EventName::parse(logged["name"].as_str().unwrap()), Some(kind.name()));
         }
     }

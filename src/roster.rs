@@ -173,24 +173,21 @@ impl Route {
 
 /// How an agent's model scored on a benchmark, for comparing agents when
 /// picking one for a task.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Benchmark {
     pub source: BenchmarkSource,
     /// Its score on the source's index, out of 100.
     pub intelligence: f64,
     /// What one of the index's tasks cost, in US dollars, through the source's
     /// providers; unset for a model run on the user's own hardware.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_per_task: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub minutes_per_task: Option<f64>,
     /// The effort the figures were measured at.
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<Effort>,
 }
 
 /// Where benchmark figures come from, and when they were read.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct BenchmarkSource {
     /// What the roster calls it, e.g. `aa`.
     pub key: String,
@@ -210,8 +207,7 @@ pub struct ServedModel {
     pub benchmark: Option<Benchmark>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     BuiltIn,
     User,

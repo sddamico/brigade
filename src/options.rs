@@ -1,8 +1,10 @@
 //! Reading a call's options into what the library takes, for the command line
 //! and the MCP tools alike.
 
+use crate::effort::Effort;
 use crate::plan::FallbackChoice;
 use crate::run_id::RunId;
+use crate::run_status::RunStatus;
 use crate::wording::{self, Kinded, Reader, RunOption};
 
 /// A call names an agent to fall back to, and says not to fall back.
@@ -37,6 +39,21 @@ pub fn fallback_choice(fallback: Option<String>, no_fallback: bool) -> Result<Fa
 /// The run a call names by its id, or why that isn't one.
 pub fn run_id(text: &str, reader: Reader<'_>) -> Result<RunId, String> {
     RunId::parse(text).map_err(|invalid| wording::run_id::invalid(&invalid, reader))
+}
+
+pub fn effort(name: &str) -> Result<Effort, String> {
+    Effort::parse(name).ok_or_else(|| not_one_of(name, &Effort::ALL.map(Effort::as_str)))
+}
+
+pub fn run_status(name: &str) -> Result<RunStatus, String> {
+    RunStatus::parse(name).ok_or_else(|| not_one_of(name, &RunStatus::ALL.map(RunStatus::as_str)))
+}
+
+/// Why `name` isn't one of `names`, in the words serde has for an unknown
+/// name.
+fn not_one_of(name: &str, names: &[&str]) -> String {
+    let names: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    format!("unknown variant `{name}`, expected one of {}", names.join(", "))
 }
 
 #[cfg(test)]

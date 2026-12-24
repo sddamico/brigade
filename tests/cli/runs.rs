@@ -799,20 +799,21 @@ fn a_run_view_has_exactly_its_documented_fields() {
 }
 
 #[test]
-fn a_limited_runs_view_has_the_fields_its_result_file_has() {
+fn a_limited_run_says_what_the_limit_is_on_and_when_brigade_tries_it_again() {
     let sandbox = Sandbox::new();
-    let output = sandbox.hit_limit("agy", &["neon", "--json", "go"]);
-    let mut view: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let view = json_of(&sandbox.hit_limit("agy", &["neon", "--json", "go"]));
+    assert_eq!(
+        keys(&view),
+        BTreeSet::from(["run", "status", "ran", "error", "model", "retry_at", "logs"]),
+        "agy gave no reset time, so there's no `until`: {view}"
+    );
+    assert_eq!(view["status"], "limited", "{view}");
+    assert_eq!(view["ran"], true, "{view}");
+    assert_eq!(view["model"], view["run"]["model"], "{view}");
+    assert!(view["error"].as_str().unwrap().contains("credits"), "{view}");
+    assert!(view["retry_at"].is_u64(), "{view}");
     let run_dir = sandbox.run_dir(view["run"]["id"].as_str().unwrap());
-    let result: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(run_dir.join("result.json")).unwrap()).unwrap();
-    assert!(result["retry_at"].is_u64(), "{result}");
-    assert!(result.get("until").is_none(), "agy gave no reset time: {result}");
-
-    let view = view.as_object_mut().unwrap();
-    view.remove("run");
-    assert_eq!(view.remove("logs"), Some(run_dir.to_str().unwrap().into()));
-    assert_eq!(serde_json::Value::Object(view.clone()), result);
+    assert_eq!(view["logs"], run_dir.to_str().unwrap());
 }
 
 #[test]
@@ -840,16 +841,9 @@ fn a_reply_without_a_session_leaves_the_session_out() {
     );
     let output = sandbox.brigade(&["run", "plain", "--json", "go"]);
     assert!(output.status.success(), "{}", stderr(&output));
-    let mut view = json_of(&output);
+    let view = json_of(&output);
     assert_eq!(view["status"], "done", "{view}");
-    let result_file = sandbox.run_dir(view["run"]["id"].as_str().unwrap()).join("result.json");
-    let result: serde_json::Value = serde_json::from_str(&fs::read_to_string(result_file).unwrap()).unwrap();
-    assert_eq!(keys(&result), BTreeSet::from(["status", "message"]));
-
-    let view = view.as_object_mut().unwrap();
-    view.remove("run");
-    view.remove("logs");
-    assert_eq!(serde_json::Value::Object(view.clone()), result);
+    assert_eq!(keys(&view), BTreeSet::from(["run", "status", "message", "logs"]));
 }
 
 #[test]
