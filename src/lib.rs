@@ -1,8 +1,10 @@
 pub use brigade_backend::{
-    accounts, install, invocation, json, lock, process, roster_file, runs, settings, standing, time, usage, worker,
-    worktree,
+    accounts, install, invocation, json, lock, process, roster_file, runs, settings, slots, standing, time, usage,
+    worker, worktree,
 };
-pub use brigade_domain::{access, custom, effort, harness, limits, names, roster, run_id, run_status, vars, words};
+pub use brigade_domain::{
+    access, custom, effort, harness, limits, names, roster, routing, run_id, run_status, vars, words,
+};
 
 pub mod capacity;
 /// The event log: the domain's rules for it, and the backend's file.

@@ -8,13 +8,14 @@ use crate::access::Access;
 use crate::effort::Effort;
 use crate::limits::Cause;
 use crate::roster::{Switch, TurnOff};
+use crate::routing::Held;
 use crate::runs::{
     CancelOutcome, CancelReason, FollowUp, HarnessSession, LeftBehind, Limited, Outcome, RunRecord, State,
     TurnedOffRoute, Waited, WaitedOn, Why,
 };
+use crate::slots::Hold;
 use crate::standing::{Listed, Standing};
 use crate::wording::{self, Reader};
-use crate::worker::{Held, Hold};
 use crate::worktree::{
     AgentBranch, CheckoutChange, OffBranch, OffBranchReason, Worktree, WorktreeReport, WorktreeState,
 };

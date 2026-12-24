@@ -6,7 +6,7 @@
 use crate::accounts::{self, Unreadable};
 use crate::runs::{self, Limited, OpenError, Outcome, Run, RunDir, RunRecord, State, StoredRoute, Warning};
 use crate::settings::Settings;
-use crate::worker::{self, Hold};
+use crate::slots::{self, Hold};
 use crate::worktree::WorktreeReport;
 use brigade_domain::limits::{At, Scope};
 use brigade_domain::run_status::RunStatus;
@@ -66,7 +66,7 @@ pub fn started(settings: &Settings, record: RunRecord, dir: &RunDir) -> Standing
     // An account state that can't be read leaves the hold out rather than
     // the run's id: the run has started, and a caller without its id can only
     // start it again.
-    let hold = worker::will_wait_for(settings, &record).unwrap_or_default();
+    let hold = slots::will_wait_for(settings, &record).unwrap_or_default();
     // Read after the hold, as in `settle`.
     let (state, hold) = match (dir.state(), hold) {
         (State::Waiting, Some(hold)) => (State::Waiting, Some(hold)),
@@ -122,7 +122,7 @@ fn settle(
     if state != State::Waiting {
         return Ok((record, state, None));
     }
-    let hold = worker::waiting_for(settings, &record);
+    let hold = slots::waiting_for(settings, &record);
     // A worker that took its slot while the hold was read counts its run on
     // the account, which can read as the run holding itself.
     match dir.state() {
@@ -157,8 +157,8 @@ mod tests {
     use crate::json;
     use crate::lock::write_atomic;
     use crate::runs::{LeftBehind, RunError, Why};
-    use crate::worker::Held;
     use crate::worktree::WorktreeState;
+    use brigade_domain::routing::Held;
     use brigade_domain::run_id::RunId;
     use std::fs;
 

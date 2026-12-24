@@ -18,6 +18,7 @@ pub mod limits;
 pub mod names;
 mod prelude;
 pub mod roster;
+pub mod routing;
 pub mod run_id;
 pub mod run_status;
 pub mod vars;

@@ -8,8 +8,10 @@ use crate::install::Change;
 use crate::limits::{Lifts, Scope, WEEK_MINS};
 use crate::process::signal_name;
 use crate::roster::{Origin, Switch, TurnOff, turned_off_by};
+use crate::routing::Held;
 use crate::run_status::RunStatus;
 use crate::runs::{CancelReason, FollowUp, Limited, RunRecord, WaitedOn, Why};
+use crate::slots::Hold;
 use crate::time::local_time;
 use crate::views::capacity::{
     AccountStateView, AccountView, AgentView, BenchmarkSourceView, BenchmarkView, CauseView, LiftsView, LimitView,
@@ -19,7 +21,6 @@ use crate::views::capacity::{
 use crate::views::run::RunRow;
 use crate::wording::{Reader, RunOption};
 use crate::words::listing;
-use crate::worker::{Held, Hold};
 use crate::worktree::{
     AgentBranch, CheckoutChange, OffBranch, OffBranchReason, WorktreeReport, WorktreeState, short_sha,
 };
@@ -1346,10 +1347,11 @@ mod tests {
     mod replies {
         use crate::limits::{Cause, Lifts, LimitInEffect, Scope};
         use crate::report::{cancelled, done, failed, limited, started, still_running, still_waiting, waiting};
+        use crate::routing::Held;
         use crate::run_id::RunId;
         use crate::runs::{CancelReason, Limited, Outcome, RunRecord, State};
+        use crate::slots::Hold;
         use crate::testing;
-        use crate::worker::{Held, Hold};
         use serde_json::json;
         use std::path::Path;
 

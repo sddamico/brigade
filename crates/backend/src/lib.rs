@@ -17,6 +17,7 @@ pub mod process;
 pub mod roster_file;
 pub mod runs;
 pub mod settings;
+pub mod slots;
 pub mod standing;
 mod stored;
 #[cfg(test)]

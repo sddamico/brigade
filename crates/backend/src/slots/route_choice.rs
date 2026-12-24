@@ -6,8 +6,10 @@ use super::*;
 use crate::fixtures::{neon, settings, waiting_run, waiting_run_on};
 use crate::lock::write_atomic;
 use crate::runs::State;
+use brigade_domain::limits::Scope;
 use proptest::prelude::*;
 use std::fmt::Write as _;
+use std::fs;
 
 const ACCOUNTS: [&str; 3] = ["alpha", "beta", "gamma"];
 const OWN: &str = "own";
@@ -184,9 +186,11 @@ proptest! {
             if let Some(hit) = &account.limit {
                 let scope = hit.on.map_or(Scope::Account, |agent| Scope::Model(format!("{agent}-model")));
                 let until = (!hit.may_try).then_some(1_000_000);
-                record_on_account(&settings, ACCOUNTS[index], &WorkerLog::new(&settings, ChangeError::to_string), |state| {
+                accounts::update(&settings, ACCOUNTS[index], |state| {
                     state.record_limit(&scope, "out of usage", until, settings.now())
-                });
+                })
+                .saved()
+                .unwrap();
             }
         }
         clock.set(100_000);
@@ -210,7 +214,8 @@ proptest! {
             let looked = look(&settings, &mut record, None, &dir, None).unwrap();
 
             match (should_take(&own, &fallback), looked) {
-                (Some(route), Look::Free) => {
+                (Some(route), Look::Free(took)) => {
+                    prop_assert_eq!(took, route, "of {:?}", standings);
                     prop_assert_eq!(record.current, route, "of {:?}", standings);
                     prop_assert_eq!(dir.state(), State::Running);
                     prop_assert_eq!(waits_on, None);

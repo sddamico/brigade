@@ -7,6 +7,7 @@ use crate::accounts::{self, ChangeError, Cleared, Unreadable};
 use crate::limits::{AccountState, At, Availability, LimitInEffect, Quota, Scope, Usage};
 use crate::plan::{self, Unset};
 use crate::roster::{Account, Agent, Benchmark, NoAccount, Origin, Roster, Route, Routes};
+use crate::routing::{Holds, Look, look_over};
 use crate::run_id::RunId;
 use crate::run_status::RunStatus;
 use crate::runs;
@@ -14,7 +15,6 @@ use crate::settings::Settings;
 use crate::standing;
 use crate::usage::{self, ReadError};
 use crate::vars::VarGap;
-use crate::worker::{self, Holds, Look};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 
@@ -292,14 +292,14 @@ pub fn agents<'a>(settings: &Settings, roster: &'a Roster, now: u64) -> Result<V
         let mut planned: Vec<&RouteState> = own.iter().map(|route| &route.state).collect();
         let own_routes = planned.len();
         planned.extend(fallback.into_iter().flat_map(Routes::iter).map(|route| &route.state));
-        let Ok(look) = worker::look_over::<_, Infallible>(own_routes, planned.len(), |route, _| {
+        let Ok(look) = look_over::<_, Infallible>(own_routes, planned.len(), |route, _| {
             Ok(planned
                 .get(route)
                 .copied()
                 .filter(|state| **state != RouteState::Free)
                 .cloned())
         });
-        if matches!(look, Look::Free) {
+        if matches!(look, Look::Free(_)) {
             starts_now.insert(&agent.name);
         }
     }
@@ -710,10 +710,10 @@ mod tests {
         // An agent's own routes, then its fallback's one free route.
         let starts_now = |own: Vec<RouteState>| {
             let planned: Vec<RouteState> = own.iter().cloned().chain([RouteState::Free]).collect();
-            let Ok(look) = worker::look_over::<_, Infallible>(own.len(), planned.len(), |route, _| {
+            let Ok(look) = look_over::<_, Infallible>(own.len(), planned.len(), |route, _| {
                 Ok(Some(planned[route].clone()).filter(|state| *state != RouteState::Free))
             });
-            matches!(look, Look::Free)
+            matches!(look, Look::Free(_))
         };
         assert!(starts_now(vec![limited(), limited()]));
         assert!(!starts_now(vec![limited(), full()]), "the run waits for the slot");
