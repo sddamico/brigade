@@ -675,8 +675,8 @@ impl Server {
 
     /// The run a call names.
     fn run_id(&self, given: &str) -> Result<RunId, InvalidArguments> {
-        RunId::parse(given)
-            .map_err(|invalid| InvalidArguments::of("run", invalid.message(Reader::Session { host: &self.host() })))
+        options::run_id(given, Reader::Session { host: &self.host() })
+            .map_err(|problem| InvalidArguments::of("run", problem))
     }
 
     fn wait(&self, args: WaitToolArgs, id: &Value) -> Result<Value, ToolError> {

@@ -909,6 +909,7 @@ mod tests {
     };
     use crate::accounts::{Covers, Forgot, LimitInEffect, Usage, UsageStatus, UsedUp};
     use crate::roster::{Benchmark, BenchmarkSource};
+    use crate::run_id::RunId;
     use crate::vars::VarGap;
     use crate::views::capacity::{AccountAgentView, LimitHold};
 
@@ -961,7 +962,7 @@ mod tests {
             scope: Scope::Model(model.into()),
             since: 0,
             cause: Cause::Message("out of usage.".into()),
-            lifts: Lifts::Probe("reader-000001".parse().unwrap()),
+            lifts: Lifts::Probe(RunId::parse("reader-000001").unwrap()),
         })
     }
 
@@ -1516,7 +1517,7 @@ mod tests {
 
     #[test]
     fn runs_are_listed_in_aligned_columns_under_a_header() {
-        use crate::{run_id::RunId, run_status::RunStatus, views::run::RunRow};
+        use crate::{run_status::RunStatus, views::run::RunRow};
         use std::path::Path;
         let (short, long) = (
             RunId::parse("neon-0a1b2c").unwrap(),

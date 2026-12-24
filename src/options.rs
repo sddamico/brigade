@@ -2,7 +2,8 @@
 //! and the MCP tools alike.
 
 use crate::plan::FallbackChoice;
-use crate::wording::{Kinded, Reader, RunOption};
+use crate::run_id::RunId;
+use crate::wording::{self, Kinded, Reader, RunOption};
 
 /// A call names an agent to fall back to, and says not to fall back.
 #[derive(Debug, PartialEq)]
@@ -33,9 +34,28 @@ pub fn fallback_choice(fallback: Option<String>, no_fallback: bool) -> Result<Fa
     }
 }
 
+/// The run a call names by its id, or why that isn't one.
+pub fn run_id(text: &str, reader: Reader<'_>) -> Result<RunId, String> {
+    RunId::parse(text).map_err(|invalid| wording::run_id::invalid(&invalid, reader))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_run_id_its_reader_got_wrong_is_answered_with_where_theirs_come_from() {
+        let refused = |reader| run_id("../builder", reader).unwrap_err();
+        assert_eq!(
+            refused(Reader::CommandLine),
+            "`../builder` isn't a run id: one is an agent's name, a hyphen and 6 hex digits, as `brigade run --detach` \
+             or `brigade runs` prints it"
+        );
+        assert_eq!(
+            refused(Reader::Session { host: "Codex" }),
+            "`../builder` isn't a run id: one is an agent's name, a hyphen and 6 hex digits, as `run` or `runs` gave it"
+        );
+    }
 
     #[test]
     fn a_call_cant_both_name_a_fallback_and_refuse_one() {

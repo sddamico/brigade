@@ -4,10 +4,8 @@
 //! the runs directory.
 
 use crate::names::is_valid_name;
-use crate::wording::Reader;
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::str::FromStr;
 
 const TOKEN_DIGITS: usize = 6;
 
@@ -49,14 +47,6 @@ impl fmt::Display for RunId {
     }
 }
 
-impl FromStr for RunId {
-    type Err = InvalidRunId;
-
-    fn from_str(text: &str) -> Result<RunId, InvalidRunId> {
-        RunId::parse(text)
-    }
-}
-
 impl TryFrom<String> for RunId {
     type Error = InvalidRunId;
 
@@ -71,23 +61,13 @@ impl From<RunId> for String {
     }
 }
 
-impl InvalidRunId {
-    /// The refusal, pointing at where the reader's run ids come from.
-    pub fn message(&self, reader: Reader<'_>) -> String {
-        let given_by = match reader {
-            Reader::Session { .. } => "as `run` or `runs` gave it",
-            Reader::CommandLine => "as `brigade run --detach` or `brigade runs` prints it",
-        };
-        format!(
-            "`{}` isn't a run id: one is an agent's name, a hyphen and {TOKEN_DIGITS} hex digits, {given_by}",
-            self.0
-        )
-    }
-}
-
 impl fmt::Display for InvalidRunId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message(Reader::CommandLine))
+        write!(
+            f,
+            "`{}` isn't a run id: one is an agent's name, a hyphen and {TOKEN_DIGITS} hex digits",
+            self.0
+        )
     }
 }
 

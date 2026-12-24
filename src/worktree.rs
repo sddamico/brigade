@@ -3,9 +3,7 @@
 
 use crate::run_id::RunId;
 use crate::settings::Settings;
-use crate::wording::{Kinded, Reader, RunOption};
 use serde::{Deserialize, Serialize};
-use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -138,38 +136,6 @@ pub enum CantBranch {
     Git(String),
 }
 
-impl Kinded for CantBranch {
-    fn kind(&self) -> &'static str {
-        match self {
-            CantBranch::NotInARepo { .. } => "worktree_needs_a_repo",
-            CantBranch::NoCommit { .. } => "worktree_needs_a_commit",
-            CantBranch::NotInHead { .. } => "worktree_needs_a_committed_dir",
-            CantBranch::Git(_) => "worktree_git_failed",
-        }
-    }
-
-    fn message(&self, reader: Reader<'_>) -> String {
-        let worktree = RunOption::Worktree.named_for(reader);
-        match self {
-            CantBranch::NotInARepo { cwd } => {
-                format!("{worktree} needs a git repo, and {} isn't in one", cwd.display())
-            }
-            CantBranch::NoCommit { repo } => {
-                format!(
-                    "{worktree} needs a commit to branch from, and {} has none yet",
-                    repo.display()
-                )
-            }
-            CantBranch::NotInHead { cwd } => format!(
-                "{worktree} makes the worktree from HEAD, and {} isn't in that commit; run from a directory \
-                 that is, or commit this one first",
-                cwd.display()
-            ),
-            CantBranch::Git(error) => format!("{worktree} needs git to make the worktree, and it failed: {error}"),
-        }
-    }
-}
-
 /// Why a run's worktree wasn't made.
 #[derive(Debug, PartialEq)]
 pub enum CreateError {
@@ -181,13 +147,6 @@ pub enum CreateError {
 impl From<String> for CreateError {
     fn from(error: String) -> CreateError {
         CreateError::Git(error)
-    }
-}
-
-/// The refusal as the command line says it.
-impl fmt::Display for CantBranch {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message(Reader::CommandLine))
     }
 }
 

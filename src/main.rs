@@ -59,6 +59,7 @@ enum Command {
     /// Wait for a detached run and print its reply
     Wait {
         /// The run's id, as `brigade run --detach` or `brigade runs` printed it
+        #[arg(value_parser = run_id)]
         run: RunId,
         /// Give up after this many seconds and report the run as still running or waiting. Without one, wait
         /// until the run ends
@@ -71,6 +72,7 @@ enum Command {
     /// Stop a run and everything its harness started
     Cancel {
         /// The run's id, as `brigade run --detach` or `brigade runs` printed it
+        #[arg(value_parser = run_id)]
         run: RunId,
         /// Print the result as JSON
         #[arg(long)]
@@ -105,7 +107,10 @@ enum Command {
     /// changing the roster or upgrading brigade
     InstallAgents,
     #[command(name = "__exec", hide = true)]
-    Exec { run: RunId },
+    Exec {
+        #[arg(value_parser = run_id)]
+        run: RunId,
+    },
 }
 
 #[derive(Args)]
@@ -165,6 +170,10 @@ fn named<T: Clone + Send + Sync + 'static>(
     names
         .into()
         .try_map(move |name| parse(&name).ok_or("isn't a name brigade can read"))
+}
+
+fn run_id(text: &str) -> Result<RunId, String> {
+    options::run_id(text, Reader::CommandLine)
 }
 
 /// Every state a run can be in, with what it means for `--help`.

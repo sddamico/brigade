@@ -2182,6 +2182,27 @@ mod tests {
     }
 
     #[test]
+    fn a_record_whose_run_id_is_damaged_says_so_without_where_ids_come_from() {
+        let dir = tempfile::tempdir().unwrap();
+        let (settings, _) = settings(dir.path());
+        let (id, run_dir) = waiting_run(&settings, &neon());
+        let file = run_dir.file("run.json");
+        let mut record: serde_json::Value = serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        record["id"] = "../neon".into();
+        fs::write(&file, record.to_string()).unwrap();
+        let refused = RunDir::open(&settings, &id).err();
+        assert!(
+            matches!(
+                &refused,
+                Some(OpenError::Unreadable { error, .. }) if error.starts_with(
+                    "`../neon` isn't a run id: one is an agent's name, a hyphen and 6 hex digits at line "
+                )
+            ),
+            "nobody typed this one: {refused:?}"
+        );
+    }
+
+    #[test]
     fn a_record_that_names_a_route_it_doesnt_have_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         let (settings, _) = settings(dir.path());
