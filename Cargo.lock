@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "brigade"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "brigade-backend",
  "brigade-domain",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "brigade-backend"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "brigade-domain",
  "libc",
@@ -138,7 +138,7 @@ dependencies = [
 
 [[package]]
 name = "brigade-domain"
-version = "0.22.0"
+version = "0.22.1"
 
 [[package]]
 name = "bytes"
