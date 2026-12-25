@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Builds the Blood port of brigade for one release target:
+# scripts/build-blood <target> <output>. Linux targets are static and need
+# musl's libc (musl-dev, or BLOOD_MUSL_SYSROOT); macOS targets build on a Mac.
+set -euo pipefail
+target=$1
+mkdir -p "$(dirname "$2")"
+output=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
+cd "$(dirname "$0")/../blood"
+
+options=()
+case "$target" in
+  # Blood would otherwise build for newer CPUs than the Rust binaries need.
+  x86_64-unknown-linux-musl) export BLOOD_CPU=x86-64 ;;
+  aarch64-unknown-linux-musl) export BLOOD_CPU=generic ;;
+  aarch64-apple-macosx15.0) ;;
+  # Without full LTO, Blood 0.0.23 can't emit code for Intel Macs
+  # (anomalyco/blood#179).
+  x86_64-apple-macosx15.0) export BLOOD_CPU=x86-64; options+=(--lto full) ;;
+  *) echo "unknown target: $target" >&2; exit 1 ;;
+esac
+blood build brigade.main --release --target "$target" ${options[@]+"${options[@]}"} -o "$output"

@@ -1,0 +1,8 @@
+namespace port
+
+/// Everything a frontend can ask of the machine but its own input and output. The backend
+/// package has the layer that does it, which only the program wires in.
+pub service Backend {
+    /// Becomes the program at `argv[0]`, for a worker to start a harness with.
+    fn launch(argv: Vec<str>) fails { std.os.Errno };
+}

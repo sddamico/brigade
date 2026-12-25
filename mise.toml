@@ -1,10 +1,12 @@
 # Tools for layer checks (scripts/check-layers) and building release binaries
 # (scripts/release-binaries): cargo-zigbuild cross-compiles every target from
-# one machine, linking with zig.
+# one machine, linking with zig. Blood compiles the port in blood/, whose
+# workspace.blood pins the same version.
 [tools]
 zig = "0.17.1"
 "github:rust-cross/cargo-zigbuild" = "0.24.1"
 "aqua:EmbarkStudios/cargo-deny" = "0.22.2"
+"github:anomalyco/blood" = "0.0.23"
 
 # mise's shims set RUSTUP_TOOLCHAIN to whichever rust mise resolves, which would
 # override rust-toolchain.toml with a global rust that lacks the release

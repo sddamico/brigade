@@ -1,0 +1,19 @@
+namespace frontend
+
+pub const VERSION: str = "0.22.1"
+
+/// Runs the command line `args`, without the program's name, and returns its exit status.
+pub fn run(args: Vec<str>) -> u8 needs { port.Backend, std.sys.Stdio } fails { std.sys.IoError } {
+    if args.len() == 1 && args[0] == "--version" {
+        std.sys.Stdio.write_out("brigade $VERSION\n")?
+        return 0
+    }
+    if args.len() > 1 && args[0] == "__launch" {
+        try { port.Backend.launch(args.slice(1, args.len()))? } catch {
+            e => std.sys.Stdio.eprintln("brigade: can't start ${args[1]}: $e")
+        }
+        return 127
+    }
+    std.sys.Stdio.eprintln("brigade: the Blood port only knows --version so far")
+    2
+}

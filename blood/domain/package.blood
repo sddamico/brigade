@@ -1,0 +1,5 @@
+Package {
+    name: "domain"
+    caps: []
+    test_caps: []
+}

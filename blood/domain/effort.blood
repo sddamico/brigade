@@ -1,0 +1,31 @@
+namespace domain
+
+@derive(Copy, Eq, Ord)
+pub enum Effort { Low, Medium, High, Xhigh, Max, Ultra }
+
+/// Every effort, lowest first.
+pub const EFFORTS: [Effort; 6] = [.Low, .Medium, .High, .Xhigh, .Max, .Ultra]
+
+pub fn Effort.name(e: Effort) -> str {
+    match e {
+        .Low => "low"
+        .Medium => "medium"
+        .High => "high"
+        .Xhigh => "xhigh"
+        .Max => "max"
+        .Ultra => "ultra"
+    }
+}
+
+pub fn Effort.parse(name: str) -> Option<Effort> {
+    for e in EFFORTS { if e.name() == name { return .Some(e) } }
+    .None
+}
+
+/// The efforts something takes, as a message says it after "takes".
+pub fn phrase(efforts: [Effort]) -> str {
+    if efforts.len() == 0 { return "no effort levels" }
+    let names: Vec<str> = []
+    for e in efforts { names.push(e.name()) }
+    "effort ${std.text.join(names, ", ")}"
+}

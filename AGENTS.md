@@ -80,6 +80,17 @@ Three crates, with dependencies pointing inward: `brigade` (frontends) depends o
 - `tests/harnesses/`: brigade against the real Claude Code, Codex and agy, ignored by default. `mock.rs` is the model server they call: it plays a script of steps (a reply, a tool call, a usage limit, a refused request), one per model request. `.github/workflows/harnesses.yml` runs it daily with the newest version of each CLI
 - `tests/reset_times.rs`: reset times as each harness words them, read in one time zone after another. A test binary of its own, so nothing else reads local time while it changes `TZ`
 
+## The Blood port
+
+`blood/` is brigade being rewritten in [Blood](https://github.com/anomalyco/blood), beside the Rust, which is what ships until the Blood binary passes every suite the Rust one does. Epic `brigade-bz1` has the steps. A change to brigade goes into the Rust, and into the port too once it has that part.
+
+- **Packages** (`blood/<name>/`, each with its namespace): `domain`, as in the Rust; `port`, the `Backend` service, which is everything a frontend can ask of the machine; `backend`, whose `Live` layer does it; `frontend`, which needs `port.Backend` and `std.sys.Stdio` alone; and `brigade`, the program, which wires them together. The frontends don't depend on `backend`, because a package has to be granted whatever its dependencies can do
+- **What holds the layers**: a package's `caps` keep it from giving itself access to the machine. `scripts/check-blood` refuses a function that asks for more than its layer may have, and runs `blood check`, `blood lint` and `blood test`
+- **Two open compiler bugs give wrong results**, so review for them: never read and change one value in the arguments of one call (`f(v, g(mut v))`, anomalyco/blood#917), and bind `v[i]` with `let` before an expression whose other side can fail (anomalyco/blood#3996)
+- **The compiler is pinned**, in `blood/workspace.blood` and `mise.toml` together. Blood breaks things between releases, so moving the pin is a change of its own
+- `scripts/build-blood <target> <output>` builds it for a release target. `.github/workflows/blood-build.yml` does that on each platform and runs the result
+- `brigade __launch <program> <args>` becomes the program after asking Linux to kill it when its parent dies, which Blood can't ask for while starting a process
+
 ## Decisions
 
 GLOSSARY.md says how each of these behaves. These are the choices behind them, to keep unless they're reopened on purpose. `docs/scheduling.md` is the original design note for limits and scheduling, kept for its reasoning; it isn't updated.

@@ -1,0 +1,20 @@
+namespace frontend
+
+/// A backend that can't start anything.
+layer Nowhere: port.Backend {
+    fn launch(argv: Vec<str>) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ENOENT } }
+}
+
+test "--version says which brigade this is" {
+    provide { Nowhere, std.sys.Stdio.Capture } {
+        assert run(["--version"])? == 0
+        assert std.sys.Stdio.Capture.stdout_text()? == "brigade $VERSION\n"
+    }
+}
+
+test "a program that can't be started is named" {
+    provide { Nowhere, std.sys.Stdio.Capture } {
+        assert run(["__launch", "/no/such/cli", "-p"])? == 127
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("brigade: can't start /no/such/cli: ")
+    }
+}

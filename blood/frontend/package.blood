@@ -1,0 +1,5 @@
+Package {
+    name: "frontend"
+    deps: [Dep { name: "domain", caps: [] }, Dep { name: "port", caps: [] }]
+    caps: [.Stdio]
+}

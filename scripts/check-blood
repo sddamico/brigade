@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Checks, lints and tests the Blood port in blood/, and the layers its
+# compiler doesn't hold: a package's `caps` stop it from giving itself access
+# to the machine, but a function can still ask its caller for it with `needs`.
+set -euo pipefail
+cd "$(dirname "$0")/../blood"
+
+blood check
+blood lint
+blood test
+
+# Everything a package's functions ask for, one service a line.
+needs() {
+  blood map --sig --all --in "$1" | { grep -oE 'needs \{[^}]*\}' || true; } |
+    sed -E 's/needs \{(.*)\}/\1/' | tr ',' '\n' | tr -d ' ' | sed '/^$/d' | sort -u
+}
+
+failed=0
+allow() {
+  local package=$1 asked
+  shift
+  for asked in $(needs "$package"); do
+    case " $* " in
+      *" $asked "*) ;;
+      *) echo "$package asks for $asked, which its layer may not have" >&2; failed=1 ;;
+    esac
+  done
+}
+allow domain
+allow port
+allow frontend port.Backend std.sys.Stdio
+# A map that came back empty would pass everything above.
+[ -n "$(needs frontend)" ] || { echo "found nothing that the frontends ask for" >&2; failed=1; }
+
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
+grep -qF "VERSION: str = \"$version\"" frontend/cli.blood ||
+  { echo "frontend/cli.blood's VERSION isn't Cargo.toml's $version" >&2; failed=1; }
+exit "$failed"

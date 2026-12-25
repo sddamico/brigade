@@ -1,0 +1,73 @@
+# Builds the Blood port of brigade for every release platform and runs it
+# there. It publishes nothing.
+name: Blood build
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - blood/workspace.blood
+      - scripts/build-blood
+      - .github/workflows/blood-build.yml
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-26.04-arm }
+          - { target: aarch64-apple-macosx15.0, os: macos-latest }
+          # Blood has no compiler that runs on an Intel Mac.
+          - { target: x86_64-apple-macosx15.0, os: macos-latest }
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v3
+        with:
+          install: false
+          cache: false
+      - env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise install github:anomalyco/blood
+          mise bin-paths github:anomalyco/blood >> "$GITHUB_PATH"
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy musl-dev
+      - run: scripts/build-blood ${{ matrix.target }} out/brigade
+      - run: file out/brigade && ls -l out/brigade
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: out/brigade
+  run:
+    needs: build
+    if: always()
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-26.04-arm }
+          - { target: aarch64-apple-macosx15.0, os: macos-latest }
+          - { target: x86_64-apple-macosx15.0, os: macos-26-intel }
+    name: run ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.target }}
+          path: out
+      - name: Run it, and have it become another program
+        run: |
+          chmod +x out/brigade
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          test "$(out/brigade --version)" = "brigade $version"
+          status=0
+          said=$(GREETING="hello there" out/brigade __launch /bin/sh -c 'echo "$GREETING, $1"; exit 7' sh friend) || status=$?
+          test "$said" = "hello there, friend"
+          test "$status" = 7

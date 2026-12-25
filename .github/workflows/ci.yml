@@ -28,3 +28,21 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo test --workspace --locked
+  # The port of brigade to Blood, which ships nothing yet.
+  blood:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v3
+        with:
+          install: false
+          cache: false
+      - env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise install github:anomalyco/blood
+          mise bin-paths github:anomalyco/blood >> "$GITHUB_PATH"
+      - run: scripts/check-blood

@@ -1,0 +1,6 @@
+namespace domain
+
+test "every effort is known by its name" {
+    for e in EFFORTS { assert Effort.parse(e.name()) == .Some(e) }
+    assert Effort.parse("huge") == .None
+}
