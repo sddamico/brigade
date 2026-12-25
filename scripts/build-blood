@@ -30,4 +30,6 @@ case "$target" in
   x86_64-apple-macosx15.0) export BLOOD_CPU=x86-64; options+=(--lto full) ;;
   *) echo "unknown target: $target" >&2; exit 1 ;;
 esac
+# The packages package.lock pins, which a new machine doesn't have yet.
+blood pkg fetch
 blood build brigade.main --release --target "$target" ${options[@]+"${options[@]}"} -o "$output"

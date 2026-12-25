@@ -5,6 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../blood"
 
+# The packages package.lock pins, which a new machine doesn't have yet.
+blood pkg fetch
 blood check
 blood lint
 blood test
