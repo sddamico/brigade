@@ -1,0 +1,28 @@
+name: Blood
+description: Installs the Blood compiler that mise.toml pins, and builds the port with it when asked
+inputs:
+  build:
+    description: "`true` builds brigade from blood/ and has the test suites drive it, through BRIGADE_BINARY"
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@v3
+      with:
+        install: false
+        cache: false
+    - shell: bash
+      env:
+        MISE_GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        mise install github:anomalyco/blood
+        mise bin-paths github:anomalyco/blood >> "$GITHUB_PATH"
+    - if: inputs.build == 'true'
+      shell: bash
+      run: |
+        mkdir "$RUNNER_TEMP/blood"
+        cd blood
+        blood pkg fetch
+        # The crash suite acts on a program of this name.
+        blood build brigade.main -o "$RUNNER_TEMP/blood/brigade"
+        echo "BRIGADE_BINARY=$RUNNER_TEMP/blood/brigade" >> "$GITHUB_ENV"

@@ -37,6 +37,11 @@ const PLUGIN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/plugin");
 const SCRATCH: &str = env!("CARGO_TARGET_TMPDIR");
 const TIMEOUT: Duration = Duration::from_secs(90);
 
+/// The binary these tests drive: the one cargo just built, or the one `BRIGADE_BINARY` names.
+fn brigade() -> String {
+    std::env::var("BRIGADE_BINARY").unwrap_or_else(|_| env!("CARGO_BIN_EXE_brigade").into())
+}
+
 /// Where a harness is found on PATH. mise's shims are passed over, since they
 /// need the home directory the tests take away.
 fn installed(program: &str) -> PathBuf {
@@ -66,7 +71,7 @@ impl Sandbox {
         for harness in BuiltIn::ALL {
             symlink(installed(harness.name()), root.join("bin").join(harness.name())).unwrap();
         }
-        symlink(env!("CARGO_BIN_EXE_brigade"), root.join("bin/brigade")).unwrap();
+        symlink(brigade(), root.join("bin/brigade")).unwrap();
         fs::write(
             root.join(".gemini/antigravity-cli/settings.json"),
             r#"{"modelProvider": "gemini"}"#,
@@ -537,7 +542,7 @@ mod signed_in {
     #[ignore = "reads your own accounts"]
     fn every_accounts_usage_is_read() {
         let state = tempfile::tempdir().unwrap();
-        let mut brigade = command(env!("CARGO_BIN_EXE_brigade"), state.path());
+        let mut brigade = command(&brigade(), state.path());
         brigade.args(["capacity", "--refresh", "--json"]);
         let output = finish(brigade);
         let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{}", text(&output)));

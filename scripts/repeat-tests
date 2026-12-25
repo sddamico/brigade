@@ -5,11 +5,12 @@
 # runs whatever fails, and the tests that did are listed at the end. A round
 # that takes far too long is stuck: it stops there and names the tests that
 # were still going.
-# Usage: scripts/repeat-tests <rounds>
+# Usage: scripts/repeat-tests <rounds> [option for the tests, such as --skip x]...
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-rounds=${1:?usage: scripts/repeat-tests <rounds>}
+rounds=${1:?usage: scripts/repeat-tests <rounds> [option for the tests]...}
+shift
 # Seconds. A round takes a few minutes on the slowest machine CI has.
 round_limit=900
 logs=$(mktemp -d)
@@ -32,7 +33,7 @@ for round in $(seq "$rounds"); do
   for copy in 1 2; do
     log="$logs/$round-$copy"
     # Cargo's own failure is the tests', which the log tells.
-    (cargo test --locked --no-fail-fast --lib --bins --test cli > "$log" 2>&1 || touch "$log.failed") &
+    (cargo test --locked --no-fail-fast --lib --bins --test cli -- "$@" > "$log" 2>&1 || touch "$log.failed") &
   done
   started=$SECONDS
   while [ -n "$(jobs -rp)" ]; do

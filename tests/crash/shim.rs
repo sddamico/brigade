@@ -60,6 +60,8 @@ type Write = unsafe extern "C" fn(c_int, *const c_void, size_t) -> ssize_t;
 type Path1 = unsafe extern "C" fn(*const c_char) -> c_int;
 type Path2 = unsafe extern "C" fn(*const c_char, *const c_char) -> c_int;
 type PathMode = unsafe extern "C" fn(*const c_char, mode_t) -> c_int;
+type Path2At = unsafe extern "C" fn(c_int, *const c_char, c_int, *const c_char) -> c_int;
+type PathModeAt = unsafe extern "C" fn(c_int, *const c_char, mode_t) -> c_int;
 type UnlinkAt = unsafe extern "C" fn(c_int, *const c_char, c_int) -> c_int;
 type Fork = unsafe extern "C" fn() -> pid_t;
 type Kill = unsafe extern "C" fn(pid_t, c_int) -> c_int;
@@ -137,6 +139,22 @@ fn changes(flags: c_int) -> bool {
     flags & (libc::O_CREAT | libc::O_TRUNC) != 0
 }
 
+// Rust calls the 64-bit names, and Blood the plain ones, which are the same functions here.
+
+#[expect(
+    invalid_runtime_symbol_definitions,
+    reason = "Rust can't define one that takes the mode only sometimes, and here it's an argument like the others"
+)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn open(path: *const c_char, flags: c_int, mode: mode_t) -> c_int {
+    unsafe { open64(path, flags, mode) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn openat(dir: c_int, path: *const c_char, flags: c_int, mode: mode_t) -> c_int {
+    unsafe { openat64(dir, path, flags, mode) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: mode_t) -> c_int {
     if changes(flags) && step("open", &text(path)).is_some() {
@@ -183,6 +201,14 @@ pub unsafe extern "C" fn rename(from: *const c_char, to: *const c_char) -> c_int
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn renameat(from_dir: c_int, from: *const c_char, to_dir: c_int, to: *const c_char) -> c_int {
+    if step("rename", &text(to)).is_some() {
+        return no_space();
+    }
+    real!(c"renameat", Path2At, from_dir, from, to_dir, to)
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn unlink(path: *const c_char) -> c_int {
     if step("unlink", &text(path)).is_some() {
         return no_space();
@@ -212,6 +238,14 @@ pub unsafe extern "C" fn mkdir(path: *const c_char, mode: mode_t) -> c_int {
         return no_space();
     }
     real!(c"mkdir", PathMode, path, mode)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkdirat(dir: c_int, path: *const c_char, mode: mode_t) -> c_int {
+    if step("mkdir", &text(path)).is_some() {
+        return no_space();
+    }
+    real!(c"mkdirat", PathModeAt, dir, path, mode)
 }
 
 #[unsafe(no_mangle)]

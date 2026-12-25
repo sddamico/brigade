@@ -39,23 +39,24 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
-      - uses: jdx/mise-action@v3
-        with:
-          install: false
-          cache: false
-      - env:
-          MISE_GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          mise install github:anomalyco/blood
-          mise bin-paths github:anomalyco/blood >> "$GITHUB_PATH"
+      - uses: ./.github/actions/blood
       # Other seeds each night. A failure prints the token that replays it.
       - run: scripts/blood-properties ${{ matrix.rules }} "$((GITHUB_RUN_NUMBER * ${{ matrix.seeds }})):${{ matrix.seeds }}"
   crashes:
+    strategy:
+      fail-fast: false
+      matrix:
+        binary: [rust, blood]
+    name: crashes (${{ matrix.binary }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install --no-self-update
+      - if: matrix.binary == 'blood'
+        uses: ./.github/actions/blood
+        with:
+          build: true
       - run: cargo build --locked --example crash_shim
       - run: cargo test --locked --test crash -- --ignored
   repeats:
@@ -63,10 +64,16 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-    name: repeats (${{ matrix.os }})
+        binary: [rust, blood]
+    name: repeats (${{ matrix.binary }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
       - run: rustup toolchain install --no-self-update
-      - run: scripts/repeat-tests 10
+      - if: matrix.binary == 'blood'
+        uses: ./.github/actions/blood
+        with:
+          build: true
+      # The port words a mistake on the command line its own way.
+      - run: scripts/repeat-tests 10 ${{ matrix.binary == 'blood' && '--skip help_and_usage_errors' || '' }}

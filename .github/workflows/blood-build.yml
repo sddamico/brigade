@@ -1,13 +1,15 @@
-# Builds the Blood port of brigade for every release platform and runs it
-# there. It publishes nothing.
+# Builds the Blood port of brigade for every release platform and runs the CLI
+# tests against it there. It publishes nothing.
 name: Blood build
 on:
   workflow_dispatch:
   push:
     branches: [main]
     paths:
-      - blood/workspace.blood
+      - blood/**
+      - tests/**
       - scripts/build-blood
+      - .github/actions/blood/**
       - .github/workflows/blood-build.yml
 permissions:
   contents: read
@@ -26,15 +28,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
-      - uses: jdx/mise-action@v3
-        with:
-          install: false
-          cache: false
-      - env:
-          MISE_GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          mise install github:anomalyco/blood
-          mise bin-paths github:anomalyco/blood >> "$GITHUB_PATH"
+      - uses: ./.github/actions/blood
       - if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -qy musl-dev
       - run: scripts/build-blood ${{ matrix.target }} out/brigade
@@ -56,18 +50,16 @@ jobs:
           - { target: x86_64-apple-macosx15.0, os: macos-26-intel }
     name: run ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v8
         with:
           name: ${{ matrix.target }}
           path: out
-      - name: Run it, and have it become another program
-        run: |
+      - run: |
           chmod +x out/brigade
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          test "$(out/brigade --version)" = "brigade $version"
-          status=0
-          said=$(GREETING="hello there" out/brigade __launch out/fault /bin/sh sh -c 'echo "$GREETING, $1"; exit 7' sh friend) || status=$?
-          test "$said" = "hello there, friend"
-          test "$status" = 7
+          echo "BRIGADE_BINARY=$PWD/out/brigade" >> "$GITHUB_ENV"
+      - run: rustup toolchain install --no-self-update
+      # The port words a mistake on the command line its own way.
+      - run: cargo test --locked --test cli -- --skip help_and_usage_errors

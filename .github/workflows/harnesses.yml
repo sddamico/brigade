@@ -10,6 +10,11 @@ permissions:
   contents: read
 jobs:
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        binary: [rust, blood]
+    name: test (${{ matrix.binary }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -32,4 +37,8 @@ jobs:
           claude --version
           codex --version
           agy --version
+      - if: matrix.binary == 'blood'
+        uses: ./.github/actions/blood
+        with:
+          build: true
       - run: cargo test --locked --test harnesses -- --ignored --skip signed_in
