@@ -12,7 +12,18 @@ options=()
 case "$target" in
   # Blood would otherwise build for newer CPUs than the Rust binaries need.
   x86_64-unknown-linux-musl) export BLOOD_CPU=x86-64 ;;
-  aarch64-unknown-linux-musl) export BLOOD_CPU=generic ;;
+  aarch64-unknown-linux-musl)
+    export BLOOD_CPU=generic
+    # clang doesn't look for gcc's support library where Debian and Ubuntu keep
+    # it when it targets musl on arm64, as it does on x86-64.
+    gcc=$(printf '%s\n' /usr/lib/gcc/aarch64-linux-gnu/*/crtbeginT.o | sort -V | tail -1)
+    [ -f "$gcc" ] || { echo "no gcc for arm64 in /usr/lib/gcc/aarch64-linux-gnu" >&2; exit 1; }
+    wrapper=$(mktemp -d)
+    trap 'rm -r "$wrapper"' EXIT
+    printf '#!/bin/sh\nexec "%s" --gcc-install-dir="%s" "$@"\n' "$(command -v "${BLOOD_CC:-clang}")" "$(dirname "$gcc")" > "$wrapper/clang"
+    chmod +x "$wrapper/clang"
+    export BLOOD_CC=$wrapper/clang
+    ;;
   aarch64-apple-macosx15.0) ;;
   # Without full LTO, Blood 0.0.23 can't emit code for Intel Macs
   # (anomalyco/blood#179).
