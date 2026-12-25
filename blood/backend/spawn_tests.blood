@@ -7,7 +7,7 @@ test "a worker gets a session of its own and keeps its run's lock until it exits
             // It ends once the test has looked, or by itself if the test fails first.
             let script = """
             echo dropped
-            echo "$$0 $$GREETING $$(ps -o sid= -p $$$$)" >&2
+            echo "$$0 $$GREETING $$(python3 -c 'import os; print(os.getsid(0))')" >&2
             for _ in $$(seq 600); do [ -e $dir/seen ] && exit; sleep 0.1; done
             """
             let worker = start_worker("/bin/sh", ["brigade", "-c", script, "worker"], lock("$dir/lock")?, "$dir/log")?
