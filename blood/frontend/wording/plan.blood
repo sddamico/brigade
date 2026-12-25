@@ -1,0 +1,144 @@
+// Why a run can't start as asked: each option it's over is named as its reader passes it.
+namespace frontend
+
+impl Kinded for port.PlanError {
+    fn kind(x: port.PlanError) -> str {
+        match x {
+            .InCodexSandbox => "in_codex_sandbox"
+            .TooDeep { .. } => "too_deep"
+            .Refused(refusal) => refusal.kind()
+            .Worktree(cant) => cant.kind()
+            .BadCwd { .. } => "bad_cwd"
+        }
+    }
+
+    fn message(x: port.PlanError, reader: Reader) -> str {
+        match x {
+            .InCodexSandbox => "can't start a run inside Codex's sandbox, where a run ends with the shell call that started it and the agent's CLI may not reach its API. Run brigade with `sandbox_permissions: \"require_escalated\"`, or outside the sandbox"
+            .TooDeep { depth } => "this is already a depth-$depth brigade worker, and runs nest at most ${port.MAX_DEPTH} deep; do the task yourself"
+            .Refused(refusal) => refusal.message(reader)
+            .Worktree(cant) => cant.message(reader)
+            .BadCwd { cwd, why } => "can't use $cwd as the cwd: $why"
+        }
+    }
+}
+
+/// A run was asked for with nothing to do.
+@derive(Copy, std.Eq)
+pub struct EmptyTask {}
+
+impl Kinded for EmptyTask {
+    fn kind(x: EmptyTask) -> str { "empty_task" }
+
+    fn message(x: EmptyTask, reader: Reader) -> str { "the task is empty" }
+}
+
+impl Kinded for domain.Refusal {
+    fn kind(x: domain.Refusal) -> str {
+        match x {
+            .NoAgent(.Unknown { .. }) => "no_such_agent"
+            .NoAgent(.NotOffered { .. }) => "not_offered"
+            .NoAgent(.TurnedOff { .. }) => "turned_off"
+            .NoAccount(no_account) => no_account.kind()
+            .AccountDoesntOffer { turned_off: .None, .. } => "account_doesnt_offer"
+            .AccountDoesntOffer { turned_off: .Some(_), .. } => "turned_off_on_account"
+            .ResumeNeedsAccount { .. } => "resume_needs_account"
+            .EffortNotTaken { .. } => "effort_not_taken"
+            .CantResume { .. } => "cant_resume"
+            .Fallback { error: .ItSelf, .. } => "fallback_to_itself"
+            .Fallback { error: .NoAgent(.Unknown { .. }), .. } => "no_such_fallback"
+            .Fallback { error: .NoAgent(.NotOffered { .. }), .. } => "fallback_not_offered"
+            .Fallback { error: .NoAgent(.TurnedOff { .. }), .. } => "fallback_turned_off"
+            .UnsetVar(unset) => unset.var.kind()
+            .Blank(.Model) => "blank_model"
+            .Blank(.Resume) => "blank_resume"
+            .WorktreeNeedsWrite => "worktree_needs_write"
+            .WorktreeWithResume => "worktree_with_resume"
+            .FallbackWithResume => "fallback_with_resume"
+        }
+    }
+
+    fn message(x: domain.Refusal, reader: Reader) -> str {
+        let worktree = RunOption.Worktree.named_for(reader)
+        let resume = RunOption.Resume.named_for(reader)
+        match x {
+            .NoAgent(no_agent) => "$no_agent"
+            .NoAccount(no_account) => "$no_account"
+            .AccountDoesntOffer { account, agent, offered_by, turned_off } => {
+                let is_one = offered_by.len() == 1
+                match turned_off {
+                    .Some(turn_off) => {
+                        let they_do = if is_one { "account offers it" } else { "accounts offer it" }
+                        let by = domain.turned_off_by([turn_off.clone()], .None)
+                        "$agent is turned off by $by; the ${and_list(offered_by)} $they_do"
+                    }
+                    .None => {
+                        let they_do = if is_one { "account does" } else { "accounts do" }
+                        "the $account account doesn't offer $agent; the ${and_list(offered_by)} $they_do"
+                    }
+                }
+            }
+            .ResumeNeedsAccount { agent, accounts } => "$agent is offered by the ${and_list(accounts)} accounts; say which one the session is on with ${RunOption.Account.named_for(reader)}"
+            .EffortNotTaken { agent, routes } => "$agent takes ${efforts_taken(routes)}"
+            .CantResume { agent, harness } => "$agent runs in $harness, which can't continue a session: its harness has no resume_args"
+            .Fallback { agent, error } => "$agent $error"
+            .UnsetVar(unset) => without_route(unset, reader)
+            .Blank(.Model) => "${RunOption.Model.named_for(reader)} is blank; leave it out to run the agent's own model"
+            .Blank(.Resume) => "$resume is blank; leave it out to start a new session"
+            .WorktreeNeedsWrite => "$worktree needs ${RunOption.Write.named_for(reader)}: brigade commits the run's changes on the worktree's branch"
+            .WorktreeWithResume => "$worktree can't go with $resume: a session continues in the directory it ran in"
+            .FallbackWithResume => "${RunOption.Fallback.named_for(reader)} can't go with $resume: only the session's own harness can continue it"
+        }
+    }
+}
+
+/// "effort low, high in Claude Code", with each route's account where there are several.
+fn efforts_taken(routes: Vec<domain.RouteEfforts>) -> str {
+    let taken: Vec<str> = []
+    for route in routes {
+        let on = if routes.len() == 1 { "" } else { " on the ${route.account} account" }
+        taken.push("${domain.effort_phrase(route.takes)} in ${route.harness.product()}$on")
+    }
+    std.text.join(taken, ", and ")
+}
+
+/// The variable, in whose environment, and how the run can go ahead without the route that needs it.
+fn without_route(unset: domain.UnsetRoute, reader: Reader) -> str {
+    let needs = unset.var.message(reader)
+    match unset.role {
+        .First => needs
+        .Later { first_account } => {
+            "$needs; ${RunOption.Account.given_for("$first_account", reader)} runs without that route"
+        }
+        .Fallback { of, named_by: .Call } => {
+            "$needs; it's $of's fallback, so leave out ${RunOption.Fallback.named_for(reader)} to run without it"
+        }
+        .Fallback { of, named_by: .Roster } => {
+            "$needs; it's $of's fallback, so ${RunOption.NoFallback.named_for(reader)} runs without it"
+        }
+    }
+}
+
+/// "claude, codex and agy".
+fn and_list(accounts: Vec<domain.AccountName>) -> str { domain.listing(accounts.map({ name => "$name" }), "and") }
+
+impl Kinded for port.CantBranch {
+    fn kind(x: port.CantBranch) -> str {
+        match x {
+            .NotInARepo { .. } => "worktree_needs_a_repo"
+            .NoCommit { .. } => "worktree_needs_a_commit"
+            .NotInHead { .. } => "worktree_needs_a_committed_dir"
+            .Git(_) => "worktree_git_failed"
+        }
+    }
+
+    fn message(x: port.CantBranch, reader: Reader) -> str {
+        let worktree = RunOption.Worktree.named_for(reader)
+        match x {
+            .NotInARepo { cwd } => "$worktree needs a git repo, and $cwd isn't in one"
+            .NoCommit { repo } => "$worktree needs a commit to branch from, and $repo has none yet"
+            .NotInHead { cwd } => "$worktree makes the worktree from HEAD, and $cwd isn't in that commit; run from a directory that is, or commit this one first"
+            .Git(error) => "$worktree needs git to make the worktree, and it failed: $error"
+        }
+    }
+}

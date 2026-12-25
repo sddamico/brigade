@@ -545,7 +545,7 @@ priv const REPO_VARS: [str; 13] = [
 pub fn without_repo_vars(env: domain.Env) -> domain.Env { env.without(REPO_VARS) }
 
 priv fn output_of(command: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { GitError } {
-    std.sys.Process.run_status(command) catch { e => fail GitError { why: "can't run git: ${in_words(e)}" } }
+    std.sys.Process.run_status(command) catch { e => fail GitError { why: "can't run git: ${port.in_words(e)}" } }
 }
 
 /// What git printed, or what it said when it failed.

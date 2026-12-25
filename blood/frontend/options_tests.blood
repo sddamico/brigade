@@ -1,0 +1,20 @@
+namespace frontend
+
+test "a call can't both name a fallback and refuse one" {
+    let .Some(both) = (try fallback_choice(.Some("writer"), true)).err() else { assert false }
+    assert both.message(.CommandLine) == "--fallback and --no-fallback can't go together"
+    assert both.message(CODEX) == "`fallback` and `no_fallback` can't go together"
+    assert fallback_choice(.Some("writer"), false)? == .Agent("writer")
+    assert fallback_choice(.None, true)? == .None
+    // A call that says nothing gets the roster's fallback.
+    assert fallback_choice(.None, false)? == .Roster
+}
+
+test "a name that isn't an effort's or a state's is answered with the ones that are" {
+    assert effort_named("high")? == .High
+    let .Some(effort) = (try effort_named("most")).err() else { assert false }
+    assert effort.why == "unknown variant `most`, expected one of `low`, `medium`, `high`, `xhigh`, `max`, `ultra`"
+    assert run_status_named("lost")? == .Lost
+    let .Some(status) = (try run_status_named("asleep")).err() else { assert false }
+    assert status.why == "unknown variant `asleep`, expected one of `waiting`, `running`, `done`, `failed`, `limited`, `cancelled`, `lost`"
+}

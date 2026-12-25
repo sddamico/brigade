@@ -122,7 +122,7 @@ priv fn usage_output(
     command: std.sys.Command, asked: port.Asked, timeout: u64,
 ) -> str needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
     let ended = run_until<u8>(command, .None, { _ => .None }, timeout) catch {
-        e => fail port.ReadError.NotStarted { asked: asked.clone(), error: in_words(e) }
+        e => fail port.ReadError.NotStarted { asked: asked.clone(), error: port.in_words(e) }
     }
     match ended {
         .Answered(_) => ""
@@ -236,7 +236,7 @@ priv fn codex_rate_limits(
     let input = "$init$initialized$read"
     let asked = port.Asked.Harness(domain.BuiltIn.Codex.name())
     let ended = run_until<wire.Node>(server, .Some(input), codex_rate_limit_reply, timeout) catch {
-        e => fail port.ReadError.NotStarted { asked: asked.clone(), error: in_words(e) }
+        e => fail port.ReadError.NotStarted { asked: asked.clone(), error: port.in_words(e) }
     }
     match ended {
         .Answered(reply) => match json_field(reply, "result") {

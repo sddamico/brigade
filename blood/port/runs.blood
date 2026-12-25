@@ -2,7 +2,8 @@
 namespace port
 
 /// Finished runs older than this are deleted when a new run starts.
-pub const KEEP_RUNS_SECS: u64 = 7 * 24 * 60 * 60
+pub const KEEP_RUNS_DAYS: u64 = 7
+pub const KEEP_RUNS_SECS: u64 = KEEP_RUNS_DAYS * 24 * 60 * 60
 
 /// How long a cancel waits for the worker to stop the harness and tidy up before it reports the run
 /// as still stopping.

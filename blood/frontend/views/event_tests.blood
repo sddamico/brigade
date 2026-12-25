@@ -1,0 +1,46 @@
+namespace frontend
+
+test "an event shows its own fields as data" {
+    let agy = account_named("agy")
+    let on_a_model = domain.Scope.Model("example-model-30b")
+    let quota = domain.Cause.Quota(domain.UsedUp { name: "example quota", window: .Minutes(300) })
+    let cases: Vec<(domain.EventKind, str)> = [
+        (
+            .RunFinished {
+                run: run_named("neon-000001")
+                agent: agent_named("neon")
+                account: agy.clone()
+                state: .Cancelled
+            }, r#"{"run":"neon-000001","agent":"neon","account":"agy","state":"cancelled"}"#,
+        ),
+        (
+            .LimitHit { account: agy.clone(), scope: .Account, lifts: .Until(9_000), cause: .Message("out of usage") },
+            r#"{"account":"agy","until":9000,"message":"out of usage"}"#,
+        ),
+        (
+            .LimitHit {
+                account: agy.clone()
+                scope: on_a_model.clone()
+                lifts: .Probe(run_named("neon-000001"))
+                cause: .Message("out of usage")
+            }, r#"{"account":"agy","model":"example-model-30b","probe":"neon-000001","message":"out of usage"}"#,
+        ),
+        (
+            .LimitHit { account: agy.clone(), scope: on_a_model.clone(), lifts: .RetryAt(2_800), cause: quota },
+            r#"{"account":"agy","model":"example-model-30b","retry_at":2800,"quota":{"name":"example quota","window":{"minutes":300}}}"#,
+        ),
+        (
+            .LimitLifted { account: agy.clone(), scope: on_a_model },
+            r#"{"account":"agy","model":"example-model-30b"}"#,
+        ),
+        (.LimitLifted { account: agy, scope: .Account }, r#"{"account":"agy"}"#),
+    ]
+    for (kind, shown) in cases { assert event_data(kind).compact() == shown }
+}
+
+test "an event has its id as text, its name and when it happened" {
+    provide { StoppedClock } {
+        let lifted = domain.Event { id: 7, at: 900, kind: .LimitLifted { account: account_named("agy"), scope: .Account } }
+        assert event_view(lifted).compact() == r#"{"eventId":"7","name":"limit_lifted","timestamp":"utc 900","data":{"account":"agy"}}"#
+    }
+}

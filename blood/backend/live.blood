@@ -84,7 +84,7 @@ pub layer InstallerOnDisk(settings: Settings): port.Installer needs { std.sys.Fs
 
 pub layer CallerOfProcess: port.Caller needs { Machine, std.sys.Signals } {
     fn cwd() -> str fails { port.NoCwd } {
-        std.sys.Fs.resolve(".") catch { e => fail port.NoCwd { why: in_words(e) } }
+        std.sys.Fs.resolve(".") catch { e => fail port.NoCwd { why: port.in_words(e) } }
     }
     fn trap_signals() -> port.SignalTrap fails { std.sys.IoError } { trap([.Int, .Term, .Hup])? }
     fn signal(mut trap: port.SignalTrap) -> Option<i32> { trapped(mut trap).map({ move signal => signal.number() }) }

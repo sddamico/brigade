@@ -39,7 +39,7 @@ fn log_text(settings: Settings) -> str needs { std.sys.Fs } fails { port.LogErro
     match try std.sys.Fs.read(path) {
         .Ok(bytes) => std.text.from_utf8_lossy(bytes)
         .Err(e) => {
-            if e.kind != .NotFound { fail port.LogError.Unreadable(domain.FileError { path, error: in_words(e) }) }
+            if e.kind != .NotFound { fail port.LogError.Unreadable(domain.FileError { path, error: port.in_words(e) }) }
             ""
         }
     }

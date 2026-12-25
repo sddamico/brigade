@@ -1,0 +1,318 @@
+// What `--json` output and the MCP tools say about runs, apart from run.json, so a route's env and args,
+// which may hold credentials, and the worker's bookkeeping stay out of them.
+namespace frontend
+
+/// A run and where it stands: `run --json`, `wait --json` and the MCP `run` and `wait` tools.
+pub fn run_view(standing: port.Standing, reader: Reader) -> wire.Node {
+    let record = wire.Record.new()
+    put_standing(mut record, standing, reader)
+    record.node()
+}
+
+fn put_standing(mut record: wire.Record, standing: port.Standing, reader: Reader) {
+    record.put("run", run_summary(standing.run))
+    if standing.state is .Finished(outcome) {
+        put_outcome(mut record, outcome, reader)
+    } else {
+        record.put("status", wire.Node.text(standing.state.status().name()))
+        record.put_some("waiting_for", standing.hold, hold_view)
+    }
+    // For a run a limit on its model ended: its whole account is limited now too.
+    put_if(mut record, "account_limited", standing.account_limited)
+    record.put_some("follow_up", standing.run.follow_up(standing.state), follow_up_view)
+    record.put("logs", wire.Node.text(standing.logs))
+    if standing.worktree is .Some(report) {
+        record.put("worktree", worktree_view(report))
+        record.put_some("checkout_changed", report.checkout_changed, checkout_change_view)
+    }
+}
+
+/// A flag a reader can take as false when it's left out.
+fn put_if(mut record: wire.Record, key: str, is: bool) { if is { record.put(key, wire.Node.flag(true)) } }
+
+/// The run itself, on the route it took last.
+fn run_summary(run: domain.Run) -> wire.Node {
+    let route = run.route()
+    let record = wire.Record.new()
+    record.put("id", wire.Node.text("${run.id}"))
+    record.put("agent", wire.Node.text("${route.agent}"))
+    record.put("account", wire.Node.text("${route.account}"))
+    record.put("harness", wire.Node.text(route.harness.name()))
+    record.put("model", wire.Node.text(run.model()))
+    record.put_some("effort", run.runs_at(), effort_node)
+    record.put("access", wire.Node.text(run.access.name()))
+    record.put("cwd", wire.Node.text(run.cwd))
+    record.put_some("worktree", run.worktree, worktree_summary)
+    record.put("started_at", wire.Node.whole(run.started_at))
+    put_unless_empty(mut record, "fell_back_from", run.fell_back_from, left_view)
+    record.put_some("waited", run.waited, waited_view)
+    record.put_some("harness_session", run.harness_session, { session => session_view(run, session) })
+    record.node()
+}
+
+fn worktree_summary(worktree: domain.Worktree) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("path", wire.Node.text(worktree.path))
+    record.put("branch", wire.Node.text(worktree.branch))
+    // The checkout had uncommitted changes, which the worktree started without.
+    put_if(mut record, "left_out_uncommitted", worktree.left_out_uncommitted)
+    record.node()
+}
+
+/// A session a harness started, and the route it's on, which may be one the run has since left.
+fn session_view(run: domain.Run, session: domain.HarnessSession) -> wire.Node {
+    let route = run.routes[session.route].clone()
+    let record = wire.Record.new()
+    record.put("id", wire.Node.text(session.id))
+    record.put("agent", wire.Node.text("${route.agent}"))
+    record.put("account", wire.Node.text("${route.account}"))
+    record.node()
+}
+
+/// A route the run left behind, and why.
+fn left_view(left: domain.LeftBehind) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("agent", wire.Node.text("${left.agent}"))
+    record.put("account", wire.Node.text("${left.account}"))
+    record.put("harness", wire.Node.text(left.harness.name()))
+    match left.why {
+        .Limited(cause) => {
+            record.put("why", wire.Node.text("limited"))
+            put_cause(mut record, cause)
+        }
+        .Full => record.put("why", wire.Node.text("full"))
+        .TurnedOff { by, origin } => {
+            record.put("why", wire.Node.text("turned_off"))
+            put_switch(mut record, by, origin)
+        }
+    }
+    record.node()
+}
+
+/// The `key` of an account's roster entry that turned something off, and the `file` it's in.
+fn put_switch(mut record: wire.Record, by: domain.Switch, origin: domain.Origin) {
+    record.put("key", wire.Node.text(match by {
+        .Enabled => "enabled"
+        .DisabledAgents => "disabled_agents"
+    }))
+    put_file(mut record, origin)
+}
+
+/// How long the run waited for capacity before it ran, and what for.
+fn waited_view(waited: domain.Waited) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("secs", wire.Node.whole(waited.secs))
+    match waited.on {
+        .Slot => record.put("on", wire.Node.text("slot"))
+        .LimitReset => record.put("on", wire.Node.text("limit_reset"))
+        .Probe(run) => {
+            record.put("on", wire.Node.text("probe"))
+            record.put("run", wire.Node.text("$run"))
+        }
+    }
+    record.node()
+}
+
+fn put_outcome(mut record: wire.Record, outcome: domain.Outcome, reader: Reader) {
+    record.put("status", wire.Node.text(outcome.status().name()))
+    match outcome {
+        .Done { session, message } => {
+            // Left out for a harness that reports none.
+            record.put_some("session", session, wire.Node.text)
+            record.put("message", wire.Node.text(message))
+        }
+        .Failed(error) => record.put("error", wire.Node.text(failure(error, reader)))
+        .Limited(limited) => {
+            // False when brigade knew of the limit and didn't start the harness.
+            record.put("ran", wire.Node.flag(limited.ran))
+            match limited.cause {
+                // Where a failed run has its error.
+                .Message(message) => record.put("error", wire.Node.text(message))
+                .Quota(quota) => record.put("quota", used_up_view(quota))
+            }
+            put_model(mut record, limited.scope)
+            put_lifts(mut record, limited.lifts)
+        }
+        .Cancelled(reason) => record.put("reason", cancel_reason_view(reason))
+    }
+}
+
+/// Why a run was cancelled.
+fn cancel_reason_view(reason: domain.CancelReason) -> wire.Node {
+    let record = wire.Record.new()
+    match reason {
+        .User => record.put("kind", wire.Node.text("user"))
+        .Interrupted { signal } => {
+            record.put("kind", wire.Node.text("interrupted"))
+            record.put("signal", wire.Node.signed(signal.to_i64()))
+        }
+        .LeaseLapsed { secs } => {
+            record.put("kind", wire.Node.text("lease_lapsed"))
+            record.put("secs", wire.Node.whole(secs))
+        }
+        .WorkerSignal { signal } => {
+            record.put("kind", wire.Node.text("worker_signal"))
+            record.put("signal", wire.Node.signed(signal.to_i64()))
+        }
+        .TurnedOff(routes) => {
+            record.put("kind", wire.Node.text("turned_off"))
+            record.put("routes", wire.Node.list(routes, turned_off_route_view))
+        }
+    }
+    record.node()
+}
+
+fn turned_off_route_view(route: domain.TurnedOffRoute) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("agent", wire.Node.text("${route.agent}"))
+    record.put("account", wire.Node.text(route.by.account))
+    put_switch(mut record, route.by.by, route.by.origin)
+    record.node()
+}
+
+/// The route a waiting run waits on, and what keeps it from taking the run, as `agents` names a route's
+/// state.
+fn hold_view(hold: port.Hold) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("agent", wire.Node.text("${hold.route.agent}"))
+    record.put("account", wire.Node.text("${hold.route.account}"))
+    record.put("model", wire.Node.text(hold.model))
+    match hold.held {
+        .Full { max_runs } => {
+            record.put("state", wire.Node.text("full"))
+            record.put("max_runs", whole_u32(max_runs))
+        }
+        .Limited(limit) => put_limit(mut record, limit)
+        // The run's worker cancels it on its next look.
+        .TurnedOff(turn_off) => {
+            record.put("state", wire.Node.text("turned_off"))
+            put_switch(mut record, turn_off.by, turn_off.origin)
+        }
+    }
+    record.node()
+}
+
+/// A follow-up as the MCP `run` tool's arguments, to pass back with a `task`.
+fn follow_up_view(follow_up: domain.FollowUp) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("agent", wire.Node.text("${follow_up.agent}"))
+    record.put("account", wire.Node.text("${follow_up.account}"))
+    record.put("resume", wire.Node.text(follow_up.session))
+    record.put("cwd", wire.Node.text(follow_up.cwd))
+    record.put_some("model", follow_up.model, wire.Node.text)
+    record.put_some("effort", follow_up.effort, effort_node)
+    put_if(mut record, "write", follow_up.access == .Write)
+    record.node()
+}
+
+/// What became of the run's worktree, once it ended.
+fn worktree_view(report: domain.WorktreeReport) -> wire.Node {
+    let record = wire.Record.new()
+    let state = match report.worktree {
+        .Committed { .. } => "committed"
+        .Unchanged => "unchanged"
+        .Uncommitted { .. } => "uncommitted"
+        .Removed => "removed"
+        .Kept => "kept"
+        .OffBranch(_) => "off_branch"
+    }
+    record.put("state", wire.Node.text(state))
+    match report.worktree {
+        .Committed { commit } => record.put("commit", wire.Node.text(commit))
+        .Uncommitted { error } => record.put("error", wire.Node.text(error))
+        .OffBranch(off) => {
+            record.put("commit", wire.Node.text(off.commit))
+            // Left out for a detached HEAD.
+            record.put_some("on_branch", off.on_branch, wire.Node.text)
+            record.put("reason", wire.Node.text(match off.reason {
+                .DetachedCommits => "detached_commits"
+                .UncommittedInTheWay => "uncommitted_in_the_way"
+            }))
+        }
+        .Unchanged | .Removed | .Kept => {}
+    }
+    record.put_some("agent_branch", report.agent_branch, agent_branch_view)
+    record.node()
+}
+
+/// A branch the agent switched the worktree to.
+fn agent_branch_view(branch: domain.AgentBranch) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("name", wire.Node.text(branch.name))
+    // Its commits that the run's branch doesn't have, oldest first.
+    put_unless_empty(mut record, "diverged", branch.diverged, wire.Node.text)
+    record.node()
+}
+
+/// How the user's checkout moved during the run.
+fn checkout_change_view(change: domain.CheckoutChange) -> wire.Node {
+    let record = wire.Record.new()
+    match change {
+        .Branch { was, now } => {
+            record.put("kind", wire.Node.text("branch"))
+            record.put("was", branch_node(was))
+            record.put("now", branch_node(now))
+        }
+        // The same branch, at another commit.
+        .Head { was, now } => {
+            record.put("kind", wire.Node.text("head"))
+            record.put("was", wire.Node.text(was))
+            record.put("now", wire.Node.text(now))
+        }
+    }
+    record.node()
+}
+
+/// The branch a checkout is on; null for a detached HEAD.
+fn branch_node(branch: Option<str>) -> wire.Node {
+    match branch {
+        .Some(name) => wire.Node.text(name)
+        .None => wire.Node.of(.Null)
+    }
+}
+
+/// `cancel --json` and the MCP `cancel` tool: the run as it stands, and what the cancel came to.
+pub fn cancel_view(standing: port.Standing, outcome: port.CancelOutcome, reader: Reader) -> wire.Node {
+    let record = wire.Record.new()
+    put_standing(mut record, standing, reader)
+    record.put("cancel", wire.Node.text(match cancel_status(outcome, standing.state) {
+        .Stopped => "stopped"
+        .AlreadyFinished => "already_finished"
+        .StillStopping => "still_stopping"
+    }))
+    record.node()
+}
+
+/// What a cancel came to.
+@derive(Copy, std.Eq)
+pub enum CancelStatus {
+    Stopped,
+    /// The run had ended before the cancel, so it ended as it says.
+    AlreadyFinished,
+    /// Its worker hasn't stopped yet, and stops on its own.
+    StillStopping,
+}
+
+/// `state` is where the run stands after the cancel. One still stopping when the cancel gave up on it may
+/// have stopped since.
+pub fn cancel_status(outcome: port.CancelOutcome, state: domain.RunState) -> CancelStatus {
+    match outcome {
+        .AlreadyFinished(_) => .AlreadyFinished
+        .Stopped(_) => .Stopped
+        .StillStopping => if state is .Finished(_) { .Stopped } else { .StillStopping }
+    }
+}
+
+/// The runs of a listing, as `runs --json` and the MCP `runs` tool print them.
+pub fn runs_view(runs: Vec<port.Listed>) -> wire.Node { wire.Node.list(runs, listed_view) }
+
+fn listed_view(listed: port.Listed) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("id", wire.Node.text("${listed.run.id}"))
+    record.put("agent", wire.Node.text("${listed.route.agent}"))
+    record.put("account", wire.Node.text("${listed.route.account}"))
+    record.put("state", wire.Node.text(listed.state.status().name()))
+    record.put("started_at", wire.Node.whole(listed.run.started_at))
+    record.put("cwd", wire.Node.text(listed.run.cwd))
+    record.node()
+}

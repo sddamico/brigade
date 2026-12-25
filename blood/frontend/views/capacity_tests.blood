@@ -1,0 +1,270 @@
+namespace frontend
+
+/// What `write` says of `state`, with nothing around it.
+fn alone<T>(state: T, write: (mut wire.Record, T) -> ()) -> str {
+    let record = wire.Record.new()
+    write(mut record, state)
+    record.node().compact()
+}
+
+test "a route that needs an unset variable names it in its state" {
+    let state = domain.RouteState.UnsetVar { name: "WORK_PROFILE", gap: .Unset }
+    assert alone(state, put_route_state) == r#"{"state":"unset_var","var":"WORK_PROFILE"}"#
+    assert alone(domain.RouteState.Full, put_route_state) == r#"{"state":"full"}"#
+}
+
+test "a listing shows a quota's use to four places and never as used up with room left" {
+    let cases: Vec<(f64, str)> = [(1.0 - 0.93, "0.07"), (1.0 - 0.00004, "0.9999"), (1.0, "1.0")]
+    for (used, shown) in cases {
+        let quota = domain.Quota { name: "weekly", window: .Unnamed, used, resets_at: .Some(9_000), covers: .All }
+        assert quota_view(quota).compact() == "{\"name\":\"weekly\",\"used\":$shown,\"resets_at\":9000}"
+    }
+}
+
+test "a share with any room left never reads as all used" {
+    let cases: Vec<(f64, str)> = [
+        (0.0, "0% used"), (0.4, "40% used"), (0.825, "83% used"), (0.999, "99% used"), (1.0, "100% used"),
+    ]
+    for (share, shown) in cases { assert percent_used(share) == shown }
+}
+
+/// An account with nothing to say but its name.
+fn lab() -> domain.AccountCapacity {
+    domain.AccountCapacity {
+        account: account_named("lab")
+        agents: []
+        max_runs: .None
+        running: 0
+        waiting: 0
+        state: .NoAgents
+        other_limits: []
+        usage: .None
+        quotas: []
+        quotas_read_at: .None
+        serving: []
+    }
+}
+
+test "a limit on a model no route uses is listed apart from the account's own state" {
+    let account = lab()
+    account.agents = [
+        domain.AgentCapacity { name: agent_named("reader"), model: "example-model-30b", state: .Free }
+    ]
+    account.state = .Free
+    account.other_limits = [out_of_credits(.Model("example-model-70b"), .Until(9_000))]
+    assert account_view(account).compact() == r#"{"account":"lab","agents":[{"name":"reader","model":"example-model-30b","state":"free"}],"running":0,"waiting":0,"state":"free","other_limits":[{"state":"limited","limit":{"model":"example-model-70b","since":1000,"message":"out of credits","until":9000}}]}"#
+}
+
+test "a limit shows when it lifts and nothing of its backoff" {
+    let cases: Vec<(domain.Scope, domain.Lifts, str)> = [
+        (.Account, .Until(9_000), r#"{"state":"limited","limit":{"since":1000,"message":"out of credits","until":9000}}"#),
+        (
+            .Model("example-neon"), .RetryAt(2_800),
+            r#"{"state":"limited","limit":{"model":"example-neon","since":1000,"message":"out of credits","retry_at":2800}}"#,
+        ),
+        (
+            .Account, .Probe(run_named("neon-000001")),
+            r#"{"state":"probing","limit":{"since":1000,"message":"out of credits","probe":"neon-000001"}}"#,
+        ),
+    ]
+    for (scope, lifts, shown) in cases {
+        let limit = out_of_credits(scope, lifts)
+        assert alone(domain.RouteState.Limited(limit.clone()), put_route_state) == shown
+        assert alone(domain.AccountAvailability.Limited(limit), put_account_state) == shown
+    }
+}
+
+test "a limit from a used-up quota names the quota, not a message" {
+    let limit = out_of_credits(.Account, .Until(9_000))
+    limit.cause = .Quota(domain.UsedUp { name: "codex", window: .Minutes(300) })
+    assert limit_view(limit).compact() == r#"{"state":"limited","limit":{"since":1000,"quota":{"name":"codex","window":{"minutes":300}},"until":9000}}"#
+}
+
+test "an account shows its usage and each quota" {
+    let account = lab()
+    account.max_runs = .Some(2)
+    account.running = 1
+    account.usage = .Some(domain.Usage {
+        at: 1_000
+        status: .AllowedWarning
+        window: .Named("seven_day")
+        utilization: .Some(0.82)
+        resets_at: .Some(9_000)
+    })
+    account.quotas = [
+        domain.Quota { name: "session", window: .Unnamed, used: 0.5, resets_at: .None, covers: .All }
+        domain.Quota { name: "codex", window: .Minutes(300), used: 0.5, resets_at: .Some(9_000), covers: .All }
+        domain.Quota {
+            name: "Example models"
+            window: .Named("weekly")
+            used: 0.5
+            resets_at: .None
+            covers: .Models(["example-model-30b"])
+        }
+    ]
+    account.quotas_read_at = .Some(1_000)
+    account.serving = ["example-model-30b"]
+    assert account_view(account).compact() == std.text.join([
+        r#"{"account":"lab","agents":[],"max_runs":2,"running":1,"waiting":0,"state":"no_agents","#
+        r#""usage":{"at":1000,"status":"allowed_warning","window":{"named":"seven_day"},"utilization":0.82,"resets_at":9000},"#
+        r#""quotas":[{"name":"session","used":0.5},"#
+        r#"{"name":"codex","window":{"minutes":300},"used":0.5,"resets_at":9000},"#
+        r#"{"name":"Example models","window":{"named":"weekly"},"used":0.5,"models":["example-model-30b"]}],"#
+        r#""quotas_read_at":1000,"serving":["example-model-30b"]}"#
+    ], "")
+}
+
+test "a usage status brigade doesn't know keeps the harness's name for it" {
+    let cases: Vec<(domain.UsageStatus, str)> = [
+        (.Allowed, r#""allowed""#), (.AllowedWarning, r#""allowed_warning""#), (.Rejected, r#""rejected""#),
+        (.Other("allowed_overage"), r#"{"other":"allowed_overage"}"#),
+    ]
+    for (status, shown) in cases {
+        let usage = domain.Usage {
+            at: 1_000
+            status: status.clone()
+            window: .Unnamed
+            utilization: .None
+            resets_at: .None
+        }
+        assert usage_view(usage).compact() == "{\"at\":1000,\"status\":$shown}"
+    }
+}
+
+test "a turned-off account names the file that turned it off" {
+    let by_user = domain.AccountAvailability.TurnedOff { origin: .User("/roster.toml") }
+    assert alone(by_user, put_account_state) == r#"{"state":"turned_off","file":"/roster.toml"}"#
+    let by_brigade = domain.AccountAvailability.TurnedOff { origin: .BuiltIn }
+    assert alone(by_brigade, put_account_state) == r#"{"state":"turned_off","file":null}"#
+}
+
+test "a benchmark shows its figures and where they come from" {
+    let benchmark = domain.Benchmark {
+        source: domain.BenchmarkSource {
+            key: "example"
+            name: "Example Index v1"
+            url: "https://example.com/index"
+            read: "2026-01-02"
+        }
+        intelligence: 54.5
+        cost_per_task: .Some(3.5)
+        minutes_per_task: .Some(20.4)
+        effort: .Some(.Max)
+    }
+    let source = r#""source":{"key":"example","name":"Example Index v1","url":"https://example.com/index","read":"2026-01-02"}"#
+    assert benchmark_view(benchmark).compact() == "{$source,\"intelligence\":54.5,\"cost_per_task\":3.5,\"minutes_per_task\":20.4,\"effort\":\"max\"}"
+    benchmark.cost_per_task = .None
+    benchmark.minutes_per_task = .None
+    benchmark.effort = .None
+    assert benchmark_view(benchmark).compact() == "{$source,\"intelligence\":54.5}"
+}
+
+test "an agent shows its routes, but never their args" {
+    let roster = roster_from(r#"
+        [[account]]
+        name = "lab"
+        harness = "claude"
+        max_runs = 2
+        [[account.agent]]
+        name = "reader"
+        model = "$LAB_MODEL"
+        description = "A lab agent"
+        effort = "high"
+        efforts = ["low", "high"]
+        args = ["--secret"]
+    "#)
+    let reader = roster.find_agent("reader") catch { _ => assert false }
+    let .Some(account) = roster.account(account_named("lab")) else { assert false }
+    let agent = domain.ListedAgent {
+        name: agent_named("reader")
+        description: "A lab agent"
+        best_for: .Some("reading")
+        benchmark: .None
+        served_model: .Some("example-model-30b")
+        fallback: .Some(agent_named("opus"))
+        free: true
+        refused: .None
+        routes: domain.Routes.only(domain.ListedRoute {
+            route: reader.routes.first
+            account
+            model: "example-model-30b"
+            state: .Free
+            running: 1
+            quotas: []
+            quotas_read_at: .None
+            serving: ["example-model-30b"]
+        })
+    }
+    assert agent_view(agent).compact() == std.text.join([
+        r#"{"name":"reader","description":"A lab agent","best_for":"reading","served_model":"example-model-30b","#
+        r#""fallback":"opus","free":true,"routes":[{"account":"lab","harness":"claude","product":"Claude Code","#
+        r#""model":"example-model-30b","effort":"high","efforts":["low","high"],"source":"built-in","state":"free","#
+        r#""running":1,"max_runs":2,"serving":["example-model-30b"]}]}"#
+    ], "")
+    assert source_node(.User).compact() == r#""user""#
+}
+
+test "a clear shows what it forgot or replaced" {
+    let forgot = port.Cleared.Forgot(domain.Forgot { limits: 2, quotas: 1, used_up_window: true })
+    assert clear_outcome_view("lab", forgot).compact() == r#"{"account":"lab","outcome":"forgot","limits":2,"quotas":1,"used_up_window":true}"#
+    let replaced = port.Cleared.Replaced(unreadable_state("lab"))
+    assert clear_outcome_view("lab", replaced).compact() == r#"{"account":"lab","outcome":"replaced","file":"/state/lab.json","error":"expected value"}"#
+}
+
+test "a refresh that failed says for which account, reading what and why" {
+    let failure = agys_usage(.Unread(.NoWindows))
+    let view = refresh_failure_view(failure, .CommandLine).compact()
+    assert view.starts_with(r#"{"account":"agy","what":"usage","kind":"unread","message":"couldn't read the agy account's usage: "#)
+}
+
+/// A phrase the skills can put in parentheses in a list.
+fn fits_in_a_list(meaning: str) -> bool {
+    !meaning.is_empty() && !meaning.contains("(") && !meaning.contains(")") && !meaning.contains(";")
+}
+
+test "every state is described, in the words its listings print" {
+    let on_account = out_of_credits(.Account, .Until(9_000))
+    let probed = out_of_credits(.Account, .Probe(run_named("neon-000001")))
+    let routes: Vec<domain.RouteState> = [
+        .Free
+        .Full
+        .Limited(on_account.clone())
+        .Limited(probed.clone())
+        .UnsetVar { name: "EXAMPLE", gap: .Unset }
+    ]
+    let described = route_states()
+    assert described.map({ state => state.name.clone() }) == routes.map(route_state)
+    for state in described { assert fits_in_a_list(state.meaning) }
+
+    let accounts: Vec<domain.AccountAvailability> = [
+        .Free
+        .Full
+        .Limited(on_account.clone())
+        .Limited(probed.clone())
+        .EveryModelLimited
+        .EveryAgentUnsetVar
+        .NoAgents
+        .TurnedOff { origin: .BuiltIn }
+    ]
+    let described = account_states()
+    assert described.map({ state => state.name.clone() }) == accounts.map(account_state)
+    for state in described { assert fits_in_a_list(state.meaning) }
+
+    let limits: Vec<domain.LimitInEffect> = [on_account, probed]
+    assert limit_states() == limits.map(limit_state)
+}
+
+/// The keys of an object, in order.
+fn keys_of(node: wire.Node) -> str {
+    let .Table { entries } = node.value else { return "" }
+    std.text.join(entries.map({ entry => entry.key.clone() }), " ")
+}
+
+test "a report has its listing first, then what its refresh and its roster lacked" {
+    let roster = roster_from("")
+    let companions = std.text.join(report_companions().map({ field => field.name.clone() }), " ")
+    assert keys_of(agents_view([], [], roster, .CommandLine)) == "agents $companions"
+    assert keys_of(capacity_view([], [], roster, .CommandLine)) == "accounts $companions"
+    let cleared = cleared_view("lab", .Replaced(unreadable_state("lab")), [], roster, .CommandLine)
+    assert keys_of(cleared) == "cleared accounts $companions"
+}

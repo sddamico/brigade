@@ -1,0 +1,92 @@
+namespace frontend
+
+test "an unreadable state names the clear its reader can make" {
+    let unreadable = unreadable_state("agy")
+    assert unreadable.message(.CommandLine) == "can't read the agy account's state in /state/agy.json: expected value. `brigade capacity --clear agy` replaces it, forgetting the account's limits"
+    assert unreadable.message(CODEX) == r#"can't read the agy account's state in /state/agy.json: expected value. The `clear_limits` tool with `"account": "agy"` replaces it, forgetting the account's limits"#
+}
+
+fn agys_usage(error: port.RefreshError) -> port.RefreshFailure {
+    port.RefreshFailure { account: account_named("agy"), what: .Usage, error: error.clone() }
+}
+
+test "a refresh that read but couldn't record says so" {
+    let unrecorded = agys_usage(.Unrecorded(.File("can't write the file")))
+    assert unrecorded.kind() == "unrecorded"
+    assert unrecorded.message(.CommandLine) == "read the agy account's usage but couldn't record it: can't write the file"
+    let unread = port.RefreshFailure {
+        account: account_named("agy")
+        what: .ServedModels
+        error: .Unread(.NoModels { url: "http://models.invalid" })
+    }
+    assert unread.kind() == "unread"
+    assert unread.message(.CommandLine) == "couldn't read which models the agy account serves: http://models.invalid listed no models"
+}
+
+test "a refresh an unset variable stops says what it didn't read, and in whose environment" {
+    let unset = agys_usage(.Unread(.Unset(unset_var("AGY_HOME", .Account(account_named("agy"))))))
+    assert unset.kind() == "unset_var"
+    assert unset.message(.CommandLine) == "couldn't read the agy account's usage: the agy account needs $$AGY_HOME, which isn't set"
+    assert unset.message(CODEX) == "couldn't read the agy account's usage: the agy account needs $$AGY_HOME, which isn't set in the environment Codex gave brigade's MCP server, so write the value into the roster"
+}
+
+test "an unrecorded refresh over an unreadable state names the reader's clear" {
+    let unrecorded = agys_usage(.Unrecorded(.Unreadable(unreadable_state("agy"))))
+    assert unrecorded.message(.CommandLine) == "read the agy account's usage but couldn't record it: can't read the agy account's state in /state/agy.json: expected value. `brigade capacity --clear agy` replaces it, forgetting the account's limits"
+    assert unrecorded.message(CODEX) == r#"read the agy account's usage but couldn't record it: can't read the agy account's state in /state/agy.json: expected value. The `clear_limits` tool with `"account": "agy"` replaces it, forgetting the account's limits"#
+}
+
+test "a failure with a way out gives its reader theirs" {
+    let by_command = "can't read the codex account's state in /state/codex.json: expected value. `brigade capacity --clear codex` replaces it, forgetting the account's limits"
+    let unreadable = unreadable_state("codex")
+    let errors: Vec<domain.RunError> = [
+        .State(unreadable.clone())
+        .AdvisedState { said: by_command.clone(), unreadable }
+    ]
+    for error in errors {
+        assert failure(error, .CommandLine) == by_command
+        assert failure(error, CODEX) == r#"can't read the codex account's state in /state/codex.json: expected value. The `clear_limits` tool with `"account": "codex"` replaces it, forgetting the account's limits"#
+    }
+    let route = domain.NeededBy.Route { agent: agent_named("lab"), account: account_named("lab") }
+    let unset = domain.RunError.UnsetVar(unset_var("LAB_TOKEN", route))
+    assert failure(unset, .CommandLine) == "`lab` on the lab account needs $$LAB_TOKEN, which isn't set"
+    assert failure(unset, CODEX) == "`lab` on the lab account needs $$LAB_TOKEN, which isn't set in the environment Codex gave brigade's MCP server, so write the value into the roster"
+}
+
+test "a task too long is stored without the advice its readers get" {
+    let too_long = domain.RunError.TaskTooLong { program: "agy", bytes: 131_175, max: 131_072 }
+    let fact = "`agy` takes the task as a command-line argument, and this one is 131175 bytes, where the system takes fewer than 131072"
+    assert "$too_long" == fact
+    let readers: Vec<Reader> = [.CommandLine, CODEX]
+    for reader in readers {
+        assert failure(too_long, reader) == "$fact; put the long part in a file and point the task at it"
+    }
+}
+
+test "how the harness ended and its stderr are said only when it failed" {
+    let cases: Vec<(domain.HarnessEnd, str, str)> = [
+        (.Code(0), "a warning", "Codex stopped"), (.Code(2), "", "`codex` exited with code 2: Codex stopped"),
+        (.Signal(9), "dying words", "`codex` was killed by SIGKILL: Codex stopped\ndying words"),
+    ]
+    for (ended, stderr, said) in cases {
+        let error = domain.RunError.NoResult {
+            program: "codex"
+            problem: "Codex stopped"
+            ended: ended.clone()
+            stderr: stderr.clone()
+        }
+        assert failure(error, .CommandLine) == said
+    }
+}
+
+test "an id its reader got wrong is answered with where theirs come from" {
+    let .Some(invalid) = (try domain.RunId.parse("../builder")).err() else { assert false }
+    assert invalid.message(.CommandLine) == "`../builder` isn't a run id: one is an agent's name, a hyphen and 6 hex digits, as `brigade run --detach` or `brigade runs` prints it"
+    assert invalid.message(CODEX) == "`../builder` isn't a run id: one is an agent's name, a hyphen and 6 hex digits, as `run` or `runs` gave it"
+}
+
+test "a run that isn't there may have been pruned" {
+    let gone = port.OpenError.NoSuchRun { run: "neon-000001" }
+    assert gone.message(.CommandLine) == "there's no run `neon-000001`; `brigade runs` lists them, and finished runs are deleted after 7 days"
+    assert gone.message(CODEX) == "there's no run `neon-000001`; the `runs` tool lists them, and finished runs are deleted after 7 days"
+}

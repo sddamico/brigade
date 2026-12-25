@@ -1,0 +1,55 @@
+// What brigade's frontends say about what the rest of brigade returns: the kind a caller can branch on,
+// and a sentence for whoever reads it.
+namespace frontend
+
+/// Who reads a message, which decides how it names what they can do next.
+@derive(std.Eq)
+pub enum Reader {
+    CommandLine,
+    /// A session in `host`, through brigade's MCP server.
+    Session { host: str },
+}
+
+/// An error a caller can tell apart without reading its wording, which is how an MCP client learns what
+/// went wrong with a tool call.
+pub trait Kinded {
+    /// A name for the kind of error that stays the same when its wording changes.
+    fn kind(x: Self) -> str
+    fn message(x: Self, reader: Reader) -> str
+}
+
+/// An option of `brigade run` that is also an argument of the MCP `run` tool, named in a message the way
+/// its reader gives it: `--no-fallback` on the command line, `no_fallback` in a tool call.
+@derive(Copy, std.Eq)
+pub enum RunOption { Account, Fallback, Model, NoFallback, Resume, Worktree, Write }
+
+/// The `run` tool's name for it. The command line's is the same in kebab case.
+fn RunOption.name(o: RunOption) -> str {
+    match o {
+        .Account => "account"
+        .Fallback => "fallback"
+        .Model => "model"
+        .NoFallback => "no_fallback"
+        .Resume => "resume"
+        .Worktree => "worktree"
+        .Write => "write"
+    }
+}
+
+fn RunOption.flag(o: RunOption) -> str { "--${o.name().replace("_", "-")}" }
+
+/// The option as `reader` passes it.
+pub fn RunOption.named_for(o: RunOption, reader: Reader) -> str {
+    match reader {
+        .Session { .. } => "`${o.name()}`"
+        .CommandLine => o.flag()
+    }
+}
+
+/// The option given `value`, likewise.
+pub fn RunOption.given_for(o: RunOption, value: str, reader: Reader) -> str {
+    match reader {
+        .Session { .. } => "`\"${o.name()}\": \"$value\"`"
+        .CommandLine => "${o.flag()} $value"
+    }
+}

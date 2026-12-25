@@ -35,9 +35,9 @@ fn plan_run(
 fn directory(path: str) -> str needs { std.sys.Fs } fails { port.PlanError } {
     // What isn't there is refused here: `resolve` takes a path whose end isn't.
     let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
-        e => fail port.PlanError.BadCwd { cwd: path.clone(), why: in_words(e) }
+        e => fail port.PlanError.BadCwd { cwd: path.clone(), why: port.in_words(e) }
     }
-    let real = std.sys.Fs.resolve(path) catch { e => fail port.PlanError.BadCwd { cwd: path.clone(), why: in_words(e) } }
+    let real = std.sys.Fs.resolve(path) catch { e => fail port.PlanError.BadCwd { cwd: path.clone(), why: port.in_words(e) } }
     if found.kind != .Dir { fail port.PlanError.BadCwd { cwd: real, why: "it isn't a directory" } }
     real
 }

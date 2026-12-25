@@ -254,7 +254,7 @@ fn is_one_of(name: str, names: [str]) -> bool {
 }
 
 /// `names` as what was expected instead of another.
-fn one_of(names: [str]) -> str {
+pub fn one_of(names: [str]) -> str {
     match names.len {
         1 => "`${names[0]}`"
         2 => "`${names[0]}` or `${names[1]}`"

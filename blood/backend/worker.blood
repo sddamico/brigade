@@ -156,7 +156,7 @@ fn Worker.attempt(
         fault: w.dir.file("cant-start")
     }
     for log in [logs.stdout.clone(), logs.stderr.clone()] {
-        std.sys.Fs.write(log, []) catch { e => fail domain.RunError.Logs { error: in_words(e) } }
+        std.sys.Fs.write(log, []) catch { e => fail domain.RunError.Logs { error: port.in_words(e) } }
     }
     let started = now()
     let child = harness.start() catch { e => fail not_started(e, invocation) }
@@ -271,7 +271,7 @@ fn Worker.watch(
         match reaped(pid) {
             .Ok(.Some(exit)) => return .Exited(exit)
             .Ok(.None) => {}
-            .Err(e) => return .Lost(numbered(e))
+            .Err(e) => return .Lost(port.numbered(e))
         }
         if w.stop_reason() is .Some(reason) { return .Asked(reason) }
         std.sys.Clock.sleep(if is_fed { POLL } else { FEED_POLL })

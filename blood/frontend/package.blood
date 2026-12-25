@@ -1,5 +1,6 @@
 Package {
     name: "frontend"
-    deps: [Dep { name: "domain", caps: [] }, Dep { name: "port", caps: [] }]
+    deps: [Dep { name: "domain", caps: [] }, Dep { name: "port", caps: [] }, Dep { name: "wire", caps: [] }]
+    test_deps: [Dep { name: "stored", caps: [] }]
     caps: [.Stdio]
 }

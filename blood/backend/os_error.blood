@@ -1,4 +1,4 @@
-// What the system says when it can't do something.
+// What can't be done to a file.
 namespace backend
 
 /// What couldn't be done to a file, and why, as a sentence.
@@ -12,41 +12,14 @@ pub struct FileFault {
 pub fn FileFault.of(what: str, error: std.sys.IoError) -> FileFault { FileFault { why: failed(what, error) } }
 
 /// The sentence `FileFault.of` has.
-fn failed(what: str, error: std.sys.IoError) -> str { "$what: ${in_words(error)}" }
-
-/// The system's words for an error, with its number, and without the path that `IoError` adds.
-pub fn in_words(error: std.sys.IoError) -> str {
-    let .Some(code) = code_of(error.kind) else { return error.kind.message() }
-    numbered(std.os.Errno { code })
-}
-
-/// As `in_words`, for an error the system gave by its number alone.
-pub fn numbered(error: std.os.Errno) -> str { "${error.message()} (os error ${error.code})" }
-
-/// None for a failure that `std` found by itself.
-fn code_of(kind: std.sys.IoKind) -> Option<i32> {
-    match kind {
-        .NotFound => .Some(std.os.ENOENT)
-        .Denied => .Some(std.os.EACCES)
-        .Exists => .Some(std.os.EEXIST)
-        .NotDir => .Some(std.os.ENOTDIR)
-        .IsDir => .Some(std.os.EISDIR)
-        .Invalid => .Some(std.os.EINVAL)
-        .NotEmpty => .Some(std.os.ENOTEMPTY)
-        .TimedOut => .Some(std.os.ETIMEDOUT)
-        .BrokenPipe => .Some(std.os.EPIPE)
-        .WouldBlock => .Some(std.os.EAGAIN)
-        .Other { code } => .Some(code)
-        .UnexpectedEof => .None
-    }
-}
+fn failed(what: str, error: std.sys.IoError) -> str { "$what: ${port.in_words(error)}" }
 
 /// What the file `path` says, or None when there isn't one.
 pub fn text_in(path: str) -> Option<str> needs { std.sys.Fs } fails { domain.FileError } {
     let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { kind, .. } => {
             if kind == .NotFound { return .None }
-            fail domain.FileError { path: path.clone(), error: in_words(std.sys.IoError { kind, path: "" }) }
+            fail domain.FileError { path: path.clone(), error: port.in_words(std.sys.IoError { kind, path: "" }) }
         }
         std.Malformed { .. } => {
             fail domain.FileError { path: path.clone(), error: "stream did not contain valid UTF-8" }

@@ -154,7 +154,7 @@ fn RunDir.write_run(dir: RunDir, run: domain.Run) needs { std.sys.Fs } fails { F
 fn RunDir.task(dir: RunDir) -> str needs { std.sys.Fs } fails { domain.RunError } {
     let task = text_in(dir.file("task.txt")) catch { e => fail domain.RunError.UnreadableTask { error: e.error } }
     let .Some(task) = task else {
-        fail domain.RunError.UnreadableTask { error: in_words(std.sys.io_of(std.os.ENOENT, "")) }
+        fail domain.RunError.UnreadableTask { error: port.in_words(std.sys.io_of(std.os.ENOENT, "")) }
     }
     task
 }
@@ -170,7 +170,7 @@ fn RunDir.fresh_harness_logs(
     while is_there(dir.file("stdout.$attempt.log")) { attempt += 1 }
     for stream in ["stdout", "stderr"] {
         std.sys.Fs.rename(dir.file("$stream.log"), dir.file("$stream.$attempt.log")) catch {
-            e => warnings.push(.AttemptUnkept { stream: stream.clone(), error: in_words(e) })
+            e => warnings.push(.AttemptUnkept { stream: stream.clone(), error: port.in_words(e) })
         }
     }
     logs
@@ -439,7 +439,7 @@ fn read_stored<T>(
     let bytes = std.sys.Fs.read(path) catch {
         e => {
             if e.kind == .NotFound { return .None }
-            fail domain.FileError { path: path.clone(), error: in_words(e) }
+            fail domain.FileError { path: path.clone(), error: port.in_words(e) }
         }
     }
     match read(bytes) {
@@ -553,7 +553,7 @@ fn give_worker(
     dir.write_pid(worker) catch {
         FileFault { why } => {
             // A worker nobody can find would run unwatched until its lease lapses.
-            kill_child(worker) catch { e => warnings.push(.WorkerLeft(numbered(e))) }
+            kill_child(worker) catch { e => warnings.push(.WorkerLeft(port.numbered(e))) }
             fail port.StartError.Worker(why)
         }
     }

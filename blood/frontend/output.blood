@@ -1,0 +1,29 @@
+// What brigade prints.
+namespace frontend
+
+/// Why a command didn't do what it was asked, as the line on stderr says it.
+pub struct Failed {
+    pub why: str,
+}
+
+/// `text` to stdout. A reader that left early (`brigade runs | head -1`) has what it wanted; any other
+/// failure means the caller didn't get its answer.
+pub fn print(text: str) needs { std.sys.Stdio } fails { Failed } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(text) catch {
+        e => fail Failed { why: "can't write to stdout: ${port.in_words(e)}" }
+    }
+}
+
+/// `value` to stdout, as `--json` prints it.
+pub fn print_json(value: wire.Node) needs { std.sys.Stdio } fails { Failed } { print("${value.pretty()}\n")? }
+
+/// `text` to stderr. There's nowhere left to say that stderr can't be written, and a run mustn't end over
+/// it.
+pub fn say(text: str) needs { std.sys.Stdio } {
+    let _ = (try std.sys.Stdio.write_err_bytes_no_sigpipe(text)).is_ok()
+}
+
+/// A line on stderr for each of `warnings`.
+pub fn warn(warnings: Vec<port.Warning>) needs { std.sys.Stdio } {
+    for warning in warnings { say("brigade: $warning\n") }
+}

@@ -1,0 +1,51 @@
+// Reading a call's options, for the command line and the MCP tools alike.
+namespace frontend
+
+/// A call names an agent to fall back to, and says not to fall back.
+@derive(Copy, std.Eq)
+pub struct FallbackAndNoFallback {}
+
+impl Kinded for FallbackAndNoFallback {
+    fn kind(x: FallbackAndNoFallback) -> str { "fallback_and_no_fallback" }
+
+    fn message(x: FallbackAndNoFallback, reader: Reader) -> str {
+        let (fallback, no_fallback) = (RunOption.Fallback.named_for(reader), RunOption.NoFallback.named_for(reader))
+        "$fallback and $no_fallback can't go together"
+    }
+}
+
+/// The choice a call makes with its two options: an agent to fall back to, and not falling back at all.
+pub fn fallback_choice(
+    fallback: Option<str>, no_fallback: bool,
+) -> domain.FallbackChoice fails { FallbackAndNoFallback } {
+    match fallback {
+        .Some(agent) => {
+            if no_fallback { fail FallbackAndNoFallback {} }
+            .Agent(agent.clone())
+        }
+        .None => if no_fallback { .None } else { .Roster }
+    }
+}
+
+/// A call gives a name that isn't one of those it can.
+@derive(std.Eq)
+pub struct NotOneOf {
+    pub why: str,
+}
+
+/// The effort a call names.
+pub fn effort_named(name: str) -> domain.Effort fails { NotOneOf } {
+    if domain.Effort.parse(name) is .Some(effort) { return effort }
+    fail not_one_of(name, domain.EFFORTS.to_vec().map({ effort => effort.name() }))
+}
+
+/// The state of runs a call names.
+pub fn run_status_named(name: str) -> domain.RunStatus fails { NotOneOf } {
+    if domain.RunStatus.parse(name) is .Some(status) { return status }
+    fail not_one_of(name, domain.RUN_STATUSES.to_vec().map({ status => status.name() }))
+}
+
+/// In the words `wire` has for a name that isn't one of a fixed set.
+fn not_one_of(name: str, names: Vec<str>) -> NotOneOf {
+    NotOneOf { why: "unknown variant `$name`, expected ${wire.one_of(names)}" }
+}

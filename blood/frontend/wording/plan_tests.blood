@@ -1,0 +1,166 @@
+namespace frontend
+
+fn unset_route(role: domain.RouteRole) -> domain.Refusal {
+    let (agent, account) = (agent_named("lab"), account_named("second"))
+    let var = unset_var("LAB_MODEL", .Route { agent, account })
+    .UnsetVar(domain.UnsetRoute { agent: agent_named("lab"), account: account_named("second"), var, role: role.clone() })
+}
+
+fn readers_fallback(named_by: domain.NamedBy) -> domain.RouteRole { .Fallback { of: agent_named("reader"), named_by } }
+
+fn doesnt_offer(offered_by: [str], turned_off: Option<domain.TurnOff>) -> domain.Refusal {
+    .AccountDoesntOffer {
+        account: account_named("side")
+        agent: agent_named("reader")
+        offered_by: offered_by.to_vec().map(account_named)
+        turned_off: turned_off.clone()
+    }
+}
+
+test "a refusal over an agent or account says what the roster has" {
+    let by_side = switched_off("side", .DisabledAgents, .BuiltIn)
+    let cases: Vec<(domain.Refusal, str, str)> = [
+        (
+            .NoAccount(.Unknown {
+                name: "nope"
+                known: [account_named("work"), account_named("home"), account_named("side")]
+            }), "no_such_account", "there's no account `nope`; the accounts are work, home and side",
+        ),
+        (
+            doesnt_offer(["work", "home"], .None), "account_doesnt_offer",
+            "the side account doesn't offer reader; the work and home accounts do",
+        ),
+        (
+            doesnt_offer(["work"], .None), "account_doesnt_offer",
+            "the side account doesn't offer reader; the work account does",
+        ),
+        (
+            doesnt_offer(["work"], .Some(by_side.clone())), "turned_off_on_account",
+            "reader is turned off by `disabled_agents` on account `side` in built-in roster; the work account offers it",
+        ),
+        (
+            doesnt_offer(["work", "home"], .Some(by_side.clone())), "turned_off_on_account",
+            "reader is turned off by `disabled_agents` on account `side` in built-in roster; the work and home accounts offer it",
+        ),
+        (
+            .NoAgent(.TurnedOff { name: "checker", by: [switched_off("home", .Enabled, .BuiltIn)] }), "turned_off",
+            "agent `checker` is turned off by `enabled = false` on account `home` in built-in roster",
+        ),
+        (
+            .Fallback { agent: agent_named("reader"), error: .NoAgent(.TurnedOff { name: "writer", by: [by_side] }) },
+            "fallback_turned_off",
+            "reader can't fall back to `writer`, which is turned off by `disabled_agents` on account `side` in built-in roster",
+        ),
+        (
+            .NoAccount(.TurnedOff { name: "home", origin: .BuiltIn }), "account_turned_off",
+            "account `home` is turned off by `enabled = false` in built-in roster",
+        ),
+    ]
+    for (refusal, kind, message) in cases {
+        assert refusal.kind() == kind
+        assert refusal.message(.CommandLine) == message
+    }
+}
+
+test "an agent no account offers has a kind of its own as agent and as fallback" {
+    let not_offered = domain.NoAgent.NotOffered { name: "spare", harnesses: ["agy"] }
+    assert domain.Refusal.NoAgent(not_offered.clone()).kind() == "not_offered"
+    let as_fallback = domain.Refusal.Fallback { agent: agent_named("reader"), error: .NoAgent(not_offered) }
+    assert as_fallback.kind() == "fallback_not_offered"
+}
+
+test "an effort no route takes is answered with what each takes" {
+    let on_work = domain.RouteEfforts {
+        account: account_named("work")
+        harness: .BuiltIn(.Claude)
+        takes: [.Low, .Medium, .High, .Xhigh, .Max]
+    }
+    let on_home = domain.RouteEfforts {
+        account: account_named("home")
+        harness: .BuiltIn(.Agy)
+        takes: [.Low, .Medium, .High]
+    }
+    let both = domain.Refusal.EffortNotTaken { agent: agent_named("reader"), routes: [on_work, on_home.clone()] }
+    assert both.message(.CommandLine) == "reader takes effort low, medium, high, xhigh, max in Claude Code on the work account, and effort low, medium, high in Antigravity on the home account"
+    let one = domain.Refusal.EffortNotTaken { agent: agent_named("reader"), routes: [on_home] }
+    assert one.message(.CommandLine) == "reader takes effort low, medium, high in Antigravity"
+}
+
+fn says_no_flag<K: Kinded>(error: K) -> bool { !error.message(CODEX).contains("--") }
+
+test "a refusal for an MCP host names the tool's arguments, not the command's flags" {
+    let reader = agent_named("reader")
+    let refusals: Vec<domain.Refusal> = [
+        .NoAgent(.Unknown { name: "nope", known: [reader.clone()] })
+        .NoAgent(.NotOffered { name: "spare", harnesses: ["agy"] })
+        .NoAccount(.Unknown { name: "nope", known: [account_named("work")] })
+        doesnt_offer(["work"], .None)
+        .ResumeNeedsAccount { agent: reader.clone(), accounts: [account_named("work"), account_named("home")] }
+        .CantResume { agent: reader.clone(), harness: .BuiltIn(.Agy) }
+        .Fallback { agent: reader, error: .ItSelf }
+        unset_route(.First)
+        unset_route(.Later { first_account: account_named("first") })
+        unset_route(readers_fallback(.Call))
+        unset_route(readers_fallback(.Roster))
+        .Blank(.Model)
+        .Blank(.Resume)
+        .WorktreeNeedsWrite
+        .WorktreeWithResume
+        .FallbackWithResume
+    ]
+    for refusal in refusals { assert says_no_flag(refusal) }
+    let errors: Vec<port.PlanError> = [
+        .InCodexSandbox
+        .TooDeep { depth: port.MAX_DEPTH }
+        .Worktree(.NotInARepo { cwd: "/work" })
+        .Worktree(.NoCommit { repo: "/work" })
+        .Worktree(.NotInHead { cwd: "/work" })
+        .Worktree(.Git("can't run git"))
+        .BadCwd { cwd: "/work", why: "it isn't a directory" }
+    ]
+    for error in errors { assert says_no_flag(error) }
+
+    let both: Vec<(domain.Refusal, str, str)> = [
+        (
+            .WorktreeNeedsWrite, "--worktree needs --write: brigade commits the run's changes on the worktree's branch",
+            "`worktree` needs `write`: brigade commits the run's changes on the worktree's branch",
+        ),
+        (
+            .Blank(.Model), "--model is blank; leave it out to run the agent's own model",
+            "`model` is blank; leave it out to run the agent's own model",
+        ),
+        (
+            .Blank(.Resume), "--resume is blank; leave it out to start a new session",
+            "`resume` is blank; leave it out to start a new session",
+        ),
+    ]
+    for (refusal, by_command, by_tool) in both {
+        assert refusal.message(.CommandLine) == by_command
+        assert refusal.message(CODEX) == by_tool
+    }
+}
+
+test "an unset variable says how to run without the route that needs it" {
+    let needs = "`lab` on the second account needs $$LAB_MODEL, which isn't set"
+    let codex_gave = " in the environment Codex gave brigade's MCP server, so write the value into the roster"
+    let cases: Vec<(domain.RouteRole, str, str)> = [
+        (.First, "", ""),
+        (
+            .Later { first_account: account_named("first") }, "; --account first runs without that route",
+            r#"; `"account": "first"` runs without that route"#,
+        ),
+        (
+            readers_fallback(.Roster), "; it's reader's fallback, so --no-fallback runs without it",
+            "; it's reader's fallback, so `no_fallback` runs without it",
+        ),
+        (
+            readers_fallback(.Call), "; it's reader's fallback, so leave out --fallback to run without it",
+            "; it's reader's fallback, so leave out `fallback` to run without it",
+        ),
+    ]
+    for (role, by_command, by_tool) in cases {
+        let refusal = unset_route(role)
+        assert refusal.message(.CommandLine) == "$needs$by_command"
+        assert refusal.message(CODEX) == "$needs$codex_gave$by_tool"
+    }
+}

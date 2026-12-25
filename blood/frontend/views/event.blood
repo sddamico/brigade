@@ -1,0 +1,36 @@
+// What the MCP server says about an event, in `next_event` and the Events extension, apart from how the
+// event log keeps it.
+namespace frontend
+
+pub fn event_view(event: domain.Event) -> wire.Node needs { port.Clock } {
+    let record = wire.Record.new()
+    record.put("eventId", wire.Node.text("${event.id}"))
+    record.put("name", wire.Node.text(event.kind.name().name()))
+    record.put("timestamp", wire.Node.text(port.Clock.utc_timestamp(event.at)))
+    record.put("data", event_data(event.kind))
+    record.node()
+}
+
+/// An event's own fields, as its `payloadSchema` in `events/list` lists them.
+pub fn event_data(kind: domain.EventKind) -> wire.Node {
+    let record = wire.Record.new()
+    match kind {
+        .RunFinished { run, agent, account, state } => {
+            record.put("run", wire.Node.text("$run"))
+            record.put("agent", wire.Node.text("$agent"))
+            record.put("account", wire.Node.text("$account"))
+            record.put("state", wire.Node.text(state.name()))
+        }
+        .LimitHit { account, scope, lifts, cause } => {
+            record.put("account", wire.Node.text("$account"))
+            put_model(mut record, scope)
+            put_lifts(mut record, lifts)
+            put_cause(mut record, cause)
+        }
+        .LimitLifted { account, scope } => {
+            record.put("account", wire.Node.text("$account"))
+            put_model(mut record, scope)
+        }
+    }
+    record.node()
+}

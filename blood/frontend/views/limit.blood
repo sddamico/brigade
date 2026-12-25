@@ -1,0 +1,119 @@
+// What `--json` output and the MCP tools say. These are the contract with orchestrators, apart from what
+// brigade decides and what it stores: a view names each key it prints, so a change to one of the domain's
+// types changes no output by itself. What a type has and its view leaves out is left out on purpose.
+//
+// Here, what a usage limit, a quota or a window says wherever one is shown.
+namespace frontend
+
+/// The roster file something is from; null for the built-in roster.
+fn put_file(mut record: wire.Record, origin: domain.Origin) {
+    record.put("file", match origin {
+        .BuiltIn => wire.Node.of(.Null)
+        .User(file) => wire.Node.text(file)
+    })
+}
+
+/// The `model` a limit is on; left out when it's on the whole account.
+fn put_model(mut record: wire.Record, scope: domain.Scope) {
+    if scope is .Model(model) { record.put("model", wire.Node.text(model)) }
+}
+
+/// The harness's own `message` about a limit, or the `quota` that is used up.
+fn put_cause(mut record: wire.Record, cause: domain.Cause) {
+    match cause {
+        .Message(message) => record.put("message", wire.Node.text(message))
+        .Quota(quota) => record.put("quota", used_up_view(quota))
+    }
+}
+
+/// The quota a limit comes from, by the harness's name for it.
+fn used_up_view(quota: domain.UsedUp) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("name", wire.Node.text(quota.name))
+    put_window(mut record, quota.window)
+    record.node()
+}
+
+/// The length of a quota's or usage report's window: its `minutes`, or as the harness `named` it.
+fn put_window(mut record: wire.Record, window: domain.Window) {
+    match window {
+        .Minutes(minutes) => record.put("window", wire.Node.under("minutes", wire.Node.whole(minutes)))
+        .Named(name) => record.put("window", wire.Node.under("named", wire.Node.text(name)))
+        .Unnamed => {}
+    }
+}
+
+/// When a limit lifts: `until`, when the harness said it resets, `retry_at`, when brigade lets one run
+/// try it again, or `probe`, the run trying it now, which holds the rest until it ends.
+fn put_lifts(mut record: wire.Record, lifts: domain.Lifts) {
+    match lifts {
+        .Until(at) => record.put("until", wire.Node.whole(at))
+        .RetryAt(at) => record.put("retry_at", wire.Node.whole(at))
+        .Probe(run) => record.put("probe", wire.Node.text("$run"))
+    }
+}
+
+/// The `state` a limit in effect gives the route or account it holds back.
+pub fn limit_state(limit: domain.LimitInEffect) -> str { if limit.lifts is .Probe(_) { "probing" } else { "limited" } }
+
+/// Every `limit_state`.
+pub fn limit_states() -> Vec<str> { ["limited", "probing"] }
+
+/// The state a limit or used-up quota gives what it holds back, and the limit.
+fn put_limit(mut record: wire.Record, limit: domain.LimitInEffect) {
+    record.put("state", wire.Node.text(limit_state(limit)))
+    let on = wire.Record.new()
+    put_model(mut on, limit.scope)
+    on.put("since", wire.Node.whole(limit.since))
+    put_cause(mut on, limit.cause)
+    put_lifts(mut on, limit.lifts)
+    record.put("limit", on.node())
+}
+
+fn limit_view(limit: domain.LimitInEffect) -> wire.Node {
+    let record = wire.Record.new()
+    put_limit(mut record, limit)
+    record.node()
+}
+
+/// A usage window the models on an account share, as its harness reports it.
+fn quota_view(quota: domain.Quota) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("name", wire.Node.text(quota.name))
+    put_window(mut record, quota.window)
+    record.put("used", wire.Node.real(shown_use(quota.used)))
+    record.put_some("resets_at", quota.resets_at, wire.Node.whole)
+    if quota.covers is .Models(models) { record.put("models", wire.Node.texts(models)) }
+    record.node()
+}
+
+/// A quota's use to four places, so agy's 0.93 remaining reads as 0.07 used and not
+/// 0.06999999999999995. One with any room left stays under 1, which is what holds runs back.
+pub fn shown_use(used: f64) -> f64 {
+    let rounded = (used * 10_000.0).round() / 10_000.0
+    if used < 1.0 { std.f64.min(rounded, 0.9999) } else { rounded }
+}
+
+/// A share of a window as a whole percentage: "40% used". A window with any room left never reads as
+/// 100%, which is what holds runs back.
+pub fn percent_used(share: f64) -> str {
+    let nearest = (share * 100.0).round()
+    let shown = if share < 1.0 { std.f64.min(nearest, 99.0) } else { nearest }
+    "${std.text.fmt_f64_fixed_ties_even(shown, 0)}% used"
+}
+
+/// The harness's latest word on how much of a usage window the account has used.
+fn usage_view(usage: domain.Usage) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("at", wire.Node.whole(usage.at))
+    record.put("status", match usage.status {
+        .Allowed => wire.Node.text("allowed")
+        .AllowedWarning => wire.Node.text("allowed_warning")
+        .Rejected => wire.Node.text("rejected")
+        .Other(status) => wire.Node.under("other", wire.Node.text(status))
+    })
+    put_window(mut record, usage.window)
+    record.put_some("utilization", usage.utilization, wire.Node.real)
+    record.put_some("resets_at", usage.resets_at, wire.Node.whole)
+    record.node()
+}

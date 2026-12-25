@@ -1,0 +1,230 @@
+// The kind and the sentence of each error the services of `port` fail with, but for a run that can't be
+// planned, which has a file of its own.
+namespace frontend
+
+impl Kinded for domain.UnreadableState {
+    fn kind(x: domain.UnreadableState) -> str { "state" }
+
+    fn message(x: domain.UnreadableState, reader: Reader) -> str {
+        let clear = match reader {
+            .Session { .. } => "The `clear_limits` tool with `\"account\": \"${x.account}\"`"
+            .CommandLine => "`brigade capacity --clear ${x.account}`"
+        }
+        "$x. $clear replaces it, forgetting the account's limits"
+    }
+}
+
+impl Kinded for port.ChangeError {
+    fn kind(x: port.ChangeError) -> str {
+        match x {
+            .Unreadable(unreadable) => unreadable.kind()
+            .File(_) => "state"
+        }
+    }
+
+    fn message(x: port.ChangeError, reader: Reader) -> str {
+        match x {
+            .Unreadable(unreadable) => unreadable.message(reader)
+            .File(error) => error.clone()
+        }
+    }
+}
+
+impl Kinded for port.RefreshFailure {
+    fn kind(x: port.RefreshFailure) -> str {
+        match x.error {
+            .Unread(error) => error.kind()
+            .Unrecorded(_) => "unrecorded"
+        }
+    }
+
+    fn message(x: port.RefreshFailure, reader: Reader) -> str {
+        let what = match x.what {
+            .Usage => "the ${x.account} account's usage"
+            .ServedModels => "which models the ${x.account} account serves"
+        }
+        match x.error {
+            .Unread(error) => "couldn't read $what: ${error.message(reader)}"
+            .Unrecorded(error) => "read $what but couldn't record it: ${error.message(reader)}"
+        }
+    }
+}
+
+impl Kinded for port.ReadError {
+    fn kind(x: port.ReadError) -> str { if x is .Unset(unset) { unset.kind() } else { "unread" } }
+
+    fn message(x: port.ReadError, reader: Reader) -> str {
+        if x is .Unset(unset) { unset.message(reader) } else { "$x" }
+    }
+}
+
+impl Kinded for port.ClearError {
+    fn kind(x: port.ClearError) -> str {
+        match x {
+            .NoAccount(no_account) => no_account.kind()
+            .State(_) => "state"
+        }
+    }
+
+    fn message(x: port.ClearError, reader: Reader) -> str {
+        match x {
+            .NoAccount(no_account) => no_account.message(reader)
+            .State(error) => error.clone()
+        }
+    }
+}
+
+impl Kinded for domain.NoAccount {
+    fn kind(x: domain.NoAccount) -> str {
+        match x {
+            .Unknown { .. } => "no_such_account"
+            .TurnedOff { .. } => "account_turned_off"
+        }
+    }
+
+    fn message(x: domain.NoAccount, reader: Reader) -> str { "$x" }
+}
+
+impl Kinded for port.LoadError {
+    fn kind(x: port.LoadError) -> str {
+        match x {
+            .Read(_) => "roster_unreadable"
+            .Parse(_) => "roster_not_toml"
+            .Invalid(_) => "roster_invalid"
+        }
+    }
+
+    fn message(x: port.LoadError, reader: Reader) -> str { "$x" }
+}
+
+impl Kinded for domain.RosterWarning {
+    fn kind(x: domain.RosterWarning) -> str {
+        match x {
+            .TurnsOffWhatItDoesntOffer { .. } => "turns_off_what_it_doesnt_offer"
+            .ChangesNothing { .. } => "changes_nothing"
+        }
+    }
+
+    fn message(x: domain.RosterWarning, reader: Reader) -> str { "$x" }
+}
+
+impl Kinded for port.LogError {
+    fn kind(x: port.LogError) -> str { "state" }
+
+    fn message(x: port.LogError, reader: Reader) -> str { "$x" }
+}
+
+impl Kinded for domain.UnsetVar {
+    fn kind(x: domain.UnsetVar) -> str { "unset_var" }
+
+    /// A host may pass its MCP server fewer variables than the user's shell has, and nothing in the
+    /// session can change which, so the fix is in the roster.
+    fn message(x: domain.UnsetVar, reader: Reader) -> str {
+        match reader {
+            .Session { host } => "$x in the environment $host gave brigade's MCP server, so write the value into the roster"
+            .CommandLine => "$x"
+        }
+    }
+}
+
+impl Kinded for domain.InvalidRunId {
+    fn kind(x: domain.InvalidRunId) -> str { "invalid_arguments" }
+
+    /// Points at where the reader's ids come from.
+    fn message(x: domain.InvalidRunId, reader: Reader) -> str {
+        let given_by = match reader {
+            .Session { .. } => "as `run` or `runs` gave it"
+            .CommandLine => "as `brigade run --detach` or `brigade runs` prints it"
+        }
+        "$x, $given_by"
+    }
+}
+
+impl Kinded for port.OpenError {
+    fn kind(x: port.OpenError) -> str {
+        match x {
+            .NoSuchRun { .. } => "no_such_run"
+            .OtherVersion { .. } => "run_from_another_version"
+            .Unreadable { .. } => "run_unreadable"
+        }
+    }
+
+    fn message(x: port.OpenError, reader: Reader) -> str {
+        match x {
+            // An id that names no run is usually one that finished and was pruned.
+            .NoSuchRun { run } => {
+                let lister = match reader {
+                    .Session { .. } => "the `runs` tool"
+                    .CommandLine => "`brigade runs`"
+                }
+                "there's no run `$run`; $lister lists them, and finished runs are deleted after ${port.KEEP_RUNS_DAYS} days"
+            }
+            .OtherVersion { run } => "run $run was written by another brigade version"
+            .Unreadable { run, error } => "can't read run $run: $error"
+        }
+    }
+}
+
+impl Kinded for port.StartError {
+    fn kind(x: port.StartError) -> str {
+        match x {
+            .RunDir(_) => "run_dir"
+            .CantBranch(cant) => cant.kind()
+            .Worktree(_) => "worktree"
+            .Worker(_) => "worker"
+        }
+    }
+
+    fn message(x: port.StartError, reader: Reader) -> str {
+        match x {
+            .CantBranch(cant) => cant.message(reader)
+            .RunDir(error) => error.clone()
+            .Worktree(error) => error.clone()
+            .Worker(error) => error.clone()
+        }
+    }
+}
+
+impl Kinded for port.CancelError {
+    fn kind(x: port.CancelError) -> str { "state" }
+
+    fn message(x: port.CancelError, reader: Reader) -> str {
+        match x {
+            .Request(error) => error.clone()
+            .Reap(error) => error.clone()
+        }
+    }
+}
+
+impl Kinded for port.StandingError {
+    fn kind(x: port.StandingError) -> str {
+        match x {
+            .Run(error) => error.kind()
+            .Account(error) => error.kind()
+        }
+    }
+
+    fn message(x: port.StandingError, reader: Reader) -> str {
+        match x {
+            .Run(error) => error.message(reader)
+            .Account(error) => error.message(reader)
+        }
+    }
+}
+
+/// Why a run failed, and what `reader` can do about it. The sentence an `AdvisedState` was stored with is
+/// in the command line's words, so its cause is worded afresh.
+pub fn failure(error: domain.RunError, reader: Reader) -> str {
+    match error {
+        .State(unreadable) => unreadable.message(reader)
+        .AdvisedState { unreadable, .. } => unreadable.message(reader)
+        .UnsetVar(unset) => unset.message(reader)
+        .TaskTooLong { .. } => "$error; put the long part in a file and point the task at it"
+        _ => "$error"
+    }
+}
+
+/// What a worker's log and the backend's warnings say of an account's state that couldn't be changed.
+pub layer CommandLineWording: port.Wording {
+    fn unchanged(error: port.ChangeError) -> str { error.message(.CommandLine) }
+}

@@ -96,5 +96,5 @@ fn contents_of(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { port.I
 fn is_ours(contents: Vec<u8>) -> bool { std.text.from_utf8_lossy(contents).contains(port.INSTALLED_MARK) }
 
 fn cant(doing: port.Doing, path: str, e: std.sys.IoError) -> port.InstallError {
-    .File { path: path.clone(), doing, error: in_words(e) }
+    .File { path: path.clone(), doing, error: port.in_words(e) }
 }

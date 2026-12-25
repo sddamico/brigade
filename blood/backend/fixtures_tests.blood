@@ -106,7 +106,7 @@ fn clean_env() -> domain.Env {
 fn try_git(dir: str, args: Vec<str>) -> Result<str, str> needs { Environment, std.sys.Process } {
     let command = git_command(dir, args)
     command.env = .Some(without_repo_vars(clean_env()).assignments())
-    let output = std.sys.Process.run_status(command) catch { e => return .Err(in_words(e)) }
+    let output = std.sys.Process.run_status(command) catch { e => return .Err(port.in_words(e)) }
     if output.status is .Code { code: 0 } {
         .Ok(domain.trimmed_end(output.stdout))
     } else {

@@ -111,7 +111,7 @@ fn Background.launch_fault(b: Background) -> Option<CantStart> needs { std.sys.F
 }
 
 fn Background.cant_start(b: Background, e: std.sys.IoError) -> CantStart needs { std.sys.Fs } {
-    if e.kind != .NotFound { return .Refused(FileFault { why: in_words(e) }) }
+    if e.kind != .NotFound { return .Refused(FileFault { why: port.in_words(e) }) }
     if is_dir(b.cwd) { .NotOnPath } else { .NoCwd }
 }
 

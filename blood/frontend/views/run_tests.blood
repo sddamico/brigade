@@ -1,0 +1,261 @@
+namespace frontend
+
+/// What `--json` prints of a run, after its `run`.
+fn printed(standing: port.Standing) -> str {
+    let run = "{\"run\":${run_summary(standing.run).compact()},"
+    let view = run_view(standing, .CommandLine).compact()
+    assert view.starts_with(run)
+    view[run.len()..view.len()].clone()
+}
+
+/// What `--json` prints of a run whose state is in `fields`, after its `run`.
+fn with_logs(fields: str) -> str { "$fields,\"logs\":\"/runs/neon-00000a\"}" }
+
+/// What `--json` prints of `run`, when `fields` come after the ones every run has.
+fn run_with(fields: str) -> str {
+    "{\"id\":\"neon-00000a\",\"agent\":\"neon\",\"account\":\"agy\",\"harness\":\"agy\",\"model\":\"gemini-4-neon\",\"access\":\"read-only\",\"cwd\":\"/\",\"started_at\":0,$fields}"
+}
+
+fn on_neons_model() -> domain.Scope { .Model("gemini-4-neon") }
+
+fn used_up(window: domain.Window) -> domain.Cause {
+    .Quota(domain.UsedUp { name: "Example models", window: window.clone() })
+}
+
+test "a finished run prints its reply, error or limit" {
+    let limited_by_quota = domain.Limited {
+        ran: false
+        cause: used_up(.Named("weekly"))
+        scope: on_neons_model()
+        lifts: .Probe(run_named("neon-00000b"))
+    }
+    let on_account = domain.Limited {
+        ran: false
+        cause: used_up(.Unnamed)
+        scope: .Account
+        lifts: .Until(9_000)
+    }
+    let cases: Vec<(domain.Outcome, str)> = [
+        (
+            .Done { session: .Some("s-1"), message: "hi" },
+            r#""status":"done","session":"s-1","message":"hi","follow_up":{"agent":"neon","account":"agy","resume":"s-1","cwd":"/"}"#,
+        ),
+        (.Done { session: .None, message: "hi" }, r#""status":"done","message":"hi""#),
+        (.Failed(.Said("it broke")), r#""status":"failed","error":"it broke""#),
+        (
+            .Limited(domain.Limited.by(out_of_credits(.Account, .Until(9_000)), true)),
+            r#""status":"limited","ran":true,"error":"out of credits","until":9000"#,
+        ),
+        (
+            .Limited(domain.Limited.by(out_of_credits(on_neons_model(), .RetryAt(2_800)), false)),
+            r#""status":"limited","ran":false,"error":"out of credits","model":"gemini-4-neon","retry_at":2800"#,
+        ),
+        (
+            .Limited(limited_by_quota),
+            r#""status":"limited","ran":false,"quota":{"name":"Example models","window":{"named":"weekly"}},"model":"gemini-4-neon","probe":"neon-00000b""#,
+        ),
+        (
+            .Limited(on_account),
+            r#""status":"limited","ran":false,"quota":{"name":"Example models"},"until":9000"#,
+        ),
+    ]
+    for (outcome, fields) in cases {
+        assert printed(standing_in(.Finished(outcome.clone()))) == with_logs(fields)
+    }
+}
+
+test "a run a limit on its model ended says when its whole account is limited too" {
+    let limited = domain.Limited.by(out_of_credits(on_neons_model(), .Until(9_000)), true)
+    let standing = standing_in(.Finished(.Limited(limited)))
+    standing.account_limited = true
+    assert printed(standing) == with_logs(
+        r#""status":"limited","ran":true,"error":"out of credits","model":"gemini-4-neon","until":9000,"account_limited":true"#
+    )
+}
+
+test "a cancelled run prints who or what stopped it" {
+    let turned_off: Vec<domain.TurnedOffRoute> = [
+        domain.TurnedOffRoute {
+            agent: agent_named("neon")
+            by: switched_off("agy", .Enabled, .User("/roster.toml"))
+        }
+        domain.TurnedOffRoute {
+            agent: agent_named("sol")
+            by: switched_off("codex", .DisabledAgents, .BuiltIn)
+        }
+    ]
+    let cases: Vec<(domain.CancelReason, str)> = [
+        (.User, r#"{"kind":"user"}"#), (.Interrupted { signal: 2 }, r#"{"kind":"interrupted","signal":2}"#),
+        (.LeaseLapsed { secs: 90 }, r#"{"kind":"lease_lapsed","secs":90}"#),
+        (.WorkerSignal { signal: 15 }, r#"{"kind":"worker_signal","signal":15}"#),
+        (
+            .TurnedOff(turned_off),
+            r#"{"kind":"turned_off","routes":[{"agent":"neon","account":"agy","key":"enabled","file":"/roster.toml"},{"agent":"sol","account":"codex","key":"disabled_agents","file":null}]}"#,
+        ),
+    ]
+    for (reason, shown) in cases {
+        let cancelled = standing_in(.Finished(.Cancelled(reason.clone())))
+        assert printed(cancelled) == with_logs("\"status\":\"cancelled\",\"reason\":$shown")
+    }
+}
+
+test "a waiting run prints the route it waits on and what holds it" {
+    let probe = domain.Lifts.Probe(run_named("neon-00000b"))
+    let cases: Vec<(domain.Held, str)> = [
+        (.Full { max_runs: 2 }, r#""state":"full","max_runs":2"#),
+        (
+            .TurnedOff(switched_off("agy", .DisabledAgents, .User("/roster.toml"))),
+            r#""state":"turned_off","key":"disabled_agents","file":"/roster.toml""#,
+        ),
+        (
+            .TurnedOff(switched_off("agy", .Enabled, .BuiltIn)),
+            r#""state":"turned_off","key":"enabled","file":null"#,
+        ),
+        (
+            .Limited(out_of_credits(.Account, .Until(9_000))),
+            r#""state":"limited","limit":{"since":1000,"message":"out of credits","until":9000}"#,
+        ),
+        (
+            .Limited(out_of_credits(on_neons_model(), probe)),
+            r#""state":"probing","limit":{"model":"gemini-4-neon","since":1000,"message":"out of credits","probe":"neon-00000b"}"#,
+        ),
+    ]
+    for (held, fields) in cases {
+        let waiting = standing_in(.Waiting)
+        waiting.hold = .Some(port.Hold { route: neon(), model: "gemini-4-neon", held: held.clone() })
+        assert printed(waiting) == with_logs(
+            "\"status\":\"waiting\",\"waiting_for\":{\"agent\":\"neon\",\"account\":\"agy\",\"model\":\"gemini-4-neon\",$fields}"
+        )
+    }
+    let unheld: Vec<(domain.RunState, str)> = [(.Waiting, "waiting"), (.Running, "running"), (.Lost, "lost")]
+    for (state, status) in unheld { assert printed(standing_in(state)) == with_logs("\"status\":\"$status\"") }
+}
+
+fn left_as(worktree: domain.WorktreeState) -> domain.WorktreeReport {
+    domain.WorktreeReport { worktree: worktree.clone(), agent_branch: .None, checkout_changed: .None }
+}
+
+fn left_off_branch(on_branch: Option<str>, reason: domain.OffBranchReason) -> domain.WorktreeReport {
+    left_as(.OffBranch(domain.OffBranch { commit: "4d6e8f0", on_branch: on_branch.clone(), reason }))
+}
+
+fn left_a_branch(diverged: [str]) -> domain.WorktreeReport {
+    let report = left_as(.Unchanged)
+    report.agent_branch = .Some(domain.AgentBranch { name: "fix", diverged: diverged.to_vec() })
+    report
+}
+
+fn moved_the_checkout(change: domain.CheckoutChange) -> domain.WorktreeReport {
+    let report = left_as(.Unchanged)
+    report.checkout_changed = .Some(change.clone())
+    report
+}
+
+test "an ended run prints what became of its worktree" {
+    let cases: Vec<(domain.WorktreeReport, str)> = [
+        (left_as(.Committed { commit: "3c5d7e9" }), r#""worktree":{"state":"committed","commit":"3c5d7e9"}"#),
+        (left_as(.Unchanged), r#""worktree":{"state":"unchanged"}"#),
+        (
+            left_as(.Uncommitted { error: "git commit failed" }),
+            r#""worktree":{"state":"uncommitted","error":"git commit failed"}"#,
+        ),
+        (left_as(.Removed), r#""worktree":{"state":"removed"}"#),
+        (left_as(.Kept), r#""worktree":{"state":"kept"}"#),
+        (
+            left_off_branch(.None, .DetachedCommits),
+            r#""worktree":{"state":"off_branch","commit":"4d6e8f0","reason":"detached_commits"}"#,
+        ),
+        (
+            left_off_branch(.Some("fix"), .UncommittedInTheWay),
+            r#""worktree":{"state":"off_branch","commit":"4d6e8f0","on_branch":"fix","reason":"uncommitted_in_the_way"}"#,
+        ),
+        (left_a_branch([]), r#""worktree":{"state":"unchanged","agent_branch":{"name":"fix"}}"#),
+        (
+            left_a_branch(["5e7f901", "6f80a12"]),
+            r#""worktree":{"state":"unchanged","agent_branch":{"name":"fix","diverged":["5e7f901","6f80a12"]}}"#,
+        ),
+        (
+            moved_the_checkout(.Branch { was: .Some("main"), now: .None }),
+            r#""worktree":{"state":"unchanged"},"checkout_changed":{"kind":"branch","was":"main","now":null}"#,
+        ),
+        (
+            moved_the_checkout(.Head { was: "1f0c2d4", now: "2a1b3c4" }),
+            r#""worktree":{"state":"unchanged"},"checkout_changed":{"kind":"head","was":"1f0c2d4","now":"2a1b3c4"}"#,
+        ),
+    ]
+    for (report, fields) in cases {
+        let ended = standing_in(.Finished(.Done { session: .None, message: "hi" }))
+        ended.worktree = .Some(report.clone())
+        assert printed(ended) == "\"status\":\"done\",\"message\":\"hi\",\"logs\":\"/runs/neon-00000a\",$fields}"
+    }
+}
+
+test "a run prints the routes it left and why" {
+    let cases: Vec<(domain.Why, str)> = [
+        (.Limited(.Message("out of credits")), r#""why":"limited","message":"out of credits""#),
+        (
+            .Limited(used_up(.Minutes(300))),
+            r#""why":"limited","quota":{"name":"Example models","window":{"minutes":300}}"#,
+        ),
+        (.Full, r#""why":"full""#),
+        (
+            .TurnedOff { by: .DisabledAgents, origin: .User("/roster.toml") },
+            r#""why":"turned_off","key":"disabled_agents","file":"/roster.toml""#,
+        ),
+        (.TurnedOff { by: .Enabled, origin: .BuiltIn }, r#""why":"turned_off","key":"enabled","file":null"#),
+    ]
+    for (why, fields) in cases {
+        let run = neon_run()
+        let left = domain.LeftBehind {
+            agent: agent_named("opus")
+            account: account_named("claude")
+            harness: .BuiltIn(.Agy)
+            why: why.clone()
+        }
+        run.fell_back_from = [left]
+        assert run_summary(run).compact() == run_with(
+            "\"fell_back_from\":[{\"agent\":\"opus\",\"account\":\"claude\",\"harness\":\"agy\",$fields}]"
+        )
+    }
+}
+
+test "a run prints what it waited for" {
+    let cases: Vec<(domain.WaitedOn, str)> = [
+        (.Slot, r#""on":"slot""#), (.LimitReset, r#""on":"limit_reset""#),
+        (.Probe(run_named("neon-00000b")), r#""on":"probe","run":"neon-00000b""#),
+    ]
+    for (on, fields) in cases {
+        let run = neon_run()
+        run.waited = .Some(domain.Waited { secs: 5, on: on.clone() })
+        assert run_summary(run).compact() == run_with("\"waited\":{\"secs\":5,$fields}")
+    }
+}
+
+test "a run prints the route its harness's session is on, though it has left it" {
+    let run = neon_run()
+    let second = neon()
+    second.account = account_named("second")
+    run.routes.push(second)
+    run.current = 1
+    run.harness_session = .Some(domain.HarnessSession { route: 0, id: "s-1" })
+    let view = run_summary(run).compact()
+    assert view.contains(r#""account":"second","harness":"agy""#)
+    assert view.ends_with(r#""harness_session":{"id":"s-1","agent":"neon","account":"agy"}}"#)
+}
+
+test "a follow-up prints only the choices the run made" {
+    let done = standing_in(.Finished(.Done { session: .Some("s-1"), message: "hi" }))
+    done.run.asked_model = .Some("example-model-30b")
+    done.run.asked_effort = .Some(.High)
+    done.run.access = .Write
+    assert printed(done) == with_logs(
+        r#""status":"done","session":"s-1","message":"hi","follow_up":{"agent":"neon","account":"agy","resume":"s-1","cwd":"/","model":"example-model-30b","effort":"high","write":true}"#
+    )
+}
+
+test "a cancel that gave up on a run that has ended since says it stopped" {
+    assert cancel_status(.StillStopping, .Finished(.Failed(.NeverStarted))) == .Stopped
+    assert cancel_status(.StillStopping, .Running) == .StillStopping
+    let ended = standing_in(.Finished(.Cancelled(.User)))
+    assert cancel_view(ended, .StillStopping, .CommandLine).compact().ends_with(r#","cancel":"stopped"}"#)
+}

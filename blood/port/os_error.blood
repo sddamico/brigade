@@ -1,0 +1,29 @@
+// What the system says when it can't do something, as Rust's standard library words it.
+namespace port
+
+/// The system's words for an error, with its number, and without the path that `IoError` adds.
+pub fn in_words(error: std.sys.IoError) -> str {
+    let .Some(code) = code_of(error.kind) else { return error.kind.message() }
+    numbered(std.os.Errno { code })
+}
+
+/// As `in_words`, for an error the system gave by its number alone.
+pub fn numbered(error: std.os.Errno) -> str { "${error.message()} (os error ${error.code})" }
+
+/// None for a failure that `std` found by itself.
+fn code_of(kind: std.sys.IoKind) -> Option<i32> {
+    match kind {
+        .NotFound => .Some(std.os.ENOENT)
+        .Denied => .Some(std.os.EACCES)
+        .Exists => .Some(std.os.EEXIST)
+        .NotDir => .Some(std.os.ENOTDIR)
+        .IsDir => .Some(std.os.EISDIR)
+        .Invalid => .Some(std.os.EINVAL)
+        .NotEmpty => .Some(std.os.ENOTEMPTY)
+        .TimedOut => .Some(std.os.ETIMEDOUT)
+        .BrokenPipe => .Some(std.os.EPIPE)
+        .WouldBlock => .Some(std.os.EAGAIN)
+        .Other { code } => .Some(code)
+        .UnexpectedEof => .None
+    }
+}

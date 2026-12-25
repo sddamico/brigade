@@ -1,0 +1,86 @@
+// What the frontends' tests share: names, and a run to say things about.
+namespace frontend
+
+/// A session in an MCP host.
+const CODEX: Reader = Reader.Session { host: "Codex" }
+
+fn account_named(name: str) -> domain.AccountName { domain.AccountName.parse(name) catch { _ => assert false } }
+
+fn agent_named(name: str) -> domain.AgentName { domain.AgentName.parse(name) catch { _ => assert false } }
+
+fn run_named(id: str) -> domain.RunId { domain.RunId.parse(id) catch { _ => assert false } }
+
+/// A clock stopped at 1,000, whose local times read as `local 9000`.
+layer StoppedClock: port.Clock {
+    fn now() -> u64 { 1_000 }
+    fn local_time(at: u64) -> str { "local $at" }
+    fn utc_timestamp(at: u64) -> str { "utc $at" }
+}
+
+/// The roster `text` holds, as TOML, with nothing built in under it.
+fn roster_from(text: str) -> domain.Roster { stored.read_roster(text, .None) catch { _ => assert false } }
+
+/// neon's route.
+fn neon() -> domain.RunRoute {
+    domain.RunRoute {
+        agent: agent_named("neon")
+        account: account_named("agy")
+        max_runs: .None
+        harness: .BuiltIn(.Agy)
+        model: "gemini-4-neon"
+        effort: .None
+        efforts: [.Low, .Medium, .High, .Xhigh]
+        env: std.BTreeMap.new()
+        args: []
+    }
+}
+
+/// A read-only run on neon that hasn't run yet.
+fn neon_run() -> domain.Run {
+    domain.Run {
+        id: run_named("neon-00000a")
+        routes: [neon()]
+        current: 0
+        asked_model: .None
+        asked_effort: .None
+        access: .ReadOnly
+        cwd: "/"
+        worktree: .None
+        resume: .None
+        depth: 1
+        started_at: 0
+        fell_back_from: []
+        waited: .None
+        harness_session: .None
+        wait: false
+    }
+}
+
+/// neon's run in `state`.
+fn standing_in(state: domain.RunState) -> port.Standing {
+    port.Standing {
+        run: neon_run()
+        state: state.clone()
+        logs: "/runs/neon-00000a"
+        worktree: .None
+        warning: .None
+        hold: .None
+        account_limited: false
+    }
+}
+
+fn out_of_credits(scope: domain.Scope, lifts: domain.Lifts) -> domain.LimitInEffect {
+    domain.LimitInEffect { scope: scope.clone(), since: 1_000, cause: .Message("out of credits"), lifts: lifts.clone() }
+}
+
+fn switched_off(account: str, by: domain.Switch, origin: domain.Origin) -> domain.TurnOff {
+    domain.TurnOff { account: account.clone(), by, origin: origin.clone() }
+}
+
+fn unreadable_state(account: str) -> domain.UnreadableState {
+    domain.UnreadableState { account: account_named(account), file: "/state/$account.json", error: "expected value" }
+}
+
+fn unset_var(name: str, needed_by: domain.NeededBy) -> domain.UnsetVar {
+    domain.UnsetVar { name: name.clone(), needed_by: needed_by.clone(), gap: .Unset }
+}

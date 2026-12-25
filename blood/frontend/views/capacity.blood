@@ -1,0 +1,300 @@
+// What `--json` output and the MCP tools say about what each account and agent can take. `report.blood`
+// writes the same as text.
+namespace frontend
+
+/// One `state` value printed in `--json` and MCP output, with what it means, as a phrase with no full
+/// stop, parentheses or semicolons.
+pub struct Described {
+    pub name: str,
+    pub meaning: str,
+}
+
+/// The `state` a route is in: `limit_state`'s when a limit holds it back.
+pub fn route_state(state: domain.RouteState) -> str {
+    match state {
+        .Free => "free"
+        .Full => "full"
+        .Limited(limit) => limit_state(limit)
+        .UnsetVar { .. } => "unset_var"
+    }
+}
+
+/// Every `route_state`, in order, with what each means.
+pub fn route_states() -> Vec<Described> {
+    [
+        Described { name: "free", meaning: "can take a run now" }
+        Described { name: "full", meaning: "its account is running all the runs it takes, so a run waits for a slot" }
+        Described {
+            name: "limited"
+            meaning: "held by a usage limit, with `limit.until`, or `limit.retry_at` when the reset time isn't known"
+        }
+        Described {
+            name: "probing"
+            meaning: "run `limit.probe` is trying a limit whose backoff ran out, and other runs wait for it"
+        }
+        Described {
+            name: "unset_var"
+            meaning: "its model, env or args need the variable `var`, which isn't set or leaves its model blank, so a run that would take it is refused"
+        }
+    ]
+}
+
+/// The route's `state`, with the `limit` holding it back or the `var` it needs when one does.
+fn put_route_state(mut record: wire.Record, state: domain.RouteState) {
+    if state is .Limited(limit) {
+        put_limit(mut record, limit)
+    } else {
+        record.put("state", wire.Node.text(route_state(state)))
+        if state is .UnsetVar { name, .. } { record.put("var", wire.Node.text(name)) }
+    }
+}
+
+/// The `state` an account is in: `limit_state`'s when a limit holds all of it back.
+pub fn account_state(state: domain.AccountAvailability) -> str {
+    match state {
+        .Free => "free"
+        .Full => "full"
+        .Limited(limit) => limit_state(limit)
+        .EveryModelLimited => "every_model_limited"
+        .EveryAgentUnsetVar => "every_agent_unset_var"
+        .NoAgents => "no_agents"
+        .TurnedOff { .. } => "turned_off"
+    }
+}
+
+/// Every `account_state`, in order, with what each means.
+pub fn account_states() -> Vec<Described> {
+    [
+        Described { name: "free", meaning: "a run on at least one of its agents would start" }
+        Described { name: "full", meaning: "at its `max_runs`" }
+        Described { name: "limited", meaning: "held by `limit` on the whole account" }
+        Described { name: "probing", meaning: "run `limit.probe` is trying `limit` on the whole account" }
+        Described { name: "every_model_limited", meaning: "each agent is held by a limit on its own model" }
+        Described {
+            name: "every_agent_unset_var"
+            meaning: "each agent needs a variable that isn't set or is blank"
+        }
+        Described { name: "no_agents", meaning: "offers no agents" }
+        Described {
+            name: "turned_off"
+            meaning: "turned off in the roster, listed only until the runs still on it end"
+        }
+    ]
+}
+
+/// The account's `state`, with the `limit` holding the whole account back, or the `file` that turned it
+/// off, when one does.
+fn put_account_state(mut record: wire.Record, state: domain.AccountAvailability) {
+    if state is .Limited(limit) {
+        put_limit(mut record, limit)
+    } else {
+        record.put("state", wire.Node.text(account_state(state)))
+        if state is .TurnedOff { origin } { put_file(mut record, origin) }
+    }
+}
+
+/// An account as `brigade capacity` lists it.
+pub fn account_view(account: domain.AccountCapacity) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("account", wire.Node.text("${account.account}"))
+    record.put("agents", wire.Node.list(account.agents, account_agent_view))
+    record.put_some("max_runs", account.max_runs, whole_u32)
+    record.put("running", wire.Node.whole(account.running))
+    record.put("waiting", wire.Node.whole(account.waiting))
+    put_account_state(mut record, account.state)
+    // The limits on models none of its routes use, which a run reaches by choosing its own model.
+    put_unless_empty(mut record, "other_limits", account.other_limits, limit_view)
+    record.put_some("usage", account.usage, usage_view)
+    put_unless_empty(mut record, "quotas", account.quotas, quota_view)
+    record.put_some("quotas_read_at", account.quotas_read_at, wire.Node.whole)
+    put_unless_empty(mut record, "serving", account.serving, wire.Node.text)
+    record.node()
+}
+
+/// An agent in the listing of an account that offers it.
+fn account_agent_view(agent: domain.AgentCapacity) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("name", wire.Node.text("${agent.name}"))
+    record.put("model", wire.Node.text(agent.model))
+    put_route_state(mut record, agent.state)
+    record.node()
+}
+
+/// An agent as `brigade agents` lists it. Why a run of it would be refused is in the states of its
+/// routes.
+pub fn agent_view(agent: domain.ListedAgent) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("name", wire.Node.text("${agent.name}"))
+    record.put("description", wire.Node.text(agent.description))
+    record.put_some("best_for", agent.best_for, wire.Node.text)
+    record.put_some("benchmark", agent.benchmark, benchmark_view)
+    record.put_some("served_model", agent.served_model, wire.Node.text)
+    record.put_some("fallback", agent.fallback, { name => wire.Node.text("$name") })
+    record.put("free", wire.Node.flag(agent.free))
+    record.put("routes", wire.Node.list(agent.routes.all(), route_view))
+    record.node()
+}
+
+/// How an agent's model scored on a benchmark.
+fn benchmark_view(benchmark: domain.Benchmark) -> wire.Node {
+    let source = wire.Record.new()
+    source.put("key", wire.Node.text(benchmark.source.key))
+    source.put("name", wire.Node.text(benchmark.source.name))
+    source.put("url", wire.Node.text(benchmark.source.url))
+    source.put("read", wire.Node.text(benchmark.source.read))
+    let record = wire.Record.new()
+    record.put("source", source.node())
+    record.put("intelligence", wire.Node.real(benchmark.intelligence))
+    record.put_some("cost_per_task", benchmark.cost_per_task, wire.Node.real)
+    record.put_some("minutes_per_task", benchmark.minutes_per_task, wire.Node.real)
+    record.put_some("effort", benchmark.effort, effort_node)
+    record.node()
+}
+
+fn route_view(listed: domain.ListedRoute) -> wire.Node {
+    let (route, account) = (listed.route.clone(), listed.account.clone())
+    let record = wire.Record.new()
+    record.put("account", wire.Node.text("${account.name}"))
+    record.put("harness", wire.Node.text(route.harness.name()))
+    record.put("product", wire.Node.text(route.harness.product()))
+    record.put("model", wire.Node.text(listed.model))
+    record.put_some("effort", route.effort, effort_node)
+    record.put("efforts", wire.Node.list(route.efforts, effort_node))
+    record.put("source", source_node(account.source))
+    put_route_state(mut record, listed.state)
+    record.put("running", wire.Node.whole(listed.running))
+    record.put_some("max_runs", account.max_runs, whole_u32)
+    put_unless_empty(mut record, "quotas", listed.quotas, quota_view)
+    record.put_some("quotas_read_at", listed.quotas_read_at, wire.Node.whole)
+    put_unless_empty(mut record, "serving", listed.serving, wire.Node.text)
+    record.node()
+}
+
+fn effort_node(effort: domain.Effort) -> wire.Node { wire.Node.text(effort.name()) }
+
+fn whole_u32(n: u32) -> wire.Node { wire.Node.whole(n.to_u64()) }
+
+/// The roster an account is from.
+fn source_node(source: domain.Source) -> wire.Node {
+    wire.Node.text(match source {
+        .BuiltIn => "built-in"
+        .User => "user"
+    })
+}
+
+/// A list a reader can take as empty when it's left out.
+fn put_unless_empty<T>(mut record: wire.Record, key: str, values: Vec<T>, write: T -> wire.Node) {
+    if !values.is_empty() { record.put(key, wire.Node.list(values, write)) }
+}
+
+/// One of a report's fields beside its listing.
+pub struct ReportField {
+    pub name: str,
+    /// What the field lists, completing `` `<name>` lists ... ``.
+    pub described: str,
+}
+
+/// The top-level fields of the `agents` and `capacity` reports beside their own listing, `agents` or
+/// `accounts`, which comes first.
+pub fn report_companions() -> Vec<ReportField> {
+    [
+        ReportField {
+            name: "refresh_failures"
+            described: "what a refresh couldn't read, each with its `account`, `what` (usage or served_models), `kind` and `message`; the rest is then as it was last read"
+        }
+        ReportField {
+            name: "roster_warnings"
+            described: "what in the user's roster loads but does nothing, each with a `kind` and a `message` to pass on to the user"
+        }
+    ]
+}
+
+/// What a refresh of `roster`'s accounts couldn't read or record, and what the roster loads but doesn't
+/// use, for `reader`.
+fn put_companions(
+    mut record: wire.Record, failures: Vec<port.RefreshFailure>, roster: domain.Roster, reader: Reader,
+) {
+    record.put("refresh_failures", wire.Node.list(failures, { failure => refresh_failure_view(failure, reader) }))
+    record.put("roster_warnings", wire.Node.list(roster.warnings(), { warning => kinded_view(warning, reader) }))
+}
+
+fn refresh_failure_view(failure: port.RefreshFailure, reader: Reader) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("account", wire.Node.text("${failure.account}"))
+    record.put("what", wire.Node.text(match failure.what {
+        .Usage => "usage"
+        .ServedModels => "served_models"
+    }))
+    put_kinded(mut record, failure, reader)
+    record.node()
+}
+
+/// The `kind` of `error`, and the `message` the command line prints of it.
+fn put_kinded<K: Kinded>(mut record: wire.Record, error: K, reader: Reader) {
+    record.put("kind", wire.Node.text(error.kind()))
+    record.put("message", wire.Node.text(error.message(reader)))
+}
+
+pub fn kinded_view<K: Kinded>(error: K, reader: Reader) -> wire.Node {
+    let record = wire.Record.new()
+    put_kinded(mut record, error, reader)
+    record.node()
+}
+
+/// Every agent, as `agents --json` and the MCP `agents` tool print them.
+pub fn agents_view(
+    agents: Vec<domain.ListedAgent>, failures: Vec<port.RefreshFailure>, roster: domain.Roster, reader: Reader,
+) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("agents", wire.Node.list(agents, agent_view))
+    put_companions(mut record, failures, roster, reader)
+    record.node()
+}
+
+/// Every account, as `capacity --json` and the MCP `capacity` tool print them.
+pub fn capacity_view(
+    accounts: Vec<domain.AccountCapacity>, failures: Vec<port.RefreshFailure>, roster: domain.Roster, reader: Reader,
+) -> wire.Node {
+    let record = wire.Record.new()
+    put_accounts(mut record, accounts, failures, roster, reader)
+    record.node()
+}
+
+fn put_accounts(
+    mut record: wire.Record, accounts: Vec<domain.AccountCapacity>, failures: Vec<port.RefreshFailure>,
+    roster: domain.Roster, reader: Reader,
+) {
+    record.put("accounts", wire.Node.list(accounts, account_view))
+    put_companions(mut record, failures, roster, reader)
+}
+
+/// What `capacity --clear` and the MCP `clear_limits` tool print: what clearing `account` did, then every
+/// account as it stands after it.
+pub fn cleared_view(
+    account: str, cleared: port.Cleared, accounts: Vec<domain.AccountCapacity>, roster: domain.Roster,
+    reader: Reader,
+) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("cleared", clear_outcome_view(account, cleared))
+    put_accounts(mut record, accounts, [], roster, reader)
+    record.node()
+}
+
+fn clear_outcome_view(account: str, cleared: port.Cleared) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("account", wire.Node.text(account))
+    match cleared {
+        .Forgot(forgot) => {
+            record.put("outcome", wire.Node.text("forgot"))
+            record.put("limits", wire.Node.whole(forgot.limits))
+            record.put("quotas", wire.Node.whole(forgot.quotas))
+            record.put("used_up_window", wire.Node.flag(forgot.used_up_window))
+        }
+        .Replaced(unreadable) => {
+            record.put("outcome", wire.Node.text("replaced"))
+            record.put("file", wire.Node.text(unreadable.file))
+            record.put("error", wire.Node.text(unreadable.error))
+        }
+    }
+    record.node()
+}

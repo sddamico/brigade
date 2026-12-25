@@ -397,9 +397,9 @@ fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Pro
         stderr: .Capture
         own_group: false
         reset_sigpipe: true
-    }) catch { e => fail port.Unlisted { why: "can't run ps: ${in_words(e)}" } }
+    }) catch { e => fail port.Unlisted { why: "can't run ps: ${port.in_words(e)}" } }
     let ps_pid = child.pid().to_i32()
-    let output = std.sys.IoChild.close(move child) catch { e => fail port.Unlisted { why: "can't run ps: ${in_words(e)}" } }
+    let output = std.sys.IoChild.close(move child) catch { e => fail port.Unlisted { why: "can't run ps: ${port.in_words(e)}" } }
     let took = std.sys.Clock.now() - started
     if !(output.status is .Code { code: 0 }) { fail port.Unlisted { why: "ps failed: ${output.stderr.trim()}" } }
     let table: Vec<Row> = []
