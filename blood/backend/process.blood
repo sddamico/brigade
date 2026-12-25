@@ -98,7 +98,7 @@ fn kill_listed(
         // It's in a saved tree, which knows it better.
         .None
     } else if recorded is .Some(at) {
-        let since = std.sys.Clock.wall().ns - at.ns
+        let since = std.sys.Clock.wall().ns.saturating_sub(at.ns)
         .Some(if since < 0 { 0 } else { since.to_u64() })
     } else {
         .None
@@ -176,8 +176,13 @@ pub fn reaped(pid: i32) -> Result<Option<std.sys.Exit>, std.os.Errno> needs { st
 /// Waits for the child `pid` to end, and reaps it.
 pub fn wait_for(pid: i32) -> std.sys.Exit needs { std.sys.ProcSys } fails { std.os.Errno } {
     let status = std.sys.SpawnStatus { value: 0 }
-    let _ = std.sys.ProcSys.wait(pid, mut status, 0)?
-    std.sys.wait_exit(status.value)
+    loop {
+        match try std.sys.ProcSys.wait(pid, mut status, 0) {
+            .Ok(_) => return std.sys.wait_exit(status.value)
+            // A signal can cut the wait short.
+            .Err(e) => if e.code != std.os.EINTR { fail e }
+        }
+    }
 }
 
 /// Leaves `child` running with nothing of it held here, for its pid to be all there is to follow it by.
@@ -416,21 +421,29 @@ fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Pro
 fn row_in(line: str) -> Option<Row> {
     let fields = std.text.split_whitespace(line)
     if fields.len() < 4 { return .None }
+    let pid = whole(fields[0])?
+    let ppid = whole(fields[1])?
+    let pgid = whole(fields[2])?
     .Some(Row {
-        pid: whole(fields[0])?
-        ppid: whole(fields[1])?
-        pgid: whole(fields[2])?
+        pid
+        ppid
+        pgid
         age: elapsed(fields[3])
         start: std.text.join(fields.slice(4, fields.len()), " ")
     })
 }
 
-/// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`, in nanoseconds.
+/// Longer than any machine has been up.
+const LONGEST_UPTIME_DAYS: u64 = 36_500
+
+/// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`, in nanoseconds. A process that started while `ps` was looking
+/// is zero seconds old, but some versions on Linux go below zero there and print a million years.
 fn elapsed(etime: str) -> Option<u64> {
     let days: u64 = 0
     let clock = etime.clone()
     if (try std.text.split_once(etime, "-")).ok() is .Some(halves) {
         days = (try std.num.parse_u64(halves.before)).ok()?
+        if days > LONGEST_UPTIME_DAYS { return .Some(0) }
         clock = halves.after.clone()
     }
     let parts = clock.split(":")
@@ -438,6 +451,7 @@ fn elapsed(etime: str) -> Option<u64> {
     let secs: u64 = if parts.len() == 3 { days * 24 } else { days * 24 * 60 }
     for i in 0..parts.len() {
         let part = (try std.num.parse_u64(parts[i])).ok()?
+        if part >= 60 { return .None }
         secs = if i == 0 { secs + part } else { secs * 60 + part }
     }
     .Some(secs * SECOND)

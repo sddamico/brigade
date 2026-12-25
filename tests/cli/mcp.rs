@@ -676,6 +676,31 @@ fn a_worker_the_mcp_server_started_reads_as_gone_once_it_dies() {
 }
 
 #[test]
+fn a_cancelled_runs_worker_leaves_no_zombie_in_a_long_session() {
+    let sandbox = Sandbox::new();
+    let mut server = sandbox.command(&[]);
+    server
+        .env(FAKE_SLEEP, LONG_SLEEP)
+        .env("BRIGADE_LEASE_SECS", MCP_LEASE_SECS);
+    let mut mcp = Mcp::start(server);
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "astra", "cwd": sandbox.work(), "task": "job" }),
+    );
+    assert!(!failed, "{started}");
+    let id = started["run"]["id"].as_str().unwrap();
+    let worker = await_pid(&sandbox.run_dir(id).join("pid"));
+    let (cancelled, failed) = mcp.call("cancel", serde_json::json!({ "run": id }));
+    assert!(!failed, "{cancelled}");
+
+    // A zombie can still be signalled, so this tells that its parent has reaped it.
+    assert!(
+        eventually(|| unsafe { libc::kill(worker, 0) } == -1),
+        "the worker is still the server's child"
+    );
+}
+
+#[test]
 fn an_mcp_server_reaps_a_lost_run_and_logs_its_end_without_a_wait() {
     let sandbox = Sandbox::new();
     let mut server = sandbox.command(&[]);

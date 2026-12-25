@@ -17,8 +17,8 @@ pub enum Command {
     InstallAgents,
     /// `__exec <run>`: a run's worker.
     Execute(domain.RunId),
-    /// `__launch <fault> <path> <name> <args>`: see `cli.blood`. No option in it is brigade's.
-    Launch { fault: str, path: str, argv: Vec<str> },
+    /// `__launch <worker> <fault> <path> <name> <args>`: see `cli.blood`. No option in it is brigade's.
+    Launch { worker: i32, fault: str, path: str, argv: Vec<str> },
 }
 
 /// Options and task for `brigade run`.
@@ -248,17 +248,19 @@ pub fn read_args(args: Vec<str>) -> Command fails { Misused } {
 }
 
 priv fn read_launch(args: Vec<str>) -> Command fails { Misused } {
-    if args.len() < 4 {
+    let usage = "Usage: brigade __launch <WORKER> <FAULT> <PATH> <NAME> [ARGS]..."
+    let names = ["<WORKER>", "<FAULT>", "<PATH>", "<NAME>"]
+    if args.len() <= names.len() {
         let missing = ""
-        if args.len() < 2 { missing.push("\n  <FAULT>") }
-        if args.len() < 3 { missing.push("\n  <PATH>") }
-        missing.push("\n  <NAME>")
-        fail usage_error(
-            "the following required arguments were not provided:$missing",
-            "Usage: brigade __launch <FAULT> <PATH> <NAME> [ARGS]...",
-        )
+        for i in args.len() - 1..names.len() { missing.push("\n  ${names[i]}") }
+        fail usage_error("the following required arguments were not provided:$missing", usage)
     }
-    .Launch { fault: args[1].clone(), path: args[2].clone(), argv: args.slice(3, args.len()) }
+    let worker = std.num.parse_u32(args[1]) catch {
+        _ => fail usage_error("invalid value '${args[1]}' for '<WORKER>': it isn't a process's id", usage)
+    }
+    .Launch {
+        worker: worker.to_i32(), fault: args[2].clone(), path: args[3].clone(), argv: args.slice(4, args.len())
+    }
 }
 
 priv fn read_help(args: Vec<str>, specs: Vec<CommandSpec>) -> Command fails { Misused } {

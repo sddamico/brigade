@@ -1,0 +1,31 @@
+namespace frontend
+
+test "a task that is done takes on the next thing, and another starts only when none is free" {
+    let queue = std.sync.Channel.unbounded<u64>()
+    let free = std.sync.Atomic.new(0i64)
+    let done = std.sync.Channel.unbounded<u64>()
+    let never = std.sync.WaitFlag.new()
+    let started: u64 = 0
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for each in 0..200 {
+                if takes_another(queue, free, each) {
+                    started += 1
+                    tasks.push_linear(fork { work_through(queue, free, { thing =>
+                        let _ = done.try_send(thing).is_ok()
+                    }) })
+                }
+                // Each is done before the next comes.
+                assert done.recv_timeout(SOON_NS) is .Ok(_)
+                while free.load(.Acquire) < 1 { let _ = never.wait_timeout(1_000_000) }
+            }
+            queue.close()
+            Vec.drain_with(move tasks, { move task => std.tasks.Task.join_ok(move task) })
+        }
+    }
+    assert started == 1
+    std.sync.Channel.release(move queue)
+    std.sync.Channel.release(move done)
+    std.sync.WaitFlag.close(move never)
+}

@@ -1,5 +1,5 @@
-// The runs this server started, which live as long as it does: it renews their leases and reaps the ones
-// whose worker died.
+// The runs this server started, which live as long as it does: it renews their leases, reaps the ones
+// whose worker died, and lets each go once its worker is gone too, so none is left as a zombie.
 namespace frontend
 
 /// How often the server renews its runs' leases, at most: a third of the lease.
@@ -7,81 +7,92 @@ const LEASE_RENEWAL_MS: u64 = 10_000
 
 pub shareable service Held {
     fn add(run: domain.RunId);
+    /// Renews the run's lease no more. What's left is to see its worker go.
     fn let_go(run: domain.RunId);
-    /// The runs to renew now, which are then in hand until `renewed` puts them back.
-    fn take_in_hand() -> Vec<domain.RunId>;
-    /// Puts a run back that was in hand, unless it's been let go or has no need to be held on to.
-    fn renewed(run: domain.RunId, is_going: bool);
+    /// The runs to see to now, which are then in hand until they're put back.
+    fn take_in_hand() -> Vec<HeldRun>;
+    fn put_back(run: domain.RunId);
+    fn forget(run: domain.RunId);
+}
+
+pub struct HeldRun {
+    pub id: domain.RunId,
+    pub is_let_go: bool,
 }
 
 pub layer Held.InMemory: Held {
-    /// Each run held, and whether it's in hand.
-    let runs: std.sync.Shared<std.sync.Mutex<Map<str, HeldRun>>> = std.sync.Shared.new_mutex<Map<str, HeldRun>>(
-        Map.new<str, HeldRun>()
+    let runs: std.sync.Shared<std.sync.Mutex<HeldRuns>> = std.sync.Shared.new_mutex<HeldRuns>(
+        HeldRuns { runs: Map.new<str, HeldRun>(), in_hand: Set.new<str>() }
     )
     fn add(run: domain.RunId) {
-        runs.with_mutex({ mut runs => runs.insert("$run", HeldRun { id: run.clone(), is_in_hand: false }) })
+        runs.with_mutex({ mut held => held.runs.insert("$run", HeldRun { id: run.clone(), is_let_go: false }) })
     }
-    fn let_go(run: domain.RunId) {
-        runs.with_mutex({ mut runs =>
-            let _ = runs.remove("$run")
+    fn let_go(run: domain.RunId) { runs.with_mutex({ mut held => held.let_go(run) }) }
+    fn take_in_hand() -> Vec<HeldRun> { runs.with_mutex({ mut held => held.take_in_hand() }) }
+    fn put_back(run: domain.RunId) {
+        runs.with_mutex({ mut held =>
+            let _ = held.in_hand.remove("$run")
         })
     }
-    fn take_in_hand() -> Vec<domain.RunId> {
-        runs.with_mutex({ mut runs => take_all(mut runs) })
-    }
-    fn renewed(run: domain.RunId, is_going: bool) {
-        runs.with_mutex({ mut runs =>
-            if is_going && runs.contains("$run") {
-                runs.insert("$run", HeldRun { id: run.clone(), is_in_hand: false })
-            } else {
-                let _ = runs.remove("$run")
-            }
+    fn forget(run: domain.RunId) {
+        runs.with_mutex({ mut held =>
+            let _ = held.in_hand.remove("$run")
+            let _ = held.runs.remove("$run")
         })
     }
 }
 
-struct HeldRun {
-    id: domain.RunId,
-    is_in_hand: bool,
+struct HeldRuns {
+    runs: Map<str, HeldRun>,
+    in_hand: Set<str>,
 }
 
-fn take_all(mut runs: Map<str, HeldRun>) -> Vec<domain.RunId> {
-    let taken: Vec<domain.RunId> = []
-    for key in runs.keys_view().to_vec() {
-        let .Some(run) = runs.lookup(key) else { continue }
-        if run.is_in_hand { continue }
-        taken.push(run.id.clone())
-        runs.insert(key.clone(), HeldRun { id: run.id.clone(), is_in_hand: true })
+fn HeldRuns.let_go(mut held: HeldRuns, run: domain.RunId) {
+    if held.runs.contains("$run") { held.runs.insert("$run", HeldRun { id: run.clone(), is_let_go: true }) }
+}
+
+fn HeldRuns.take_in_hand(mut held: HeldRuns) -> Vec<HeldRun> {
+    let taken: Vec<HeldRun> = []
+    for key in held.runs.keys_view().to_vec() {
+        if !held.in_hand.insert(key.clone()) { continue }
+        if held.runs.lookup(key) is .Some(run) { taken.push(run.clone()) }
     }
     taken
 }
 
-/// Keeps the runs alive until the session is over. Each is renewed in a task of its own, since reaping one
+/// Keeps the runs alive until the session is over. Each is seen to in a task of its own, since reaping one
 /// whose worker died can take longer than the other runs' leases last.
 fn keep_held() needs { Client, Held, port.Runs, std.sys.Stdio, std.tasks.Tasks } {
-    let every = std.num.min(LEASE_RENEWAL_MS, port.Runs.lease_secs() * 1_000 / 3)
-    let taken = std.sync.Channel.unbounded<domain.RunId>()
+    let every = std.num.min(LEASE_RENEWAL_MS, port.Runs.lease_secs().saturating_mul(1_000) / 3)
+    let queue = std.sync.Channel.unbounded<HeldRun>()
+    let free = std.sync.Atomic.new(0i64)
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         while !Client.is_closed() {
-            for run in Held.take_in_hand() {
-                let _ = taken.try_send(run.clone()).is_ok()
-                tasks.push_linear(fork { renew_next(taken) })
+            for held in Held.take_in_hand() {
+                if takes_another(queue, free, held.clone()) {
+                    tasks.push_linear(fork { work_through(queue, free, { held => see_to(held) }) })
+                }
             }
             Client.pause(every)
         }
+        std.sync.Channel.close(queue)
         Vec.drain_with(move tasks, { move task => std.tasks.Task.join_ok(move task) })
     }
-    std.sync.Channel.release(move taken)
+    std.sync.Channel.release(move queue)
 }
 
-fn renew_next(taken: std.sync.Channel<domain.RunId>) needs { Held, port.Runs, std.sys.Stdio } {
-    let .Ok(run) = taken.try_recv() else { return }
+fn see_to(held: HeldRun) needs { Held, port.Runs, std.sys.Stdio } {
+    if !held.is_let_go && !renew(held.id) { Held.let_go(held.id) }
+    if held.is_let_go && !port.Runs.has_worker_here(held.id) { Held.forget(held.id) } else { Held.put_back(held.id) }
+}
+
+/// Whether the run is still going.
+fn renew(run: domain.RunId) -> bool needs { port.Runs, std.sys.Stdio } {
     let warnings: Vec<port.Warning> = []
     let kept = try port.Runs.keep(run, mut warnings)
     warn(warnings)
-    let is_going = match kept {
+    match kept {
         .Ok(is_going) => is_going
         .Err(.Lease(error)) => {
             say("brigade: couldn't renew run $run's lease: $error\n")
@@ -98,5 +109,4 @@ fn renew_next(taken: std.sync.Channel<domain.RunId>) needs { Held, port.Runs, st
         // Its directory is gone, or was never one of this version's.
         .Err(.Run(_)) => false
     }
-    Held.renewed(run, is_going)
 }

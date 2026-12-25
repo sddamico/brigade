@@ -27,6 +27,10 @@ pub layer RunsOnDisk(settings: Settings): port.Runs needs { Calendar, Machine } 
         let opened = open_run(settings, id) catch { e => fail port.KeepError.Run(e) }
         keep_run(opened.1, mut warnings)?
     }
+    fn has_worker_here(id: domain.RunId) -> bool {
+        let .Some(opened) = (try open_run(settings, id)).ok() else { return false }
+        opened.1.has_worker_here()
+    }
     fn cancel(
         id: domain.RunId, reason: domain.CancelReason, mut warnings: Vec<port.Warning>,
     ) -> port.CancelOutcome fails { port.CancelError } {
@@ -97,5 +101,7 @@ pub layer CallerOfProcess: port.Caller needs { Machine, std.sys.Signals } {
 }
 
 pub layer LauncherOfHarness: port.Launcher needs { Environment, Native, std.sys.Fs, std.sys.ProcSys } {
-    fn launch(fault: str, path: str, argv: Vec<str>) fails { std.os.Errno } { launch(fault, path, argv)? }
+    fn launch(worker: i32, fault: str, path: str, argv: Vec<str>) fails { std.os.Errno } {
+        launch(worker, fault, path, argv)?
+    }
 }

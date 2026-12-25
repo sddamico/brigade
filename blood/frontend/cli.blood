@@ -17,9 +17,9 @@ pub bundle CommandServices = {
 pub fn run_bare(command: Command) -> Option<u8> needs { port.Launcher, std.sys.Stdio } {
     match command {
         .Print(text) => .Some(status_of(try print_help(text)))
-        .Launch { fault, path, argv } => {
+        .Launch { worker, fault, path, argv } => {
             // It returns only when it can't become the program.
-            if (try port.Launcher.launch(fault, path, argv)).err() is .Some(e) {
+            if (try port.Launcher.launch(worker, fault, path, argv)).err() is .Some(e) {
                 say("brigade: can't start $path: ${port.numbered(e)}\n")
             }
             .Some(EXIT_NOT_LAUNCHED)

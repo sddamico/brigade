@@ -97,10 +97,20 @@ test "a ps that fails or isn't there says why nothing is listed" {
     }
 }
 
+test "a harness noted at any time the disk can hold is looked for" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        for ns in [std.i64.MIN, 0, std.i64.MAX] {
+            assert kill_listed([], [], std.i32.MAX, .Some(std.time.Timestamp { ns })) == 0
+        }
+    }
+}
+
 test "the elapsed time ps prints is read" {
     let secs: Vec<(str, u64)> = [("00:07", 7), ("12:34", 754), ("01:02:03", 3_723), ("9-07:42:34", 805_354)]
     for each in secs { assert elapsed(each.0) == .Some(each.1 * SECOND) }
-    for odd in ["-", "", "7", "a:07", "1:2:3:4"] { assert elapsed(odd) == .None }
+    for odd in ["-", "", "7", "a:07", "1:2:3:4", "${std.u64.MAX}:00"] { assert elapsed(odd) == .None }
+    // What Ubuntu 24.04's prints for a process that started after it read the clock.
+    assert elapsed("441077234-00:18:40") == .Some(0)
 }
 
 /// A harness that does `on_term` when it's told to stop, once it's ready to.

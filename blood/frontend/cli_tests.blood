@@ -1,7 +1,9 @@
 namespace frontend
 
 layer NoPrograms: port.Launcher {
-    fn launch(_fault: str, _path: str, _argv: Vec<str>) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ENOENT } }
+    fn launch(_worker: i32, _fault: str, _path: str, _argv: Vec<str>) fails { std.os.Errno } {
+        fail std.os.Errno { code: std.os.ENOENT }
+    }
 }
 
 test "help is printed and nothing else is done" {
@@ -14,7 +16,7 @@ test "help is printed and nothing else is done" {
 
 test "a program that can't be started is named" {
     provide { NoPrograms, std.sys.Stdio.Capture } {
-        let launch = Command.Launch { fault: "/no/such/fault", path: "/no/such/cli", argv: ["cli", "-p"] }
+        let launch = Command.Launch { worker: 7, fault: "/no/such/fault", path: "/no/such/cli", argv: ["cli", "-p"] }
         assert run_bare(launch) == .Some(127)
         assert std.sys.Stdio.Capture.stderr_text()? == "brigade: can't start /no/such/cli: No such file or directory (os error 2)\n"
     }

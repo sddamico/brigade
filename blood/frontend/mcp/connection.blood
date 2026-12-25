@@ -147,39 +147,43 @@ fn notify(method: str, params: wire.Node) needs { Client } {
 pub fn serve_requests(
     handle: |Request| -> Result<Option<wire.Node>, Failure> from {},
 ) needs { Client, std.sys.Stdio, std.tasks.Tasks } {
-    // A task can only borrow what outlives them all, so each is handed its request through here.
-    let received = std.sync.Channel.unbounded<Request>()
+    let unread = std.bytes.Bytes.new()
+    let queue = std.sync.Channel.unbounded<Request>()
+    let free = std.sync.Atomic.new(0i64)
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        let unread = std.bytes.Bytes.new()
-        while next_line(mut unread) is .Some(line) {
-            if domain.trimmed(line).is_empty() { continue }
-            match try wire.parse_json(line) {
-                .Ok(message) => {
-                    if Client.receive(message.in_key_order()) is .Some(request) {
-                        let _ = received.try_send(move request).is_ok()
-                        tasks.push_linear(fork { answer_next(received, handle) })
-                    }
-                }
-                .Err(e) => Client.send(wire.Node.table([
-                    ("jsonrpc", wire.Node.text("2.0"))
-                    ("id", wire.Node.of(.Null))
-                    ("error", error_node(Failure.of(PARSE_ERROR, "not JSON: ${e.why}")))
-                ]))
+        while next_request(mut unread) is .Some(request) {
+            if takes_another(queue, free, move request) {
+                tasks.push_linear(fork { work_through(queue, free, { request => answer(request, handle) }) })
             }
         }
-        // A client may send its requests and close its end at once. Each request read is answered, and
-        // the ones that wait stop waiting.
-        Client.close()
+        std.sync.Channel.close(queue)
         Vec.drain_with(move tasks, { move task => std.tasks.Task.join_ok(move task) })
     }
-    std.sync.Channel.release(move received)
+    std.sync.Channel.release(move queue)
 }
 
-fn answer_next(
-    received: std.sync.Channel<Request>, handle: |Request| -> Result<Option<wire.Node>, Failure> from {},
-) needs { Client } {
-    let .Ok(request) = received.try_recv() else { return }
+/// The next request on stdin. At its end there's none, and the session is closed: a client may send its
+/// requests and close its end at once, so each request read is answered, and the ones that wait stop waiting.
+fn next_request(mut unread: std.bytes.Bytes) -> Option<Request> needs { Client, std.sys.Stdio } {
+    while next_line(mut unread) is .Some(line) {
+        if domain.trimmed(line).is_empty() { continue }
+        match try wire.parse_json(line) {
+            .Ok(message) => {
+                if Client.receive(message.in_key_order()) is .Some(request) { return .Some(request) }
+            }
+            .Err(e) => Client.send(wire.Node.table([
+                ("jsonrpc", wire.Node.text("2.0"))
+                ("id", wire.Node.of(.Null))
+                ("error", error_node(Failure.of(PARSE_ERROR, "not JSON: ${e.why}")))
+            ]))
+        }
+    }
+    Client.close()
+    .None
+}
+
+fn answer(request: Request, handle: |Request| -> Result<Option<wire.Node>, Failure> from {}) needs { Client } {
     let reply = handle(request)
     if Client.is_cancelled(request) { return }
     let answer = wire.Record.new()

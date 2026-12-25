@@ -27,9 +27,9 @@ pub service Caller {
 }
 
 pub service Launcher {
-    /// Becomes the program at `path`, run as `argv`, for a worker to start a harness with. When it can't,
-    /// it also leaves the number of the system's error in the file `fault`.
-    fn launch(fault: str, path: str, argv: Vec<str>) fails { std.os.Errno };
+    /// Becomes the program at `path`, run as `argv`, for the process `worker` to start a harness with.
+    /// When it can't, it also leaves the number of the system's error in the file `fault`.
+    fn launch(worker: i32, fault: str, path: str, argv: Vec<str>) fails { std.os.Errno };
 }
 
 /// Why the current directory can't be read, as the system said it.

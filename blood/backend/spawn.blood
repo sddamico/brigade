@@ -13,7 +13,10 @@ fn start_worker(
         e => fail FileFault.of("can't open /dev/null", e)
     }
     defer std.sys.Fs.close_quiet(move null)
-    let err = std.sys.Fs.open(log, .Truncate) catch { e => fail FileFault.of("can't create the worker log", e) }
+    // The worker adds its own lines to the log, so whatever else it says there goes after them.
+    let cant_log = "can't create the worker log"
+    std.sys.Fs.write(log, []) catch { e => fail FileFault.of(cant_log, e) }
+    let err = std.sys.Fs.open(log, .Append) catch { e => fail FileFault.of(cant_log, e) }
     defer std.sys.Fs.close_quiet(move err)
     let streams = [lock_fd.borrow().raw_fd(), null.borrow().raw_fd(), err.borrow().raw_fd()]
     start_session(path, argv, streams) catch {
@@ -89,7 +92,8 @@ fn Background.start(b: Background) -> std.sys.IoChild needs { std.sys.Fs, std.sy
     if std.os.target() is .Linux {
         let own = own_program() catch { e => fail b.cant_start(e) }
         command.program = own
-        command.args = ["__launch", b.fault.clone(), path.clone(), b.program.clone()].to_vec()
+        let worker = std.sys.Process.pid()
+        command.args = ["__launch", "$worker", b.fault.clone(), path.clone(), b.program.clone()].to_vec()
         command.args.append_cloned(b.args)
     }
     command.cwd = b.cwd.clone()

@@ -26,6 +26,9 @@ pub shareable service Runs {
     /// Keeps the run alive though nobody waits on it, and reaps it if its worker died, which can take
     /// longer than another run's lease lasts. Whether it has to be kept on.
     fn keep(id: domain.RunId, mut warnings: Vec<Warning>) -> bool fails { KeepError };
+    /// Whether the run's worker is a child of this process that is still there. One that has exited is
+    /// gone for good only once this has been asked.
+    fn has_worker_here(id: domain.RunId) -> bool;
     fn cancel(
         id: domain.RunId, reason: domain.CancelReason, mut warnings: Vec<Warning>,
     ) -> CancelOutcome fails { CancelError };

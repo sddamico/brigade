@@ -434,19 +434,23 @@ test "unknown commands, unknown options, and missing or extra positionals are re
     assert expect_misused(["__exec", "neon-00000a", "extra"]).contains("unexpected argument 'extra' found")
 }
 
-test "__launch passes every word past fault and path untouched without reading brigade options" {
-    assert read_args(["__launch", "/tmp/fault", "/usr/bin/cli", "cli", "-h", "--help", "--version", "--", "--json"])? ==
+test "__launch passes every word past the path untouched without reading brigade options" {
+    assert read_args(["__launch", "7", "/tmp/fault", "/usr/bin/cli", "cli", "-h", "--help", "--version", "--", "--json"])? ==
         .Launch {
+            worker: 7
             fault: "/tmp/fault"
             path: "/usr/bin/cli"
             argv: ["cli", "-h", "--help", "--version", "--", "--json"]
         }
-    assert read_args(["__launch", "-h", "--help", "--version"])? == .Launch {
+    assert read_args(["__launch", "7", "-h", "--help", "--version"])? == .Launch {
+        worker: 7
         fault: "-h"
         path: "--help"
         argv: ["--version"]
     }
-    assert expect_misused(["__launch"]).contains("<FAULT>")
-    assert expect_misused(["__launch", "f"]).contains("<PATH>")
-    assert expect_misused(["__launch", "f", "p"]).contains("<NAME>")
+    assert expect_misused(["__launch"]).contains("<WORKER>")
+    assert expect_misused(["__launch", "7"]).contains("<FAULT>")
+    assert expect_misused(["__launch", "7", "f"]).contains("<PATH>")
+    assert expect_misused(["__launch", "7", "f", "p"]).contains("<NAME>")
+    assert expect_misused(["__launch", "f", "f", "p", "cli"]).contains("invalid value 'f' for '<WORKER>'")
 }

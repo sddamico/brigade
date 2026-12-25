@@ -616,16 +616,20 @@ struct FoundRun {
     state: domain.RunState,
 }
 
-/// `RunDir.keep_alive` for a process that holds runs nobody waits on: whether it has to go on. It does
-/// until the worker, which may be its child, has exited and been reaped.
+/// `RunDir.keep_alive` for a process that holds runs nobody waits on: whether it has to go on.
 fn keep_run(dir: RunDir, mut warnings: Vec<port.Warning>) -> bool needs { Machine } fails { port.KeepError } {
-    // Its worker is no child of a process that didn't start the run, or that has reaped it. One that
-    // died is reaped before the run is, which can wait on another reaper.
-    let has_child = (try dir.pid("pid")).ok() is .Some(.Some(pid)) && reaped(pid) is .Ok(.None)
+    // A worker that died is reaped before its run is, which can wait on another reaper.
+    let _ = dir.has_worker_here()
     let state = dir.state()
     let kept = dir.keep_alive(state, mut warnings)
     if kept.error is .Some(e) { fail e }
-    is_going_in(state) || has_child
+    is_going_in(state)
+}
+
+/// Whether the run's worker is a child of this process that is still there, reaping one that has exited.
+/// It's no child of a process that didn't start the run, or that has reaped it.
+fn RunDir.has_worker_here(dir: RunDir) -> bool needs { std.sys.Fs, std.sys.ProcSys } {
+    (try dir.pid("pid")).ok() is .Some(.Some(pid)) && reaped(pid) is .Ok(.None)
 }
 
 /// Every run brigade can read, oldest first.

@@ -4,18 +4,20 @@ namespace backend
 pub extern service Native {
     @target(os = "linux")
     fn prctl(option: i32, signal: u64) -> i32 fails { std.os.Errno } = "prctl";
+    @target(os = "linux")
+    fn parent() -> i32 = "getppid";
 }
 
 const PR_SET_PDEATHSIG: i32 = 1
 
 /// Becomes the program at `path`, run as `argv` and keeping this process's id. On Linux it's killed when
-/// the worker that started it dies, rather than running on unwatched. `posix_spawn` can't ask for that,
-/// so a worker starts a harness through brigade itself. When it can't, the number of the system's error
-/// goes in the file `fault` too, for the worker.
+/// `worker`, the process that started it, dies, rather than running on unwatched. `posix_spawn` can't ask
+/// for that, so a worker starts a harness through brigade itself. When it can't, the number of the
+/// system's error goes in the file `fault` too, for the worker.
 pub fn launch(
-    fault: str, path: str, argv: Vec<str>,
+    worker: i32, fault: str, path: str, argv: Vec<str>,
 ) needs { Native, Environment, std.sys.Fs, std.sys.ProcSys } fails { std.os.Errno } {
-    become(path, argv) catch {
+    become(worker, path, argv) catch {
         std.os.Errno { code } => {
             // Without it the worker still has the exit status, and what the frontend says of this.
             let _ = (try write_atomic(fault, "$code")).is_ok()
@@ -24,7 +26,13 @@ pub fn launch(
     }
 }
 
-fn become(path: str, argv: Vec<str>) needs { Native, Environment, std.sys.ProcSys } fails { std.os.Errno } {
-    if std.os.target() is .Linux { Native.prctl(PR_SET_PDEATHSIG, std.sys.SIGKILL.to_u64())? }
+fn become(
+    worker: i32, path: str, argv: Vec<str>,
+) needs { Native, Environment, std.sys.ProcSys } fails { std.os.Errno } {
+    if std.os.target() is .Linux {
+        Native.prctl(PR_SET_PDEATHSIG, std.sys.SIGKILL.to_u64())?
+        // The worker may have died before it was asked for.
+        if Native.parent() != worker { fail std.os.Errno { code: std.os.ESRCH } }
+    }
     let _ = std.sys.ProcSys.execve(path, argv, Environment.variables().assignments())?
 }
