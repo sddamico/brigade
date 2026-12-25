@@ -1,7 +1,12 @@
 Package {
     name: "backend"
-    deps: [Dep { name: "domain", caps: [] }, Dep { name: "port", caps: [] }]
+    deps: [
+        Dep { name: "domain", caps: [] }
+        Dep { name: "port", caps: [] }
+        Dep { name: "stored", caps: [] }
+        Dep { name: "wire", caps: [] }
+    ]
     caps: [.Clock, .Env, .Fs, .Process]
     test_caps: [.Scheduler]
-    ffi: Ffi { symbols: ["prctl"] }
+    ffi: Ffi { symbols: ["gmtime_r", "localtime_r", "mktime", "prctl", "readlink", "strftime", "timegm"] }
 }

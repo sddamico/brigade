@@ -1,0 +1,56 @@
+namespace backend
+
+fn settings_with(pairs: Vec<(str, str)>) -> Settings fails { BadSetting } {
+    let all: Vec<(str, str)> = [("HOME", "/home/me")]
+    all.append_cloned(pairs)
+    Settings.of(domain.Env.from_pairs(all))?
+}
+
+test "brigade can't start without a home, or with a depth or lease that isn't one" {
+    assert (try Settings.of(domain.Env.from_pairs([]))).err() == .Some(BadSetting { why: "HOME is not set" })
+    let refused = [
+        (LEASE_VAR, "0", "BRIGADE_LEASE_SECS is `0`, not a whole number of seconds above 0")
+        (LEASE_VAR, "soon", "BRIGADE_LEASE_SECS is `soon`, not a whole number of seconds above 0")
+        (DEPTH_VAR, "-1", "BRIGADE_DEPTH is `-1`, not a number")
+        (DEPTH_VAR, "4294967296", "BRIGADE_DEPTH is `4294967296`, not a number")
+    ]
+    for each in refused {
+        assert (try settings_with([(each.0.clone(), each.1.clone())])).err() == .Some(BadSetting { why: each.2.clone() })
+    }
+    assert settings_with([(LEASE_VAR, "1")])?.lease_secs == 1
+    assert settings_with([(DEPTH_VAR, "2")])?.depth == 2
+}
+
+test "a blank variable is as good as one that isn't set" {
+    let settings = settings_with([("XDG_STATE_HOME", ""), (LEASE_VAR, ""), (DEPTH_VAR, "")])?
+    assert settings.state_dir == "/home/me/.local/state/brigade"
+    assert settings.lease_secs == DEFAULT_LEASE_SECS
+    assert settings.depth == 0
+}
+
+fn agents_dirs(settings: Settings) -> Vec<str> {
+    let hosts: Vec<domain.Host> = [.BuiltIn(.Claude), .BuiltIn(.Codex), .BuiltIn(.Agy)]
+    hosts.map { host => settings.agents_dir(host) ?? "" }
+}
+
+test "each host's agents directory follows the variable that moves it" {
+    assert agents_dirs(settings_with([])?) == ["/home/me/.claude/agents", "/home/me/.codex/agents", "/home/me/.gemini/config/agents"]
+    let moved = settings_with([("CLAUDE_CONFIG_DIR", "/c"), ("CODEX_HOME", "/x")])?
+    assert agents_dirs(moved) == ["/c/agents", "/x/agents", "/home/me/.gemini/config/agents"]
+}
+
+test "Codex's sandbox is known by its first process" {
+    for sandbox in ["codex-linux-sandbox\0--sandbox-policy\0{}\0", "/opt/codex/codex-linux-sandbox\0"] {
+        assert is_codex_sandbox(sandbox)
+    }
+    for other in ["/sbin/init\0splash\0", "sh\0codex-linux-sandbox\0", ""] { assert !is_codex_sandbox(other) }
+}
+
+test "the machine's zone is the one TZ names" {
+    provide { Files } {
+        for each in [("Asia/Kolkata", "Asia/Kolkata"), (":Asia/Kolkata", "Asia/Kolkata")] {
+            assert system_zone(domain.Env.from_pairs([("TZ", each.0.clone())])) == .Some(each.1.clone())
+        }
+        assert system_zone(domain.Env.from_pairs([("TZ", "")])) == .None
+    }
+}

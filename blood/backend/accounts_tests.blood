@@ -1,0 +1,134 @@
+namespace backend
+
+/// Settings for a state directory under `dir`.
+fn settings_in(dir: str) -> Settings {
+    let env = domain.Env.from_pairs([("HOME", dir.clone())])
+    Settings.of(env) catch { _ => assert false }
+}
+
+fn agy() -> domain.AccountName { domain.AccountName.parse("agy") catch { _ => assert false } }
+
+fn no_run_lives(_run: domain.RunId) -> bool { false }
+
+/// Writes `text` where the agy account's state is kept.
+fn keep(settings: Settings, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(settings.accounts_dir())?
+    std.sys.write_text(settings.state_file(agy()), text)?
+}
+
+/// Stores a limit on the agy account, then breaks the file: a limit without the reset this version's
+/// limits have. Returns what the file now holds.
+fn break_state(settings: Settings) -> str needs { std.sys.Fs } fails { ChangeError, std.sys.IoError, std.Malformed } {
+    Update.saved(update_account(settings, agy(), { mut state =>
+        state.record_limit(.Account, "try again later", .Some(9_000), 1_000)
+    }))?
+    let broken = std.sys.Fs.read_text(settings.state_file(agy()))?.replace("\"reset\"", "\"resets\"")
+    keep(settings, broken)?
+    broken
+}
+
+test "a state file that doesn't parse is an error, not an account with no limits" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            let broken = break_state(settings)?
+            let file = settings.state_file(agy())
+
+            let loaded = try load_account(settings, agy())
+            let .Err(unreadable) = loaded else { assert false }
+            assert unreadable.file == file
+            assert "$unreadable".starts_with("can't read the agy account's state in $file: ")
+            // A change would overwrite what the file holds.
+            let changed = update_account(settings, agy(), { mut state => state.record_success("any-model", 2_000) })
+            assert changed == .NotRun(.Unreadable(unreadable))
+            assert std.sys.Fs.read_text(file)? == broken
+        })?
+    }
+}
+
+test "clearing an account whose state can't be read replaces it" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            let _ = break_state(settings)?
+            let cleared = clear_account(settings, agy(), 2_000, no_run_lives)?
+            let .Replaced(unreadable) = cleared else { assert false }
+            assert unreadable.file == settings.state_file(agy())
+            assert load_account(settings, agy())? == domain.AccountState.new()
+            let nothing = domain.Forgot { limits: 0, quotas: 0, used_up_window: false }
+            assert clear_account(settings, agy(), 2_000, no_run_lives)? == .Forgot(nothing)
+        })?
+    }
+}
+
+test "a state file from another version is dropped" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            // 0.12's state had no version, and limits of another shape.
+            let old = r#"{"limit": {"since": 1000, "until": 9000, "retry_at": 9000, "message": "x"}}"#
+            for text in [old, r#"{"version": 3, "limit": "something else"}"#] {
+                keep(settings, text)?
+                assert load_account(settings, agy())? == domain.AccountState.new()
+            }
+        })?
+    }
+}
+
+test "an update that changes nothing writes no state" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            let same = update_account(settings, agy(), { mut state => state.quotas.is_some() })
+            assert same == .Saved(false)
+            assert !std.sys.Fs.exists(settings.state_file(agy()))?
+
+            Update.saved(update_account(settings, agy(), { mut state => state.record_quotas([], 1_000) }))?
+            let kept = load_account(settings, agy())?
+            assert kept.quotas == .Some(domain.QuotaReading { read_at: 1_000, quotas: [] })
+        })?
+    }
+}
+
+test "a change that can't be saved still gives what it returned" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            let seven: u64 = 7
+            let update = update_account(settings, agy(), { mut state =>
+                state.record_quotas([], 1_000)
+                // In the way of the file, as a disk that has filled up is.
+                std.sys.Fs.make_dir_all("${settings.state_file(agy())}/x") catch { _ => assert false }
+                seven
+            })
+            let .Unsaved { value, error } = update else { assert false }
+            assert value == seven
+            assert error.why.starts_with("can't write ${settings.state_file(agy())}: ")
+        })?
+    }
+}
+
+test "a state file that can't be read is unreadable, not empty" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            std.sys.Fs.make_dir_all(settings.state_file(agy()))?
+            let loaded = try load_account(settings, agy())
+            let .Err(unreadable) = loaded else { assert false }
+            assert unreadable.error == "Is a directory (os error 21)"
+        })?
+    }
+}
+
+test "one process at a time reads an account's quotas" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            let .Some(turn) = turn_to_read_quotas(settings, agy())? else { assert false }
+            assert !can_lock("${settings.accounts_dir()}/agy.quotas.lock")
+            // Runs are started and end meanwhile.
+            assert can_lock(settings.lock_file(agy()))
+            FileLock.release(move turn)
+        })?
+    }
+}

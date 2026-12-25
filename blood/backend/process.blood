@@ -1,0 +1,455 @@
+// Process trees and lineages, read from `ps` so the same code works on Linux and macOS.
+//
+// Stopping a harness means stopping everything it started. Codex runs each tool command in a session
+// of its own, out of reach of a signal to the harness's process group, and a command is reparented
+// away from the harness the moment the harness exits. So the process tree is listed before any
+// signal goes out, and every process and process group in it is signalled.
+namespace backend
+
+const SECOND: u64 = 1_000_000_000
+
+/// `ps` gives a process's age in whole seconds.
+const START_SLACK: u64 = 2 * SECOND
+
+const SIGTERM: i32 = 15
+
+pub struct Tree {
+    pids: std.BTreeSet<i32>,
+    groups: std.BTreeSet<i32>,
+    /// Each process's start time as `ps` gives it, which tells a process apart from a later one that
+    /// reused its pid.
+    starts: std.BTreeMap<i32, str>,
+}
+
+/// Why the machine's processes can't be listed.
+@derive(std.Eq)
+pub struct Unlisted {
+    pub why: str,
+}
+
+pub fn Tree.empty() -> Tree {
+    Tree { pids: std.BTreeSet.new<i32>(), groups: std.BTreeSet.new<i32>(), starts: std.BTreeMap.new<i32, str>() }
+}
+
+/// `root` and its descendants as `ps` sees them now.
+pub fn Tree.of(root: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+    Tree.empty().relisted(root)?
+}
+
+/// What there is to stop when `ps` can't be read: `root` and its process group.
+fn Tree.group(root: i32) -> Tree {
+    let tree = Tree.empty()
+    let _ = tree.pids.insert(root)
+    let _ = tree.groups.insert(root)
+    tree
+}
+
+/// `root`, the processes of this tree that are still running, and the descendants of each, as `ps`
+/// sees them now. A process whose parent has exited is found only through this tree.
+pub fn Tree.relisted(tree: Tree, root: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+    let table = process_table()?
+    let children = std.BTreeMap.new<i32, Vec<i32>>()
+    let row_of = std.BTreeMap.new<i32, Row>()
+    for row in table {
+        let siblings = children.get_cloned(row.ppid) ?? []
+        siblings.push(row.pid)
+        children.insert(row.ppid, siblings)
+        row_of.insert(row.pid, row.clone())
+    }
+    let pending = [root].to_vec()
+    for known in tree.saved() {
+        if row_of.get_cloned(known.0) is .Some(row) { if row.start == known.1 { pending.push(known.0) } }
+    }
+    let now = Tree.empty()
+    while (try pending.pop()).ok() is .Some(pid) {
+        if !now.pids.insert(pid) { continue }
+        if row_of.get_cloned(pid) is .Some(row) {
+            let _ = now.groups.insert(row.pgid)
+            now.starts.insert(pid, row.start.clone())
+        }
+        pending.append_cloned(children.get_cloned(pid) ?? [])
+    }
+    // The root's group always counts, even once the root has exited.
+    let _ = now.groups.insert(root)
+    now
+}
+
+fn Tree.merge(mut tree: Tree, other: Tree) {
+    for pid in other.pids.to_vec_cloned() { let _ = tree.pids.insert(pid) }
+    for group in other.groups.to_vec_cloned() { let _ = tree.groups.insert(group) }
+    for known in other.saved() { tree.starts.insert(known.0, known.1.clone()) }
+}
+
+/// The tree's processes with their start times, to save and stop later.
+pub fn Tree.saved(tree: Tree) -> Vec<(i32, str)> { tree.starts.entries_cloned() }
+
+/// SIGKILLs what a harness that is gone left running: its process group `harness`, then whatever of
+/// its saved tree is still running in a session of its own. The group is left alone if its pid now
+/// belongs to a process other than the saved one (a pid isn't reused while its group has members),
+/// and a saved process if its start time no longer matches. A worker can die after starting the
+/// harness and before saving it in a tree. The harness is then known by having started by
+/// `recorded`, when the worker noted its pid, or None once the harness is known to be gone. Returns
+/// how many processes it stopped.
+pub fn kill_left(
+    saved: Vec<(i32, str)>, harness: i32, recorded: Option<std.time.Timestamp>,
+) -> u64 needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { Unlisted } {
+    kill_listed(process_table()?, saved, harness, recorded)
+}
+
+/// `kill_left`, of the processes `table` lists.
+fn kill_listed(
+    table: Vec<Row>, saved: Vec<(i32, str)>, harness: i32, recorded: Option<std.time.Timestamp>,
+) -> u64 needs { std.sys.Clock, std.sys.ProcSys } {
+    let since_recorded: Option<u64> = if saved.any({ each => each.0 == harness }) {
+        // It's in a saved tree, which knows it better.
+        .None
+    } else if recorded is .Some(at) {
+        let since = std.sys.Clock.wall().ns - at.ns
+        .Some(if since < 0 { 0 } else { since.to_u64() })
+    } else {
+        .None
+    }
+    let reused = table.any { row => row.pid == harness && !row.is_in(saved) && !row.started_by_then(since_recorded) }
+    let group: Vec<i32> = []
+    if !reused { for row in table { if row.pgid == harness { group.push(row.pid) } } }
+    if !group.is_empty() { let _ = std.sys.ProcSys.kill(-harness, std.sys.SIGKILL) }
+    let stopped = group.len()
+    for row in table {
+        if row.is_in(saved) && !group.contains(row.pid) {
+            let _ = std.sys.ProcSys.kill(row.pid, std.sys.SIGKILL)
+            stopped += 1
+        }
+    }
+    stopped
+}
+
+/// Sends `signal` to all of it. A process that is already gone just can't be sent one.
+fn Tree.signal(tree: Tree, signal: i32) needs { std.sys.ProcSys } {
+    for group in tree.groups.to_vec_cloned() { let _ = std.sys.ProcSys.kill(-group, signal) }
+    for pid in tree.pids.to_vec_cloned() { let _ = std.sys.ProcSys.kill(pid, signal) }
+}
+
+/// What it took to stop a harness.
+pub struct Stopped {
+    /// It exited on SIGTERM, before it had to be killed.
+    pub on_sigterm: bool,
+    /// Why its processes couldn't be listed, which left only its process group to stop.
+    pub unlisted: Option<Unlisted>,
+}
+
+/// SIGTERM to everything the harness `root` started, then SIGKILL to whatever is left after `grace`
+/// nanoseconds. `root` is this process's child, which is reaped.
+pub fn stop(root: i32, grace: u64) -> Stopped needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } {
+    let unlisted: Option<Unlisted> = .None
+    let tree = Tree.of(root) catch {
+        why => {
+            unlisted = .Some(why)
+            Tree.group(root)
+        }
+    }
+    tree.signal(SIGTERM)
+    let started = std.sys.Clock.now()
+    let on_sigterm = false
+    while std.sys.Clock.now() - started < grace {
+        if reaped(root) is .Ok(.Some(_)) {
+            on_sigterm = true
+            break
+        }
+        std.sys.Clock.sleep(EXIT_POLL)
+    }
+    // Whatever the harness started while it was shutting down.
+    tree.merge(Tree.of(root) catch {
+        why => {
+            unlisted = .Some(why)
+            Tree.group(root)
+        }
+    })
+    tree.signal(std.sys.SIGKILL)
+    if !on_sigterm { let _ = (try wait_for(root)).is_ok() }
+    Stopped { on_sigterm, unlisted }
+}
+
+const WNOHANG: i32 = 1
+
+/// How the child `pid` ended, once it has. It's reaped then, so this is asked only until it says.
+pub fn reaped(pid: i32) -> Result<Option<std.sys.Exit>, std.os.Errno> needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    try {
+        if std.sys.ProcSys.wait(pid, mut status, WNOHANG)? == 0 { .None } else { .Some(std.sys.wait_exit(status.value)) }
+    }
+}
+
+/// Waits for the child `pid` to end, and reaps it.
+pub fn wait_for(pid: i32) -> std.sys.Exit needs { std.sys.ProcSys } fails { std.os.Errno } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    let _ = std.sys.ProcSys.wait(pid, mut status, 0)?
+    std.sys.wait_exit(status.value)
+}
+
+/// How often `run_until` looks whether its program has exited, and `stop` whether its harness has.
+const EXIT_POLL: std.time.Duration = std.time.Duration { ns: 100_000_000 }
+
+/// How often `run_until` lists its program's processes, to know the ones that are left when it exits.
+const RELIST: u64 = 500_000_000
+
+/// How a program `run_until` ran came to its end.
+@derive(std.Eq)
+pub enum Ended<T> {
+    /// It printed the line that answers, and was stopped then.
+    Answered(T),
+    /// It exited without that line, having printed this.
+    Exited { success: bool, stdout: str, stderr: str },
+    TimedOut,
+}
+
+/// Runs `command` until it exits, prints a line on stdout that `answer` makes something of, or
+/// `timeout` nanoseconds run out. Whichever it is, everything it started is killed then, in sessions
+/// of their own too. Two things get past that: a session begun less than `RELIST` before the program
+/// exits, and any session of its own when `ps` can't be read. The program gets `input` on its stdin,
+/// which stays open while it runs. It fails when the program can't start.
+pub fn run_until<T>(
+    command: std.sys.Command, input: Option<str>, answer: str -> Option<T>, timeout: u64,
+) -> Ended<T> needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
+    let started = std.sys.Clock.now()
+    let deadline = started.saturating_add(timeout)
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: if input is .Some(_) { .Pipe } else { .Null }
+        stdout: .Capture
+        stderr: .Capture
+        own_group: true
+        reset_sigpipe: true
+    })?
+    // A program that exits early closes the pipe, and what it printed tells the story.
+    if input is .Some(text) { let _ = (try child.write_all(text)).is_ok() }
+
+    let root = child.pid().to_i32()
+    let tree = Tree.group(root)
+    let listed_at = started
+    let printed = Printed { lines: "", rest: std.bytes.Bytes.new() }
+    let found: Option<T> = .None
+    let exited = false
+    while true {
+        let read = try child.read_stdout_within(mut printed.rest, EXIT_POLL.ns.to_u64())
+        // Its stdout can be closed while it runs on.
+        if read is .Ok(0) { std.sys.Clock.sleep(EXIT_POLL) }
+        found = printed.answered(answer)
+        if found is .Some(_) { break }
+        if has_exited(root) {
+            exited = true
+            break
+        }
+        let now = std.sys.Clock.now()
+        if now >= deadline { break }
+        if now - listed_at >= RELIST {
+            tree = tree.relisted(root) ?? tree
+            listed_at = std.sys.Clock.now()
+        }
+    }
+    // Until the program is reaped, its pid, and so its process group's id, can't go to another
+    // process.
+    let left = tree.relisted(root) ?? Tree.group(root)
+    left.signal(std.sys.SIGKILL)
+    if !exited {
+        std.sys.IoChild.abort(move child)
+        return if found is .Some(told) { .Answered(told) } else { .TimedOut }
+    }
+    let success = (try child.try_wait()).ok() is .Some(.Some(.Code { code: 0 }))
+    let stderr = std.bytes.Bytes.new()
+    let closed = true
+    while closed {
+        match try child.read_stdout_within(mut printed.rest, time_left(deadline)) {
+            .Ok(0) => break
+            .Ok(_) => {}
+            .Err(_) => closed = false
+        }
+    }
+    while closed {
+        match try child.read_stderr_within(mut stderr, time_left(deadline)) {
+            .Ok(0) => break
+            .Ok(_) => {}
+            .Err(_) => closed = false
+        }
+    }
+    std.sys.IoChild.abort(move child)
+    if !closed { return .TimedOut }
+    if printed.answered(answer) is .Some(late) { return .Answered(late) }
+    let last = std.text.from_utf8_lossy(printed.rest.view_of())
+    if answer(last) is .Some(late) { return .Answered(late) }
+    printed.lines.push(last)
+    .Exited { success, stdout: printed.lines.clone(), stderr: std.text.from_utf8_lossy(stderr.view_of()) }
+}
+
+fn time_left(deadline: u64) -> u64 needs { std.sys.Clock } { deadline.saturating_sub(std.sys.Clock.now()) }
+
+/// What a program has printed: the whole lines already looked at, and what came after them.
+struct Printed {
+    lines: str,
+    rest: std.bytes.Bytes,
+}
+
+/// What `answer` makes of the first new line it makes something of.
+fn Printed.answered<T>(mut printed: Printed, answer: str -> Option<T>) -> Option<T> {
+    let read = printed.rest.view_of().to_vec()
+    let from: u64 = 0
+    let found: Option<T> = .None
+    for i in 0..read.len() {
+        if read[i] != '\n' { continue }
+        let line = std.text.from_utf8_lossy(read[from..i + 1])
+        from = i + 1
+        found = answer(line)
+        if found is .Some(_) { break }
+        printed.lines.push(line)
+    }
+    printed.rest.clear()
+    printed.rest.push_bytes(read[from..read.len()])
+    found
+}
+
+/// Whether the child `pid` has exited, leaving it unreaped.
+fn has_exited(pid: i32) -> bool needs { std.sys.ProcSys } {
+    (try std.sys.peek_child_exit(pid)).ok() is .Some(.Some(_))
+}
+
+pub fn is_alive(pid: i32) -> bool needs { std.sys.ProcSys } {
+    match try std.sys.ProcSys.send_signal(pid, 0) {
+        .Ok(_) => true
+        .Err(e) => e.code == std.os.EPERM
+    }
+}
+
+/// The signals this process was sent instead of being ended by them.
+pub linear struct SignalTrap {
+    priv watcher: std.sys.SignalWatcher,
+    priv last: Option<std.sys.Signal>,
+}
+
+/// Traps `signals` until it's released. Set it before starting a thread, which would otherwise still
+/// end the process on one.
+pub fn SignalTrap.set(
+    signals: Vec<std.sys.Signal>,
+) -> SignalTrap needs { std.sys.Signals } fails { std.sys.IoError } {
+    SignalTrap { watcher: std.sys.Signals.open(signals)?, last: .None }
+}
+
+/// The latest signal trapped so far.
+pub fn SignalTrap.signal(mut trap: SignalTrap) -> Option<std.sys.Signal> needs { std.sys.Signals } {
+    while (try std.sys.Signals.try_recv(trap.watcher)).ok() is .Some(.Some(signal)) { trap.last = .Some(signal) }
+    trap.last
+}
+
+pub fn SignalTrap.release(move trap: SignalTrap) needs { std.sys.Signals } {
+    let SignalTrap { watcher, last: _ } = move trap
+    let _ = (try std.sys.Signals.close(move watcher)).is_ok()
+}
+
+/// Whoever started this process, and whoever started them, as (pid, parent) links. A waiter compares
+/// it against the live table: when a link breaks, the caller is gone even if the shell in between
+/// survived. Claude Code runs Bash through a process of its own, so a killed host can leave the shell
+/// alive and reparented while the waiter's own parent never changes.
+pub struct Lineage {
+    links: Vec<(i32, i32)>,
+}
+
+const LINEAGE_DEPTH: u64 = 3
+
+pub fn Lineage.of_self() -> Lineage needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+    let parents = parents()?
+    let links: Vec<(i32, i32)> = []
+    let pid = std.sys.Process.pid().to_i32()
+    while links.len() < LINEAGE_DEPTH {
+        let ppid = parents.get_cloned(pid) ?? 0
+        if ppid <= 1 { break }
+        links.push((pid, ppid))
+        pid = ppid
+    }
+    Lineage { links }
+}
+
+pub fn Lineage.is_broken(lineage: Lineage) -> bool needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+    let parents = parents()?
+    lineage.links.any { link => parents.get_cloned(link.0) != .Some(link.1) }
+}
+
+fn parents() -> std.BTreeMap<i32, i32> needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+    let parents = std.BTreeMap.new<i32, i32>()
+    for row in process_table()? { parents.insert(row.pid, row.ppid) }
+    parents
+}
+
+struct Row {
+    pid: i32,
+    ppid: i32,
+    pgid: i32,
+    /// The least it can have been running for once `ps` was done, in nanoseconds, to the second. None
+    /// when `ps` prints something else.
+    age: Option<u64>,
+    start: str,
+}
+
+fn Row.is_in(row: Row, saved: Vec<(i32, str)>) -> bool { saved.any { each => each.0 == row.pid && each.1 == row.start } }
+
+/// Whether it can have been running for `since` nanoseconds. Nothing is known to have without it.
+fn Row.started_by_then(row: Row, since: Option<u64>) -> bool {
+    if since is .Some(least) { if row.age is .Some(age) { return age.saturating_add(START_SLACK) >= least } }
+    false
+}
+
+fn process_table() -> Vec<Row> needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+    listed_by(std.sys.command("ps"))?
+}
+
+fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+    let command = ps.clone()
+    for arg in ["-A", "-o", "pid=,ppid=,pgid=,etime=,lstart="] { command.args.push(arg.clone()) }
+    let started = std.sys.Clock.now()
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Capture
+        stderr: .Capture
+        own_group: false
+        reset_sigpipe: true
+    }) catch { e => fail Unlisted { why: "can't run ps: ${in_words(e)}" } }
+    let ps_pid = child.pid().to_i32()
+    let output = std.sys.IoChild.close(move child) catch { e => fail Unlisted { why: "can't run ps: ${in_words(e)}" } }
+    let took = std.sys.Clock.now() - started
+    if !(output.status is .Code { code: 0 }) { fail Unlisted { why: "ps failed: ${output.stderr.trim()}" } }
+    let table: Vec<Row> = []
+    for line in output.stdout.lines() { if row_in(line) is .Some(row) { table.push(row.clone()) } }
+    // On a busy machine `ps` can be done long after it read the ages. The age it gives itself says
+    // when it read them, to the second.
+    let since_read: u64 = 0
+    for row in table {
+        if row.pid == ps_pid { if row.age is .Some(age) { since_read = took.saturating_sub(age + SECOND) } }
+    }
+    table.map { row => Row { age: row.age.map { move age => age + since_read }, ..row.clone() } }
+}
+
+fn row_in(line: str) -> Option<Row> {
+    let fields = std.text.split_whitespace(line)
+    if fields.len() < 4 { return .None }
+    .Some(Row {
+        pid: whole(fields[0])?
+        ppid: whole(fields[1])?
+        pgid: whole(fields[2])?
+        age: elapsed(fields[3])
+        start: std.text.join(fields.slice(4, fields.len()), " ")
+    })
+}
+
+/// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`, in nanoseconds.
+fn elapsed(etime: str) -> Option<u64> {
+    let days: u64 = 0
+    let clock = etime.clone()
+    if (try std.text.split_once(etime, "-")).ok() is .Some(halves) {
+        days = (try std.num.parse_u64(halves.before)).ok()?
+        clock = halves.after.clone()
+    }
+    let parts = clock.split(":")
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    let secs: u64 = if parts.len() == 3 { days * 24 } else { days * 24 * 60 }
+    for i in 0..parts.len() {
+        let part = (try std.num.parse_u64(parts[i])).ok()?
+        secs = if i == 0 { secs + part } else { secs * 60 + part }
+    }
+    .Some(secs * SECOND)
+}

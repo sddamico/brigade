@@ -34,3 +34,17 @@ fn code_of(kind: std.sys.IoKind) -> Option<i32> {
         .UnexpectedEof => .None
     }
 }
+
+/// What the file `path` says, or None when there isn't one.
+pub fn text_in(path: str) -> Option<str> needs { std.sys.Fs } fails { domain.FileError } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return .None }
+            fail domain.FileError { path: path.clone(), error: in_words(std.sys.IoError { kind, path: "" }) }
+        }
+        std.Malformed { .. } => {
+            fail domain.FileError { path: path.clone(), error: "stream did not contain valid UTF-8" }
+        }
+    }
+    .Some(text)
+}

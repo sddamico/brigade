@@ -13,11 +13,11 @@ const PR_SET_PDEATHSIG: i32 = 1
 /// worker starts a harness through brigade itself.
 pub fn launch(argv: Vec<str>) needs { Native, std.sys.Env, std.sys.ProcSys } fails { std.os.Errno } {
     if std.os.target() is .Linux { Native.prctl(PR_SET_PDEATHSIG, std.sys.SIGKILL.to_u64())? }
-    let _ = std.sys.ProcSys.execve(argv[0], argv, environment())?
+    let _ = std.sys.ProcSys.execve(argv[0], argv, exec_environment())?
 }
 
 /// This process's environment as `execve` takes it. A variable that isn't UTF-8 is left out.
-fn environment() -> Vec<str> needs { std.sys.Env } {
+fn exec_environment() -> Vec<str> needs { std.sys.Env } {
     let entries: Vec<str> = []
     for entry in std.sys.Env.vars_bytes() {
         if (try entry.key.to_str()).ok() is .Some(key) {

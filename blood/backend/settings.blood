@@ -1,0 +1,175 @@
+// What brigade reads from its environment, in one place.
+namespace backend
+
+/// Runs started by a brigade worker are one level deeper than their parent. Past this depth brigade
+/// refuses, so a team can't fan out without bound.
+pub const MAX_DEPTH: u32 = 2
+
+pub const DEPTH_VAR: str = "BRIGADE_DEPTH"
+pub const LEASE_VAR: str = "BRIGADE_LEASE_SECS"
+
+/// The variables `Settings` reads beyond HOME, apart from CODEX_SANDBOX, which Codex sets only for
+/// the commands it sandboxes. A host that starts MCP servers with few variables, as Codex does, is
+/// asked to pass these; without the depth, a server inside a run would start runs that nest without
+/// bound.
+pub const PASSED_VARS: [str; 6] = [
+    "XDG_CONFIG_HOME", "XDG_STATE_HOME", DEPTH_VAR, LEASE_VAR, "CLAUDE_CONFIG_DIR", "CODEX_HOME"
+]
+
+/// How long a run survives with nobody waiting on it. Forwarders wait again within seconds of a wait
+/// slice ending, so only a stopped waiter lets it lapse.
+pub const DEFAULT_LEASE_SECS: u64 = 90
+
+pub struct Settings {
+    pub env: domain.Env,
+    /// The machine's zone, which brigade reads local times in. A harness's reset time that names
+    /// another zone isn't read. None when it can't be told.
+    pub local_zone: Option<str>,
+    pub roster_file: str,
+    pub state_dir: str,
+    pub depth: u32,
+    pub lease_secs: u64,
+    pub home: str,
+    /// Where each built-in harness finds the user's own subagents.
+    claude_agents_dir: str,
+    codex_agents_dir: str,
+    agy_agents_dir: str,
+    /// Whether brigade is running inside Codex's sandbox, where a detached run dies with the shell
+    /// call that started it, and a harness may not reach its API.
+    pub in_codex_sandbox: bool,
+}
+
+/// What brigade can't start with, as a sentence.
+@derive(std.Eq)
+pub struct BadSetting {
+    pub why: str,
+}
+
+/// The process's environment variables. One that isn't UTF-8 is left out.
+pub fn environment() -> domain.Env needs { std.sys.Env } {
+    let pairs: Vec<(str, str)> = []
+    for entry in std.sys.Env.vars_bytes() {
+        if (try entry.key.to_str()).ok() is .Some(key) {
+            if (try entry.value.to_str()).ok() is .Some(value) { pairs.push((key.clone(), value.clone())) }
+        }
+    }
+    domain.Env.from_pairs(pairs)
+}
+
+/// The settings `env` gives, on the machine as it is.
+pub fn Settings.read(env: domain.Env) -> Settings needs { Files, std.sys.Fs } fails { BadSetting } {
+    let settings = Settings.of(env)?
+    // A run's cwd is resolved through symlinks, so worktree paths under the state dir have to be
+    // too, or they never match.
+    settings.state_dir = std.sys.Fs.resolve(settings.state_dir) ?? settings.state_dir.clone()
+    settings.local_zone = system_zone(env)
+    settings.in_codex_sandbox = settings.in_codex_sandbox || in_codex_linux_sandbox()
+    settings
+}
+
+/// The settings `env` gives by itself, with no look at the machine.
+pub fn Settings.of(env: domain.Env) -> Settings fails { BadSetting } {
+    let Some(home) = set(env, "HOME") else { fail BadSetting { why: "HOME is not set" } }
+    let config = set(env, "XDG_CONFIG_HOME") ?? std.path.join(home, ".config")
+    let state = set(env, "XDG_STATE_HOME") ?? std.path.join(home, ".local/state")
+    let claude = set(env, "CLAUDE_CONFIG_DIR") ?? std.path.join(home, ".claude")
+    let codex = set(env, "CODEX_HOME") ?? std.path.join(home, ".codex")
+    Settings {
+        env: env.clone()
+        local_zone: .None
+        roster_file: std.path.join(config, "brigade/roster.toml")
+        state_dir: std.path.join(state, "brigade")
+        depth: depth_in(env)?
+        lease_secs: lease_in(env)?
+        claude_agents_dir: std.path.join(claude, "agents")
+        codex_agents_dir: std.path.join(codex, "agents")
+        // agy only looks at the top of this directory, not in subdirectories.
+        agy_agents_dir: std.path.join(home, ".gemini/config/agents")
+        // Codex sets CODEX_SANDBOX=seatbelt for a command it runs in its macOS sandbox. Not
+        // CODEX_SANDBOX_NETWORK_DISABLED: Codex keeps that one for commands the user approved to run
+        // outside the sandbox, too.
+        in_codex_sandbox: set(env, "CODEX_SANDBOX") == .Some("seatbelt")
+        home
+    }
+}
+
+/// A variable that's there and isn't blank.
+fn set(env: domain.Env, name: str) -> Option<str> {
+    let value = env.get(name)?
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+fn depth_in(env: domain.Env) -> u32 fails { BadSetting } {
+    let Some(value) = set(env, DEPTH_VAR) else { return 0 }
+    let depth = std.num.parse_u64(value) ?? std.u64.MAX
+    if depth > std.u32.MAX.to_u64() { fail BadSetting { why: "$DEPTH_VAR is `$value`, not a number" } }
+    depth.to_u32()
+}
+
+/// A lease of 0 lapses at the first second boundary, however often it's renewed.
+fn lease_in(env: domain.Env) -> u64 fails { BadSetting } {
+    let Some(value) = set(env, LEASE_VAR) else { return DEFAULT_LEASE_SECS }
+    let secs = std.num.parse_u64(value) ?? 0
+    if secs == 0 { fail BadSetting { why: "$LEASE_VAR is `$value`, not a whole number of seconds above 0" } }
+    secs
+}
+
+/// Where `host` finds the user's own subagents. A custom harness names its own directory, where `~/`
+/// and `$VAR` expand.
+pub fn Settings.agents_dir(settings: Settings, host: domain.Host) -> str fails { domain.UnsetVar } {
+    match host {
+        .BuiltIn(.Claude) => settings.claude_agents_dir.clone()
+        .BuiltIn(.Codex) => settings.codex_agents_dir.clone()
+        .BuiltIn(.Agy) => settings.agy_agents_dir.clone()
+        .Custom { name, spec } => {
+            let needed_by = domain.NeededBy.Harness(name.clone())
+            let dir = needed_by.expand(spec.agents_dir, settings.env)?
+            match (try std.text.strip_prefix(dir, "~/")).ok() {
+                .Some(rest) => std.path.join(settings.home, rest)
+                .None => dir
+            }
+        }
+    }
+}
+
+pub fn Settings.runs_dir(settings: Settings) -> str { std.path.join(settings.state_dir, "runs") }
+
+pub fn Settings.worktrees_dir(settings: Settings) -> str { std.path.join(settings.state_dir, "worktrees") }
+
+/// The file calls Blood's `std` leaves out.
+pub shareable extern service Files {
+    fn readlink(path: std.ffi.CStr, mut into: [u8]) -> i64 = "readlink";
+}
+
+/// This machine's time zone name ("America/New_York"), as the C library finds it: from $TZ, or else
+/// from where /etc/localtime links into the zoneinfo database. None when it can't tell.
+fn system_zone(env: domain.Env) -> Option<str> needs { Files } {
+    if env.get("TZ") is .Some(tz) {
+        let zone = tz
+        while zone.starts_with(":") { zone = zone[1..zone.len()].clone() }
+        return if zone.is_empty() { .None } else { .Some(zone) }
+    }
+    let into: [u8; 1024] = [0; 1024]
+    let read = Files.readlink(c"/etc/localtime", mut into)
+    if read <= 0 { return .None }
+    let target = std.text.from_utf8_lossy(into[0..read.to_u64()])
+    let halves = (try std.text.split_once(target, "zoneinfo/")).ok()?
+    .Some(halves.after.clone())
+}
+
+/// Whether this process is inside Codex's Linux sandbox, which runs each command in a pid namespace
+/// of its own with `codex-linux-sandbox` as its process 1. Everything in the namespace ends with
+/// that command. A command the user approved to run unsandboxed isn't in one, though Codex still
+/// sets its sandbox variables for it.
+fn in_codex_linux_sandbox() -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.read("/proc/1/cmdline") {
+        .Ok(cmdline) => is_codex_sandbox(cmdline)
+        .Err(_) => false
+    }
+}
+
+/// Whether a process's command line, as `/proc` gives it, is the sandbox's.
+fn is_codex_sandbox(cmdline: [u8]) -> bool {
+    let program = std.text.from_utf8_lossy(cmdline).split("\0")[0].split("/")
+    program[program.len() - 1] == "codex-linux-sandbox"
+}

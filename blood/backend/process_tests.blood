@@ -1,0 +1,254 @@
+namespace backend
+
+const SOON: u64 = 60 * SECOND
+
+fn sh(script: str) -> std.sys.Command {
+    let command = std.sys.command("sh")
+    command.args.push("-c")
+    command.args.push(script.clone())
+    command
+}
+
+/// Starts `command` in a process group of its own, as a harness is, and gives its pid.
+fn start(command: std.sys.Command) -> i32 needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Null
+        stderr: .Null
+        own_group: true
+        reset_sigpipe: true
+    })?
+    let pid = child.pid().to_i32()
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(e) => {
+            let std.sys.IoDetachError { child: kept, error } = move e
+            std.sys.IoChild.abort(move kept)
+            fail error
+        }
+    }
+    pid
+}
+
+/// Kills and reaps a child `start` started.
+fn finish(pid: i32) needs { std.sys.ProcSys } {
+    let _ = std.sys.ProcSys.kill(pid, std.sys.SIGKILL)
+    let _ = try wait_for(pid)
+}
+
+fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+
+fn wait_until_gone(pid: i32) -> bool needs { std.sys.Clock, std.sys.ProcSys } {
+    let from = std.sys.Clock.now()
+    while is_alive(pid) {
+        if std.sys.Clock.now() - from > 10 * SECOND { return false }
+        pause(20)
+    }
+    true
+}
+
+fn earlier(than: std.time.Timestamp, secs: i64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: than.ns - secs * 1_000_000_000 }
+}
+
+test "a harness its worker never saved in a tree is stopped unless its pid was reused" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let pid = start(sh("exec sleep 30"))?
+        let now = std.sys.Clock.wall()
+        assert kill_left([], pid, .Some(earlier(now, 60)))? == 0
+        assert kill_left([], pid, .None)? == 0
+        assert kill_left([(pid, "another start")], pid, .Some(now))? == 0
+        assert reaped(pid) is .Ok(.None)
+
+        assert kill_left([(std.i32.MAX, "left by an earlier attempt")], pid, .Some(now))? == 1
+        assert wait_for(pid)? == .Signal { number: 9 }
+    }
+}
+
+/// How many processes `kill_listed` stops for a harness started `late` seconds after its worker noted
+/// the pid, when `script` runs `ps`.
+fn stopped_by(
+    script: str, late: i64,
+) -> u64 needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError, Unlisted } {
+    let recorded = earlier(std.sys.Clock.wall(), late)
+    let pid = start(sh("exec sleep 30"))?
+    let table = try listed_by(sh_ps(script))
+    let stopped = table.map { move rows => kill_listed(rows, [], pid, .Some(recorded)) }
+    finish(pid)
+    stopped?
+}
+
+test "a harness is told from a later process with its pid, however long ps takes" {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+        let slow_to_end = r#"ps "$@"; sleep 4"#
+        let slow_to_start = r#"sleep 4; ps "$@""#
+        let cases: Vec<(str, i64)> = [(slow_to_end.clone(), 0), (slow_to_end, 3), (slow_to_start, 3)]
+        let stopped = std.tasks.par_map(cases, { each => (try stopped_by(each.0, each.1)).ok() })
+        assert stopped == [.Some(1), .Some(0), .Some(0)]
+    }
+}
+
+/// `script`, which runs `ps` as `ps "$@"`.
+fn sh_ps(script: str) -> std.sys.Command {
+    let command = sh(script)
+    command.args.push("sh")
+    command
+}
+
+test "a ps that fails or isn't there says why nothing is listed" {
+    provide { std.sys.Host } {
+        let failed = (try listed_by(sh_ps("echo no such option >&2; exit 1"))).err()
+        assert failed == .Some(Unlisted { why: "ps failed: no such option" })
+        let missing = (try listed_by(std.sys.command("no-such-ps"))).err()
+        assert missing == .Some(Unlisted { why: "can't run ps: No such file or directory (os error 2)" })
+    }
+}
+
+test "the elapsed time ps prints is read" {
+    let secs: Vec<(str, u64)> = [("00:07", 7), ("12:34", 754), ("01:02:03", 3_723), ("9-07:42:34", 805_354)]
+    for each in secs { assert elapsed(each.0) == .Some(each.1 * SECOND) }
+    for odd in ["-", "", "7", "a:07", "1:2:3:4"] { assert elapsed(odd) == .None }
+}
+
+/// A harness that does `on_term` when it's told to stop, once it's ready to.
+fn harness(
+    dir: str, on_term: str,
+) -> i32 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let command = sh("trap '$on_term' TERM; touch up; while :; do sleep 0.05; done")
+    command.cwd = dir.clone()
+    let pid = start(command)?
+    while !std.sys.Fs.exists(std.path.join(dir, "up"))? { pause(20) }
+    pid
+}
+
+test "a harness told to stop gets time to tidy up" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let dir = std.r#test.TempDir.with_prefix("brigade")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let pid = harness(dir.path(), "sleep 0.5; touch tidied; exit")?
+        let stopped = stop(pid, SOON)
+        assert stopped.on_sigterm
+        assert stopped.unlisted == .None
+        assert std.sys.Fs.exists(std.path.join(dir.path(), "tidied"))?
+    }
+}
+
+test "what a harness starts while it stops is stopped too" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let dir = std.r#test.TempDir.with_prefix("brigade")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        // In a session of its own, out of reach of a signal to the harness's group.
+        let on_term = r#"python3 -c "import os, time; os.setsid(); open(\"away\", \"w\"); time.sleep(60)" & echo $! > late"#
+        let pid = harness(dir.path(), on_term)?
+        let stopped = stop(pid, 3 * SECOND)
+        assert !stopped.on_sigterm
+        assert std.sys.Fs.exists(std.path.join(dir.path(), "away"))?
+        let late = std.sys.Fs.read_text(std.path.join(dir.path(), "late"))?
+        assert wait_until_gone(std.num.parse_i64(late.trim())?.to_i32())
+    }
+}
+
+test "a relisted tree keeps a known process only while it's still the same one" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let known = start(sh("exec sleep 30"))?
+        let root = start(sh("exec sleep 30"))?
+        let kept = try Tree.of(known)?.relisted(root)
+        let stale = Tree.empty()
+        stale.starts.insert(known, "another start")
+        let reused = try stale.relisted(root)
+        finish(known)
+        finish(root)
+        let both = if known < root { [known, root] } else { [root, known] }
+        let kept_tree = kept?
+        assert kept_tree.pids.to_vec_cloned() == both
+        assert kept_tree.groups.to_vec_cloned() == both
+        let without_it = reused?
+        assert without_it.pids.to_vec_cloned() == [root]
+        assert without_it.groups.to_vec_cloned() == [root]
+    }
+}
+
+fn number(line: str) -> Option<i64> { (try std.num.parse_i64(line.trim())).ok() }
+
+fn nothing(line: str) -> Option<i64> { .None }
+
+test "a program is stopped at the line that answers, with its stdin open until then" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        // It would exit without answering if its stdin closed after the question.
+        let script = r#"exec 3<&0; read question; echo noise; (read more <&3; kill $$) &
+                        sleep 1; echo "$question"; wait"#
+        assert run_until(sh(script), .Some("42\n"), number, SOON)? == .Answered(42)
+    }
+}
+
+test "an answer a program exits right after still counts" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        for script in ["echo 7", "printf 7"] {
+            assert run_until(sh(script), .None, number, SOON)? == .Answered(7)
+        }
+    }
+}
+
+test "a program that exits without an answer gives all it printed" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let ended = run_until(sh("echo one; echo two; echo why >&2; exit 3"), .None, nothing, SOON)?
+        assert ended == .Exited { success: false, stdout: "one\ntwo\n", stderr: "why\n" }
+        let long = run_until(sh("seq 1 200000; echo done >&2"), .None, nothing, SOON)?
+        let .Exited { success, stdout, stderr } = long else { assert false }
+        assert success
+        assert stdout.len() == 1_288_895
+        assert stdout.ends_with("\n200000\n")
+        assert stderr == "done\n"
+    }
+}
+
+test "a program that says nothing runs out of time, whether or not it closed its output" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        for script in ["exec sleep 30", "exec >&- 2>&-; exec sleep 30"] {
+            let from = std.sys.Clock.now()
+            assert run_until(sh(script), .None, nothing, SECOND)? == .TimedOut
+            assert std.sys.Clock.now() - from < 20 * SECOND
+        }
+    }
+}
+
+test "a program that can't start says so" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let started = try run_until(std.sys.command("no-such-program"), .None, nothing, SECOND)
+        let .Err(e) = started else { assert false }
+        assert e.kind == .NotFound
+    }
+}
+
+test "a program is stopped with what it started in a session of its own" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let program = std.sys.command("python3")
+        program.args.push("-c")
+        program.args.push("import os, time\nif os.fork() == 0:\n    os.setsid()\n    print(os.getpid(), flush=True)\ntime.sleep(60)")
+        let .Answered(away) = run_until(program, .None, number, SOON)? else { assert false }
+        assert wait_until_gone(away.to_i32())
+    }
+}
+
+test "a lineage is broken once a link of it isn't there" {
+    provide { std.sys.Host } {
+        let lineage = Lineage.of_self()?
+        assert !lineage.is_broken()?
+        assert !lineage.links.is_empty()
+        let moved = Lineage { links: [(std.sys.Process.pid().to_i32(), std.i32.MAX)] }
+        assert moved.is_broken()?
+    }
+}
+
+test "a trap tells the latest signal that arrived, again and again" {
+    provide { std.sys.Signals.Test } {
+        let trap = SignalTrap.set([.Int, .Term])?
+        assert trap.signal() == .None
+        std.sys.Signals.TestControl.inject(.Int)
+        std.sys.Signals.TestControl.inject(.Term)
+        for _ in 0..2 { assert trap.signal() == .Some(.Term) }
+        std.sys.Signals.TestControl.inject(.Int)
+        assert trap.signal() == .Some(.Int)
+        SignalTrap.release(move trap)
+    }
+}

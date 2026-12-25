@@ -1,0 +1,129 @@
+// The time brigade's rules read, and conversions between epoch seconds and local or UTC times.
+namespace backend
+
+pub const DAY_SECS: u64 = 24 * 60 * 60
+
+/// A time as C's `struct tm` has it, with its fields in glibc's and macOS's order.
+@repr(C)
+@derive(Copy)
+struct BrokenDown {
+    sec: i32,
+    min: i32,
+    hour: i32,
+    day: i32,
+    /// Counted from 0.
+    month: i32,
+    /// Counted from 1900.
+    year: i32,
+    weekday: i32,
+    yearday: i32,
+    /// Below 0 for a time whose zone's clock change is to be looked up.
+    is_dst: i32,
+    zone_offset: i64,
+    zone_name: u64,
+}
+
+/// The C library's calendar. brigade reads local times as every other program on the machine does,
+/// whatever $TZ holds.
+pub shareable extern service Calendar {
+    fn localtime(@ptr at: [i64], mut parts: BrokenDown) -> u64 = "localtime_r";
+    fn gmtime(@ptr at: [i64], mut parts: BrokenDown) -> u64 = "gmtime_r";
+    fn mktime(mut parts: BrokenDown) -> i64 = "mktime";
+    fn timegm(mut parts: BrokenDown) -> i64 = "timegm";
+    fn strftime(mut into: [u8], format: std.ffi.CStr, parts: BrokenDown) -> u64 = "strftime";
+}
+
+fn BrokenDown.zero() -> BrokenDown {
+    BrokenDown {
+        sec: 0
+        min: 0
+        hour: 0
+        day: 0
+        month: 0
+        year: 0
+        weekday: 0
+        yearday: 0
+        is_dst: 0
+        zone_offset: 0
+        zone_name: 0
+    }
+}
+
+/// The time in epoch seconds.
+pub fn now() -> u64 needs { std.sys.Clock } { since_epoch(std.sys.Clock.wall().ns / 1_000_000_000) ?? 0 }
+
+fn since_epoch(secs: i64) -> Option<u64> { if secs < 0 { .None } else { .Some(secs.to_u64()) } }
+
+fn broken_down(epoch: u64, utc: bool) -> BrokenDown needs { Calendar } {
+    let at = [if epoch > std.i64.MAX.to_u64() { 0 } else { epoch.to_i64() }]
+    let parts = BrokenDown.zero()
+    let _ = if utc { Calendar.gmtime(at, mut parts) } else { Calendar.localtime(at, mut parts) }
+    parts
+}
+
+/// The local (year, 0-based month, day) of an epoch time.
+pub fn local_date(epoch: u64) -> (i32, i32, i32) needs { Calendar } {
+    let parts = broken_down(epoch, false)
+    (parts.year.saturating_add(1900), parts.month, parts.day)
+}
+
+/// The epoch time of a local one, whose `month` counts from 0.
+pub fn local_epoch(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> Option<u64> needs { Calendar } {
+    let parts = BrokenDown.zero()
+    parts.year = year.saturating_sub(1900)
+    parts.month = month
+    parts.day = day
+    parts.hour = hour
+    parts.min = minute
+    parts.is_dst = -1
+    since_epoch(Calendar.mktime(mut parts))
+}
+
+/// The next time the local clock reads `hour:minute`, at `now` or after. The next day's comes from
+/// the calendar, since adding a day's seconds lands an hour off across a DST change.
+pub fn next_local(hour: i32, minute: i32, now: u64) -> Option<u64> needs { Calendar } {
+    let date = local_date(now)
+    let today = local_epoch(date.0, date.1, date.2, hour, minute)?
+    if today >= now { return .Some(today) }
+    local_epoch(date.0, date.1, date.2 + 1, hour, minute)
+}
+
+/// An RFC 3339 UTC time, "2026-12-03T12:42:51Z", as agy reports resets. One with an offset instead
+/// of the `Z` isn't read.
+pub fn utc_epoch(text: str) -> Option<u64> needs { Calendar } {
+    let Some(utc) = (try std.text.strip_suffix(text, "Z")).ok() else { return .None }
+    let Some(halves) = (try std.text.split_once(utc, "T")).ok() else { return .None }
+    let date = halves.before.split("-")
+    let time = halves.after.replace(".", ":").split(":")
+    if date.len() < 3 || time.len() < 3 { return .None }
+    let parts = BrokenDown.zero()
+    parts.year = whole(date[0])?.saturating_sub(1900)
+    parts.month = whole(date[1])?.saturating_sub(1)
+    parts.day = whole(date[2])?
+    parts.hour = whole(time[0])?
+    parts.min = whole(time[1])?
+    parts.sec = whole(time[2])?
+    since_epoch(Calendar.timegm(mut parts))
+}
+
+fn whole(digits: str) -> Option<i32> {
+    let n = (try std.num.parse_i64(digits)).ok()?
+    if n < std.i32.MIN.to_i64() || n > std.i32.MAX.to_i64() { .None } else { .Some(n.to_i32()) }
+}
+
+/// "2026-11-28 00:43:07", for log lines.
+pub fn local_timestamp(epoch: u64) -> str needs { Calendar } {
+    formatted(broken_down(epoch, false), c"%Y-%m-%d %H:%M:%S")
+}
+
+/// A time as the user's clock shows it: "2026-11-27 00:09 EST".
+pub fn local_time(epoch: u64) -> str needs { Calendar } { formatted(broken_down(epoch, false), c"%Y-%m-%d %H:%M %Z") }
+
+/// ISO 8601 in UTC, as MCP's event timestamps are.
+pub fn utc_timestamp(epoch: u64) -> str needs { Calendar } { formatted(broken_down(epoch, true), c"%Y-%m-%dT%H:%M:%SZ") }
+
+fn formatted(parts: BrokenDown, format: std.ffi.CStr) -> str needs { Calendar } {
+    let into: [u8; 64] = [0; 64]
+    let written = Calendar.strftime(mut into, format, parts)
+    std.text.from_utf8_lossy(into[0..written])
+}

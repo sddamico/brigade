@@ -1,0 +1,128 @@
+// Each account's state file, which one process at a time changes. The rules for what is in it are the
+// domain's, in limits.blood.
+namespace backend
+
+/// What `clear_account` did to an account's stored state.
+@derive(std.Eq)
+pub enum Cleared {
+    Forgot(domain.Forgot),
+    /// The state couldn't be read, so a fresh one took its place.
+    Replaced(domain.UnreadableState),
+}
+
+/// Why an account's state couldn't be changed.
+@derive(std.Eq)
+pub enum ChangeError {
+    Unreadable(domain.UnreadableState),
+    /// Its file couldn't be locked or written.
+    File(FileFault),
+}
+
+/// What an `update_account` came to.
+@derive(std.Eq)
+pub enum Update<T> {
+    /// The state couldn't be locked or read, so the change never ran.
+    NotRun(ChangeError),
+    /// The change ran and what it changed, if anything, is in the file. With what the change
+    /// returned.
+    Saved(T),
+    /// The change ran and returned `value`, but the file doesn't have it.
+    Unsaved { value: T, error: FileFault },
+}
+
+/// What the change returned, for a caller that can only go on once the file has it.
+pub fn Update.saved<T>(move update: Update<T>) -> T fails { ChangeError } {
+    match move update {
+        .Saved(value) => value
+        .NotRun(error) => fail error
+        .Unsaved { error, .. } => fail ChangeError.File(error)
+    }
+}
+
+/// The turn to read the account's quotas, held while it's read, so runs waiting on one limit don't
+/// all read them at once. None while another process has it.
+pub fn turn_to_read_quotas(
+    settings: Settings, account: domain.AccountName,
+) -> Option<FileLock> needs { std.sys.Fs } fails { FileFault } {
+    try_lock("${settings.accounts_dir()}/$account.quotas.lock")?
+}
+
+/// The account's state as stored. An account with no file has the default state, and so does one
+/// whose file another brigade version wrote.
+pub fn load_account(
+    settings: Settings, account: domain.AccountName,
+) -> domain.AccountState needs { std.sys.Fs } fails { domain.UnreadableState } {
+    let file = settings.state_file(account)
+    let text = text_in(file) catch {
+        e => fail domain.UnreadableState { account: account.clone(), file: file.clone(), error: e.error.clone() }
+    }
+    let .Some(text) = text else { return domain.AccountState.new() }
+    stored.read_account(text) catch {
+        e => fail domain.UnreadableState { account: account.clone(), file: file.clone(), error: e.why.clone() }
+    }
+}
+
+fn save_account(
+    settings: Settings, account: domain.AccountName, state: domain.AccountState,
+) needs { std.sys.Fs } fails { FileFault } {
+    write_atomic(settings.state_file(account), stored.write_account(state))?
+}
+
+/// Changes an account's stored state in one step, under the account's lock: loads it, runs `change`
+/// on it, and saves it if `change` changed it. Whatever must not interleave with another process's
+/// change to the account, such as taking one of its slots, goes in `change`.
+pub fn update_account<T>(
+    settings: Settings, account: domain.AccountName, change: |mut domain.AccountState| -> T,
+) -> Update<T> needs { std.sys.Fs } {
+    let held = lock(settings.lock_file(account)) catch { e => return .NotRun(.File(e)) }
+    defer FileLock.release(move held)
+    let state = load_account(settings, account) catch { e => return .NotRun(.Unreadable(e)) }
+    changed(settings, account, state, change)
+}
+
+/// Runs `change` on the account's state, loaded under its lock, and saves the state if it changed.
+fn changed<T>(
+    settings: Settings,
+    account: domain.AccountName,
+    state: domain.AccountState,
+    change: |mut domain.AccountState| -> T,
+) -> Update<T> needs { std.sys.Fs } {
+    let now = state.clone()
+    let value = change(mut now)
+    if now == state { return .Saved(value) }
+    match try save_account(settings, account, now) {
+        .Ok(_) => .Saved(value)
+        .Err(error) => .Unsaved { value, error }
+    }
+}
+
+/// `AccountState.clear` on the account's stored state. It's also the way out for a user whose state
+/// file can't be read, so that file is replaced with a fresh state rather than reported as an error.
+pub fn clear_account(
+    settings: Settings, account: domain.AccountName, at: u64, alive: domain.RunId -> bool,
+) -> Cleared needs { std.sys.Fs } fails { ChangeError } {
+    let held = lock(settings.lock_file(account)) catch { e => fail ChangeError.File(e) }
+    defer FileLock.release(move held)
+    match try load_account(settings, account) {
+        .Ok(state) => {
+            let update = changed(settings, account, state, { mut now => now.clear(at, alive) })
+            .Forgot(Update.saved(move update)?)
+        }
+        .Err(unreadable) => {
+            save_account(settings, account, domain.AccountState.new()) catch { e => fail ChangeError.File(e) }
+            .Replaced(unreadable)
+        }
+    }
+}
+
+fn Settings.accounts_dir(settings: Settings) -> str { std.path.join(settings.state_dir, "accounts") }
+
+fn Settings.state_file(settings: Settings, account: domain.AccountName) -> str {
+    "${settings.accounts_dir()}/$account.json"
+}
+
+/// Only one brigade process at a time reads and changes an account's state or claims one of its
+/// slots.
+fn Settings.lock_file(settings: Settings, account: domain.AccountName) -> str {
+    "${settings.accounts_dir()}/$account.lock"
+}
