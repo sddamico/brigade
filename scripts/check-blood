@@ -10,8 +10,10 @@ blood pkg fetch
 blood check
 blood lint
 blood test
-# The tests that take a seed, on more input than the few seeds each gets above.
-blood test --seeds 300 | grep -v '^skipped'
+# The properties again, on more input than the few seeds each gets above.
+../scripts/blood-properties worktrees 0:40 &
+../scripts/blood-properties quick 0:300
+wait $!
 
 # Everything a package's functions ask for, one service a line.
 needs() {

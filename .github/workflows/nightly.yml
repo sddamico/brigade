@@ -28,6 +28,13 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - run: cargo test --locked --release ${{ matrix.tests }}
   blood-properties:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { rules: quick, seeds: 8000 }
+          - { rules: worktrees, seeds: 3000 }
+    name: blood-properties (${{ matrix.rules }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -42,7 +49,7 @@ jobs:
           mise install github:anomalyco/blood
           mise bin-paths github:anomalyco/blood >> "$GITHUB_PATH"
       # Other seeds each night. A failure prints the token that replays it.
-      - run: cd blood && blood test --seeds "$((GITHUB_RUN_NUMBER * 20000)):20000"
+      - run: scripts/blood-properties ${{ matrix.rules }} "$((GITHUB_RUN_NUMBER * ${{ matrix.seeds }})):${{ matrix.seeds }}"
   crashes:
     runs-on: ubuntu-latest
     timeout-minutes: 30

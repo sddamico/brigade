@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Runs the Blood port's properties on the seeds START:COUNT. `worktrees` is the ones that make real git
+# worktrees, which take a hundred times as long as the rest, `quick`.
+set -euo pipefail
+cd "$(dirname "$0")/../blood"
+
+case "$1" in
+  worktrees) files=(backend/worktree_property_tests.blood) ;;
+  quick)
+    files=()
+    for file in */*_property_tests.blood; do
+      [ "$file" = backend/worktree_property_tests.blood ] || files+=("$file")
+    done
+    ;;
+  *) echo "usage: $0 quick|worktrees START:COUNT" >&2; exit 2 ;;
+esac
+blood test --seeds "$2" "${files[@]}" | grep -v '^skipped'
