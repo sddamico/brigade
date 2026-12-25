@@ -1,0 +1,159 @@
+namespace frontend
+
+fn built_in_roster_for_test() -> domain.Roster {
+    stored.read_roster(stored.BUILT_IN_ROSTER, .None) catch { _ => assert false }
+}
+
+fn roster_with_user(user_toml: str) -> domain.Roster {
+    let user = stored.UserRoster { path: "/roster.toml", text: user_toml.clone() }
+    stored.read_roster(stored.BUILT_IN_ROSTER, .Some(user)) catch { _ => assert false }
+}
+
+fn host_files(all: Vec<port.HostFiles>, name: str) -> Vec<port.InstalledFile> {
+    for each in all {
+        if each.host.name() == name { return each.files.clone() }
+    }
+    assert false
+}
+
+fn file_named(files: Vec<port.InstalledFile>, name: str) -> str {
+    for each in files {
+        if each.file == name { return each.contents.clone() }
+    }
+    assert false
+}
+
+test "installed_forwarders gives built-in hosts only the user's own agents" {
+    let built_in = built_in_roster_for_test()
+    let roster = roster_with_user(r#"
+[[catalog]]
+name = "sol"
+description = "uses an overridden model"
+models = { codex = "example-model" }
+
+[[account]]
+name = "local"
+
+[[account.agent]]
+name = "lab-claude"
+harness = "claude"
+model = "local"
+description = "The local model"
+env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
+
+[[account.agent]]
+name = "plain-claude"
+harness = "claude"
+model = "plain"
+description = "Plain Claude agent"
+"#)
+    let all = installed_forwarders(roster, built_in)
+    assert all.map({ each => each.host.name() }) == ["claude", "codex", "agy"]
+
+    // lab-claude has env of its own, so Claude gets it too; plain-claude stays on native subagents;
+    // replaced built-in sol keeps the plugin's forwarder.
+    let claude = host_files(all, "claude")
+    assert claude.map({ f => f.file.clone() }) == ["lab-claude.md"]
+    let claude_text = file_named(claude, "lab-claude.md")
+    assert claude_text.starts_with("---\n# ${port.INSTALLED_MARK}\nname: lab-claude\n")
+    assert claude_text.contains("\ntools: Bash\n")
+
+    let codex = host_files(all, "codex")
+    assert codex.map({ f => f.file.clone() }) == ["lab-claude.toml", "plain-claude.toml"]
+    let codex_text = file_named(codex, "lab-claude.toml")
+    assert codex_text.starts_with("# ${port.INSTALLED_MARK}\nname = \"lab-claude\"\n")
+    let parsed = wire.parse_toml(codex_text) catch { _ => assert false }
+    let .Some(parsed_name) = parsed.get("name") else { assert false }
+    assert parsed_name.value is .Text { text: "lab-claude" }
+
+    let agy = host_files(all, "agy")
+    assert agy.map({ f => f.file.clone() }) == ["lab-claude.md", "plain-claude.md"]
+    let agy_text = file_named(agy, "lab-claude.md")
+    assert agy_text.contains("\ntools: [run_command]\ncommandExecutionPolicy: eager\nmainAgent: false\n")
+}
+
+test "installed_forwarders lists every host with no files when the user adds no agents" {
+    let built_in = built_in_roster_for_test()
+    let all = installed_forwarders(built_in, built_in)
+    assert all.map({ each => each.host.name() }) == ["claude", "codex", "agy"]
+    for each in all { assert each.files.is_empty() }
+}
+
+test "a custom host gets forwarders for every other agent and forward" {
+    let built_in = built_in_roster_for_test()
+    let roster = roster_with_user(r#"
+[[harness]]
+name = "muse"
+product = "Muse Code"
+program = "muse-cli"
+args = ["--model", "{model}"]
+[harness.output]
+format = "text"
+[harness.host]
+agents_dir = "~/.muse/agents"
+file = "{name}.md"
+shell_tool = "run_shell"
+template = """---
+# {marker}
+name: {name}
+description: {description}
+---
+
+{instructions}"""
+
+[[account]]
+name = "muse-acct"
+harness = "muse"
+[[account.agent]]
+name = "muse"
+model = "muse-1"
+description = "Muse agent"
+"#)
+    let all = installed_forwarders(roster, built_in)
+    let muse = host_files(all, "muse")
+    let file_names = muse.map { f => f.file.clone() }
+    assert !file_names.contains("muse.md")
+    assert file_names.contains("opus.md")
+    assert file_names.contains("forward.md")
+
+    let opus = file_named(muse, "opus.md")
+    assert opus.starts_with("---\n# ${port.INSTALLED_MARK}\nname: opus\n")
+    assert opus.contains("description: \"Claude Opus in Claude Code")
+    assert opus.contains("Start the run with one run_shell call")
+    assert opus.contains("brigade run opus")
+
+    let forward = file_named(muse, "forward.md")
+    assert forward.contains("Also for muse when this session runs on another model.")
+    assert forward.contains("For its own worktree, write \\\"use your own worktree\\\" in the prompt.")
+
+    assert host_files(all, "claude").map({ f => f.file.clone() }) == ["muse.md"]
+}
+
+test "toml_string matches Rust's toml crate and round-trips through wire.parse_toml" {
+    let cases: Vec<(str, str)> = [
+        ("", "\"\"")
+        ("opus", "\"opus\"")
+        ("gpt-6.1-terra", "\"gpt-6.1-terra\"")
+        ("say \"hi\"", "'say \"hi\"'")
+        ("it's \"here\"", "\"\"\"it's \"here\"\"\"\"")
+        ("line 1\nline 2\n", "\"\"\"\nline 1\nline 2\n\"\"\"")
+        ("a\\b", "'a\\b'")
+        ("a'b\\c", "'''a'b\\c'''")
+        ("a'''b\\c", "\"a'''b\\\\c\"")
+        ("a\\b\nc\"\"\"d", "'''\na\\b\nc\"\"\"d'''")
+        ("a\\b\nc'''d", "\"\"\"\na\\\\b\nc'''d\"\"\"")
+        ("has \"\"\" and \"\"\"\"\nend", "'''\nhas \"\"\" and \"\"\"\"\nend'''")
+        ("''' and \"\"\" and \"\"\"\"\nend", "\"\"\"\n''' and \"\"\\\" and \"\"\\\"\"\nend\"\"\"")
+        ("ctrl:\x08\t\x0c\r\x1b\x7f", "\"ctrl:\\b\\t\\f\\r\\u001B\\u007F\"")
+        ("ctrl\n\x07", "\"\"\"\nctrl\n\\u0007\"\"\"")
+        ("non-ascii: café — 日本語", "\"non-ascii: café — 日本語\"")
+    ]
+    for (input, expected) in cases {
+        let written = toml_string(input)
+        assert written == expected
+        let parsed = wire.parse_toml("v = $written\n") catch { _ => assert false }
+        let .Some(node) = parsed.get("v") else { assert false }
+        let .Text { text } = node.value else { assert false }
+        assert text == input
+    }
+}

@@ -102,7 +102,7 @@ priv fn codex_parsed_reset(when: str, now: u64) -> Option<u64> needs { Calendar 
     let event = wire.Record.new()
     event.put("type", wire.Node.text("turn.failed"))
     event.put("error", err.node())
-    let out = Output { stdout: json_compact_sorted(event.node()), stderr: "", last_message: .None, succeeded: false }
+    let out = Output { stdout: event.node().in_key_order().compact(), stderr: "", last_message: .None, succeeded: false }
     match parse(.BuiltIn(.Codex), out, now, .None).result {
         .Err(.Limited(limit)) => limit.resets_at
         _ => assert false

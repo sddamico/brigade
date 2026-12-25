@@ -92,3 +92,8 @@ pub enum OffBranchReason {
     /// Checking the run's branch out would overwrite changes the agent left uncommitted.
     UncommittedInTheWay
 }
+
+/// A commit as git abbreviates it for people.
+pub fn short_sha(sha: str) -> str {
+    if sha.len() >= 7 && sha.is_char_boundary(7) { sha[0..7].clone() } else { sha.clone() }
+}

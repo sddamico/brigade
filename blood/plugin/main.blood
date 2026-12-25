@@ -1,0 +1,21 @@
+namespace plugin
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    if args.len() != 1 {
+        std.sys.Stdio.eprintln("usage: plugin <repo-root>")
+        return 2
+    }
+    let root = args[0].clone()
+    try {
+        let roster = built_in_roster()?
+        let plan = sync_plan(root, roster, port.VERSION)?
+        plan.apply(root)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("plugin: $e")
+            return 1
+        }
+    }
+    0
+}

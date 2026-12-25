@@ -39,19 +39,19 @@ priv fn claude_reply(
     let i = events.len()
     while i > 0 {
         i -= 1
-        if json_is_str(json_field(events[i], "type"), "result") {
+        if events[i].text_at(["type"]) == .Some("result") {
             result = .Some(events[i].clone())
             break
         }
     }
     // A run cut short before its result named its session in earlier events.
     let session: Option<str> = match result {
-        .Some(v) => session_id(json_field(v, "session_id"))
+        .Some(v) => session_id(v, "session_id")
         .None => .None
     }
     if session is .None {
         for event in events {
-            if session_id(json_field(event, "session_id")) is .Some(id) {
+            if session_id(event, "session_id") is .Some(id) {
                 session = .Some(id)
                 break
             }
@@ -60,15 +60,15 @@ priv fn claude_reply(
     let .Some(v) = result else {
         return (.Err(.NoResult("Claude Code didn't print a result")), session)
     }
-    let reply = json_str(json_field(v, "result"))
-    let subtype = json_str(json_field(v, "subtype")) ?? "no result"
-    if json_bool(json_field(v, "is_error")) == .Some(true) || subtype != "success" {
+    let reply = v.text_at(["result"])
+    let subtype = v.text_at(["subtype"]) ?? "no result"
+    if v.flag_at(["is_error"]) == .Some(true) || subtype != "success" {
         // A run that fails before the model answers, such as one resuming a session that doesn't
         // exist, says why only in `errors`.
         let errors: Vec<str> = []
-        if json_array(json_field(v, "errors")) is .Some(items) {
+        if v.items_at(["errors"]) is .Some(items) {
             for item in items {
-                if json_str(.Some(item.clone())) is .Some(text) { errors.push(text) }
+                if item.text_at([]) is .Some(text) { errors.push(text) }
             }
         }
         let error = match reply {
@@ -77,7 +77,7 @@ priv fn claude_reply(
         }
         let is_limit = false
         for kind in CLAUDE_LIMIT_ERRORS {
-            if json_is_str(json_field(v, "api_error"), kind) { is_limit = true }
+            if v.text_at(["api_error"]) == .Some(kind.clone()) { is_limit = true }
         }
         let failure: ParseFailure = if is_limit {
             .Limited(claude_limit(error, usage, now, zone))
@@ -93,11 +93,11 @@ priv fn claude_reply(
     // its own, so the reply is every turn's answer.
     let answers: Vec<str> = []
     for event in events {
-        let is_success = json_is_str(json_field(event, "type"), "result") &&
-            json_is_str(json_field(event, "subtype"), "success") &&
-            json_bool(json_field(event, "is_error")) != .Some(true)
+        let is_success = event.text_at(["type"]) == .Some("result") &&
+            event.text_at(["subtype"]) == .Some("success") &&
+            event.flag_at(["is_error"]) != .Some(true)
         if is_success {
-            if json_str(json_field(event, "result")) is .Some(answer) && !answer.is_empty() {
+            if event.text_at(["result"]) is .Some(answer) && !answer.is_empty() {
                 answers.push(answer)
             }
         }
@@ -139,15 +139,15 @@ priv fn claude_usage(stdout: str) -> Option<RunUsage> {
     let events = json_events(stdout)
     let last_event: Option<wire.Node> = .None
     for event in events {
-        if json_is_str(json_field(event, "type"), "rate_limit_event") { last_event = .Some(event.clone()) }
+        if event.text_at(["type"]) == .Some("rate_limit_event") { last_event = .Some(event.clone()) }
     }
-    let info = json_field(last_event?, "rate_limit_info")?
-    let window_name = json_str(json_field(info, "rateLimitType"))
+    let info = last_event?.get("rate_limit_info")?
+    let window_name = info.text_at(["rateLimitType"])
     let utilization: Option<f64> = match window_name {
-        .Some(w) => json_f64(json_at(info, ["unifiedWindows", w.clone(), "utilization"]))
+        .Some(w) => info.real_at(["unifiedWindows", w.clone(), "utilization"])
         .None => .None
     }
-    let status: domain.UsageStatus = match json_str(json_field(info, "status"))? {
+    let status: domain.UsageStatus = match info.text_at(["status"])? {
         "allowed" => .Allowed
         "allowed_warning" => .AllowedWarning
         "rejected" => .Rejected
@@ -159,7 +159,7 @@ priv fn claude_usage(stdout: str) -> Option<RunUsage> {
         .Some(other) => .Some(.Other(other))
         .None => .None
     }
-    .Some(RunUsage { status, window, utilization, resets_at: json_u64(json_field(info, "resetsAt")) })
+    .Some(RunUsage { status, window, utilization, resets_at: info.whole_at(["resetsAt"]) })
 }
 
 /// When a Claude Code limit or `/usage` window resets: "Dec 2, 2am (America/New_York)", or just

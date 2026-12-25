@@ -245,7 +245,8 @@ fn files_the_worker_cant_use_are_each_told_apart() {
         if file.exists() {
             fs::remove_file(&file).unwrap();
         }
-        fs::create_dir_all(&file).unwrap();
+        // One with something in it, since an empty directory can be removed as a file is.
+        fs::create_dir_all(file.join("something")).unwrap();
     };
     let starts = |id: &str, start: &str| {
         let error = why(&sandbox, id);

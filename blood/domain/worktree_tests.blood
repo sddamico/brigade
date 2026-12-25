@@ -1,0 +1,7 @@
+namespace domain
+
+test "short_sha keeps short or non-ASCII boundary inputs intact" {
+    assert short_sha("0123456789abcdef") == "0123456"
+    assert short_sha("abc") == "abc"
+    assert short_sha("123456é") == "123456é"
+}

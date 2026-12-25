@@ -9,8 +9,8 @@ pub struct Failed {
 /// `text` to stdout. A reader that left early (`brigade runs | head -1`) has what it wanted; any other
 /// failure means the caller didn't get its answer.
 pub fn print(text: str) needs { std.sys.Stdio } fails { Failed } {
-    let _ = std.sys.Stdio.write_out_or_broken_pipe(text) catch {
-        e => fail Failed { why: "can't write to stdout: ${port.in_words(e)}" }
+    std.sys.Stdio.write_out_no_sigpipe(text) catch {
+        e => if e.kind != .BrokenPipe { fail Failed { why: "can't write to stdout: ${port.in_words(e)}" } }
     }
 }
 

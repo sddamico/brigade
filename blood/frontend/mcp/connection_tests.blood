@@ -1,0 +1,170 @@
+namespace frontend
+
+/// How long anything that should happen gets.
+const SOON_NS: u64 = 60_000_000_000
+
+/// The client at the other end of the server's stdio.
+shareable service FarEnd {
+    fn says(text: str);
+    /// Closes its end.
+    fn leaves();
+    /// The next message from the server, once it's there.
+    fn hears() -> wire.Node;
+    /// How many messages it hasn't heard yet.
+    fn unheard() -> u64;
+}
+
+layer Pipes: std.sys.Stdio, FarEnd {
+    let input: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
+    defer drop_lines(move input)
+    let output: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
+    defer drop_lines(move output)
+    fn read_in(mut into: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let text = input.recv() catch { std.sync.ChannelClosed { .. } => return 0 }
+        into.push_str(text)
+        text.len()
+    }
+    fn write_out(bytes: [u8]) fails { std.sys.IoError } {
+        let line = std.text.from_utf8_slice(bytes) catch { _ => assert false }
+        let _ = output.try_send(move line).is_ok()
+    }
+    fn write_err_bytes(_bytes: [u8]) fails { std.sys.IoError } {}
+    fn eprintln(_s: str) {}
+    fn is_tty(_fd: i32) -> bool { false }
+    fn says(text: str) { let _ = input.try_send(text.clone()).is_ok() }
+    fn leaves() { input.close() }
+    fn hears() -> wire.Node {
+        let .Ok(line) = output.recv_timeout(SOON_NS) else { assert false }
+        assert line.ends_with("\n")
+        wire.parse_json(line) catch { _ => assert false }
+    }
+    fn unheard() -> u64 { output.len() }
+}
+
+fn drop_lines(move lines: std.sync.Channel<str>) { let _ = std.sync.Channel.into_vec(move lines) }
+
+fn asks(id: u64, method: str) needs { FarEnd } {
+    FarEnd.says("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\"}\n")
+}
+
+/// The client's answer to the server's question.
+fn replies(question: wire.Node, result: str) needs { FarEnd } {
+    let id = question.get("id") ?? wire.Node.of(.Null)
+    FarEnd.says("{\"jsonrpc\":\"2.0\",\"id\":${id.compact()},\"result\":\"$result\"}\n")
+}
+
+/// The answer to the request `id` whose result is what `relay` heard, as JSON.
+fn relayed(id: u64, heard: str) -> str {
+    "{\"id\":$id,\"jsonrpc\":\"2.0\",\"result\":{\"heard\":$heard,\"resultType\":\"complete\"}}"
+}
+
+/// Has the client asked, and answers with what it said.
+fn relay(within_ms: u64) -> Option<wire.Node> needs { Client } {
+    let answer = Client.ask("question", within_ms) ?? wire.Node.table([])
+    .Some(wire.Node.table([("heard", answer.get("result") ?? wire.Node.of(.Null))]))
+}
+
+test "a cancelled request is told to stop and gets no answer" {
+    let told = std.sync.Channel.unbounded<bool>()
+    let released = std.sync.WaitFlag.new()
+    provide { Pipes, Client.OnStdio, std.tasks.PoolTasks } {
+        scope {
+            let serving = fork {
+                serve_requests({ request =>
+                    if request.method == "hold" {
+                        let _ = told.try_send(should_stop(request)).is_ok()
+                        let _ = released.wait_timeout(SOON_NS)
+                        let _ = told.try_send(should_stop(request)).is_ok()
+                    }
+                    .Ok(.Some(wire.Node.table([])))
+                })
+            }
+            asks(1, "hold")
+            assert told.recv_timeout(SOON_NS) == .Ok(false)
+            FarEnd.says("{\"jsonrpc\":\"2.0\",\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n")
+            // Read after the cancellation, so its answer says that was taken.
+            asks(2, "ping")
+            assert FarEnd.hears().whole_at(["id"]) == .Some(2)
+            released.notify_all()
+            assert told.recv_timeout(SOON_NS) == .Ok(true)
+            FarEnd.leaves()
+            std.tasks.Task.join_ok(move serving)
+            assert FarEnd.unheard() == 0
+        }
+    }
+    std.sync.Channel.release(move told)
+}
+
+test "an answer to a request given up on is dropped" {
+    provide { Pipes, Client.OnStdio, std.tasks.PoolTasks } {
+        scope {
+            let serving = fork {
+                serve_requests({ request => .Ok(relay(if request.method == "hasty" { 0 } else { 60_000 })) })
+            }
+            asks(1, "hasty")
+            let given_up = FarEnd.hears()
+            assert given_up.text_at(["method"]) == .Some("question")
+            assert FarEnd.hears().compact() == relayed(1, "null")
+
+            asks(2, "patient")
+            let open = FarEnd.hears()
+            assert open.whole_at(["id"]) != given_up.whole_at(["id"])
+            replies(given_up, "late")
+            replies(open, "in time")
+            assert FarEnd.hears().compact() == relayed(2, "\"in time\"")
+            FarEnd.leaves()
+            std.tasks.Task.join_ok(move serving)
+            assert FarEnd.unheard() == 0
+        }
+    }
+}
+
+test "requests are answered as they end, each with the answer to what it asked" {
+    provide { Pipes, Client.OnStdio, std.tasks.PoolTasks } {
+        scope {
+            let serving = fork { serve_requests({ _ => .Ok(relay(60_000)) }) }
+            asks(1, "first")
+            let first = FarEnd.hears()
+            asks(2, "second")
+            let second = FarEnd.hears()
+            replies(second, "to the second")
+            assert FarEnd.hears().compact() == relayed(2, "\"to the second\"")
+            replies(first, "to the first")
+            assert FarEnd.hears().compact() == relayed(1, "\"to the first\"")
+            FarEnd.leaves()
+            std.tasks.Task.join_ok(move serving)
+        }
+    }
+}
+
+test "a request that awaits an answer ends when the session closes" {
+    provide { Pipes, Client.OnStdio, std.tasks.PoolTasks } {
+        scope {
+            let serving = fork { serve_requests({ _ => .Ok(relay(std.u64.MAX)) }) }
+            asks(1, "ask")
+            assert FarEnd.hears().text_at(["method"]) == .Some("question")
+            FarEnd.leaves()
+            std.tasks.Task.join_ok(move serving)
+            assert FarEnd.hears().compact() == relayed(1, "null")
+        }
+    }
+}
+
+test "the last line needs no newline, and is refused when it was cut off" {
+    let whole = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#
+    for line in [whole.clone(), whole[0..whole.len() - 1].clone()] {
+        provide { Pipes, Client.OnStdio, std.tasks.PoolTasks } {
+            FarEnd.says(line)
+            FarEnd.leaves()
+            serve_requests({ _ => .Ok(.Some(wire.Node.table([]))) })
+            let answer = FarEnd.hears()
+            if line == whole {
+                assert answer.whole_at(["id"]) == .Some(1)
+            } else {
+                assert id_text(answer, "id") == "null" && answer.get("id") is .Some(_)
+                assert answer.at(["error", "code"]).map({ move code => code.compact() }) == .Some("$PARSE_ERROR")
+            }
+            assert FarEnd.unheard() == 0
+        }
+    }
+}

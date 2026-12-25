@@ -1,0 +1,307 @@
+namespace plugin
+
+/// The repo root from `blood/`, where `blood test` runs.
+const REPO_ROOT: str = ".."
+
+fn templates() -> Vec<(Skill, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let loaded: Vec<(Skill, str)> = []
+    for skill in SKILLS {
+        loaded.push((skill, std.sys.Fs.read_text(std.path.join(REPO_ROOT, skill.template()))?))
+    }
+    loaded
+}
+
+fn roster_from(text: str) -> domain.Roster {
+    stored.read_roster(text, .None) catch { _ => assert false }
+}
+
+/// One agent of its own on each built-in harness, and two on Codex.
+fn three_hosts() -> domain.Roster {
+    roster_from(r#"
+[[account]]
+name = "claude"
+harness = "claude"
+[[account.agent]]
+name = "claude-test"
+model = "claude-model"
+description = "Test agent for Claude Code"
+
+[[account]]
+name = "codex"
+harness = "codex"
+[[account.agent]]
+name = "codex-a"
+model = "codex-model-a"
+description = "Test agent for Codex"
+[[account.agent]]
+name = "codex-b"
+model = "codex-model-b"
+description = "Another test agent for Codex"
+
+[[account]]
+name = "agy"
+harness = "agy"
+[[account.agent]]
+name = "agy-test"
+model = "agy-model"
+description = "Test agent for agy"
+"#)
+}
+
+fn file_contents(files: Vec<PlannedFile>, path: str) -> str {
+    for file in files { if file.path == path { return file.contents.clone() } }
+    assert false
+}
+
+fn file_stem(path: str) -> str {
+    let parts = path.split("/")
+    let leaf = parts[parts.len() - 1].clone()
+    let dot_parts = leaf.split(".")
+    dot_parts[0].clone()
+}
+
+fn parent_dir(path: str) -> str { (try std.path.parent(path)).ok() ?? "" }
+
+fn write_file_at(root: str, rel: str, contents: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = std.path.join(root, rel)
+    if (try std.path.parent(full)).ok() is .Some(parent) { std.sys.Fs.make_dir_all(parent)? }
+    std.sys.write_text(full, contents)?
+}
+
+/// A repo with nothing in it but the skills' templates, which is gone afterwards.
+fn with_templates<R>(
+    check: str -> R fails E,
+) -> R needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, E } {
+    let dir = std.r#test.TempDir.with_prefix("brigade-plugin")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = dir.path().clone()
+    for (skill, template) in templates()? { write_file_at(root, skill.template(), template)? }
+    check(root)?
+}
+
+test "the committed plugin is current" {
+    provide { std.sys.Host } {
+        let roster = built_in_roster()?
+        let plan = sync_plan(REPO_ROOT, roster, port.VERSION)?
+        let stale: Vec<str> = []
+        for file in plan.write { stale.push(file.path.clone()) }
+        for path in plan.remove { stale.push("$path (no longer generated)") }
+        for path in plan.remove_skills { stale.push("$path (no longer generated)") }
+        assert stale == []
+    }
+}
+
+fn names_in(files: Vec<PlannedFile>, dir: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for file in files {
+        if parent_dir(file.path) == dir { found.push(file_stem(file.path)) }
+    }
+    found.sort()
+    found
+}
+
+fn value_of(values: Vec<(str, str)>, name: str) -> str {
+    let .Some(found) = lookup_value(values, name) else { assert false }
+    found
+}
+
+test "hosts get forwarders only for other harnesses" {
+    provide { std.sys.Host } {
+        let files = plugin_files(three_hosts(), "0.0.0", templates()?)?
+        assert names_in(files, "plugin/claude/agents") == ["agy-test", "codex-a", "codex-b", "forward"]
+        assert names_in(files, "plugin/codex/agents") == ["agy-test", "claude-test", "forward"]
+        assert names_in(files, "plugin/agents") == ["claude-test", "codex-a", "codex-b", "forward"]
+
+        let manifest = wire.parse_json(file_contents(files, "plugin/.claude-plugin/plugin.json")) catch {
+            _ => assert false
+        }
+        let .Some(agents_node) = manifest.get("agents") else { assert false }
+        let .List { items } = agents_node.value else { assert false }
+        let agents: Vec<str> = []
+        for item in items {
+            let .Text { text } = item.value else { assert false }
+            agents.push(text.clone())
+        }
+        agents.sort()
+        assert agents == [
+            "./claude/agents/agy-test.md"
+            "./claude/agents/codex-a.md"
+            "./claude/agents/codex-b.md"
+            "./claude/agents/forward.md"
+        ]
+    }
+}
+
+test "agy's forward leaves its own family to self in a session that can give it the agent's model" {
+    provide { std.sys.Host } {
+        let files = plugin_files(three_hosts(), "0.0.0", templates()?)?
+        let forward = file_contents(files, "plugin/agents/forward.md")
+        assert forward.contains(
+            "Also for agy-test (`agy-model`), or an agent from the user's roster that runs in Antigravity",
+        )
+        assert forward.contains(
+            r#"when its `Model` lists the agent's model by name (`Test agent for agy (Low)` is agy-test at low effort), or, with `Model: \"inherit\"`, when this session is on the agent's model at any effort (`agy-model-low` is agy-test's)"#,
+        )
+        let suffixed = domain.ModelId.parse(.BuiltIn(.Agy), "agy-model-low")
+        assert suffixed.model == "agy-model"
+        assert !forward.contains("don't run anything")
+    }
+}
+
+test "a forwarder's fallback example is another agent" {
+    provide { std.sys.Host } {
+        let files = plugin_files(three_hosts(), "0.0.0", templates()?)?
+        let forwarders = files.filter { file =>
+            let parent = parent_dir(file.path)
+            parent == "agents" || parent.ends_with("/agents")
+        }
+        assert !forwarders.is_empty()
+        for file in forwarders {
+            let name = file_stem(file.path)
+            assert file.contents.contains(r#"("fall back to "#) || file.contents.contains(r#"(\"fall back to "#)
+            assert !file.contents.contains("fall back to $name")
+        }
+        assert file_contents(files, "plugin/agents/claude-test.md").contains(r#"("fall back to codex-a")"#)
+    }
+}
+
+test "the skill names each host's own agents and its forwarded ones" {
+    let roster = three_hosts()
+    let values = brigade_skill_values(frontend.listed(roster))
+    assert value_of(values, "claude_own") == "claude-test"
+    assert value_of(values, "claude_own_models") == r#"`model: "claude-model"`"#
+    assert value_of(values, "claude_forwarded") == "codex-a, codex-b and agy-test"
+    assert value_of(values, "codex_own") == "codex-a and codex-b"
+    assert value_of(values, "codex_own_or") == "codex-a or codex-b"
+    assert value_of(values, "codex_own_models") == r#"`model: "codex-model-a"` (or `codex-model-b`)"#
+    assert value_of(values, "codex_forwarded") == "claude-test and agy-test"
+    assert value_of(values, "agy_own") == "agy-test"
+    assert value_of(values, "agy_effort_id_example") == "`agy-model-low` is agy-test's"
+    assert value_of(values, "agy_offered_model_example") == "`Test agent for agy (Low)` is agy-test at low effort"
+    assert value_of(values, "agy_forwarded") == "claude-test, codex-a and codex-b"
+    assert value_of(values, "agent_names") == "claude-test, codex-a, codex-b, agy-test"
+}
+
+test "a placeholder nothing fills is an error" {
+    let values: Vec<(str, str)> = [("known", "filled")]
+    assert fill("t", "{{known}} here", values)? == "filled here"
+    let .Some(unknown) = (try fill("t", "{{known}} and {{unknown}}", values)).err() else { assert false }
+    assert unknown.why.contains("{{unknown}}, which nothing fills")
+    let .Some(unclosed) = (try fill("t", "{{known}} and {{known", values)).err() else { assert false }
+    assert unclosed.why.contains("has a `{{` with no `}}` after it")
+}
+
+test "a value the template doesn't use is an error" {
+    let values: Vec<(str, str)> = [("known", "filled")]
+    let .Some(unused) = (try fill("t", "no placeholders", values)).err() else { assert false }
+    assert unused.why.contains("doesn't use {{known}}")
+}
+
+test "the codex plugin passes every variable brigade's settings read" {
+    let manifest = wire.parse_json(codex_manifest("0.0.0")) catch { _ => assert false }
+    let .Some(servers) = manifest.get("mcpServers") else { assert false }
+    let .Some(brigade) = servers.get("brigade") else { assert false }
+    let .Some(env_vars) = brigade.get("env_vars") else { assert false }
+    let .List { items } = env_vars.value else { assert false }
+    let passed: Vec<str> = []
+    for item in items {
+        let .Text { text } = item.value else { assert false }
+        passed.push(text.clone())
+    }
+    let expected: Vec<str> = []
+    for name in port.PASSED_VARS { expected.push(name.clone()) }
+    assert passed == expected
+}
+
+test "a skill that is no longer written leaves the plugin with everything in its directory" {
+    provide { std.sys.Host } {
+        with_templates({ root =>
+            let roster = three_hosts()
+            sync_plan(root, roster, "0.0.0")?.apply(root)?
+            let kept = [
+                "skills/gone/SKILL.template.md"
+                "plugin/gone/SKILL.md"
+                "plugin/skills/brigade/notes.md"
+                "plugin/skills/README.md"
+            ]
+            for rel in ["plugin/skills/gone/SKILL.md", "plugin/skills/gone/scripts/run"] {
+                write_file_at(root, rel, "written by hand")?
+            }
+            for rel in kept { write_file_at(root, rel, "written by hand")? }
+
+            sync_plan(root, roster, "0.0.0")?.apply(root)?
+
+            assert !std.sys.Fs.exists(std.path.join(root, "plugin/skills/gone"))?
+            for rel in kept { assert std.sys.Fs.exists(std.path.join(root, rel))? }
+            for skill in SKILLS { assert std.sys.Fs.exists(std.path.join(root, skill.file()))? }
+        })?
+    }
+}
+
+test "a sync plan writes what differs and removes only stale generated files" {
+    provide { std.sys.Host } {
+        with_templates({ root =>
+            let roster = three_hosts()
+            let first = sync_plan(root, roster, "0.0.0")?
+            assert first.remove.is_empty()
+            first.apply(root)?
+
+            write_file_at(root, "plugin/claude/agents/gone.md", "an agent no longer in the roster")?
+            write_file_at(root, "plugin/skills/brigade/notes.md", "not in a generated directory")?
+            write_file_at(root, "plugin/codex/agents/claude-test.toml", "edited by hand")?
+
+            let second = sync_plan(root, roster, "0.0.0")?
+            let written = second.write.map { file => file.path.clone() }
+            assert written == ["plugin/codex/agents/claude-test.toml"]
+            assert second.remove == ["plugin/claude/agents/gone.md"]
+        })?
+    }
+}
+
+test "a forwarder names every harness and effort its agent's routes have" {
+    provide { std.sys.Host } {
+        let roster = roster_from(r#"
+[[account]]
+name = "first"
+harness = "claude"
+[[account.agent]]
+name = "lab"
+model = "lab-claude"
+description = "Test agent"
+efforts = ["low"]
+
+[[account]]
+name = "second"
+harness = "agy"
+[[account.agent]]
+name = "lab"
+model = "lab-agy"
+description = "Test agent"
+efforts = ["high"]
+"#)
+        let files = plugin_files(roster, "0.0.0", templates()?)?
+        let forwarder = file_contents(files, "plugin/codex/agents/lab.toml")
+        assert forwarder.contains("which runs in Claude Code or Antigravity")
+        assert forwarder.contains("when it names one of: low, high.")
+        let skill = file_contents(files, "plugin/skills/brigade/SKILL.md")
+        assert skill.contains("| `lab` | Claude Code or Antigravity | `lab-claude` or `lab-agy` | Test agent |")
+    }
+}
+
+test "a forwarder never passes an effort to an agent that takes none" {
+    provide { std.sys.Host } {
+        let roster = roster_from(r#"
+[[account]]
+name = "local"
+harness = "claude"
+[[account.agent]]
+name = "lab"
+model = "example-model-30b"
+description = "Test agent"
+efforts = []
+"#)
+        let files = plugin_files(roster, "0.0.0", templates()?)?
+        let forwarder = file_contents(files, "plugin/codex/agents/lab.toml")
+        assert forwarder.contains("- `--effort <level>` never: lab takes no effort levels.")
+    }
+}

@@ -61,7 +61,7 @@ test "a detached HEAD with commits off the run's branch is left where it is" {
             let _ = git(dir, ["checkout", "-q", "--detach", "HEAD~1"])
             let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "detached"])
             let detached = git(dir, ["rev-parse", "HEAD"])
-            let short = short_sha(detached)
+            let short = domain.short_sha(detached)
             let reclaimed = try reclaim_branch(worktree)
             assert reclaimed == .Err(.OffBranch(domain.OffBranch {
                 commit: short
@@ -273,7 +273,7 @@ test "uncommitted changes on a detached HEAD with commits are committed there or
             let now = git(dir, ["rev-parse", "HEAD"])
             assert now != before
             assert report.worktree == .OffBranch(domain.OffBranch {
-                commit: short_sha(now)
+                commit: domain.short_sha(now)
                 on_branch: .None
                 reason: .DetachedCommits
             })
@@ -284,7 +284,7 @@ test "uncommitted changes on a detached HEAD with commits are committed there or
             std.sys.write_text(std.path.join(dir, "extra"), "blocked")?
             let blocked = finish_worktree(worktree, .Commit { message: "save again" })
             let .Uncommitted { error } = blocked.worktree else { assert false }
-            assert error.ends_with("; its HEAD is detached at ${short_sha(now)}, with commits that aren't on the branch")
+            assert error.ends_with("; its HEAD is detached at ${domain.short_sha(now)}, with commits that aren't on the branch")
         })?
     }
 }
@@ -302,7 +302,7 @@ test "uncommitted changes in the way of the run's branch leave the worktree off 
 
             let report = finish_worktree(worktree, .Commit { message: "the run's" })
             assert report.worktree == .OffBranch(domain.OffBranch {
-                commit: short_sha(head)
+                commit: domain.short_sha(head)
                 on_branch: .Some("other")
                 reason: .UncommittedInTheWay
             })
@@ -389,10 +389,4 @@ test "tidy_unrecorded removes clean unrecorded worktrees and keeps dirty or in-u
             assert path_exists(dirty_wt.path)
         })?
     }
-}
-
-test "short_sha keeps short or non-ASCII boundary inputs intact" {
-    assert short_sha("0123456789abcdef") == "0123456"
-    assert short_sha("abc") == "abc"
-    assert short_sha("123456é") == "123456é"
 }

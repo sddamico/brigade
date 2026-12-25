@@ -186,10 +186,16 @@ impl Kinded for port.StartError {
 }
 
 impl Kinded for port.CancelError {
-    fn kind(x: port.CancelError) -> str { "state" }
+    fn kind(x: port.CancelError) -> str {
+        match x {
+            .Run(error) => error.kind()
+            .Request(_) | .Reap(_) => "state"
+        }
+    }
 
     fn message(x: port.CancelError, reader: Reader) -> str {
         match x {
+            .Run(error) => error.message(reader)
             .Request(error) => error.clone()
             .Reap(error) => error.clone()
         }

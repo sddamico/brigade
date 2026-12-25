@@ -1,0 +1,271 @@
+// brigade's events: the `next_event` tool, and MCP's Events extension, which lists them, polls for them
+// and streams them. A server that is asked for events first brings the log's limit events up to date.
+namespace frontend
+
+/// The Events extension's own code.
+const UNKNOWN_EVENT: i64 = -32_023
+const SUBSCRIPTION_ID: str = "io.modelcontextprotocol/subscriptionId"
+/// How soon a client that polls for events should ask again.
+const NEXT_POLL_MS: u64 = 5_000
+/// How often a request that waits for events looks for them.
+const EVENT_POLL_MS: u64 = 1_000
+/// How long a stream stays quiet, at least, unless it's asked otherwise, and at most.
+const HEARTBEAT_MS: (u64, u64, u64) = (5_000, 30_000, 120_000)
+const MAX_EVENTS: u64 = 100
+
+/// The event log's limit events, which are there only once something asks the accounts' state for them.
+/// Both give the accounts whose state can't be read, which there can be no events of.
+pub shareable service LimitEvents {
+    /// Brings them up to date. A request for events reads the log only after this, so what it gets is
+    /// never behind the limits `capacity` would show it.
+    fn reconcile() -> Vec<domain.UnreadableState>;
+    /// The same for a request that is waiting and looks again: at most once a second, however many wait.
+    fn reconcile_if_due() -> Vec<domain.UnreadableState>;
+}
+
+struct Reconciliation {
+    /// When the last one was, by `port.Clock.uptime_ms`.
+    last: Option<u64>,
+    /// What went wrong and has been said, so it's said once.
+    said: Set<str>,
+    unreadable: Vec<domain.UnreadableState>,
+}
+
+pub layer LimitEvents.OfAccounts: LimitEvents needs { port.Accounts, port.Clock, port.Events, std.sys.Stdio } {
+    let latest: std.sync.Shared<std.sync.Mutex<Reconciliation>> = std.sync.Shared.new_mutex<Reconciliation>(
+        Reconciliation { last: .None, said: Set.new<str>(), unreadable: [] }
+    )
+    fn reconcile() -> Vec<domain.UnreadableState> { latest.with_mutex({ mut latest => reconcile_limits(mut latest) }) }
+    fn reconcile_if_due() -> Vec<domain.UnreadableState> {
+        latest.with_mutex({ mut latest => if latest.is_due() { reconcile_limits(mut latest) } else { latest.unreadable.clone() } })
+    }
+}
+
+fn Reconciliation.is_due(latest: Reconciliation) -> bool needs { port.Clock } {
+    let .Some(at) = latest.last else { return true }
+    port.Clock.uptime_ms().saturating_sub(at) >= EVENT_POLL_MS
+}
+
+fn reconcile_limits(
+    mut latest: Reconciliation,
+) -> Vec<domain.UnreadableState> needs { port.Accounts, port.Clock, port.Events, std.sys.Stdio } {
+    latest.last = .Some(port.Clock.uptime_ms())
+    latest.unreadable = []
+    match try port.Accounts.roster() {
+        .Err(e) => say_once(mut latest, "$e")
+        .Ok(roster) => match try port.Events.reconcile(roster) {
+            .Err(e) => say_once(mut latest, "$e")
+            .Ok(unreadable) => {
+                for state in unreadable { say_once(mut latest, state.message(.CommandLine)) }
+                latest.unreadable = unreadable
+            }
+        }
+    }
+    latest.unreadable.clone()
+}
+
+fn say_once(mut latest: Reconciliation, error: str) needs { std.sys.Stdio } {
+    if latest.said.insert(error.clone()) { say("brigade: couldn't reconcile limit events: $error\n") }
+}
+
+/// The events after `cursor`, waiting up to `within_secs` for one, or none and a cursor for now.
+fn next_event(
+    cursor: Option<str>, within_secs: u64, reader: Reader, request: Request,
+) -> wire.Node needs { Client, LimitEvents, port.Clock, port.Events } fails { ToolError } {
+    let unreadable = LimitEvents.reconcile()
+    let .Some(from) = cursor else {
+        let latest = port.Events.latest() catch { e => fail ToolError.of(e, reader) }
+        return with_unreadable(event_page([], latest, false), unreadable, reader)
+    }
+    let after = read_cursor(from) catch {
+        InvalidCursor { why } => fail ToolError.about("cursor", why)
+    }
+    let started = port.Clock.uptime_ms()
+    loop {
+        let found = port.Events.after(after, .None, MAX_EVENTS, .None) catch { e => fail ToolError.of(e, reader) }
+        let waited_ms = port.Clock.uptime_ms().saturating_sub(started)
+        if !found.events.is_empty() || waited_ms >= within_secs * 1_000 || should_stop(request) {
+            return with_unreadable(event_page(found.events, found.next, found.truncated), unreadable, reader)
+        }
+        Client.pause(EVENT_POLL_MS)
+        unreadable = LimitEvents.reconcile_if_due()
+    }
+}
+
+fn event_page(events: Vec<domain.Event>, cursor: u64, truncated: bool) -> wire.Node needs { port.Clock } {
+    let shown: Vec<wire.Node> = []
+    for event in events { shown.push(event_view(event)) }
+    wire.Node.table([
+        ("events", wire.Node.of(.List { items: shown }))
+        ("cursor", wire.Node.text("$cursor"))
+        ("truncated", wire.Node.flag(truncated))
+    ])
+}
+
+fn with_unreadable(page: wire.Node, unreadable: Vec<domain.UnreadableState>, reader: Reader) -> wire.Node {
+    if unreadable.is_empty() { return page.clone() }
+    page.with("unreadable_accounts", wire.Node.list(unreadable, { state => wire.Node.table([
+        ("account", wire.Node.text("${state.account}"))
+        ("message", wire.Node.text(state.message(reader)))
+    ]) }))
+}
+
+/// `events/poll`.
+fn poll_events(
+    params: wire.Node,
+) -> wire.Node needs { LimitEvents, port.Clock, port.Events } fails { Failure } {
+    let name = event_named(params)?
+    if params.text_at(["cursor"]) is .Some(cursor) {
+        let after = read_cursor(cursor) catch { InvalidCursor { why } => fail Failure.invalid(why) }
+        let most = std.num.max(params.whole_at(["maxEvents"]) ?? MAX_EVENTS, 1)
+        let _ = LimitEvents.reconcile()
+        let page = events_after(after, name, most, max_age_secs(params))?
+        return polled(event_page(page.events, page.next, page.truncated), page.has_more)
+    }
+    polled(event_page([], latest_event()?, false), false)
+}
+
+fn polled(page: wire.Node, has_more: bool) -> wire.Node {
+    page.with("hasMore", wire.Node.flag(has_more)).with("nextPollMs", wire.Node.whole(NEXT_POLL_MS))
+}
+
+/// `events/stream`: pushes events of one name as notifications until the client cancels the request or
+/// goes away.
+fn stream_events(request: Request) needs { Client, LimitEvents, port.Clock, port.Events } fails { Failure } {
+    let params = request.params.clone()
+    let name = event_named(params)?
+    let cursor = match params.text_at(["cursor"]) {
+        .Some(cursor) => read_cursor(cursor) catch { InvalidCursor { why } => fail Failure.invalid(why) }
+        .None => latest_event()?
+    }
+    let (least, usual, most) = HEARTBEAT_MS
+    let heartbeat_ms = std.num.clamp(params.whole_at(["heartbeatMs"]) ?? usual, least, most)
+    let meta = wire.Node.table([(SUBSCRIPTION_ID, request.id.clone())])
+    let _ = LimitEvents.reconcile()
+    // A stream pushes every event there is, however many.
+    let page = events_after(cursor, name, std.u64.MAX, max_age_secs(params))?
+    notify("notifications/events/active", wire.Node.table([
+        ("cursor", wire.Node.text("$cursor"))
+        ("truncated", wire.Node.flag(page.truncated))
+        ("heartbeatMs", wire.Node.whole(heartbeat_ms))
+        ("_meta", meta.clone())
+    ]))
+    let quiet_since = port.Clock.uptime_ms()
+    while !should_stop(request) {
+        for event in page.events {
+            let pushed = event_view(event).with("cursor", wire.Node.text("${event.id}")).with("_meta", meta)
+            notify("notifications/events/event", pushed)
+            quiet_since = port.Clock.uptime_ms()
+        }
+        // Every event up to here has been delivered or isn't this stream's.
+        cursor = page.next
+        if port.Clock.uptime_ms().saturating_sub(quiet_since) >= heartbeat_ms {
+            notify("notifications/events/heartbeat", wire.Node.table([
+                ("cursor", wire.Node.text("$cursor"))
+                ("_meta", meta.clone())
+            ]))
+            quiet_since = port.Clock.uptime_ms()
+        }
+        Client.pause(EVENT_POLL_MS)
+        let _ = LimitEvents.reconcile_if_due()
+        page = events_after(cursor, name, std.u64.MAX, .None)?
+    }
+}
+
+fn latest_event() -> u64 needs { port.Events } fails { Failure } {
+    port.Events.latest() catch { e => fail Failure.internal("$e") }
+}
+
+fn events_after(
+    cursor: u64, name: domain.EventName, most: u64, max_age_secs: Option<u64>,
+) -> domain.EventPage needs { port.Events } fails { Failure } {
+    port.Events.after(cursor, .Some(name), most, max_age_secs) catch { e => fail Failure.internal("$e") }
+}
+
+struct InvalidCursor { why: str }
+
+fn read_cursor(cursor: str) -> u64 fails { InvalidCursor } {
+    (try std.num.parse_u64(cursor)).ok() ?? fail InvalidCursor { why: "`$cursor` isn't a cursor brigade gave" }
+}
+
+fn event_named(params: wire.Node) -> domain.EventName fails { Failure } {
+    let name = params.text_at(["name"]) ?? ""
+    let .Some(event) = domain.EventName.parse(name) else {
+        fail Failure {
+            code: UNKNOWN_EVENT
+            message: "brigade has no event $name"
+            data: .Some(wire.Node.table([("kind", wire.Node.text("event"))]))
+        }
+    }
+    let takes_none = match (params.get("arguments") ?? wire.Node.of(.Null)).value {
+        .Null => true
+        .Table { entries } => entries.is_empty()
+        _ => false
+    }
+    if !takes_none { fail Failure.invalid("$name takes no arguments") }
+    event
+}
+
+fn max_age_secs(params: wire.Node) -> Option<u64> { params.whole_at(["maxAgeMs"]).map({ move ms => ms / 1_000 }) }
+
+/// Every event, as `events/list` gives them.
+fn event_types() -> wire.Node { wire.Node.list(domain.EVENT_NAMES.to_vec(), event_type) }
+
+/// An event as `events/list` describes it. Its `payloadSchema` lists the fields `event_data` gives it.
+fn event_type(name: domain.EventName) -> wire.Node {
+    wire.Node.table([
+        ("name", wire.Node.text(name.name()))
+        ("description", wire.Node.text(event_description(name)))
+        ("delivery", wire.Node.texts(["poll", "push"]))
+        ("inputSchema", object_schema([], []).with("additionalProperties", wire.Node.flag(false)))
+        ("payloadSchema", event_payload(name))
+    ])
+}
+
+fn event_description(name: domain.EventName) -> str {
+    match name {
+        .RunFinished => "A run ended: done, failed, limited or cancelled. `wait` on it for the reply."
+        .LimitHit => "An account, or one model on it, ran out of usage. Runs there end as limited until it lifts: at its reset time `until`; at `retry_at`, when its backoff runs out and one run may try it; or when run `probe`, which is trying it, ends. Logged again when the limit changes before it lifts: a new reset time or cause, a probe trying it, or a probe limited again, which doubles the backoff."
+        .LimitLifted => "A limit reset, was cleared, or its backoff ran out so one run may try it: the account or model takes runs again. A run that then probes the limit brings a new limit_hit."
+    }
+}
+
+fn event_payload(name: domain.EventName) -> wire.Node {
+    let text = bare("string")
+    let model = described("string", "The model it's on; absent when it's on the whole account")
+    match name {
+        .RunFinished => object_schema([
+            ("run", text.clone())
+            ("agent", text.clone())
+            ("account", text.clone())
+            ("state", one_of_names(text, domain.FINISHED_STATUSES.to_vec().map({ status => status.name() })))
+        ], ["run", "agent", "account", "state"])
+        .LimitHit => object_schema([
+            ("account", text)
+            ("model", model)
+            ("until", described("integer", "When it resets, in Unix seconds, as the harness said"))
+            ("retry_at", described(
+                "integer"
+                "With no reset time from the harness, when its backoff runs out and one run may try it, in Unix seconds"
+            ))
+            ("probe", described(
+                "string", "The run trying it now that its backoff ran out; the rest wait until it ends"
+            ))
+            ("message", described("string", "The harness's message, for a limit a run hit"))
+            ("quota", quota_payload())
+        ], ["account"])
+        .LimitLifted => object_schema([("account", text), ("model", model)], ["account"])
+    }
+}
+
+fn quota_payload() -> wire.Node {
+    let window = object_schema([("minutes", bare("integer")), ("named", bare("string"))], [])
+    object_schema([
+        ("name", described("string", "The harness's name for the quota"))
+        ("window", window.with(
+            "description", wire.Node.text("Its window: `minutes`, or `named` in the harness's own word")
+        ))
+    ], ["name"]).with("description", wire.Node.text(
+        "The quota that is used up, in place of `message`, for a limit brigade read from the account's usage"
+    ))
+}

@@ -4,6 +4,8 @@ namespace port
 pub shareable service Clock {
     /// Seconds since the epoch.
     fn now() -> u64;
+    /// Milliseconds since some moment before this process started, which setting the clock doesn't change.
+    fn uptime_ms() -> u64;
     /// `at` as a person reads it, in the machine's zone.
     fn local_time(at: u64) -> str;
     /// `at` in UTC, as RFC 3339 has it.

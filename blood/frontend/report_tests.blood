@@ -1,0 +1,710 @@
+namespace frontend
+
+fn sample_route(state: domain.RouteState) -> domain.ListedRoute {
+    let roster = roster_from(r#"
+        [[account]]
+        name = "lab"
+        harness = "claude"
+        [[account.agent]]
+        name = "reader"
+        model = "example-model-30b"
+        description = "A test agent"
+    "#)
+    let reader = roster.find_agent("reader") catch { _ => assert false }
+    let .Some(account) = roster.account(account_named("lab")) else { assert false }
+    domain.ListedRoute {
+        route: reader.routes.first
+        account
+        model: "example-model-30b"
+        state: state.clone()
+        running: 0
+        quotas: []
+        quotas_read_at: .None
+        serving: []
+    }
+}
+
+fn sample_account(state: domain.AccountAvailability) -> domain.AccountCapacity {
+    domain.AccountCapacity {
+        account: account_named("lab")
+        agents: []
+        max_runs: .None
+        running: 0
+        waiting: 0
+        state: state.clone()
+        other_limits: []
+        usage: .None
+        quotas: []
+        quotas_read_at: .None
+        serving: []
+    }
+}
+
+fn sample_quota(name: str, window: domain.Window, used: f64) -> domain.Quota {
+    domain.Quota { name: name.clone(), window: window.clone(), used, resets_at: .None, covers: .All }
+}
+
+fn probed_model(model: str) -> domain.LimitInEffect {
+    domain.LimitInEffect {
+        scope: .Model(model.clone())
+        since: 0
+        cause: .Message("out of usage.")
+        lifts: .Probe(run_named("reader-000001"))
+    }
+}
+
+fn sample_agent(description: str, best_for: Option<str>) -> domain.ListedAgent {
+    domain.ListedAgent {
+        name: agent_named("reader")
+        description: description.clone()
+        best_for: best_for.clone()
+        benchmark: .None
+        served_model: .None
+        fallback: .None
+        free: false
+        refused: .None
+        routes: domain.Routes.only(sample_route(.Free))
+    }
+}
+
+test "an agent's description ends in its own punctuation or one period" {
+    provide { StoppedClock } {
+        let cases: Vec<(str, Option<str>, str)> = [
+            ("A test agent", .Some("reading"), "reader: A test agent. Best for reading."),
+            ("A test agent.", .Some("reading"), "reader: A test agent. Best for reading."),
+            ("A test agent", .None, "reader: A test agent."),
+            ("A test agent.", .None, "reader: A test agent."),
+            ("Is it a test agent?", .None, "reader: Is it a test agent?"),
+            ("A test agent!", .Some("reading"), "reader: A test agent! Best for reading."),
+        ]
+        for (description, best_for, expected) in cases {
+            let text = agents_text([sample_agent(description, best_for)], 0)
+            assert domain.lines_of(text)[0] == expected
+        }
+    }
+}
+
+test "a usage report reads its window as quotas do and its status in words" {
+    provide { StoppedClock } {
+        let usage = domain.Usage {
+            at: 0
+            status: .Rejected
+            window: .Minutes(300)
+            utilization: .None
+            resets_at: .None
+        }
+        assert usage_line(usage, 120) == "5-hour window: used up (read 2m ago)"
+        let weekly = domain.Usage {
+            status: .AllowedWarning
+            window: .Minutes(10_080)
+            utilization: .Some(0.82)
+            ..usage
+        }
+        assert usage_line(weekly, 120) == "weekly window: 82% used (read 2m ago)"
+    }
+}
+
+test "an age reads the same in every listing" {
+    provide { StoppedClock } {
+        let two_days: u64 = 2 * 24 * 60 * 60
+        let usage = domain.Usage {
+            at: 0
+            status: .Allowed
+            window: .Minutes(300)
+            utilization: .Some(0.5)
+            resets_at: .None
+        }
+        assert usage_line(usage, two_days) == "5-hour window: 50% used (read 2d ago)"
+
+        let read = sample_account(.Free)
+        read.quotas = [sample_quota("codex", .Minutes(300), 0.4)]
+        read.quotas_read_at = .Some(0)
+        assert capacity_text([read], two_days) == "lab: free, 0 running\n  codex, 5-hour: 40% used (read 2d ago)\n"
+
+        let on_route = sample_route(.Free)
+        on_route.quotas = [sample_quota("codex", .Minutes(300), 0.4)]
+        on_route.quotas_read_at = .Some(0)
+        assert route_line(on_route, two_days).ends_with("(read 2d ago)")
+
+        assert age(two_days) == "2d ago"
+    }
+}
+
+test "a route line's quotas are set apart from the commas in their names" {
+    provide { StoppedClock } {
+        let listed = sample_route(.Limited(probed_model("example-model-30b")))
+        listed.account.max_runs = .Some(1)
+        listed.quotas = [
+            sample_quota("codex", .Minutes(300), 1.0)
+            sample_quota("codex", .Minutes(10_080), 0.4)
+        ]
+        listed.quotas_read_at = .Some(0)
+        assert route_line(listed, 0) ==
+            "lab account: Claude Code (example-model-30b, the harness's default effort): probing, run reader-000001 is trying it now, 0 of 1 runs going: out of usage.; codex, 5-hour: 100% used; codex, weekly: 40% used (read 0s ago)"
+    }
+}
+
+test "a user's route says it's from their roster, not where the file is" {
+    provide { StoppedClock } {
+        let users = sample_route(.Free)
+        users.account.source = .User
+        assert route_line(users, 0) ==
+            "lab account: Claude Code (example-model-30b, the harness's default effort, from your roster): free"
+    }
+}
+
+test "a route that needs an unset variable says which" {
+    provide { StoppedClock } {
+        let unset = domain.RouteState.UnsetVar { name: "LAB_MODEL", gap: .Unset }
+        assert route_line(sample_route(unset), 0) ==
+            r"lab account: Claude Code (example-model-30b, the harness's default effort): needs $LAB_MODEL, which isn't set"
+        let listed = sample_account(.EveryAgentUnsetVar)
+        listed.agents = [domain.AgentCapacity { name: agent_named("reader"), model: r"$LAB_MODEL", state: unset }]
+        assert capacity_text([listed], 0) ==
+            "lab (reader): every agent needs a variable that isn't set or is blank, 0 running\n  reader ($$LAB_MODEL): needs $$LAB_MODEL, which isn't set\n"
+    }
+}
+
+test "a limit on a model no agent uses has a line under its account" {
+    provide { StoppedClock } {
+        let listed = sample_account(.Free)
+        listed.other_limits = [probed_model("example-model-70b")]
+        assert capacity_text([listed], 0) ==
+            "lab: free, 0 running\n  example-model-70b (no agent on this account uses it): probing, run reader-000001 is trying it now: out of usage.\n"
+    }
+}
+
+/// The first agent's line, with `$LAB_MODEL` as `lab_model` has it and a usage limit on the spare
+/// account.
+fn first_agents_line(toml: str, lab_model: Option<str>) -> str needs { port.Clock } {
+    let roster = roster_from(toml)
+    let pairs: Vec<(str, str)> = match lab_model {
+        .Some(model) => [("LAB_MODEL", model.clone())]
+        .None => []
+    }
+    let env = domain.Env.from_pairs(pairs)
+    let offers: Vec<domain.Offer> = []
+    for account in roster.accounts() {
+        let state = domain.AccountState.new()
+        if account.name == account_named("spare") {
+            let _ = state.record_limit(.Account, "out of usage", .Some(9_000), 1_000)
+        }
+        offers.append_cloned(roster.offers(env, account, state, 0, 1_000, { _ => false }))
+    }
+    let listed = roster.listed_agents(env, offers)
+    domain.lines_of(agents_text(listed, 1_000))[0].clone()
+}
+
+/// An account that offers `agent` on `model`.
+fn offers_toml(account: str, agent: str, model: str) -> str {
+    "[[account]]\nname = \"$account\"\nharness = \"claude\"\n[[account.agent]]\nname = \"$agent\"\nmodel = \"$model\"\ndescription = \"A test agent\"\n"
+}
+
+test "an agent whose fallback needs an unset variable says why a run is refused" {
+    provide { StoppedClock } {
+        let roster = std.text.join([
+            offers_toml("home", "reader", "example-model-30b")
+            offers_toml("spare", "writer", "example-model-70b")
+            offers_toml("lab", "writer", r"$LAB_MODEL")
+            "[fallbacks]\nreader = \"writer\"\n"
+        ], "")
+        assert first_agents_line(roster, .None) ==
+            r"reader: A test agent. Falls back to writer on a usage limit. A run is refused while writer on the lab account needs $LAB_MODEL, which isn't set: --no-fallback runs without it."
+        assert first_agents_line(roster, .Some("example-model-9b")) ==
+            "reader: A test agent. Falls back to writer on a usage limit."
+    }
+}
+
+test "an agent whose own route needs an unset variable says why a run is refused" {
+    provide { StoppedClock } {
+        let on_spare = offers_toml("spare", "reader", "example-model-30b")
+        let on_lab = offers_toml("lab", "reader", r"$LAB_MODEL")
+        let spare_first = "$on_spare$on_lab"
+        assert first_agents_line(spare_first, .None) ==
+            r"reader: A test agent. A run is refused while its route on the lab account needs $LAB_MODEL, which isn't set: --account spare runs without it."
+        assert first_agents_line("$on_lab$on_spare", .None) ==
+            r"reader: A test agent. A run is refused while its route on the lab account needs $LAB_MODEL, which isn't set."
+        assert first_agents_line(spare_first, .Some("example-model-9b")) == "reader: A test agent."
+        assert first_agents_line(on_lab, .None) == "reader: A test agent."
+    }
+}
+
+test "a benchmark source is named as the roster writes it" {
+    provide { StoppedClock } {
+        let agent = sample_agent("A test agent", .None)
+        agent.free = true
+        agent.benchmark = .Some(domain.Benchmark {
+            source: domain.BenchmarkSource {
+                key: "mine"
+                name: "My own runs of the index's tasks"
+                url: "https://example.com/evals"
+                read: "2026-11-20"
+            }
+            intelligence: 30.0
+            cost_per_task: .None
+            minutes_per_task: .None
+            effort: .None
+        })
+        assert agents_text([agent], 0) ==
+            "Scores (mine): My own runs of the index's tasks (https://example.com/evals), read 2026-11-20.\n\nreader: A test agent. Scores 30 (mine).\n  lab account: Claude Code (example-model-30b, the harness's default effort): free\n"
+    }
+}
+
+test "only a used-up window reads as 100% used" {
+    provide { StoppedClock } {
+        assert percent_used(0.996) == "99% used"
+        assert percent_used(1.0) == "100% used"
+        assert percent_used(0.29) == "29% used"
+        assert percent_used(0.826) == "83% used"
+
+        let nearly = sample_quota("codex", .Minutes(300), 0.996)
+        assert quota_used(nearly) == "codex, 5-hour: 99% used"
+        let usage = domain.Usage {
+            at: 0
+            status: .AllowedWarning
+            window: .Minutes(300)
+            utilization: .Some(0.996)
+            resets_at: .None
+        }
+        assert usage_line(usage, 0) == "5-hour window: 99% used (read 0s ago)"
+    }
+}
+
+test "a window reads by its length whichever way the harness gave it" {
+    assert quota_label("codex", .Minutes(300)) == "codex, 5-hour"
+    assert quota_label("codex", .Minutes(10_080)) == "codex, weekly"
+    assert quota_label("codex", .Minutes(90)) == "codex, 90-minute"
+    assert quota_label("Gemini Models", .Named("5h")) == "Gemini Models, 5-hour"
+    assert quota_label("Gemini Models", .Named("weekly")) == "Gemini Models, weekly"
+    assert quota_label("Opus", .Named("seven_day_opus")) == "Opus, seven_day_opus"
+    assert quota_label("Current week (all models)", .Unnamed) == "Current week (all models)"
+}
+
+test "a limit from a quota reads as that quota being used up" {
+    let quota = domain.Cause.Quota(domain.UsedUp { name: "codex", window: .Minutes(300) })
+    assert said(quota) == "codex, 5-hour is used up"
+    assert said(.Message("credits too low")) == "credits too low"
+}
+
+test "clear counts what it forgot" {
+    let cases: Vec<(u64, u64, bool, str)> = [
+        (2, 1, false, "forgot 2 limits and 1 used-up quota on the agy account\n"),
+        (0, 3, false, "forgot 3 used-up quotas on the agy account\n"),
+        (1, 0, true, "forgot 1 limit and the used-up usage window on the agy account\n"),
+        (0, 0, false, "the agy account had no limit or used-up quota to forget\n"),
+    ]
+    for (limits, quotas, used_up_window, expected) in cases {
+        let forgot = domain.Forgot { limits, quotas, used_up_window }
+        assert cleared_text("agy", .Forgot(forgot)) == expected
+    }
+}
+
+test "clear says when it replaced state it couldn't read" {
+    let replaced = port.Cleared.Replaced(domain.UnreadableState {
+        account: account_named("agy")
+        file: "/state/accounts/agy.json"
+        error: "missing field `message`"
+    })
+    assert cleared_text("agy", replaced) ==
+        "replaced the agy account's state in /state/accounts/agy.json, which brigade couldn't read (missing field `message`), so every limit and quota it held is forgotten\n"
+}
+
+fn hold_for(run: domain.Run, limit: domain.LimitInEffect) -> port.Hold {
+    port.Hold { route: run.routes[0].clone(), model: run.model(), held: .Limited(limit.clone()) }
+}
+
+test "every reply line names the harness by its product" {
+    provide { StoppedClock } {
+        let roster = roster_from(r#"
+            [[harness]]
+            name = "muse"
+            product = "Muse Code"
+            program = "muse-code"
+            args = ["exec", "--model", "{model}"]
+            [harness.output]
+            format = "text"
+
+            [[account]]
+            name = "studio"
+            harness = "muse"
+            [[account.agent]]
+            name = "poet"
+            model = "poet-model"
+            description = "A poet"
+        "#)
+        let poet = roster.find_agent("poet") catch { _ => assert false }
+        let run = neon_run()
+        run.id = run_named("poet-00000a")
+        run.routes = [domain.RunRoute {
+            agent: agent_named("poet")
+            account: account_named("studio")
+            max_runs: .None
+            harness: poet.routes.first.harness
+            model: "poet-model"
+            effort: .None
+            efforts: []
+            env: std.BTreeMap.new()
+            args: []
+        }]
+        run.harness_session = .Some(domain.HarnessSession { route: 0, id: "s-1" })
+        let logs = "/runs/poet-00000a"
+        let ended = domain.RunState.Finished(.Done { session: .Some("s-1"), message: "hi" })
+        let replies: Vec<str> = [
+            done_text(run, run.follow_up(ended), "hi", .None)
+            started_text(run, .None)
+            failed_text(run, "it broke", logs, .None)
+            cancelled_text(run, .User, logs, .None)
+            limited_text(run, domain.Limited.by(out_of_credits(.Account, .RetryAt(0)), true), false, logs, .None)
+        ]
+        for reply in replies {
+            assert reply.contains("Muse Code")
+            assert !reply.contains("muse")
+        }
+    }
+}
+
+test "a run waiting on one model's limit names the model" {
+    provide { StoppedClock } {
+        let run = neon_run()
+        let on_model = hold_for(run, out_of_credits(.Model("gemini-4-neon"), .Until(0)))
+        assert still_waiting_text(run, .Some(on_model.clone()), 1).contains(
+            "is still waiting for gemini-4-neon on the agy account, which is limited until local 0"
+        )
+        let .Some(line) = waiting_text(run, .Some(on_model)) else { assert false }
+        assert line.contains("is waiting for gemini-4-neon on the agy account, which is limited until local 0")
+        assert waiting_text(run, .None) == .None
+
+        let on_account = hold_for(run, out_of_credits(.Account, .Until(0)))
+        assert still_waiting_text(run, .Some(on_account), 1).contains(
+            "is still waiting for the agy account, which is limited until local 0"
+        )
+    }
+}
+
+test "a run waiting on a probe reads as probing" {
+    provide { StoppedClock } {
+        let run = neon_run()
+        let hold = hold_for(run, out_of_credits(.Model("gemini-4-neon"), .Probe(run_named("neon-00000b"))))
+        let line = still_waiting_text(run, .Some(hold), 1)
+        assert line.contains(
+            "for gemini-4-neon on the agy account, which is probing while run neon-00000b tries its limit;"
+        )
+        assert !line.contains("limited")
+    }
+}
+
+test "a wait that gives up says the time was its own" {
+    provide { StoppedClock } {
+        let run = neon_run()
+        for line in [still_running_text(run, 5), still_waiting_text(run, .None, 5)] {
+            assert line.contains("; this wait gave up after 5s. Wait again with: ")
+        }
+    }
+}
+
+test "the limited advice rules out retrying, switching and answering each by name" {
+    provide { StoppedClock } {
+        let run = neon_run()
+        let held = domain.Limited.by(out_of_credits(.Account, .Until(0)), true)
+        let reply = limited_text(run, held, false, "/runs/neon-00000a", .None)
+        for rule in ["don't retry it", "don't switch to another agent", "don't answer in its place"] {
+            assert reply.contains(rule)
+        }
+    }
+}
+
+test "a route left for a limit isn't said to have been hit" {
+    let opus = domain.RunRoute {
+        agent: agent_named("opus")
+        account: account_named("claude")
+        max_runs: .None
+        harness: .BuiltIn(.Claude)
+        model: "example-model"
+        effort: .None
+        efforts: []
+        env: std.BTreeMap.new()
+        args: []
+    }
+    let run = neon_run()
+    run.id = run_named("opus-00000a")
+    run.routes = [opus, neon()]
+    run.current = 1
+    run.fell_back_from = [domain.LeftBehind {
+        agent: agent_named("opus")
+        account: account_named("claude")
+        harness: .BuiltIn(.Claude)
+        why: .Limited(.Message("session limit"))
+    }]
+    let reply = done_text(run, .None, "the answer", .None)
+    assert reply.contains("[brigade] opus on the claude account is limited: session limit\n")
+    assert !reply.contains("hit")
+}
+
+fn listed_row(id: str, agent: str, account: str, state: domain.RunState, started_at: u64) -> port.Listed {
+    let route = neon()
+    route.agent = agent_named(agent)
+    route.account = account_named(account)
+    let run = neon_run()
+    run.id = run_named(id)
+    run.routes = [route.clone()]
+    run.started_at = started_at
+    port.Listed { run, state: state.clone(), route }
+}
+
+test "runs are listed in aligned columns under a header" {
+    let rows: Vec<port.Listed> = [
+        listed_row("neon-0a1b2c", "neon", "agy", .Finished(.Done { session: .None, message: "" }), 940)
+        listed_row("hydrogen-3d4e5f", "hydrogen", "one-slot-account", .Waiting, 999)
+    ]
+    assert runs_text(rows, .None, 1_000) ==
+        "RUN              AGENT     ACCOUNT           STATE    STARTED\nneon-0a1b2c      neon      agy               done     1m ago\nhydrogen-3d4e5f  hydrogen  one-slot-account  waiting  1s ago\n"
+}
+
+test "a listing with no runs says so" {
+    assert runs_text([], .None, 0) == "no runs\n"
+    assert runs_text([], .Some(.Limited), 0) == "no limited runs\n"
+}
+
+test "listing joins the last word with its own joiner" {
+    assert domain.listing(["claude"], "and") == "claude"
+    assert domain.listing(["claude", "agy"], "and") == "claude and agy"
+    assert domain.listing(["claude", "agy", "claude-work"], "and") == "claude, agy and claude-work"
+    assert domain.listing(["opus", "fable", "sonnet"], "or") == "opus, fable or sonnet"
+}
+
+test "shell_quote leaves plain paths and quotes the rest" {
+    assert shell_quote("/home/me/work-1") == "/home/me/work-1"
+    assert shell_quote("/home/me/my project") == "'/home/me/my project'"
+    assert shell_quote("/tmp/it's") == "'/tmp/it'\\''s'"
+    assert shell_quote(r"/tmp/$HOME") == r"'/tmp/$HOME'"
+}
+
+test "a finished run's reply includes follow-up choices, passed-over routes and waits" {
+    let run = neon_run()
+    run.asked_model = .Some(r"$MY_MODEL")
+    run.asked_effort = .Some(.High)
+    run.access = .Write
+    run.cwd = "/work"
+    run.fell_back_from = [
+        domain.LeftBehind {
+            agent: agent_named("planner")
+            account: account_named("claude")
+            harness: .BuiltIn(.Claude)
+            why: .Full
+        }
+        domain.LeftBehind {
+            agent: agent_named("planner")
+            account: account_named("work")
+            harness: .BuiltIn(.Claude)
+            why: .TurnedOff { by: .Enabled, origin: .User("/roster.toml") }
+        }
+    ]
+    run.waited = .Some(domain.Waited { secs: 180, on: .LimitReset })
+    let state = domain.RunState.Finished(.Done { session: .Some("s-1"), message: "ok" })
+    assert done_text(run, run.follow_up(state), "ok", .None) == std.text.join([
+        "ok\n\n"
+        "[brigade] planner on the claude account was passed over: the account was running as many runs as it takes\n"
+        "[brigade] planner on the work account was passed over: it's turned off by `enabled = false` on account `work` in /roster.toml\n"
+        "[brigade] it waited 3 min for a usage limit to reset before it ran\n"
+        "[brigade] neon ran in Antigravity on the agy account ($$MY_MODEL, effort high, write) as run neon-00000a\n"
+        "[brigade] continue it with: brigade run neon --account agy --resume s-1 --cwd /work --model '$$MY_MODEL' --effort high --write\n"
+    ], "")
+}
+
+test "a cancelled run says why it was cancelled" {
+    let run = neon_run()
+    let logs = "/runs/neon-00000a"
+    let turned_off: Vec<domain.TurnedOffRoute> = [
+        domain.TurnedOffRoute { agent: agent_named("scout"), by: switched_off("agy", .DisabledAgents, .User("/r.toml")) }
+        domain.TurnedOffRoute { agent: agent_named("neon"), by: switched_off("agy", .DisabledAgents, .User("/r.toml")) }
+    ]
+    let cases: Vec<(domain.CancelReason, str)> = [
+        (.User, "with `brigade cancel`"),
+        (.Interrupted { signal: 2 }, "because brigade was interrupted (SIGINT)"),
+        (.Interrupted { signal: 1 }, "because its terminal closed (SIGHUP)"),
+        (.Interrupted { signal: 15 }, "because brigade was told to stop (SIGTERM)"),
+        (.Interrupted { signal: 3 }, "because brigade got SIGQUIT"),
+        (.LeaseLapsed { secs: 90 }, "because nobody waited on it for 90s"),
+        (.WorkerSignal { signal: 15 }, "because brigade's worker got SIGTERM"),
+        (
+            .TurnedOff(turned_off),
+            "because the roster turned off scout on the agy account and neon on the agy account, all it could run on, by `disabled_agents` on account `agy` in /r.toml",
+        ),
+    ]
+    for (reason, how) in cases {
+        assert cancelled_text(run, reason, logs, .None) ==
+            "[brigade] run neon-00000a was cancelled $how\n[brigade] logs: $logs\n"
+    }
+}
+
+test "a failed run names a session on another route or a new session instead of the resumed one" {
+    let run = neon_run()
+    let claude = domain.RunRoute {
+        agent: agent_named("planner")
+        account: account_named("claude")
+        max_runs: .None
+        harness: .BuiltIn(.Claude)
+        model: "example-planner"
+        effort: .None
+        efforts: []
+        env: std.BTreeMap.new()
+        args: []
+    }
+    run.routes = [claude, neon()]
+    run.current = 1
+    run.harness_session = .Some(domain.HarnessSession { route: 0, id: "claude-session" })
+    assert failed_text(run, "disk full", "/runs/neon-00000a", .None) ==
+        "[brigade] neon failed on the agy account: disk full\n[brigade] its Claude Code session on the claude account is claude-session\n[brigade] logs: /runs/neon-00000a\n"
+
+    run.current = 0
+    run.resume = .Some("asked-session")
+    assert failed_text(run, "wrong session", "/runs/neon-00000a", .None) ==
+        "[brigade] planner failed on the claude account: wrong session\n[brigade] its Claude Code session is claude-session, a new one, not asked-session as asked\n[brigade] logs: /runs/neon-00000a\n"
+}
+
+fn sample_worktree(left_out: bool) -> domain.Worktree {
+    domain.Worktree {
+        path: "/wt/neon-00000a"
+        branch: "brigade/neon-00000a"
+        repo: "/work"
+        base: "0123456789abcdef"
+        left_out_uncommitted: left_out
+        reused: false
+        off_branch: false
+        started_on: .None
+        checkout: "/work"
+        checkout_head: .Some("0123456789abcdef")
+        checkout_branch: .Some("main")
+    }
+}
+
+test "a run with a worktree reports its worktree, agent branch and checkout change" {
+    let run = neon_run()
+    run.worktree = .Some(sample_worktree(true))
+    let report = domain.WorktreeReport {
+        worktree: .Committed { commit: "1111111" }
+        agent_branch: .Some(domain.AgentBranch { name: "own", diverged: ["2222222", "3333333"] })
+        checkout_changed: .Some(.Head { was: "0123456789abcdef", now: "abcdef0123456789" })
+    }
+    assert worktree_lines(run, .Some(report)) == std.text.join([
+        "[brigade] warning: the user's checkout /work changed during the run: its HEAD moved from 0123456 to abcdef0. Unless the user did that, the agent worked there instead of in its worktree. Check that checkout before carrying on\n"
+        "[brigade] its changes are committed as 1111111 on branch brigade/neon-00000a, in worktree /wt/neon-00000a\n"
+        "[brigade] the agent also made branch own, which went another way; brigade/neon-00000a doesn't have what it committed there (2222222 and 3333333), so merge or cherry-pick that if it's wanted\n"
+        "[brigade] note: the worktree started from HEAD, so uncommitted changes in /work aren't in it\n"
+    ], "")
+
+    let removed = left_as(.Removed)
+    removed.agent_branch = .Some(domain.AgentBranch { name: "unused", diverged: [] })
+    assert worktree_lines(run, .Some(removed)) == std.text.join([
+        "[brigade] it left no changes, so its worktree and branch brigade/neon-00000a were removed\n"
+        "[brigade] the agent also made branch unused, with nothing committed on it; delete it if it isn't needed\n"
+    ], "")
+
+    run.worktree = .Some(sample_worktree(false))
+    assert worktree_lines(run, .Some(left_off_branch(.None, .DetachedCommits))) ==
+        "[brigade] its changes are committed as 4d6e8f0 in worktree /wt/neon-00000a, but not on branch brigade/neon-00000a: the agent committed on a detached HEAD, which checking out brigade/neon-00000a would leave on no branch\n"
+    assert worktree_lines(run, .Some(left_off_branch(.Some("fix"), .UncommittedInTheWay))) ==
+        "[brigade] its changes are in worktree /wt/neon-00000a, at 4d6e8f0 on branch fix, but not on branch brigade/neon-00000a: checking out brigade/neon-00000a would overwrite what the agent left uncommitted there\n"
+    assert worktree_lines(run, .Some(left_as(.Uncommitted { error: "hook failed" }))) ==
+        "[brigade] its changes are uncommitted in worktree /wt/neon-00000a on branch brigade/neon-00000a, because hook failed\n"
+    assert lost_text(run, "/runs/neon-00000a") ==
+        "[brigade] run neon-00000a stopped without a result; its worker process is gone\n[brigade] its worktree /wt/neon-00000a on branch brigade/neon-00000a is still there\n[brigade] logs: /runs/neon-00000a\n"
+}
+
+test "started, already finished and still stopping messages name the run and any hold" {
+    provide { StoppedClock } {
+        let run = neon_run()
+        run.worktree = .Some(sample_worktree(false))
+        let hold = port.Hold { route: neon(), model: "gemini-4-neon", held: .Full { max_runs: 1 } }
+        assert started_text(run, .Some(hold)) ==
+            "[brigade] started run neon-00000a (neon in Antigravity, in worktree /wt/neon-00000a on branch brigade/neon-00000a); it is waiting for the agy account, which is already running as many as it takes (1). Wait for it with: brigade wait neon-00000a --timeout 100\n"
+        assert already_finished_text(run) ==
+            "[brigade] run neon-00000a had already finished, so there was nothing to cancel\n"
+        assert still_stopping_text(run) ==
+            "[brigade] run neon-00000a is still stopping: its worker has the cancel and is tidying up. See how it ended with: brigade wait neon-00000a --timeout 100\n"
+    }
+}
+
+test "a benchmark score formats effort, cost and minutes per task" {
+    let source = domain.BenchmarkSource { key: "example", name: "Example", url: "https://example.com", read: "2026-01-02" }
+    let both = domain.Benchmark {
+        source: source.clone()
+        intelligence: 62.0
+        cost_per_task: .Some(3.5)
+        minutes_per_task: .Some(20.4)
+        effort: .Some(.Max)
+    }
+    assert score_text(both) == r" Scores 62 (example) at effort max, $3.50 and 20 min a task."
+    let cost_only = domain.Benchmark {
+        source: source.clone()
+        intelligence: 54.5
+        cost_per_task: .Some(1.14)
+        minutes_per_task: .None
+        effort: .None
+    }
+    assert score_text(cost_only) == r" Scores 54.5 (example), $1.14 a task."
+    let mins_only = domain.Benchmark {
+        source
+        intelligence: 41.0
+        cost_per_task: .None
+        minutes_per_task: .Some(9.0)
+        effort: .None
+    }
+    assert score_text(mins_only) == " Scores 41 (example), 9 min a task."
+}
+
+test "pruned and install-agents messages match every outcome" {
+    assert pruned_text(1) == "deleted 1 finished run\n"
+    assert pruned_text(4) == "deleted 4 finished runs\n"
+    assert installed_text(.Wrote("/a.md")) == "wrote /a.md\n"
+    assert installed_text(.Removed("/a.md")) == "removed /a.md\n"
+    assert installed_text(.NotOurs("/a.md")) == "left /a.md alone: brigade didn't write it\n"
+    assert UP_TO_DATE_TEXT == "the subagents for your roster's agents are up to date\n"
+    assert none_to_install_text(false) ==
+        "your roster has no agents of its own, so there are no subagents to install\n"
+    assert none_to_install_text(true) ==
+        "your roster's own agents are all turned off, so there are no subagents to install\n"
+}
+
+test "capacity reports account limits, turned-off accounts, serving models, waiting runs and usage statuses" {
+    provide { StoppedClock } {
+        let limited = sample_account(.Limited(out_of_credits(.Account, .Until(9_000))))
+        limited.agents = [
+            domain.AgentCapacity {
+                name: agent_named("reader")
+                model: "example-model-30b"
+                state: .Limited(out_of_credits(.Account, .Until(9_000)))
+            }
+        ]
+        limited.max_runs = .Some(2)
+        limited.running = 1
+        limited.waiting = 3
+        limited.serving = ["example-model-30b"]
+        limited.usage = .Some(domain.Usage {
+            at: 1_000
+            status: .Other("allowed_overage")
+            window: .Unnamed
+            utilization: .None
+            resets_at: .Some(9_000)
+        })
+        limited.quotas = [domain.Quota {
+            name: "codex"
+            window: .Minutes(300)
+            used: 0.4
+            resets_at: .Some(9_000)
+            covers: .All
+        }]
+        limited.quotas_read_at = .Some(1_000)
+        let turned_off = sample_account(.TurnedOff { origin: .User("/roster.toml") })
+        turned_off.running = 1
+        let every_limited = sample_account(.EveryModelLimited)
+        assert capacity_text([limited, turned_off, every_limited], 1_000) == std.text.join([
+            "lab (reader): limited until local 9000, 1 of 2 runs going, serving example-model-30b, 3 waiting\n"
+            "  out of credits\n"
+            "  usage: allowed_overage, resets local 9000 (read 0s ago)\n"
+            "  codex, 5-hour: 40% used, resets local 9000 (read 0s ago)\n"
+            "lab: turned off by `enabled = false` in /roster.toml, 1 running\n"
+            "lab: every model limited, 0 running\n"
+        ], "")
+    }
+}

@@ -1,0 +1,280 @@
+// brigade's tools: each reads its arguments and asks for what its command asks for, so the two behave
+// alike. `tool_schemas.blood` says what each one takes.
+namespace frontend
+
+/// The longest one tool call waits. Codex gives an MCP tool call 60 seconds by default.
+const LONGEST_WAIT_SECS: u64 = 50
+
+/// Why a tool couldn't do what it was asked, which goes back in its result so the model that called it
+/// can put the call right.
+struct ToolError {
+    error: wire.Node,
+}
+
+fn ToolError.of<K: Kinded>(error: K, reader: Reader) -> ToolError { ToolError { error: kinded_view(error, reader) } }
+
+/// The call's arguments aren't ones the tool takes.
+fn ToolError.invalid(message: str) -> ToolError {
+    ToolError {
+        error: wire.Node.table([("kind", wire.Node.text("invalid_arguments")), ("message", wire.Node.text(message))])
+    }
+}
+
+/// What's wrong with the argument `name`.
+fn ToolError.about(name: str, problem: str) -> ToolError { ToolError.invalid("`$name`: $problem") }
+
+@derive(Copy, std.Eq)
+enum Tool { Agents, Capacity, ClearLimits, Run, Wait, Cancel, Runs, NextEvent }
+
+const TOOLS: [Tool; 8] = [.Agents, .Capacity, .ClearLimits, .Run, .Wait, .Cancel, .Runs, .NextEvent]
+
+fn Tool.name(tool: Tool) -> str {
+    match tool {
+        .Agents => "agents"
+        .Capacity => "capacity"
+        .ClearLimits => "clear_limits"
+        .Run => "run"
+        .Wait => "wait"
+        .Cancel => "cancel"
+        .Runs => "runs"
+        .NextEvent => "next_event"
+    }
+}
+
+fn Tool.parse(name: str) -> Option<Tool> {
+    for tool in TOOLS { if tool.name() == name { return .Some(tool) } }
+    .None
+}
+
+/// What the tools use.
+bundle ToolServices = {
+    Client, Held, Host, LimitEvents, port.Accounts, port.Clock, port.Events, port.Runs, std.sys.Stdio
+}
+
+/// `tools/call`.
+fn call_tool(request: Request) -> wire.Node needs { ToolServices } fails { Failure } {
+    let name = request.params.text_at(["name"]) ?? ""
+    let .Some(tool) = Tool.parse(name) else { fail Failure.invalid("brigade has no tool $name") }
+    // A call whose arguments aren't an object isn't a tool call at all. What's wrong inside the object is
+    // the tool's to say, in its result.
+    let given = request.params.get("arguments") ?? wire.Node.of(.Null)
+    match given.value {
+        .Null => { given = wire.Node.table([]) }
+        .Table { .. } => {}
+        _ => fail Failure.invalid("`$name` takes its arguments as an object")
+    }
+    match try use_tool(tool, given, session_reader(), request) {
+        .Ok(value) => tool_result(value, false)
+        .Err(ToolError { error }) => tool_result(wire.Node.table([("error", error)]), true)
+    }
+}
+
+fn tool_result(value: wire.Node, is_error: bool) -> wire.Node {
+    let content = wire.Node.table([
+        ("type", wire.Node.text("text"))
+        ("text", wire.Node.text(value.in_key_order().pretty()))
+    ])
+    wire.Node.table([("content", wire.Node.of(.List { items: [content] })), ("isError", wire.Node.flag(is_error))])
+}
+
+/// What a call asks for, read from its arguments.
+enum Call {
+    Agents { refresh: bool }
+    Capacity { refresh: bool }
+    ClearLimits { account: str }
+    Run(RunCall)
+    /// `secs` is how long to wait.
+    Wait { run: domain.RunId, secs: u64 }
+    Cancel(domain.RunId)
+    Runs(Option<domain.RunStatus>)
+    NextEvent { cursor: Option<str>, secs: u64 }
+}
+
+struct RunCall {
+    options: domain.Request,
+    task: str,
+    cwd: Option<str>,
+    wait: bool,
+}
+
+/// Reads a call of `tool`, whose schema says which arguments it takes and which it needs.
+fn read_call(tool: Tool, given: wire.Node, reader: Reader) -> Call fails { ToolError } {
+    check_names(given, tool.input())?
+    match tool {
+        .Agents => .Agents { refresh: flag_argument(given, "refresh")? }
+        .Capacity => .Capacity { refresh: flag_argument(given, "refresh")? }
+        .ClearLimits => .ClearLimits { account: text_argument(given, "account")? }
+        .Run => .Run(RunCall {
+            options: run_options(given, reader)?
+            task: text_argument(given, "task")?
+            cwd: option_argument(given, "cwd")?
+            wait: flag_argument(given, "wait")?
+        })
+        .Wait => .Wait { run: run_argument(given, reader)?, secs: wait_secs(seconds_argument(given, "timeout")?) }
+        .Cancel => .Cancel(run_argument(given, reader)?)
+        .Runs => {
+            let .Some(name) = option_argument(given, "state")? else { return .Runs(.None) }
+            .Runs(.Some(run_status_named(name) catch { NotOneOf { why } => fail ToolError.about("state", why) }))
+        }
+        .NextEvent => .NextEvent {
+            cursor: option_argument(given, "cursor")?
+            secs: wait_secs(seconds_argument(given, "timeout")?)
+        }
+    }
+}
+
+fn use_tool(
+    tool: Tool, given: wire.Node, reader: Reader, request: Request,
+) -> wire.Node needs { ToolServices } fails { ToolError } {
+    match read_call(tool, given, reader)? {
+        .Agents { refresh } => {
+            let roster = loaded_roster(reader)?
+            let failures = if refresh { port.Accounts.refresh(roster) } else { [] }
+            let agents = port.Accounts.agents(roster) catch { e => fail ToolError.of(e, reader) }
+            agents_view(agents, failures, roster, reader)
+        }
+        .Capacity { refresh } => {
+            let roster = loaded_roster(reader)?
+            let failures = if refresh { port.Accounts.refresh(roster) } else { [] }
+            let accounts = port.Accounts.capacity(roster) catch { e => fail ToolError.of(e, reader) }
+            capacity_view(accounts, failures, roster, reader)
+        }
+        .ClearLimits { account } => {
+            let roster = loaded_roster(reader)?
+            let cleared = port.Accounts.clear(roster, account) catch { e => fail ToolError.of(e, reader) }
+            let accounts = port.Accounts.capacity(roster) catch { e => fail ToolError.of(e, reader) }
+            cleared_view(account, cleared, accounts, roster, reader)
+        }
+        .Run(call) => start_as_asked(call, reader)?
+        .Wait { run, secs } => {
+            let warnings: Vec<port.Warning> = []
+            let _ = port.Runs.wait(run, .Some(secs), { => should_stop(request) }, mut warnings) catch {
+                e => fail ToolError.of(e, reader)
+            }
+            warn(warnings)
+            run_view(standing_now(run, reader)?, reader)
+        }
+        .Cancel(run) => {
+            Held.let_go(run)
+            let warnings: Vec<port.Warning> = []
+            let cancelled = try port.Runs.cancel(run, .User, mut warnings)
+            warn(warnings)
+            match cancelled {
+                .Ok(outcome) => cancel_view(standing_now(run, reader)?, outcome, reader)
+                .Err(e) => fail ToolError.of(e, reader)
+            }
+        }
+        .Runs(status) => runs_view(port.Runs.listed(status) catch { e => fail ToolError.of(e, reader) })
+        .NextEvent { cursor, secs } => next_event(cursor, secs, reader, request)?
+    }
+}
+
+/// How long a tool call waits when it asks for `timeout` seconds.
+fn wait_secs(timeout: Option<u64>) -> u64 { std.num.min(timeout ?? LONGEST_WAIT_SECS, LONGEST_WAIT_SECS) }
+
+fn loaded_roster(reader: Reader) -> domain.Roster needs { port.Accounts } fails { ToolError } {
+    port.Accounts.roster() catch { e => fail ToolError.of(e, reader) }
+}
+
+fn standing_now(run: domain.RunId, reader: Reader) -> port.Standing needs { port.Runs, std.sys.Stdio } fails { ToolError } {
+    let standing = port.Runs.standing(run) catch { e => fail ToolError.of(e, reader) }
+    if standing.warning is .Some(warning) { warn([warning.clone()]) }
+    standing
+}
+
+/// `run`: the run as it stands once it's started, and a `cursor`.
+fn start_as_asked(call: RunCall, reader: Reader) -> wire.Node needs { ToolServices } fails { ToolError } {
+    let cwd = run_cwd(call.cwd) catch {
+        e => fail ToolError.about("cwd", e.message_for(Host.said().name ?? "the MCP host"))
+    }
+    let roster = loaded_roster(reader)?
+    let new = port.Runs.plan(roster, port.RunRequest { options: call.options.clone(), cwd, wait: call.wait }) catch {
+        e => fail ToolError.of(e, reader)
+    }
+    let .Some(task) = port.Task.of(call.task) else { fail ToolError.of(EmptyTask {}, reader) }
+    // Taken before the run starts, so passing it to next_event catches the run finishing, however soon. A
+    // log that can't be read has no cursor to give, which doesn't stop the run; `next_event` says why.
+    let cursor = (try port.Events.latest()).ok()
+    let warnings: Vec<port.Warning> = []
+    let started = try port.Runs.start(new, task, mut warnings)
+    warn(warnings)
+    let standing = match started {
+        .Ok(standing) => standing
+        .Err(e) => fail ToolError.of(e, reader)
+    }
+    Held.add(standing.run.id)
+    let shown = run_view(standing, reader)
+    if cursor is .Some(at) { shown.with("cursor", wire.Node.text("$at")) } else { shown }
+}
+
+/// The options that decide which routes the run may take.
+fn run_options(given: wire.Node, reader: Reader) -> domain.Request fails { ToolError } {
+    let effort: Option<domain.Effort> = match option_argument(given, "effort")? {
+        .Some(name) => .Some(effort_named(name) catch { NotOneOf { why } => fail ToolError.about("effort", why) })
+        .None => .None
+    }
+    let named = option_argument(given, "fallback")?
+    let no_fallback = flag_argument(given, "no_fallback")?
+    let fallback = fallback_choice(named, no_fallback) catch { e => fail ToolError.of(e, reader) }
+    domain.Request {
+        agent: text_argument(given, "agent")?
+        model: option_argument(given, "model")?
+        effort
+        access: domain.Access.of(flag_argument(given, "write")?)
+        worktree: flag_argument(given, "worktree")?
+        resume: option_argument(given, "resume")?
+        account: option_argument(given, "account")?
+        fallback
+    }
+}
+
+/// Checks that `given` has only arguments that `input`, the tool's schema, lists, and all it requires.
+fn check_names(given: wire.Node, input: wire.Node) fails { ToolError } {
+    let known = input_names(input)
+    for name in given.keys() {
+        if !known.contains(name) { fail ToolError.about(name, "unknown field `$name`, expected ${wire.one_of(known)}") }
+    }
+    for name in input.items_at(["required"]) ?? [] {
+        let required = name.text_at([]) ?? ""
+        if given.get(required) is .None { fail ToolError.invalid("missing field `$required`") }
+    }
+}
+
+/// The arguments the schema lists, in its order.
+fn input_names(input: wire.Node) -> Vec<str> {
+    (input.get("properties") ?? wire.Node.table([])).keys()
+}
+
+fn flag_argument(given: wire.Node, name: str) -> bool fails { ToolError } {
+    given.or(name, false, wire.read_flag) catch { wire.Misfit { problem, .. } => fail ToolError.about(name, problem) }
+}
+
+/// An argument that the tool's schema requires.
+fn text_argument(given: wire.Node, name: str) -> str fails { ToolError } {
+    given.need(name, wire.read_text) catch { wire.Misfit { problem, .. } => fail ToolError.about(name, problem) }
+}
+
+/// No option's value is an empty string, so one means the option was left out.
+fn option_argument(given: wire.Node, name: str) -> Option<str> fails { ToolError } {
+    let text = given.maybe(name, wire.read_text) catch {
+        wire.Misfit { problem, .. } => fail ToolError.about(name, problem)
+    }
+    text.filter({ text => !text.is_empty() })
+}
+
+/// A number of seconds, refused in words a model reads rather than as `u64`.
+fn seconds_argument(given: wire.Node, name: str) -> Option<u64> fails { ToolError } {
+    let .Some(seconds) = given.get(name) else { return .None }
+    match seconds.value {
+        .Null => .None
+        .Whole { n } => .Some(n)
+        .Below { n } => fail ToolError.about(name, "invalid value: integer `$n`, expected a whole number of seconds")
+        _ => fail ToolError.about(name, seconds.wrong_type("a whole number of seconds").problem)
+    }
+}
+
+/// The run a call names.
+fn run_argument(given: wire.Node, reader: Reader) -> domain.RunId fails { ToolError } {
+    let id = text_argument(given, "run")?
+    domain.RunId.parse(id) catch { e => fail ToolError.about("run", e.message(reader)) }
+}

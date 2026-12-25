@@ -228,11 +228,8 @@ fn a_failing_harness_reports_its_error_and_logs() {
 #[test]
 fn a_failure_reason_that_isnt_all_utf8_is_still_reported() {
     let sandbox = Sandbox::new();
-    let output = sandbox
-        .command(&["run", "opus", "go"])
-        .env(FAKE_FAIL, std::ffi::OsStr::from_bytes(b"disk \xff full"))
-        .output()
-        .unwrap();
+    sandbox.stand_in("claude", "printf 'fake claude: disk \\377 full\\n' >&2\nexit 1\n");
+    let output = sandbox.brigade(&["run", "opus", "go"]);
     assert_eq!(output.status.code(), Some(1));
     let err = stderr(&output);
     assert!(err.contains("fake claude: disk \u{fffd} full"), "{err}");

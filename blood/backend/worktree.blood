@@ -169,11 +169,6 @@ priv fn current_branch(checkout: str) -> Option<str> needs { Environment, std.sy
     if branch.is_empty() { .None } else { .Some(branch) }
 }
 
-/// A commit as git abbreviates it for people.
-pub fn short_sha(sha: str) -> str {
-    if sha.len() >= 7 && sha.is_char_boundary(7) { sha[0..7].clone() } else { sha.clone() }
-}
-
 priv fn checkout_change(
     worktree: domain.Worktree,
 ) -> Option<domain.CheckoutChange> needs { Environment, std.sys.Process } {
@@ -290,7 +285,7 @@ pub fn finish_worktree(
                 .Commit { message } if off.reason == .DetachedCommits => {
                     match try commit_changes(worktree, message) {
                         .Ok(now) => .OffBranch(domain.OffBranch {
-                            commit: short_sha(now)
+                            commit: domain.short_sha(now)
                             on_branch: off.on_branch.clone()
                             reason: off.reason
                         })
@@ -322,7 +317,7 @@ priv fn commit_worktree(
 ) -> domain.WorktreeState needs { Environment, std.sys.Process } {
     match try commit_changes(worktree, message) {
         .Ok(now) if now == worktree.base => .Unchanged
-        .Ok(now) => .Committed { commit: short_sha(now) }
+        .Ok(now) => .Committed { commit: domain.short_sha(now) }
         .Err(error) => .Uncommitted { error: error.why }
     }
 }
@@ -380,13 +375,13 @@ priv fn reclaim_branch(
         let rev_list = git_in(worktree.path, ["rev-list", "--reverse", "HEAD", "^$run"]) catch {
             e => fail Unreclaimed.Git(e.why)
         }
-        rev_list.lines().map { sha => short_sha(sha) }
+        rev_list.lines().map { sha => domain.short_sha(sha) }
     }
     // A detached HEAD's commits are on no branch, so leaving it would lose them.
     if current is .None && !diverged.is_empty() {
         let at = head_of(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
         fail Unreclaimed.OffBranch(domain.OffBranch {
-            commit: short_sha(at)
+            commit: domain.short_sha(at)
             on_branch: .None
             reason: .DetachedCommits
         })
@@ -397,7 +392,7 @@ priv fn reclaim_branch(
         if (try has_changes(worktree.path)).ok() == .Some(true) {
             let at = head_of(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
             fail Unreclaimed.OffBranch(domain.OffBranch {
-                commit: short_sha(at)
+                commit: domain.short_sha(at)
                 on_branch: current.clone()
                 reason: .UncommittedInTheWay
             })

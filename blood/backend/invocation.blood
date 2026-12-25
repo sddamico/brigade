@@ -215,9 +215,8 @@ priv fn to_come(at: Option<u64>, now: u64) -> Option<u64> {
 
 /// A harness's session id. agy names an empty conversation for a run that failed before one
 /// started, such as one on a model it doesn't know, and there is nothing to resume.
-priv fn session_id(node: Option<wire.Node>) -> Option<str> {
-    let text = json_str(node)?
-    if text.is_empty() { .None } else { .Some(text) }
+priv fn session_id(said: wire.Node, key: str) -> Option<str> {
+    said.text_at([key.clone()]).filter { text => !text.is_empty() }
 }
 
 /// Every line of `stdout` that parses as JSON. Lines that aren't JSON are skipped.
@@ -249,132 +248,6 @@ priv fn month_index(name: str) -> Option<i32> {
         if name.starts_with(MONTH_NAMES[i]) { return .Some(i.to_i32()) }
     }
     .None
-}
-
-/// The last value under `key` in a JSON object, matching map-backed JSON objects where duplicate
-/// keys keep the last entry.
-priv fn json_field(node: wire.Node, key: str) -> Option<wire.Node> {
-    let .Table { entries } = node.value else { return .None }
-    let i = entries.len()
-    while i > 0 {
-        i -= 1
-        if entries[i].key == key { return .Some(entries[i].node.clone()) }
-    }
-    .None
-}
-
-/// What `node` holds under `path`, one key per level, or None when any level lacks its key.
-priv fn json_at(node: wire.Node, path: [str]) -> Option<wire.Node> {
-    let current = node.clone()
-    for key in path {
-        let .Some(next) = json_field(current, key) else { return .None }
-        current = next
-    }
-    .Some(current)
-}
-
-priv fn json_str(node: Option<wire.Node>) -> Option<str> {
-    match node {
-        .Some(n) => match n.value {
-            .Text { text } => .Some(text.clone())
-            _ => .None
-        }
-        .None => .None
-    }
-}
-
-priv fn json_bool(node: Option<wire.Node>) -> Option<bool> {
-    match node {
-        .Some(n) => match n.value {
-            .Flag { is } => .Some(is)
-            _ => .None
-        }
-        .None => .None
-    }
-}
-
-priv fn json_u64(node: Option<wire.Node>) -> Option<u64> {
-    match node {
-        .Some(n) => match n.value {
-            .Whole { n: v } => .Some(v)
-            _ => .None
-        }
-        .None => .None
-    }
-}
-
-priv fn json_f64(node: Option<wire.Node>) -> Option<f64> {
-    match node {
-        .Some(n) => match n.value {
-            .Real { x } => .Some(x)
-            .Whole { n: v } => .Some(v.to_f64())
-            .Below { n: v } => .Some(v.to_f64())
-            _ => .None
-        }
-        .None => .None
-    }
-}
-
-priv fn json_array(node: Option<wire.Node>) -> Option<Vec<wire.Node>> {
-    match node {
-        .Some(n) => match n.value {
-            .List { items } => .Some(items.clone())
-            _ => .None
-        }
-        .None => .None
-    }
-}
-
-/// The entries of a JSON object in key order, with duplicate keys taking the last value.
-priv fn json_object(node: Option<wire.Node>) -> Option<std.BTreeMap<str, wire.Node>> {
-    let .Some(n) = node else { return .None }
-    let .Table { entries } = n.value else { return .None }
-    let map = std.BTreeMap.new<str, wire.Node>()
-    for entry in entries { map.insert(entry.key.clone(), entry.node.clone()) }
-    .Some(map)
-}
-
-priv fn json_is_str(node: Option<wire.Node>, expected: str) -> bool { json_str(node) == .Some(expected.clone()) }
-
-/// `node` as compact JSON with object keys deduplicated (last wins) and sorted, matching
-/// `serde_json::Value::to_string()`.
-priv fn json_compact_sorted(node: wire.Node) -> str {
-    let out = ""
-    write_compact_sorted(node, mut out)
-    out
-}
-
-priv fn write_compact_sorted(node: wire.Node, mut out: str) {
-    match node.value {
-        .Null => out.push("null")
-        .Flag { is } => out.push(if is { "true" } else { "false" })
-        .Whole { n } => out.push("$n")
-        .Below { n } => out.push("$n")
-        .Real { x } => out.push(std.json.encode(x))
-        .Text { text } => out.push(std.json.encode(text))
-        .List { items } => {
-            out.push("[")
-            for i in 0..items.len() {
-                if i > 0 { out.push(",") }
-                write_compact_sorted(items[i], mut out)
-            }
-            out.push("]")
-        }
-        .Table { entries } => {
-            let map = std.BTreeMap.new<str, wire.Node>()
-            for entry in entries { map.insert(entry.key.clone(), entry.node.clone()) }
-            out.push("{")
-            let first = true
-            for (k, v) in map.entries_cloned() {
-                if !first { out.push(",") }
-                first = false
-                out.push(std.json.encode(k))
-                out.push(":")
-                write_compact_sorted(v, mut out)
-            }
-            out.push("}")
-        }
-    }
 }
 
 /// `text` without trailing occurrences of the ASCII byte `ch`.

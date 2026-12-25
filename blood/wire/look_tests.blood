@@ -1,0 +1,22 @@
+namespace wire
+
+test "a value is found under its path, if it's what was looked for" {
+    let node = parse_json(r#"{"a":{"text":"hi","flag":true,"n":7,"below":-7,"x":1.5,"items":[1,2],"table":{"b":1,"a":2}}}"#)?
+    assert node.text_at(["a", "text"]) == .Some("hi")
+    assert node.flag_at(["a", "flag"]) == .Some(true)
+    assert node.whole_at(["a", "n"]) == .Some(7)
+    assert node.whole_at(["a", "below"]) == .None
+    assert node.real_at(["a", "below"]) == .Some(-7.0)
+    assert node.real_at(["a", "x"]) == .Some(1.5)
+    assert (node.items_at(["a", "items"]) ?? []).len() == 2
+    assert (node.table_at(["a", "table"]) ?? std.BTreeMap.new<str, Node>()).len() == 2
+    assert node.text_at(["a", "n"]) == .None
+    assert node.text_at(["a", "text", "deeper"]) == .None
+    assert node.text_at(["b"]) == .None
+}
+
+test "the last of two values with one key counts, and keys are written in order" {
+    let node = parse_json(r#"{"b":[{"d":1,"c":2}],"a":"first","a":"last"}"#)?
+    assert node.text_at(["a"]) == .Some("last")
+    assert node.in_key_order().compact() == r#"{"a":"last","b":[{"c":2,"d":1}]}"#
+}

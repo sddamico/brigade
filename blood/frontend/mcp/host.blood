@@ -1,0 +1,128 @@
+// The host at the other end: what it calls itself, and the directory a run starts in when a call names
+// none, which is the one it works in.
+namespace frontend
+
+const CLIENT_INFO: str = "io.modelcontextprotocol/clientInfo"
+const CLIENT_CAPABILITIES: str = "io.modelcontextprotocol/clientCapabilities"
+
+/// How long a `run` waits for the host to list its roots. The answer comes from the host's own process,
+/// with no network or person in the way, so one that hasn't come by then won't: Claude Code declares roots
+/// and doesn't answer in print mode. The refusal that follows tells the session to pass `cwd`, so a
+/// session pays the wait about once.
+const ROOTS_ANSWER_MS: u64 = 2_000
+
+/// What the host said of itself.
+struct HostSaid {
+    /// As it named itself.
+    name: Option<str>,
+    /// Whether it offers its roots, the directories it works in, as its `initialize` or the latest
+    /// request that named its capabilities said.
+    offers_roots: bool,
+}
+
+pub shareable service Host {
+    /// Notes what `request` says of the host.
+    fn hear(request: Request);
+    fn said() -> HostSaid;
+}
+
+pub layer Host.AsHeard: Host {
+    let known: std.sync.Shared<std.sync.Mutex<HostSaid>> = std.sync.Shared.new_mutex<HostSaid>(
+        HostSaid { name: .None, offers_roots: false }
+    )
+    fn hear(request: Request) {
+        let is_opening = request.method == "initialize"
+        let about = if is_opening { ["clientInfo"].to_vec() } else { ["_meta", CLIENT_INFO].to_vec() }
+        let can = if is_opening { ["capabilities"].to_vec() } else { ["_meta", CLIENT_CAPABILITIES].to_vec() }
+        let info = request.params.at(about) ?? wire.Node.of(.Null)
+        let name: Option<str> = if info.text_at(["title"]) is .Some(title) { .Some(title) } else { info.text_at(["name"]) }
+        let capabilities = request.params.at(can) ?? wire.Node.of(.Null)
+        known.with_mutex({ mut known =>
+            if name is .Some(_) { known.name = name.clone() }
+            if capabilities.value is .Table { .. } {
+                known.offers_roots = capabilities.table_at(["roots"]) is .Some(_)
+            }
+        })
+    }
+    fn said() -> HostSaid { known.with_mutex({ mut known => known.clone() }) }
+}
+
+/// Whoever reads what a tool says: the session in the host, as it named itself. A host that didn't still
+/// gets messages worded for a tool call rather than for the command line.
+fn session_reader() -> Reader needs { Host } { .Session { host: Host.said().name ?? "the MCP host" } }
+
+/// Where a run starts: the absolute `cwd` the call gives, or else the one directory the host works in.
+/// Never the server's own directory, which is wherever the host keeps its plugins.
+fn run_cwd(given: Option<str>) -> str needs { Client, Host, std.sys.Stdio } fails { CwdRefusal } {
+    if given is .Some(cwd) {
+        if !cwd.starts_with("/") { fail .Relative(cwd.clone()) }
+        return cwd.clone()
+    }
+    let roots = host_roots()?
+    match roots.len() {
+        0 => fail .NoRoot
+        1 => roots[0].clone()
+        _ => fail .SeveralRoots(roots)
+    }
+}
+
+/// The directories the host works in, as its MCP roots name them. Asked afresh each time, so a change of
+/// roots needs no tracking. Revision 2026-07-28 deprecates roots and would ask through an input_required
+/// result, but hosts speaking it (agy, Claude Code) still declare roots and agy answers a plain
+/// `roots/list`, so that's how it's asked in every revision.
+fn host_roots() -> Vec<str> needs { Client, Host, std.sys.Stdio } fails { CwdRefusal } {
+    if !Host.said().offers_roots { fail .RootsNotOffered }
+    let host = Host.said().name ?? "the MCP host"
+    let .Some(answer) = Client.ask("roots/list", ROOTS_ANSWER_MS) else {
+        say("brigade: $host didn't list its roots in time\n")
+        fail .RootsUnlisted
+    }
+    let .Some(roots) = answer.items_at(["result", "roots"]) else {
+        let error = answer.get("error") ?? wire.Node.of(.Null)
+        say("brigade: $host didn't list its roots: ${error.compact()}\n")
+        fail .RootsUnlisted
+    }
+    let paths: Vec<str> = []
+    for root in roots {
+        if root.text_at(["uri"]) is .Some(uri) { if file_path(uri) is .Some(path) { paths.push(path) } }
+    }
+    paths
+}
+
+/// Why a `run` that names no usable directory is refused.
+@derive(std.Eq)
+enum CwdRefusal {
+    Relative(str),
+    RootsNotOffered,
+    /// The host offers roots, and answered with an error or not in time.
+    RootsUnlisted,
+    NoRoot,
+    SeveralRoots(Vec<str>),
+}
+
+fn CwdRefusal.message_for(refusal: CwdRefusal, host: str) -> str {
+    let give = "give the absolute path of the directory to run in"
+    let instead = "without one, brigade runs in the one directory $host names as an MCP root"
+    match refusal {
+        .Relative(cwd) => "`$cwd` isn't an absolute path; $give"
+        .RootsNotOffered => "$give; $instead, and it doesn't offer roots"
+        .RootsUnlisted => "$give; $instead, and it didn't list them when asked"
+        .NoRoot => "$give; $instead, and it names none"
+        .SeveralRoots(roots) => "$give; $instead, and it names ${roots.len()}: ${std.text.join(roots, ", ")}"
+    }
+}
+
+/// The path a root's `file://` URI names on this machine. MCP has roots be file URIs; any other names no
+/// directory here.
+fn file_path(uri: str) -> Option<str> {
+    let rest = after(uri, "file://")?
+    let path = after(rest, "localhost") ?? rest
+    if !path.starts_with("/") { return .None }
+    let decoded = ""
+    std.enc.push_percent_decode(mut decoded, path) catch { std.Malformed { .. } => return .None }
+    .Some(decoded)
+}
+
+fn after(text: str, start: str) -> Option<str> {
+    if text.starts_with(start) { .Some(text[start.len()..text.len()].clone()) } else { .None }
+}

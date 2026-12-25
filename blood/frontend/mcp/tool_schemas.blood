@@ -1,0 +1,148 @@
+// How `tools/list` describes brigade's tools. The arguments a tool's schema lists are the ones it takes.
+namespace frontend
+
+/// Every tool, as `tools/list` gives them.
+fn tool_list() -> wire.Node { wire.Node.list(TOOLS.to_vec(), Tool.schema) }
+
+fn Tool.schema(tool: Tool) -> wire.Node {
+    let schema = wire.Node.table([
+        ("name", wire.Node.text(tool.name()))
+        ("title", wire.Node.text(tool.title()))
+        ("description", wire.Node.text(tool.description()))
+        ("inputSchema", tool.input().with("additionalProperties", wire.Node.flag(false)))
+    ])
+    let yes = wire.Node.flag(true)
+    match tool {
+        .Agents | .Capacity | .Wait | .Runs | .NextEvent => schema.with(
+            "annotations", wire.Node.table([("readOnlyHint", yes)])
+        )
+        .ClearLimits => schema.with("annotations", wire.Node.table([
+            ("readOnlyHint", wire.Node.flag(false))
+            ("destructiveHint", yes.clone())
+            ("idempotentHint", yes)
+        ]))
+        .Cancel => schema.with("annotations", wire.Node.table([("destructiveHint", yes)]))
+        .Run => schema
+    }
+}
+
+fn Tool.title(tool: Tool) -> str {
+    match tool {
+        .Agents => "Agents"
+        .Capacity => "Capacity"
+        .ClearLimits => "Clear an account's limits"
+        .Run => "Start a run"
+        .Wait => "Wait for a run"
+        .Cancel => "Cancel a run"
+        .Runs => "Runs"
+        .NextEvent => "Next event"
+    }
+}
+
+fn Tool.description(tool: Tool) -> str {
+    match tool {
+        .Agents => "Every brigade agent, in `agents`: its `description` (what it is), what it's best for, its benchmark (an intelligence score, and the cost and minutes of one benchmark task), and its routes, each with the `product` it runs in there and its `state` (${in_a_sentence(route_states())}) and the quotas covering it. An agent's `free` is true when a run would start now: one of its routes is free, or they are all limited and one of its fallback's is free, and none of them, or of its fallback's, is unset_var. ${companions_listed()} Start here to pick an agent for a task."
+        .Capacity => "Every account, in `accounts`: its `state` (${in_a_sentence(account_states())}), its agents and what holds each back (a limit, or unset_var with the `var` it needs), runs going against its max_runs, its quotas, and in `other_limits` the limits on models no route uses, each with its `state` (${domain.listing(limit_states(), "or")}) and `limit`: `model`, `since`, `message` or `quota`, and `until`, `retry_at` or `probe`. ${companions_listed()}"
+        .ClearLimits => "Forgets the limits and used-up quotas brigade recorded for an account, so runs start on it again. Call it only when the user asks (say, once credits are topped up) or when an error says the account's state can't be read, which it replaces: a limit that still holds ends the next run on it. Returns `cleared`, with the `account` and the `outcome`: forgot (with the number of `limits` and used-up `quotas` it forgot, and `used_up_window`) or replaced (the state brigade couldn't read, with its `file` and `error`); then every account in `accounts`, as `capacity` gives them."
+        .Run => "Hands a task to an agent and returns at once with the run's id and a `cursor`. Collect the reply with `wait`, or pass the cursor to `next_event` to hear when it finishes. The agent knows only what the task says, so write it for a colleague new to the work. Runs are read-only unless `write` is set. A run that hits a usage limit moves to another account offering the agent if there is one; once every one is limited, it hands the task to the agent's fallback, and without one it ends as limited and says when the limit resets. To continue a run's session, pass everything in its result's `follow_up` with the new `task`. A run that can't start comes back as an `error` with a `kind` and a `message`."
+        .Wait => "Waits for a run to finish and returns its reply (`status` done, with `message`, `session` and `follow_up`, the `run` arguments that continue the session), or how it failed, was limited or cancelled. A run still going comes back with status running or waiting; call again."
+        .Cancel => "Stops a run and everything its harness started. `cancel: \"still_stopping\"` means the run is still ending; `wait` gives its outcome."
+        .Runs => "Every run brigade has kept (${port.KEEP_RUNS_DAYS} days' worth), oldest first, with its agent, account and state."
+        .NextEvent => "Waits for something to happen and returns it: run_finished (a run's state: done, failed, limited or cancelled), limit_hit (an account or model ran out of usage, or its limit changed, and when it lifts) or limit_lifted (it can take runs again). Pass the `cursor` from the last `run` or `next_event` result; without one, it returns a cursor for now at once. `truncated` means events after the cursor were dropped from the log before this call."
+    }
+}
+
+/// What the tool takes.
+fn Tool.input(tool: Tool) -> wire.Node {
+    let run = described("string", "The run's id, as `run` or `runs` gave it")
+    let timeout = described("integer", "Seconds to wait, at most $LONGEST_WAIT_SECS (the default)")
+        .with("minimum", wire.Node.whole(0))
+        .with("maximum", wire.Node.whole(LONGEST_WAIT_SECS))
+    match tool {
+        .Agents | .Capacity => object_schema([
+            ("refresh", described(
+                "boolean"
+                "First read every account's quotas from its harness, and the models each `models_url` lists: free, but takes a few seconds"
+            ))
+        ], [])
+        .ClearLimits => object_schema([
+            ("account", described("string", "The account, as `capacity` names it"))
+        ], ["account"])
+        .Run => run_input()
+        .Wait => object_schema([("run", run), ("timeout", timeout)], ["run"])
+        .Cancel => object_schema([("run", run)], ["run"])
+        .Runs => object_schema([
+            ("state", one_of_names(
+                described("string", "Only runs in this state. ${statuses_described()}")
+                domain.RUN_STATUSES.to_vec().map({ status => status.name() })
+            ))
+        ], [])
+        .NextEvent => object_schema([
+            ("cursor", described("string", "The cursor from the last `run` or `next_event` result"))
+            ("timeout", timeout)
+        ], [])
+    }
+}
+
+fn run_input() -> wire.Node {
+    object_schema([
+        ("agent", described("string", "An agent's name, from `agents`"))
+        ("task", described("string", "The whole task, as the agent should read it"))
+        ("cwd", described(
+            "string"
+            "Absolute path of the directory to run in. Leave it out only when the host names exactly one workspace directory as an MCP root, which the run then starts in"
+        ))
+        ("write", described("boolean", "Let the agent change files"))
+        ("worktree", described(
+            "boolean"
+            "With `write`, run in a new git worktree on branch brigade/<run id>; brigade commits the changes there. The run's `worktree` `state` is off_branch when the agent left its work where brigade can't put it on that branch, with the `commit` that has it"
+        ))
+        ("model", described(
+            "string", "A model id to use instead of the agent's own, passed to its harness as written"
+        ))
+        ("effort", one_of_names(
+            described(
+                "string", "Reasoning effort; defaults to the agent's roster effort, or else the harness's own default"
+            )
+            domain.EFFORTS.to_vec().map({ effort => effort.name() })
+        ))
+        ("resume", described(
+            "string", "A session a previous run gave, to continue it; pass the rest of that run's `follow_up` too"
+        ))
+        ("account", described(
+            "string"
+            "Run on this account's route alone. A usage limit there still hands the task to the fallback, unless `no_fallback`"
+        ))
+        ("fallback", described(
+            "string"
+            "An agent to take over once every route of this one hits a usage limit, in place of the roster's fallback"
+        ))
+        ("no_fallback", described("boolean", "Don't switch to the roster's fallback agent on a usage limit"))
+        ("wait", described(
+            "boolean", "Wait until one of its routes has capacity instead of ending as limited"
+        ))
+    ], ["agent", "task"])
+}
+
+/// Every state a run can be in and what it means.
+fn statuses_described() -> str {
+    let each = domain.RUN_STATUSES.to_vec().map({ status => "`${status.name()}`: ${status.described()}." })
+    std.text.join(each, " ")
+}
+
+/// Output states for a parenthetical list: `` `a`: ...; `b`: ...; or `c`: ... ``.
+fn in_a_sentence(states: Vec<Described>) -> str {
+    let last = states.len() - 1
+    let out = ""
+    for i in 0..states.len() {
+        if i > 0 { out.push(if i == last { "; or " } else { "; " }) }
+        out.push("`${states[i].name}`: ${states[i].meaning}")
+    }
+    out
+}
+
+/// Sentences for a report's companion fields: `` `a` lists .... `b` lists .... ``.
+fn companions_listed() -> str {
+    let each = report_companions().map({ field => "`${field.name}` lists ${field.described}." })
+    std.text.join(each, " ")
+}

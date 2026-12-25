@@ -1,0 +1,593 @@
+// The forwarders brigade puts in each host: subagent definitions that hand a task to an agent of
+// another harness. The plugin ships the built-in roster's, and `brigade install-agents` writes those
+// of the user's own.
+namespace frontend
+
+/// What brigade is, as the command line's `--help` and the plugin manifests say it.
+pub const DESCRIPTION: str =
+    "Tag in named agents (sol, opus, astra...) that run in their own CLI from Claude Code, Codex or Antigravity"
+
+/// How a built-in host takes brigade's forwarders.
+pub struct HostFacts {
+    priv format: Format,
+    /// The host's shell tool, which forwarders start runs with.
+    pub shell_tool: str,
+    /// What a forwarder's description says about worktrees. Hosts read subagent descriptions every
+    /// time but load the skill only sometimes, so the one thing that doubles up worktrees is said
+    /// there.
+    priv worktree_hint: str,
+    /// What a forwarder does about the host's sandbox, as a paragraph under the shell call that starts
+    /// a run. `{name}` stands for the agent and `{shell_tool}` for the host's shell tool. Empty when
+    /// there's nothing to do about it.
+    priv sandbox: str,
+    priv native: Native,
+    /// Forwarders only pass a task along, so each host runs them on the smallest model that relays
+    /// replies faithfully, or on the session's own (`inherit`) where no smaller one does.
+    priv forwarder_model: str,
+}
+
+/// How a host runs its own family on its ordinary subagents.
+@derive(std.Eq)
+enum Native {
+    /// Its subagents pick a model, so they run the whole family, as this says.
+    AnyModel(str),
+    /// Its subagents pick from the models the session is offered, or run on the session's own, as
+    /// this says. Which it's offered depends on the session, so its forwarders cover the family from
+    /// one that isn't offered the agent's.
+    OfferedModel(str),
+}
+
+/// How a host reads its subagent definitions.
+@derive(std.Eq)
+enum Format {
+    /// Markdown with YAML frontmatter.
+    Markdown(Frontmatter),
+    /// A TOML agent role, with Codex's keys, which runs the forwarder at `effort`.
+    Toml { effort: domain.Effort },
+}
+
+/// What a host's frontmatter holds beyond the forwarder's name, description and model.
+@derive(std.Eq)
+struct Frontmatter {
+    tools: ToolList,
+    /// Further keys, in order, with their values as written.
+    settings: Vec<(str, str)>,
+}
+
+/// How a host's frontmatter lists the tools a forwarder may use.
+@derive(Copy, std.Eq)
+enum ToolList {
+    /// A comma-separated string, as Claude Code reads it.
+    Commas,
+    /// A YAML list, as agy reads it.
+    Yaml,
+}
+
+fn Format.extension(f: Format) -> str {
+    match f {
+        .Markdown(_) => "md"
+        .Toml { .. } => "toml"
+    }
+}
+
+pub fn host_facts(host: domain.BuiltIn) -> HostFacts {
+    match host {
+        .Claude => HostFacts {
+            format: .Markdown(Frontmatter { tools: .Commas, settings: [] })
+            shell_tool: "Bash"
+            worktree_hint: r#" For its own worktree, write "use your own worktree" in the prompt and leave the Agent call's `isolation` unset; brigade makes the worktree."#
+            sandbox: ""
+            native: .AnyModel("the Agent tool with `model` set")
+            // haiku paraphrased long replies, and once a [brigade] line, despite the instructions.
+            forwarder_model: "sonnet"
+        }
+        .Codex => HostFacts {
+            format: .Toml { effort: .Low }
+            shell_tool: "shell"
+            worktree_hint: r#" For its own worktree, write "use your own worktree" in the message."#
+            sandbox: std.text.join([
+                "\n\n   Run this and every brigade call after it with `sandbox_permissions: "
+                r#""require_escalated"` and the justification "brigade starts {name}'s own CLI, which needs the "#
+                r#"network and its own config". Inside Codex's sandbox, brigade refuses to start a run. If the call "#
+                r#"fails before brigade even runs ("read-only file system", say), that's the sandbox too: reply that "#
+                "brigade needs escalated permissions in this session."
+            ], "")
+            native: .AnyModel("`spawn_agent` with `model` set")
+            // gpt-6-luna reworded about one relay in four.
+            forwarder_model: "gpt-6.1-terra"
+        }
+        .Agy => HostFacts {
+            format: .Markdown(Frontmatter {
+                tools: .Yaml
+                // The forwarder's shell call starts other CLIs, which need the network and their own
+                // config dirs, so it can't run in agy's terminal sandbox.
+                settings: [("commandExecutionPolicy", "eager"), ("mainAgent", "false")]
+            })
+            shell_tool: "run_command"
+            worktree_hint: r#" For its own worktree, write "use your own worktree" in the prompt and leave `Workspace` unset; brigade makes the worktree."#
+            sandbox: std.text.join([
+                "\n\n   If {shell_tool} offers a `BypassSandbox` parameter, set it to true on this call "
+                "and on every brigade call after it. brigade starts another agent's CLI, which needs the network and "
+                "its own config, out of reach of agy's terminal sandbox. Without a sandbox there's no such parameter; "
+                "leave it out."
+            ], "")
+            native: .OfferedModel(r#"`invoke_subagent` with `TypeName: "self"`"#)
+            // The session's own model: agy's tiers all draw on its Gemini allowance, which runs out
+            // apart from its Claude one, and a forwarder that can't start leaves a Claude-hosted
+            // session with no brigade at all.
+            forwarder_model: "inherit"
+        }
+    }
+}
+
+/// The shell tool forwarders in `host` start runs with.
+fn shell_tool(host: domain.Host) -> str {
+    match host {
+        .BuiltIn(built_in) => host_facts(built_in).shell_tool
+        .Custom { spec, .. } => spec.shell_tool.clone()
+    }
+}
+
+/// An agent as a host's session sees it, over all its routes.
+pub struct Listed {
+    pub agent: domain.Agent,
+}
+
+pub fn Listed.name(listed: Listed) -> str { "${listed.agent.name}" }
+
+pub fn Listed.family_route(listed: Listed) -> domain.Route { listed.agent.routes.first.clone() }
+
+fn Listed.forwarded_in(listed: Listed, host: domain.Host) -> bool { listed.agent.forwarded_in(host) }
+
+/// The products a run may land in, in route order.
+pub fn Listed.products(listed: Listed) -> str {
+    let products = distinct(listed.agent.routes.all().map { route => route.harness.product() })
+    domain.listing(products, "or")
+}
+
+/// Every effort a route takes, since a run that asks for one goes to the routes that take it.
+fn Listed.efforts(listed: Listed) -> Vec<domain.Effort> {
+    let efforts: Vec<domain.Effort> = []
+    for route in listed.agent.routes.all() {
+        for effort in route.efforts {
+            if !efforts.contains(effort) { efforts.push(effort) }
+        }
+    }
+    efforts.sort()
+    efforts
+}
+
+pub fn distinct(items: Vec<str>) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let kept: Vec<str> = []
+    for item in items {
+        if seen.insert(item.clone()) { kept.push(item.clone()) }
+    }
+    kept
+}
+
+pub fn listed(roster: domain.Roster) -> Vec<Listed> {
+    roster.agents().map { agent => Listed { agent: agent.clone() } }
+}
+
+pub fn forwarded(host: domain.Host, agents: Vec<Listed>) -> Vec<Listed> {
+    agents.filter { agent => agent.forwarded_in(host) }
+}
+
+pub fn own_family(host: domain.Host, agents: Vec<Listed>) -> Vec<Listed> {
+    agents.filter { agent => !agent.forwarded_in(host) }
+}
+
+pub fn names(agents: Vec<Listed>) -> Vec<str> { agents.map { agent => agent.name() } }
+
+/// The forwarders the published plugin can't ship, because they come from the user's roster:
+/// - in the built-in hosts, one for each of the user's own agents the host forwards. A user entry that
+///   replaces a built-in agent keeps the plugin's forwarder
+/// - in a custom harness that can host, one for each agent it forwards, plus `forward`, as the plugin
+///   gives the built-in hosts
+///
+/// Every host of the roster is listed, with no files when it gets none, so the ones brigade wrote
+/// there earlier can be removed.
+pub fn installed_forwarders(roster: domain.Roster, built_in_roster: domain.Roster) -> Vec<port.HostFiles> {
+    let agents = listed(roster)
+    // The plugin ships a forwarder for every agent of the built-in roster.
+    let own = agents.filter { each => built_in_roster.agent(each.agent.name).is_none() }
+    roster.hosts().map { host =>
+        let files: Vec<port.InstalledFile> = match host {
+            .BuiltIn(built_in) => own.filter({ agent => agent.forwarded_in(host) }).map { agent =>
+                port.InstalledFile {
+                    file: file_name(built_in, agent.name())
+                    contents: agent_forwarder(built_in, agent, agents, .Some(port.INSTALLED_MARK))
+                }
+            }
+            .Custom { spec, .. } => {
+                let files = forwarded(host, agents).map { agent =>
+                    custom_file(
+                        spec, agent.name(), forwarder_description(agent, host),
+                        forwarder_body(.Some(agent.clone()), host, agents),
+                    )
+                }
+                files.push(custom_file(
+                    spec, domain.FORWARD, forward_description(host, agents), forwarder_body(.None, host, agents),
+                ))
+                files
+            }
+        }
+        port.HostFiles { host: host.clone(), files }
+    }
+}
+
+fn custom_file(spec: domain.HostSpec, name: str, description: str, instructions: str) -> port.InstalledFile {
+    port.InstalledFile {
+        file: domain.fill(spec.file, [("name", name.clone())])
+        contents: domain.fill(spec.template, [
+            ("name", name.clone())
+            ("description", yaml_str(description))
+            ("marker", port.INSTALLED_MARK)
+            ("instructions", instructions.clone())
+        ])
+    }
+}
+
+pub fn file_name(host: domain.BuiltIn, name: str) -> str { "$name.${host_facts(host).format.extension()}" }
+
+fn asks_for(name: str) -> str {
+    "Use when the user asks for $name by name: \"spin up $name\", \"ask $name\", \"have $name review this\", \"a team of $name subagents\"."
+}
+
+fn forwarder_description(agent: Listed, host: domain.Host) -> str {
+    let best_for = match agent.agent.best_for {
+        .Some(b) => " (best for $b)"
+        .None => ""
+    }
+    std.text.join([
+        "${agent.agent.description} in ${agent.products()}$best_for, run in its own CLI through brigade. "
+        "${asks_for(agent.name())} Write the prompt as the agent's own task; its reply "
+        "comes back with the [brigade] lines without asking. Say in the prompt if the task should change files, "
+        "which model or effort to use, which session to continue, or which agent to fall back to on a usage limit."
+        worktree_hint(host)
+    ], "")
+}
+
+fn worktree_hint(host: domain.Host) -> str {
+    match host {
+        .BuiltIn(built_in) => host_facts(built_in).worktree_hint
+        .Custom { .. } => r#" For its own worktree, write "use your own worktree" in the prompt."#
+    }
+}
+
+/// The host's own family, when its ordinary subagents run all of it, and how. brigade doesn't know
+/// whether a custom host's subagents can pick a model, so its forwarders cover its own family too, as
+/// agy's do (neon from a session that isn't offered its model).
+fn native_family(host: domain.Host, agents: Vec<Listed>) -> Option<(domain.BuiltIn, Vec<str>, str)> {
+    let .BuiltIn(built_in) = host else { return .None }
+    let .AnyModel(how) = host_facts(built_in).native else { return .None }
+    .Some((built_in, names(own_family(host, agents)), how))
+}
+
+/// How a session on one of `agent`'s model ids with an effort in it, which agy lists beside the bare
+/// one, is on that agent's model.
+pub fn effort_id_example(agent: Listed) -> str {
+    "`${agent.family_route().model}-${domain.Effort.Low}` is ${agent.name()}'s"
+}
+
+/// How agy's `invoke_subagent` names `agent`'s model: by its display name, which is how the built-in
+/// roster describes agy's agents, with an effort.
+pub fn offered_model_example(agent: Listed) -> str {
+    "`${agent.agent.description} (Low)` is ${agent.name()} at low effort"
+}
+
+pub fn forward_description(host: domain.Host, agents: Vec<Listed>) -> str {
+    let description = std.text.join([
+        "Hands a task to a brigade agent that has no subagent of its own here, such as one from "
+        "the user's roster (~/.config/brigade/roster.toml). Start the prompt with `agent: <name>`; "
+        "`brigade agents` shows the roster."
+    ], "")
+    let family = own_family(host, agents)
+    if !family.is_empty() {
+        match host {
+            .BuiltIn(built_in) => match host_facts(built_in).native {
+                .AnyModel(how) => {
+                    description.push(" Not for ${std.text.join(names(family), ", ")}: run those on $how.")
+                }
+                .OfferedModel(how) => {
+                    let named = family.map { agent => "${agent.name()} (`${agent.family_route().model}`)" }
+                    let example = family[0].clone()
+                    description.push(std.text.join([
+                        " Also for ${domain.listing(named, "or")}, or an agent from the user's roster that runs in "
+                        "${built_in.product()} with no env or args on it or its account, when $how can't run it. "
+                        "It can when its `Model` lists the agent's model by name (${offered_model_example(example)}), "
+                        "or, with `Model: \"inherit\"`, when this session is on the agent's model at any effort "
+                        "(${effort_id_example(example)}): use it then instead."
+                    ], ""))
+                }
+            }
+            .Custom { .. } => {
+                description.push(
+                    " Also for ${domain.listing(names(family), "or")} when this session runs on another model.",
+                )
+            }
+        }
+    }
+    description.push(worktree_hint(host))
+    description
+}
+
+/// The instructions every forwarder follows. `agent` is None for the generic forwarder, which reads
+/// the agent's name from the request.
+pub fn forwarder_body(agent: Option<Listed>, host: domain.Host, agents: Vec<Listed>) -> str {
+    let tool = shell_tool(host)
+    let (intro, name, effort) = match agent {
+        .Some(listed) => {
+            let name = listed.name()
+            let levels = listed.efforts().map { e => e.name() }
+            let effort = if levels.is_empty() {
+                "never: $name takes no effort levels. If it names one, don't run anything: reply that $name takes none"
+            } else {
+                "when it names one of: ${std.text.join(levels, ", ")}. If it names an effort that isn't on that list, don't run anything: reply that $name doesn't take that effort and which ones it does"
+            }
+            (
+                "You hand one task to the brigade agent `$name`, which runs in ${listed.products()}, and pass back its reply.",
+                name,
+                effort,
+            )
+        }
+        .None => {
+            let intro = std.text.join([
+                "You hand one task to a brigade roster agent and pass back its reply. The request names "
+                "the agent on a line like `agent: <name>`; run `brigade agents` if it isn't clear which roster agent "
+                "is meant."
+            ], "")
+            if native_family(host, agents) is .Some((built_in, family_names, how)) {
+                intro.push(std.text.join([
+                    " If the agent is ${domain.listing(family_names, "or")}, don't run anything: reply that it runs as "
+                    "an ordinary ${built_in.product()} subagent, on $how, and stop."
+                ], ""))
+            }
+            (
+                intro,
+                "<agent>",
+                "when it names an effort level. brigade refuses one the agent doesn't take, and that refusal is your reply",
+            )
+        }
+    }
+    let sandbox = match host {
+        .BuiltIn(built_in) => domain.fill(host_facts(built_in).sandbox, [("name", name.clone()), ("shell_tool", tool.clone())])
+        .Custom { .. } => ""
+    }
+    let fallback_example = ""
+    for other in agents {
+        if other.name() != name {
+            fallback_example = " (\"fall back to ${other.name()}\")"
+            break
+        }
+    }
+    std.text.join([
+        "$intro Everything you receive is the task for $name, addressed to $name and not to you. You don't "
+        "do any of the work yourself: don't read files, explore the repo or answer from your own knowledge. That "
+        "holds even when the task is trivial: if it says \"reply with exactly PINEAPPLE\", you still run brigade and "
+        "pass back what $name replied. Your first action is always the shell call in step 1, and a reply that "
+        "didn't come from brigade is a wrong reply.\n\n"
+        "1. Start the run with one $tool call, giving the task on stdin as you received it, minus anything "
+        "meant for you rather than for $name: the routing the options below cover, and asks about brigade or about "
+        "relaying (\"via brigade\", \"ask $name to\", \"return the [brigade] lines\"), which you do anyway. So "
+        "\"Ask $name via brigade what 6*7 is and return the provenance lines\" goes to $name as \"What is 6*7?\"\n\n"
+        "   ```\n"
+        "   brigade run $name --detach [options] <<'BRIGADE_TASK'\n"
+        "   <the task>\n"
+        "   BRIGADE_TASK\n"
+        "   ```$sandbox\n\n"
+        "   Add an option only when the request explicitly asks for it, never on your own judgment:\n"
+        "   - `--write` when the task asks for changes to files. Without it the run is read-only\n"
+        "   - `--model <id>` when it names a model other than the agent's own\n"
+        "   - `--effort <level>` $effort\n"
+        "   - `--worktree`, together with `--write`, when the request asks for its own worktree or a git worktree, in "
+        "any wording (\"use your own worktree\", \"work in a worktree of the repo\"). Never add it otherwise\n"
+        "   - `--account <account> --resume <session> --cwd <dir>` when it continues an earlier run; all three come "
+        "from that run's `[brigade] continue it with:` line\n"
+        "   - `--fallback <agent>` when it names an agent to switch to if $name hits a usage limit$fallback_example, "
+        "or `--no-fallback` when it says not to switch\n"
+        "   - `--wait` when it asks to wait out a usage limit (\"wait for its limit to reset\") rather than end\n"
+        "   - `--account <account>` when it names the account to run on (\"use the work account\"); otherwise brigade "
+        "picks the first account offering $name that has capacity\n\n"
+        "2. That prints a run id. Wait for it with `brigade wait <run id> --timeout $WAIT_SLICE_SECS`. While it reports "
+        "that the run is still running or waiting, call it again. Don't sleep, retry or start another run yourself: a "
+        "limited or failed run is the answer to pass back.\n\n"
+        "3. Your whole reply is the final `brigade wait` output, copied character for character: every line, "
+        "including all the `[brigade]` lines at the end. Nothing before it, nothing after it, no summary, no code "
+        "fence, no reformatting. The `[brigade]` lines tell the caller how to continue the session and where the "
+        "changes are. If brigade fails, reply with its error output the same way.\n\n"
+        "4. You may get follow-up messages after your reply. Each one is a new task for $name in the same session: "
+        "run it through steps 1 to 3, adding the `--account <account> --resume <session> --cwd <dir>` (and any "
+        "`--write`, `--model` or `--effort`) from your previous run's `[brigade] continue it with:` line. When that line names another agent "
+        "than $name, because the run fell back to it, run that agent. Never answer a follow-up from what you "
+        "remember.\n"
+    ], "")
+}
+
+/// JSON strings are valid YAML double-quoted scalars, which keeps colons and quotes in descriptions
+/// from breaking the frontmatter.
+fn yaml_str(value: str) -> str { wire.Node.text(value).compact() }
+
+pub fn agent_forwarder(
+    host: domain.BuiltIn, agent: Listed, agents: Vec<Listed>, marker: Option<str>,
+) -> str {
+    let as_host = domain.Host.BuiltIn(host)
+    forwarder_file(
+        host, agent.name(), forwarder_description(agent, as_host),
+        forwarder_body(.Some(agent.clone()), as_host, agents), marker,
+    )
+}
+
+/// A forwarder as `host` reads its subagent definitions. `marker` is the line brigade knows the
+/// forwarders it installs by, written as a comment.
+pub fn forwarder_file(
+    host: domain.BuiltIn, name: str, description: str, body: str, marker: Option<str>,
+) -> str {
+    let facts = host_facts(host)
+    let model = facts.forwarder_model
+    let prefix = match marker {
+        .Some(line) => "# $line\n"
+        .None => ""
+    }
+    match facts.format {
+        .Markdown(Frontmatter { tools, settings }) => {
+            let tool_line = match tools {
+                .Commas => "tools: ${facts.shell_tool}"
+                .Yaml => "tools: [${facts.shell_tool}]"
+            }
+            let fields: Vec<str> = [
+                "name: $name"
+                "description: ${yaml_str(description)}"
+                "model: $model"
+                tool_line
+            ]
+            for (key, value) in settings { fields.push("$key: $value") }
+            "---\n$prefix${std.text.join(fields, "\n")}\n---\n\n$body"
+        }
+        .Toml { effort } => {
+            let role = CodexRole {
+                name: name.clone()
+                description: description.clone()
+                model: model.clone()
+                model_reasoning_effort: effort.name()
+                developer_instructions: body.clone()
+            }
+            "$prefix${role.to_toml()}"
+        }
+    }
+}
+
+struct CodexRole {
+    name: str,
+    description: str,
+    model: str,
+    model_reasoning_effort: str,
+    developer_instructions: str,
+}
+
+/// Codex's agent role as `toml::to_string` writes its five string keys.
+fn CodexRole.to_toml(role: CodexRole) -> str {
+    std.text.join([
+        "name = ${toml_string(role.name)}\n"
+        "description = ${toml_string(role.description)}\n"
+        "model = ${toml_string(role.model)}\n"
+        "model_reasoning_effort = ${toml_string(role.model_reasoning_effort)}\n"
+        "developer_instructions = ${toml_string(role.developer_instructions)}\n"
+    ], "")
+}
+
+@derive(Copy, std.Eq)
+enum TomlStringKind { Basic, Literal, MlBasic, MlLiteral }
+
+/// `value` as Rust's `toml` crate formats a string value (`TomlStringBuilder::as_default`).
+fn toml_string(value: str) -> str {
+    let subset = true
+    let max_single: u64 = 0
+    let seq_single: u64 = 0
+    let max_double: u64 = 0
+    let seq_double: u64 = 0
+    let has_escape = false
+    let has_newline = false
+    let has_control = false
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !is_toml_subset_byte(b) { subset = false }
+        if b == '\'' {
+            seq_single += 1
+            if seq_single > max_single { max_single = seq_single }
+        } else {
+            seq_single = 0
+        }
+        if b == '"' {
+            seq_double += 1
+            if seq_double > max_double { max_double = seq_double }
+        } else {
+            seq_double = 0
+        }
+        if b == '\\' {
+            has_escape = true
+        } else if b == '\n' {
+            has_newline = true
+        } else if b != '\t' && (b <= 0x1f || b == 0x7f) {
+            has_control = true
+        }
+    }
+    if subset { return "\"$value\"" }
+    let kind: TomlStringKind = if !has_control && !has_escape && max_double == 0 && !has_newline {
+        .Basic
+    } else if !has_control && max_single == 0 && !has_newline {
+        .Literal
+    } else if !has_control && !has_escape && max_double <= 2 {
+        .MlBasic
+    } else if !has_control && max_single <= 2 {
+        .MlLiteral
+    } else if has_newline {
+        .MlBasic
+    } else {
+        .Basic
+    }
+    match kind {
+        .Basic => "\"${escape_toml_basic(value, false)}\""
+        .Literal => "'$value'"
+        .MlBasic => {
+            let open = if has_newline { "\"\"\"\n" } else { "\"\"\"" }
+            "$open${escape_toml_basic(value, true)}\"\"\""
+        }
+        .MlLiteral => {
+            let open = if has_newline { "'''\n" } else { "'''" }
+            "$open$value'''"
+        }
+    }
+}
+
+fn is_toml_subset_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+        b == '-' || b == '_' || b == '.' || b == '/' || b == ' ' || b == ':'
+}
+
+const UPPER_HEX: str = "0123456789ABCDEF"
+
+fn hex_escape(b: u8) -> str {
+    let hi = (b / 16).to_u64()
+    let lo = (b % 16).to_u64()
+    "\\u00${UPPER_HEX[hi..hi + 1]}${UPPER_HEX[lo..lo + 1]}"
+}
+
+fn escape_toml_basic(value: str, multiline: bool) -> str {
+    let max_quotes: u64 = if multiline { 2 } else { 0 }
+    let out = std.bytes.Bytes.new()
+    let seq_quotes: u64 = 0
+    let start: u64 = 0
+    let n = value.len()
+    for i in 0..n {
+        let b = value.byte(i)
+        let escaped: Option<str> = if b == '"' {
+            seq_quotes += 1
+            if seq_quotes > max_quotes {
+                seq_quotes = 0
+                .Some("\\\"")
+            } else {
+                .None
+            }
+        } else {
+            seq_quotes = 0
+            match b {
+                0x08 => .Some("\\b")
+                0x09 => .Some("\\t")
+                0x0a => if multiline { .None } else { .Some("\\n") }
+                0x0c => .Some("\\f")
+                0x0d => .Some("\\r")
+                0x5c => .Some("\\\\")
+                _ => if b <= 0x1f || b == 0x7f { .Some(hex_escape(b)) } else { .None }
+            }
+        }
+        if escaped is .Some(seq) {
+            out.push_str(value[start..i])
+            out.push_str(seq)
+            start = i + 1
+        }
+    }
+    out.push_str(value[start..n])
+    out.to_str() ?? ""
+}

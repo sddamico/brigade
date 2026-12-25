@@ -54,7 +54,7 @@ priv fn prop_read(h: domain.Harness, stdout: str) -> Parsed needs { Calendar } {
 priv fn prop_lines(events: Vec<wire.Node>) -> str {
     let out = ""
     for event in events {
-        out.push(json_compact_sorted(event))
+        out.push(event.in_key_order().compact())
         out.push("\n")
     }
     out
@@ -193,7 +193,7 @@ priv fn draw_stdout(mut t: std.Tape) -> str {
         if t.pick(5) == 0 {
             lines.push(t.utf8(20))
         } else {
-            lines.push(json_compact_sorted(draw_event(mut t)))
+            lines.push(draw_event(mut t).in_key_order().compact())
         }
     }
     std.text.join(lines, "\n")
@@ -304,7 +304,7 @@ priv fn prop_limited(message: str) -> Vec<(domain.BuiltIn, Output)> {
         (.Codex, inv_output(prop_lines([th.node(), ts.node(), tf.node()])))
         (.Agy, Output {
             stderr: "AGY_ERROR: {\"status\":\"RESOURCE_EXHAUSTED\"}\n"
-            ..inv_output(json_compact_sorted(a.node()))
+            ..inv_output(a.node().in_key_order().compact())
         })
     ]
 }
@@ -347,7 +347,7 @@ test "a reply comes back as the agent wrote it" (seed: u64) {
         let rec = wire.Record.new()
         rec.put("result", wire.Node.text(reply))
         rec.put("session_id", wire.Node.text("s-1"))
-        let encoded = json_compact_sorted(rec.node())
+        let encoded = rec.node().in_key_order().compact()
         for is_jsonl in [false, true] {
             let p = prop_read(prop_custom_json(is_jsonl), encoded)
             assert p.result == .Ok(Reply { message: domain.trimmed_end(reply) })
@@ -373,7 +373,7 @@ test "lines that say nothing about the run change nothing" (seed: u64) {
                     noisy.push("\n")
                 }
                 if i < events.len() {
-                    noisy.push(json_compact_sorted(events[i]))
+                    noisy.push(events[i].in_key_order().compact())
                     noisy.push("\n")
                 }
             }
@@ -445,7 +445,7 @@ test "a failure is reported in the harness's own words" (seed: u64) {
 
         let cases: Vec<(domain.BuiltIn, wire.Node)> = [(.Claude, c.node()), (.Codex, x.node()), (.Agy, a.node())]
         for (h, event) in cases {
-            let p = prop_read(.BuiltIn(h), json_compact_sorted(event))
+            let p = prop_read(.BuiltIn(h), event.in_key_order().compact())
             assert p.result == .Err(.Reported(error.clone()))
         }
     }

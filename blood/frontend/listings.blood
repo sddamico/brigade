@@ -1,0 +1,368 @@
+// What brigade prints as text for agents, accounts, lists of runs and installed forwarders.
+namespace frontend
+
+pub const UP_TO_DATE_TEXT: str = "the subagents for your roster's agents are up to date\n"
+
+/// One line per agent (what it is, what it's best for, its score, its fallback), then one per route:
+/// the account, product and model it runs on there, and whether it would take a run now.
+pub fn agents_text(agents: Vec<domain.ListedAgent>, now: u64) -> str needs { port.Clock } {
+    let sources: Vec<domain.BenchmarkSource> = []
+    for agent in agents {
+        if agent.benchmark is .Some(benchmark) {
+            let key = benchmark.source.key
+            let seen = sources.any { s => s.key == key }
+            if !seen { sources.push(benchmark.source.clone()) }
+        }
+    }
+    let out = ""
+    for source in sources {
+        out.push("Scores (${source.key}): ${source.name} (${source.url}), read ${source.read}.\n")
+    }
+    if !sources.is_empty() { out.push("\n") }
+    for agent in agents {
+        let best_for = match agent.best_for {
+            .Some(b) => " Best for $b."
+            .None => ""
+        }
+        let score = match agent.benchmark {
+            .Some(b) => score_text(b)
+            .None => ""
+        }
+        let fallback = match agent.fallback {
+            .Some(fb) => " Falls back to $fb on a usage limit."
+            .None => ""
+        }
+        // A roster may end a description with its own punctuation or leave it off.
+        let ends_punct = agent.description.ends_with(".") || agent.description.ends_with("?") ||
+            agent.description.ends_with("!")
+        let stop = if ends_punct { "" } else { "." }
+        let why = match agent.refused {
+            .Some(r) => refused_text(agent, r)
+            .None => ""
+        }
+        out.push("${agent.name}: ${agent.description}$stop$best_for$score$fallback$why\n")
+        for route in agent.routes.all() { out.push("  ${route_line(route, now)}\n") }
+    }
+    out
+}
+
+/// Why a run that names only the agent is refused, and the option that runs without the route that
+/// needs the variable. An agent's only route says what it needs on its own line, and that is all there
+/// is to say.
+fn refused_text(agent: domain.ListedAgent, refused: domain.UnsetRoute) -> str {
+    let needs = domain.needs_var(refused.var.name, refused.var.gap)
+    let (whose, without) = match refused.role {
+        .First if agent.routes.rest.is_empty() => return ""
+        .First => ("its route", "")
+        .Later { first_account } => {
+            let option = RunOption.Account.given_for("$first_account", .CommandLine)
+            ("its route", ": $option runs without it")
+        }
+        .Fallback { .. } => {
+            let option = RunOption.NoFallback.named_for(.CommandLine)
+            ("${refused.agent}", ": $option runs without it")
+        }
+    }
+    " A run is refused while $whose on the ${refused.account} account $needs$without."
+}
+
+fn route_line(listed: domain.ListedRoute, now: u64) -> str needs { port.Clock } {
+    let source = match listed.account.source {
+        .BuiltIn => ""
+        .User => ", from your roster"
+    }
+    let serves = if listed.serving.is_empty() { "" } else { ", serving ${std.text.join(listed.serving, ", ")}" }
+    let slots = match listed.account.max_runs {
+        .Some(max) => ", ${listed.running} of $max runs going"
+        .None => ""
+    }
+    let state = match listed.state {
+        .Free => "free$slots"
+        .Full => "full$slots"
+        .UnsetVar { name, gap } => "${domain.needs_var(name, gap)}$slots"
+        // The harness's message runs to the end of what it says, so the slots come before it.
+        .Limited(limit) => "${held_until(limit.lifts)}$slots: ${said(limit.cause)}"
+    }
+    let quotas = match listed.quotas_read_at {
+        .Some(read_at) if !listed.quotas.is_empty() => {
+            // Quota names have commas of their own.
+            let used = listed.quotas.map(quota_used)
+            "; ${std.text.join(used, "; ")} (${read_age(now, read_at)})"
+        }
+        _ => ""
+    }
+    "${listed.account.name} account: ${listed.route.harness.product()} (${listed.model}, ${effort_label(listed.route.effort)}$source$serves): $state$quotas"
+}
+
+fn score_text(benchmark: domain.Benchmark) -> str {
+    let effort = match benchmark.effort {
+        .Some(e) => " at effort $e"
+        .None => ""
+    }
+    let per_task = match (benchmark.cost_per_task, benchmark.minutes_per_task) {
+        (.Some(cost), .Some(minutes)) => {
+            let dollars = std.text.fmt_f64_fixed_ties_even(cost, 2)
+            let mins = std.text.fmt_f64_fixed_ties_even(minutes, 0)
+            ", $$$dollars and $mins min a task"
+        }
+        (.Some(cost), .None) => {
+            let dollars = std.text.fmt_f64_fixed_ties_even(cost, 2)
+            ", $$$dollars a task"
+        }
+        (.None, .Some(minutes)) => {
+            let mins = std.text.fmt_f64_fixed_ties_even(minutes, 0)
+            ", $mins min a task"
+        }
+        (.None, .None) => ""
+    }
+    let intel = ""
+    std.text.push_f64_shortest_compact(mut intel, benchmark.intelligence)
+    " Scores $intel (${benchmark.source.key})$effort$per_task."
+}
+
+pub fn capacity_text(accounts: Vec<domain.AccountCapacity>, now: u64) -> str needs { port.Clock } {
+    let out = ""
+    for account in accounts {
+        let slots = match account.max_runs {
+            .Some(max) => "${account.running} of $max runs going"
+            .None => "${account.running} running"
+        }
+        let state = match account.state {
+            .Limited(limit) => held_until(limit.lifts)
+            .EveryModelLimited => "every model limited"
+            .EveryAgentUnsetVar => "every agent needs a variable that isn't set or is blank"
+            .NoAgents => "no agents"
+            .TurnedOff { origin } => "turned off by ${domain.Switch.Enabled} in $origin"
+            .Full => "full"
+            .Free => "free"
+        }
+        let names = account.agents.map { a => "${a.name}" }
+        let agents = if names.is_empty() { "" } else { " (${std.text.join(names, ", ")})" }
+        out.push("${account.account}$agents: $state, $slots")
+        if !account.serving.is_empty() { out.push(", serving ${std.text.join(account.serving, ", ")}") }
+        if account.waiting > 0 { out.push(", ${account.waiting} waiting") }
+        out.push("\n")
+        if account.state is .Limited(limit) { out.push("  ${said(limit.cause)}\n") }
+        for agent in account.agents {
+            let held = match agent.state {
+                .UnsetVar { name, gap } => domain.needs_var(name, gap)
+                // A limit on the whole account is the account's to show.
+                .Limited(limit) if limit.scope is .Model(_) => held_by(limit)
+                .Free | .Full | .Limited(_) => continue
+            }
+            out.push("  ${agent.name} (${agent.model}): $held\n")
+        }
+        for limit in account.other_limits {
+            if limit.scope is .Model(model) {
+                out.push("  $model (no agent on this account uses it): ${held_by(limit)}\n")
+            }
+        }
+        if account.usage is .Some(usage) { out.push("  ${usage_line(usage, now)}\n") }
+        if account.quotas_read_at is .Some(read_at) {
+            for quota in account.quotas {
+                let resets = match quota.resets_at {
+                    .Some(at) => ", resets ${port.Clock.local_time(at)}"
+                    .None => ""
+                }
+                out.push("  ${quota_used(quota)}$resets (${read_age(now, read_at)})\n")
+            }
+        }
+    }
+    out
+}
+
+/// What a limit in effect says for itself: the harness's own words, or which quota is used up.
+fn said(cause: domain.Cause) -> str {
+    match cause {
+        .Message(message) => message.clone()
+        .Quota(quota) => "${quota_label(quota.name, quota.window)} is used up"
+    }
+}
+
+/// How much of a quota is gone: "codex, 5-hour: 40% used".
+fn quota_used(quota: domain.Quota) -> str { "${quota_label(quota.name, quota.window)}: ${percent_used(quota.used)}" }
+
+/// What people call a quota: "codex, 5-hour", "Gemini Models, weekly".
+fn quota_label(name: str, window: domain.Window) -> str {
+    match window_label(window) {
+        .Some(label) => "$name, $label"
+        .None => name.clone()
+    }
+}
+
+/// What people call a window: "5-hour", "weekly", or the harness's own word when it doesn't say how
+/// long the window is.
+fn window_label(window: domain.Window) -> Option<str> {
+    let minutes = match window {
+        .Unnamed => return .None
+        .Minutes(minutes) => minutes
+        .Named(word) => match hours_of(word) {
+            .Some(hours) => hours.saturating_mul(60)
+            .None => return .Some(word.clone())
+        }
+    }
+    .Some(if minutes == domain.WEEK_MINS {
+        "weekly"
+    } else if minutes % 60 == 0 {
+        "${minutes / 60}-hour"
+    } else {
+        "$minutes-minute"
+    })
+}
+
+/// The length of a window a harness names by its hours, as agy's "5h" is.
+fn hours_of(word: str) -> Option<u64> {
+    let prefix = (try word.strip_suffix("h")).ok()?
+    (try std.num.parse_u64(prefix)).ok()
+}
+
+/// The account's latest usage report: "weekly window: 82% used, resets ...".
+fn usage_line(usage: domain.Usage, now: u64) -> str needs { port.Clock } {
+    let window = match window_label(usage.window) {
+        .Some(label) => "$label window"
+        .None => "usage"
+    }
+    let used = match usage.utilization {
+        .Some(share) => percent_used(share)
+        .None => match usage.status {
+            .Allowed => "within its limit"
+            .AllowedWarning => "close to its limit"
+            .Rejected => "used up"
+            .Other(status) => status.clone()
+        }
+    }
+    let resets = match usage.resets_at {
+        .Some(at) => ", resets ${port.Clock.local_time(at)}"
+        .None => ""
+    }
+    "$window: $used$resets (${read_age(now, usage.at)})"
+}
+
+/// How long ago brigade got a quota or usage reading from its harness.
+fn read_age(now: u64, at: u64) -> str { "read ${age(now.saturating_sub(at))}" }
+
+/// A limit on one model, by when it lifts and what it says for itself.
+fn held_by(limit: domain.LimitInEffect) -> str needs { port.Clock } {
+    "${held_until(limit.lifts)}: ${said(limit.cause)}"
+}
+
+/// A limit holding a route or an account back, by when it lifts.
+fn held_until(lifts: domain.Lifts) -> str needs { port.Clock } {
+    match lifts {
+        .Until(until) => "limited until ${port.Clock.local_time(until)}"
+        .RetryAt(retry) => "limited, tries again after ${port.Clock.local_time(retry)}"
+        .Probe(probe) => "probing, run $probe is trying it now"
+    }
+}
+
+/// What `capacity --clear` did.
+pub fn cleared_text(account: str, cleared: port.Cleared) -> str {
+    let forgot = match cleared {
+        .Forgot(f) => f
+        .Replaced(unreadable) => {
+            return "replaced the $account account's state in ${unreadable.file}, which brigade couldn't read (${unreadable.error}), so every limit and quota it held is forgotten\n"
+        }
+    }
+    let parts: Vec<str> = []
+    if counted(forgot.limits, "limit") is .Some(s) { parts.push(s) }
+    if counted(forgot.quotas, "used-up quota") is .Some(s) { parts.push(s) }
+    if forgot.used_up_window { parts.push("the used-up usage window") }
+    if parts.is_empty() { return "the $account account had no limit or used-up quota to forget\n" }
+    "forgot ${domain.listing(parts, "and")} on the $account account\n"
+}
+
+fn counted(n: u64, what: str) -> Option<str> {
+    if n == 0 {
+        .None
+    } else if n == 1 {
+        .Some("1 $what")
+    } else {
+        .Some("$n ${what}s")
+    }
+}
+
+/// What `runs --prune` did.
+pub fn pruned_text(deleted: u64) -> str {
+    let runs = if deleted == 1 { "run" } else { "runs" }
+    "deleted $deleted finished $runs\n"
+}
+
+/// What `install-agents` did with one file.
+pub fn installed_text(change: port.InstallChange) -> str {
+    match change {
+        .Wrote(path) => "wrote $path\n"
+        .Removed(path) => "removed $path\n"
+        .NotOurs(path) => "left $path alone: brigade didn't write it\n"
+    }
+}
+
+/// `turned_off` is whether the roster has agents of its own and turns them all off, rather than having
+/// none.
+pub fn none_to_install_text(turned_off: bool) -> str {
+    if turned_off {
+        "your roster's own agents are all turned off, so there are no subagents to install\n"
+    } else {
+        "your roster has no agents of its own, so there are no subagents to install\n"
+    }
+}
+
+/// `status` is the filter the listing was asked for, named when it found nothing.
+pub fn runs_text(runs: Vec<port.Listed>, status: Option<domain.RunStatus>, now: u64) -> str {
+    if runs.is_empty() {
+        return match status {
+            .Some(s) => "no $s runs\n"
+            .None => "no runs\n"
+        }
+    }
+    let table: Vec<Vec<str>> = [["RUN", "AGENT", "ACCOUNT", "STATE", "STARTED"]]
+    for listed in runs {
+        table.push([
+            "${listed.run.id}"
+            "${listed.route.agent}"
+            "${listed.route.account}"
+            listed.state.status().name()
+            age(now.saturating_sub(listed.run.started_at))
+        ])
+    }
+    let widths: Vec<u64> = [0, 0, 0, 0, 0]
+    for line in table {
+        for col in 0..5 {
+            let count = char_count(line[col])
+            if count > widths[col] { widths[col] = count }
+        }
+    }
+    let out = ""
+    for line in table {
+        let cells: Vec<str> = []
+        for col in 0..5 { cells.push(pad_right(line[col], widths[col])) }
+        out.push(domain.trimmed_end(std.text.join(cells, "  ")))
+        out.push("\n")
+    }
+    out
+}
+
+fn char_count(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}
+
+fn pad_right(text: str, width: u64) -> str {
+    let count = char_count(text)
+    if count >= width { return text.clone() }
+    let out = text.clone()
+    for _ in count..width { out.push(" ") }
+    out
+}
+
+fn age(secs: u64) -> str {
+    if secs < 60 {
+        "${secs}s ago"
+    } else if secs < 3_600 {
+        "${secs / 60}m ago"
+    } else if secs < 86_400 {
+        "${secs / 3_600}h ago"
+    } else {
+        "${secs / 86_400}d ago"
+    }
+}

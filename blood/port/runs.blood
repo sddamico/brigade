@@ -25,10 +25,10 @@ pub shareable service Runs {
     ) -> domain.RunState fails { OpenError };
     /// Keeps the run alive though nobody waits on it, and reaps it if its worker died, which can take
     /// longer than another run's lease lasts. Whether it has to be kept on.
-    fn keep(id: domain.RunId, mut warnings: Vec<Warning>) -> bool fails { OpenError, KeepError };
+    fn keep(id: domain.RunId, mut warnings: Vec<Warning>) -> bool fails { KeepError };
     fn cancel(
         id: domain.RunId, reason: domain.CancelReason, mut warnings: Vec<Warning>,
-    ) -> CancelOutcome fails { OpenError, CancelError };
+    ) -> CancelOutcome fails { CancelError };
     fn standing(id: domain.RunId) -> Standing fails { StandingError };
     /// The runs in `status`, or every run when none is asked for, oldest first.
     fn listed(status: Option<domain.RunStatus>) -> Vec<Listed> fails { domain.UnreadableState };
@@ -40,7 +40,15 @@ pub shareable service Runs {
 
 pub service Worker {
     /// Does a run's worker's job, in the process that `Runs.start` started for it.
-    fn execute(id: domain.RunId) fails { OpenError, std.sys.IoError };
+    fn execute(id: domain.RunId) fails { ExecuteError };
+}
+
+/// Why a worker did nothing for its run.
+@derive(std.Eq)
+pub enum ExecuteError {
+    Run(OpenError),
+    /// It can't be told to stop, as the system said it.
+    Signals(str),
 }
 
 /// What a caller asks for when it starts a run, but for the task.
@@ -179,18 +187,20 @@ pub enum CancelOutcome {
     StillStopping,
 }
 
-/// Why a run couldn't be cancelled. Each holds what went wrong, as the system said it.
+/// Why a run couldn't be cancelled.
 @derive(std.Eq)
 pub enum CancelError {
-    /// The request its worker looks for couldn't be written.
+    Run(OpenError),
+    /// The request its worker looks for couldn't be written, as the system said it.
     Request(str),
-    /// Its worker is gone, and the run couldn't be reaped.
+    /// Its worker is gone, and the run couldn't be reaped, as the system said it.
     Reap(str),
 }
 
 /// What keeping a run alive couldn't do for it.
 @derive(std.Eq)
 pub enum KeepError {
+    Run(OpenError),
     /// Its lease wasn't renewed. The next renewal is due long before it lapses.
     Lease(str),
     /// Its worker is gone, and the run couldn't be reaped.

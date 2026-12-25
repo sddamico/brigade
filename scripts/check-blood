@@ -15,10 +15,17 @@ blood test
 ../scripts/blood-properties quick 0:300
 wait $!
 
-# Everything a package's functions ask for, one service a line.
+# Everything a package's functions ask for, one service a line, with what each
+# of its bundles stands for in place of the bundle's name.
 needs() {
-  blood map --sig --all --in "$1" | { grep -oE 'needs \{[^}]*\}' || true; } |
-    sed -E 's/needs \{(.*)\}/\1/' | tr ',' '\n' | tr -d ' ' | sed '/^$/d' | sort -u
+  local map bundles bundle
+  map=$(blood map --sig --all --in "$1")
+  bundles=$(sed -nE 's/^ *(pub )?bundle ([A-Za-z]+)$/\2/p' <<< "$map")
+  {
+    grep -oE 'needs \{[^}]*\}' <<< "$map" || true
+    for bundle in $bundles; do blood show "$1.$bundle" | sed 's/^ *[0-9]* | *//' | tr '\n' ' ' | grep -oE '= \{[^}]*\}'; done
+  } | sed -E 's/.*\{(.*)\}/\1/' | tr ',' '\n' | tr -d ' ' | sed '/^$/d' | sort -u |
+    { if [ -n "$bundles" ]; then grep -vxF "$bundles"; else cat; fi; }
 }
 
 failed=0
@@ -36,8 +43,11 @@ allow wire
 allow domain
 allow stored
 allow port
+# The frontends' own services hold what an MCP session knows while it lasts.
 allow frontend port.Accounts port.Caller port.Clock port.Events port.Installer port.Launcher port.Runs \
-  port.Worker std.sys.Stdio
+  port.Worker std.sys.Stdio std.tasks.Tasks Client Client.OnStdio Held Held.InMemory Host Host.AsHeard \
+  LimitEvents LimitEvents.OfAccounts
+allow plugin std.sys.Env std.sys.Fs std.sys.Stdio
 # A map that came back empty would pass everything above.
 [ -n "$(needs frontend)" ] || { echo "found nothing that the frontends ask for" >&2; failed=1; }
 

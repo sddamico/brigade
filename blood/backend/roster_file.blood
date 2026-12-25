@@ -8,6 +8,9 @@ pub fn load_roster(settings: Settings) -> domain.Roster needs { std.sys.Fs } fai
     roster_of(user)?
 }
 
+/// The built-in roster alone. The tests read it, so one that doesn't load never ships.
+pub fn built_in_roster() -> domain.Roster { roster_of(.None) catch { _ => assert false } }
+
 fn roster_of(user: Option<stored.UserRoster>) -> domain.Roster fails { port.LoadError } {
     stored.read_roster(stored.BUILT_IN_ROSTER, user) catch {
         stored.NotARoster { origin, why } => fail port.LoadError.Parse("${stored.NotARoster { origin, why }}")

@@ -619,13 +619,13 @@ struct FoundRun {
 /// `RunDir.keep_alive` for a process that holds runs nobody waits on: whether it has to go on. It does
 /// until the worker, which may be its child, has exited and been reaped.
 fn keep_run(dir: RunDir, mut warnings: Vec<port.Warning>) -> bool needs { Machine } fails { port.KeepError } {
+    // Its worker is no child of a process that didn't start the run, or that has reaped it. One that
+    // died is reaped before the run is, which can wait on another reaper.
+    let has_child = (try dir.pid("pid")).ok() is .Some(.Some(pid)) && reaped(pid) is .Ok(.None)
     let state = dir.state()
     let kept = dir.keep_alive(state, mut warnings)
     if kept.error is .Some(e) { fail e }
-    if is_going_in(state) { return true }
-    // It's no child of a process that didn't start the run, or that has reaped it.
-    let .Ok(.Some(pid)) = try dir.pid("pid") else { return false }
-    reaped(pid) is .Ok(.None)
+    is_going_in(state) || has_child
 }
 
 /// Every run brigade can read, oldest first.

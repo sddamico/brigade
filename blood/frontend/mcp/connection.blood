@@ -1,0 +1,226 @@
+// JSON-RPC as MCP speaks it on stdio, a message to a line: it reads requests, has each answered in a
+// task of its own, takes cancellations, and asks the other end things in turn. What the requests mean is
+// its caller's to say.
+namespace frontend
+
+const PARSE_ERROR: i64 = -32_700
+const METHOD_NOT_FOUND: i64 = -32_601
+const INVALID_PARAMS: i64 = -32_602
+const INTERNAL_ERROR: i64 = -32_603
+
+/// A JSON-RPC error.
+pub struct Failure {
+    pub code: i64,
+    pub message: str,
+    pub data: Option<wire.Node>,
+}
+
+fn Failure.of(code: i64, message: str) -> Failure { Failure { code, message: message.clone(), data: .None } }
+
+fn Failure.invalid(message: str) -> Failure { Failure.of(INVALID_PARAMS, message) }
+
+fn Failure.internal(message: str) -> Failure { Failure.of(INTERNAL_ERROR, message) }
+
+pub struct Request {
+    /// As the client wrote it, which can be any JSON value.
+    pub id: wire.Node,
+    pub method: str,
+    pub params: wire.Node,
+}
+
+/// The other end of stdio, and what each end asked of the other. Requests are answered in tasks of their
+/// own, which all share it.
+pub shareable service Client {
+    /// Writes a message, whole, whatever else is being written.
+    fn send(message: wire.Node);
+    /// The request in `message`, unless it's an answer or a notification, which it takes.
+    fn receive(message: wire.Node) -> Option<Request>;
+    /// Whether the client cancelled the request, which then gets no answer.
+    fn is_cancelled(request: Request) -> bool;
+    /// The client's answer to a request for `method`, whether a result or an error, or None when it hasn't
+    /// come within `within_ms` or the session closed first.
+    fn ask(method: str, within_ms: u64) -> Option<wire.Node>;
+    /// Notes that the client has closed the session.
+    fn close();
+    fn is_closed() -> bool;
+    /// Waits `ms`, or less when the client closes the session first.
+    fn pause(ms: u64);
+}
+
+/// What this end asked the client.
+struct Questions {
+    last: u64,
+    /// The questions still open, by their id, each with its answer once it's here.
+    open: Map<str, Option<wire.Node>>,
+}
+
+/// How often whoever asked the client something looks for the answer.
+const ANSWER_POLL_MS: u64 = 10
+
+pub layer Client.OnStdio: Client needs { std.sys.Stdio } {
+    /// Held while a message is written, so two of them don't mix.
+    let writing: std.sync.Shared<std.sync.Mutex<()>> = std.sync.Shared.new_mutex<()>(())
+    /// The requests the client cancelled, by their id.
+    let cancelled: std.sync.Shared<std.sync.Mutex<Set<str>>> = std.sync.Shared.new_mutex<Set<str>>(Set.new<str>())
+    let asked: std.sync.Shared<std.sync.Mutex<Questions>> = std.sync.Shared.new_mutex<Questions>(
+        Questions { last: 0, open: Map.new<str, Option<wire.Node>>() }
+    )
+    let closed: std.sync.WaitFlag = std.sync.WaitFlag.new()
+
+    fn send(message: wire.Node) { write_message(writing, message) }
+
+    fn receive(message: wire.Node) -> Option<Request> {
+        let .Some(method) = message.text_at(["method"]) else {
+            let id = id_text(message, "id")
+            asked.with_mutex({ mut asked =>
+                if asked.open.contains(id) { asked.open.insert(id, .Some(message.clone())) }
+            })
+            return .None
+        }
+        let params = message.get("params") ?? wire.Node.table([])
+        if message.get("id") is .Some(id) { return .Some(Request { id, method, params }) }
+        if method == "notifications/cancelled" {
+            let request = id_text(params, "requestId")
+            cancelled.with_mutex({ mut cancelled =>
+                let _ = cancelled.insert(request)
+            })
+        }
+        .None
+    }
+
+    fn is_cancelled(request: Request) -> bool {
+        let id = request.id.compact()
+        cancelled.with_mutex({ mut cancelled => cancelled.contains(id) })
+    }
+
+    fn ask(method: str, within_ms: u64) -> Option<wire.Node> {
+        let id = asked.with_mutex({ mut asked =>
+            asked.last += 1
+            asked.open.insert("${asked.last}", .None)
+            asked.last
+        })
+        write_message(writing, wire.Node.table([
+            ("jsonrpc", wire.Node.text("2.0"))
+            ("id", wire.Node.whole(id))
+            ("method", wire.Node.text(method))
+        ]))
+        let waited: u64 = 0
+        while waited < within_ms && !closed.is_set() {
+            if asked.with_mutex({ mut asked => asked.open.get_view("$id") is .Some(.Some(_)) }) { break }
+            let _ = closed.wait_timeout(ANSWER_POLL_MS * 1_000_000)
+            waited += ANSWER_POLL_MS
+        }
+        asked.with_mutex({ mut asked => asked.open.remove("$id") }).unwrap_or(.None)
+    }
+
+    fn close() { closed.notify_all() }
+
+    fn is_closed() -> bool { closed.is_set() }
+
+    fn pause(ms: u64) { let _ = closed.wait_timeout(ms * 1_000_000) }
+}
+
+/// An id under `key`, as text to know it by: `7` and `"7"` are two ids.
+fn id_text(node: wire.Node, key: str) -> str { (node.get(key) ?? wire.Node.of(.Null)).compact() }
+
+fn write_message(writing: std.sync.Shared<std.sync.Mutex<()>>, message: wire.Node) needs { std.sys.Stdio } {
+    let line = "${message.in_key_order().compact()}\n"
+    writing.with_mutex({ mut _ =>
+        // A client that has gone closes its end too, which ends the session.
+        let _ = (try std.sys.Stdio.write_out_no_sigpipe(line)).is_ok()
+    })
+}
+
+/// Whether to stop waiting: the client cancelled the request, or closed the session.
+fn should_stop(request: Request) -> bool needs { Client } { Client.is_cancelled(request) || Client.is_closed() }
+
+fn notify(method: str, params: wire.Node) needs { Client } {
+    Client.send(wire.Node.table([
+        ("jsonrpc", wire.Node.text("2.0"))
+        ("method", wire.Node.text(method))
+        ("params", params.clone())
+    ]))
+}
+
+/// Reads stdin to its end, answering each request with what `handle` makes of it: a result, or None for
+/// one answered by notifications alone. Returns once every request has ended.
+pub fn serve_requests(
+    handle: |Request| -> Result<Option<wire.Node>, Failure> from {},
+) needs { Client, std.sys.Stdio, std.tasks.Tasks } {
+    // A task can only borrow what outlives them all, so each is handed its request through here.
+    let received = std.sync.Channel.unbounded<Request>()
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        let unread = std.bytes.Bytes.new()
+        while next_line(mut unread) is .Some(line) {
+            if domain.trimmed(line).is_empty() { continue }
+            match try wire.parse_json(line) {
+                .Ok(message) => {
+                    if Client.receive(message.in_key_order()) is .Some(request) {
+                        let _ = received.try_send(move request).is_ok()
+                        tasks.push_linear(fork { answer_next(received, handle) })
+                    }
+                }
+                .Err(e) => Client.send(wire.Node.table([
+                    ("jsonrpc", wire.Node.text("2.0"))
+                    ("id", wire.Node.of(.Null))
+                    ("error", error_node(Failure.of(PARSE_ERROR, "not JSON: ${e.why}")))
+                ]))
+            }
+        }
+        // A client may send its requests and close its end at once. Each request read is answered, and
+        // the ones that wait stop waiting.
+        Client.close()
+        Vec.drain_with(move tasks, { move task => std.tasks.Task.join_ok(move task) })
+    }
+    std.sync.Channel.release(move received)
+}
+
+fn answer_next(
+    received: std.sync.Channel<Request>, handle: |Request| -> Result<Option<wire.Node>, Failure> from {},
+) needs { Client } {
+    let .Ok(request) = received.try_recv() else { return }
+    let reply = handle(request)
+    if Client.is_cancelled(request) { return }
+    let answer = wire.Record.new()
+    answer.put("jsonrpc", wire.Node.text("2.0"))
+    answer.put("id", request.id.clone())
+    match reply {
+        .Ok(.None) => return
+        .Ok(.Some(result)) => answer.put("result", result.with("resultType", wire.Node.text("complete")))
+        .Err(failure) => answer.put("error", error_node(failure))
+    }
+    Client.send(answer.node())
+}
+
+fn error_node(failure: Failure) -> wire.Node {
+    let error = wire.Record.new()
+    error.put("code", wire.Node.signed(failure.code))
+    error.put("message", wire.Node.text(failure.message))
+    error.put_some("data", failure.data, { data => data.clone() })
+    error.node()
+}
+
+/// The next line of stdin, or None at its end. The last one may have no newline. Input that can't be read
+/// or isn't text ends it too. `unread` keeps what was read after the line.
+fn next_line(mut unread: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } {
+    let searched: u64 = 0
+    loop {
+        for i in searched..unread.len() {
+            if unread.view_of()[i] == 10 {
+                let line = std.text.from_utf8_slice(unread.view_of()[0..i]) catch {
+                    std.Malformed { .. } => return .None
+                }
+                unread.consume(i + 1)
+                return .Some(line)
+            }
+        }
+        searched = unread.len()
+        let read = std.sys.Stdio.read_in(mut unread) catch { std.sys.IoError { .. } => return .None }
+        if read == 0 { break }
+    }
+    if unread.is_empty() { return .None }
+    let last = unread.to_str() catch { std.Malformed { .. } => return .None }
+    unread.clear()
+    .Some(last)
+}

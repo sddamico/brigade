@@ -101,6 +101,21 @@ pub fn Node.list<T>(values: Vec<T>, write: T -> Node) -> Node {
     Node.of(.List { items })
 }
 
+/// Each value under its key, in the order given.
+pub fn Node.table(entries: Vec<(str, Node)>) -> Node {
+    let record = Record.new()
+    for (key, node) in entries { record.put(key, node.clone()) }
+    record.node()
+}
+
+/// The table with `key` added to it.
+pub fn Node.with(node: Node, key: str, value: Node) -> Node {
+    let .Table { entries } = node.value else { return node.clone() }
+    let record = Record { entries: entries.clone() }
+    record.put(key, value.clone())
+    record.node()
+}
+
 /// Each value under its key, in the keys' order.
 pub fn Node.map<T: std.Clone>(values: std.BTreeMap<str, T>, write: T -> Node) -> Node {
     let record = Record.new()
@@ -133,10 +148,14 @@ pub fn Record.put_some<T>(mut record: Record, key: str, maybe: Option<T>, write:
 
 pub fn Record.node(record: Record) -> Node { Node.of(.Table { entries: record.entries.clone() }) }
 
-/// The value under `key`, if this is a table that has it.
+/// The value under `key`, if this is a table that has it. The last one counts when there are two.
 pub fn Node.get(node: Node, key: str) -> Option<Node> {
     let .Table { entries } = node.value else { return .None }
-    for entry in entries { if entry.key == key { return .Some(entry.node.clone()) } }
+    let i = entries.len()
+    while i > 0 {
+        i -= 1
+        if entries[i].key == key { return .Some(entries[i].node.clone()) }
+    }
     .None
 }
 

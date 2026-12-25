@@ -1,7 +1,28 @@
 namespace brigade
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let command = frontend.read_args(std.os.args()) catch {
+        frontend.Misused { why } => {
+            frontend.say(why)
+            return frontend.EXIT_MISUSED
+        }
+    }
+    let env = backend.environment()
     provide {
-        backend.EnvironmentOf(backend.environment()), backend.Native, std.sys.ProcSys, std.sys.SystemFs, backend.LauncherOfHarness
-    } { frontend.run(std.os.args())? }
+        backend.EnvironmentOf(env), backend.Calendar, backend.Files, backend.Native, backend.LauncherOfHarness, std.sys.ProcSys, std.sys.SystemFs
+        std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Signals.Live, std.tasks.PoolTasks
+        backend.CallerOfProcess, backend.SystemClock, frontend.CommandLineWording
+    } {
+        if frontend.run_bare(command) is .Some(status) { return status }
+        let settings = backend.Settings.read(env) catch {
+            backend.BadSetting { why } => {
+                frontend.say("brigade: $why\n")
+                return 1
+            }
+        }
+        provide {
+            backend.RunsOnDisk(settings), backend.WorkerOfRun(settings), backend.AccountsOnDisk(settings)
+            backend.EventsOnDisk(settings), backend.InstallerOnDisk(settings), frontend.McpSession
+        } { frontend.run(command) }
+    }
 }

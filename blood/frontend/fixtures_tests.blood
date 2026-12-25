@@ -13,6 +13,7 @@ fn run_named(id: str) -> domain.RunId { domain.RunId.parse(id) catch { _ => asse
 /// A clock stopped at 1,000, whose local times read as `local 9000`.
 layer StoppedClock: port.Clock {
     fn now() -> u64 { 1_000 }
+    fn uptime_ms() -> u64 { 0 }
     fn local_time(at: u64) -> str { "local $at" }
     fn utc_timestamp(at: u64) -> str { "utc $at" }
 }

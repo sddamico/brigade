@@ -36,8 +36,8 @@ priv fn codex_reply(output: Output, now: u64) -> (Result<Reply, ParseFailure>, O
     let failure: Option<str> = .None
     let last_agent_message: Option<str> = .None
     for v in json_events(output.stdout) {
-        match json_str(json_field(v, "type")) {
-            .Some("thread.started") => { session = session_id(json_field(v, "thread_id")) }
+        match v.text_at(["type"]) {
+            .Some("thread.started") => { session = session_id(v, "thread_id") }
             .Some("turn.started") => {
                 completed = false
                 failure = .None
@@ -45,14 +45,14 @@ priv fn codex_reply(output: Output, now: u64) -> (Result<Reply, ParseFailure>, O
             }
             .Some("turn.completed") => { completed = true }
             .Some("turn.failed") => {
-                failure = .Some(json_str(json_at(v, ["error", "message"])) ?? "the turn failed")
+                failure = .Some(v.text_at(["error", "message"]) ?? "the turn failed")
             }
-            .Some("error") => { failure = json_str(json_field(v, "message")) }
+            .Some("error") => { failure = v.text_at(["message"]) }
             // Item-level errors (a plugin's hook config failing to parse, say) are warnings; the
             // turn carries on.
             .Some("item.completed") => {
-                if json_is_str(json_at(v, ["item", "type"]), "agent_message") {
-                    last_agent_message = json_str(json_at(v, ["item", "text"]))
+                if v.text_at(["item", "type"]) == .Some("agent_message") {
+                    last_agent_message = v.text_at(["item", "text"])
                 }
             }
             _ => {}

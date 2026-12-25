@@ -54,3 +54,25 @@ test "the machine's zone is the one TZ names" {
         assert system_zone(domain.Env.from_pairs([("TZ", "")])) == .None
     }
 }
+
+test "PASSED_VARS covers every variable Settings reads beyond HOME" {
+    let shell: Vec<(str, str)> = [
+        ("HOME", "/home/u")
+        ("XDG_CONFIG_HOME", "/home/u/config")
+        ("XDG_STATE_HOME", "/home/u/state")
+        ("BRIGADE_DEPTH", "2")
+        ("BRIGADE_LEASE_SECS", "7")
+        ("CLAUDE_CONFIG_DIR", "/home/u/claude")
+        ("CODEX_HOME", "/home/u/codex")
+    ]
+    let passed: Vec<str> = []
+    for name in port.PASSED_VARS { passed.push(name.clone()) }
+    let in_codex = shell.filter { pair => pair.0 == "HOME" || passed.contains(pair.0) }
+    let from_codex = Settings.of(domain.Env.from_pairs(in_codex))?
+    let from_shell = Settings.of(domain.Env.from_pairs(shell))?
+    assert from_codex.roster_file == from_shell.roster_file
+    assert from_codex.state_dir == from_shell.state_dir
+    assert from_codex.depth == from_shell.depth
+    assert from_codex.lease_secs == from_shell.lease_secs
+    assert agents_dirs(from_codex) == agents_dirs(from_shell)
+}

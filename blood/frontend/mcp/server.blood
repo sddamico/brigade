@@ -1,0 +1,90 @@
+// `brigade mcp`: brigade as an MCP server on stdio, for orchestrators that call tools rather than run the
+// CLI. The server renews the lease of every run it started, so a run lives as long as the session that
+// started it. It speaks protocol revision 2026-07-28 (`server/discover`, and the Events extension for what
+// happens to runs and limits) and the `initialize` handshake of the revisions before it.
+namespace frontend
+
+const MODERN: str = "2026-07-28"
+const LEGACY: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+const EVENTS: str = "io.modelcontextprotocol/events"
+const PROTOCOL_VERSION: str = "io.modelcontextprotocol/protocolVersion"
+
+/// MCP's own code, from revision 2026-07-28.
+const UNSUPPORTED_VERSION: i64 = -32_022
+
+/// How long a client may keep what the server said about itself and its tools.
+const CACHE_TTL_MS: u64 = 3_600_000
+
+/// What a session remembers while it lasts.
+pub bundle McpSession = { Client.OnStdio, Held.InMemory, Host.AsHeard, LimitEvents.OfAccounts }
+
+/// Answers what comes on stdin until it closes.
+pub fn serve_mcp() needs { ToolServices, std.tasks.Tasks } {
+    scope {
+        let holding = fork { keep_held() }
+        serve_requests({ request => try answer_request(request) })
+        std.tasks.Task.join_ok(move holding)
+    }
+}
+
+/// The result, or None for a request answered by notifications alone.
+fn answer_request(request: Request) -> Option<wire.Node> needs { ToolServices } fails { Failure } {
+    Host.hear(request)
+    let params = request.params.clone()
+    let empty = wire.Node.table([])
+    if params.text_at(["_meta", PROTOCOL_VERSION]) is .Some(version) && version != MODERN {
+        fail Failure {
+            code: UNSUPPORTED_VERSION
+            message: "Unsupported protocol version"
+            data: .Some(wire.Node.table([
+                ("supported", wire.Node.texts([MODERN]))
+                ("requested", wire.Node.text(version))
+            ]))
+        }
+    }
+    let result = match request.method {
+        "initialize" => {
+            let asked = params.text_at(["protocolVersion"]) ?? ""
+            wire.Node.table([
+                ("protocolVersion", wire.Node.text(if LEGACY.to_vec().contains(asked) { asked } else { LEGACY[0] }))
+                ("capabilities", wire.Node.table([("tools", empty)]))
+                ("serverInfo", server_info())
+                ("instructions", wire.Node.text(instructions()))
+            ])
+        }
+        "server/discover" => wire.Node.table([
+            ("supportedVersions", wire.Node.texts([MODERN]))
+            ("capabilities", wire.Node.table([
+                ("tools", empty.clone())
+                ("extensions", wire.Node.table([(EVENTS, empty)]))
+            ]))
+            ("_meta", wire.Node.table([("io.modelcontextprotocol/serverInfo", server_info())]))
+            ("instructions", wire.Node.text(instructions()))
+            ("ttlMs", wire.Node.whole(CACHE_TTL_MS))
+            ("cacheScope", wire.Node.text("public"))
+        ])
+        "ping" => empty
+        "tools/list" => wire.Node.table([
+            ("tools", tool_list())
+            ("ttlMs", wire.Node.whole(CACHE_TTL_MS))
+            ("cacheScope", wire.Node.text("public"))
+        ])
+        "tools/call" => call_tool(request)?
+        "events/list" => wire.Node.table([("events", event_types())])
+        "events/poll" => poll_events(params)?
+        "events/stream" => {
+            stream_events(request)?
+            return .None
+        }
+        method => fail Failure.of(METHOD_NOT_FOUND, "brigade has no method $method")
+    }
+    .Some(result)
+}
+
+fn instructions() -> str needs { port.Runs } {
+    "brigade starts named agents (Claude, GPT and Gemini models, and the user's own) in their own CLIs. Call `agents` to see each agent, what it's best for and whether it can take a run now; `run` to start one; then `wait` for its reply, or `next_event` to hear as runs finish and usage limits change. Runs started here are cancelled about ${port.Runs.lease_secs()} seconds after this session ends. A tool that can't do what it was asked returns an `error` with a `kind` and a `message`; `invalid_arguments` means the call itself was wrong."
+}
+
+fn server_info() -> wire.Node {
+    wire.Node.table([("name", wire.Node.text("brigade")), ("version", wire.Node.text(port.VERSION))])
+}

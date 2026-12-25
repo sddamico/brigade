@@ -1,0 +1,618 @@
+// Reading brigade's command line into a typed Command, matching clap's rules for the Rust CLI.
+namespace frontend
+
+/// What a command line asks for.
+@derive(std.Eq)
+pub enum Command {
+    /// Something to print, as `--help` and `--version` ask for.
+    Print(str),
+    Agents { refresh: bool, json: bool },
+    Run(RunCommand),
+    Wait { run: domain.RunId, timeout: Option<u64>, json: bool },
+    Cancel { run: domain.RunId, json: bool },
+    Capacity { clear: Option<str>, refresh: bool, json: bool },
+    Runs { state: Option<domain.RunStatus>, json: bool },
+    Prune,
+    Mcp,
+    InstallAgents,
+    /// `__exec <run>`: a run's worker.
+    Execute(domain.RunId),
+    /// `__launch <fault> <path> <name> <args>`: see `cli.blood`. No option in it is brigade's.
+    Launch { fault: str, path: str, argv: Vec<str> },
+}
+
+/// Options and task for `brigade run`.
+@derive(std.Eq)
+pub struct RunCommand {
+    pub agent: str,
+    pub model: Option<str>,
+    pub effort: Option<domain.Effort>,
+    pub write: bool,
+    pub cwd: Option<str>,
+    pub worktree: bool,
+    pub resume: Option<str>,
+    pub account: Option<str>,
+    pub fallback: Option<str>,
+    pub no_fallback: bool,
+    pub wait: bool,
+    pub detach: bool,
+    pub json: bool,
+    pub task: Vec<str>,
+}
+
+/// Why a command line can't be read, as the text for stderr, whole. brigade then exits with 2.
+@derive(std.Eq)
+pub struct Misused { pub why: str }
+
+priv const ROOT_USAGE: str = "Usage: brigade <COMMAND>"
+priv const TRY_HELP: str = "For more information, try '--help'."
+
+@derive(Copy, std.Eq)
+priv enum CommandKind { Agents, Run, Wait, Cancel, Capacity, Runs, Mcp, InstallAgents, Execute }
+
+@derive(Copy, std.Eq)
+priv enum ValueKind { Flag, Text, NonEmpty, U64, Effort, RunStatus }
+
+@derive(Copy, std.Eq)
+priv enum PositionalKind { None, RunId, AgentAndTask }
+
+priv struct OptionSpec {
+    name: str,
+    value_name: str,
+    kind: ValueKind,
+    conflicts: Vec<str>,
+}
+
+priv struct CommandSpec {
+    kind: CommandKind,
+    name: str,
+    usage: str,
+    short_help: str,
+    long_help: str,
+    options: Vec<OptionSpec>,
+    positionals: PositionalKind,
+}
+
+priv enum ParsedValue {
+    Flag,
+    Text(str),
+    U64(u64),
+    Effort(domain.Effort),
+    RunStatus(domain.RunStatus),
+}
+
+priv fn flag_spec(name: str) -> OptionSpec {
+    OptionSpec { name: name.clone(), value_name: "", kind: .Flag, conflicts: [] }
+}
+
+priv fn flag_conflicts(name: str, conflicts: Vec<str>) -> OptionSpec {
+    OptionSpec { name: name.clone(), value_name: "", kind: .Flag, conflicts: conflicts.clone() }
+}
+
+priv fn value_spec(name: str, value_name: str, kind: ValueKind) -> OptionSpec {
+    OptionSpec { name: name.clone(), value_name: value_name.clone(), kind, conflicts: [] }
+}
+
+priv fn command_specs() -> Vec<CommandSpec> {
+    let run_help_text = run_help()
+    let mcp_help_text = mcp_help()
+    [
+        CommandSpec {
+            kind: .Agents
+            name: "agents"
+            usage: "Usage: brigade agents [OPTIONS]"
+            short_help: AGENTS_HELP.clone()
+            long_help: AGENTS_HELP.clone()
+            options: [flag_spec("refresh"), flag_spec("json")]
+            positionals: .None
+        }
+        CommandSpec {
+            kind: .Run
+            name: "run"
+            usage: "Usage: brigade run [OPTIONS] <AGENT> [TASK]..."
+            short_help: run_help_text.clone()
+            long_help: run_help_text
+            options: [
+                value_spec("model", "<MODEL>", .Text)
+                value_spec("effort", "<EFFORT>", .Effort)
+                flag_spec("write")
+                value_spec("cwd", "<DIR>", .NonEmpty)
+                flag_spec("worktree")
+                value_spec("resume", "<SESSION>", .Text)
+                value_spec("account", "<ACCOUNT>", .Text)
+                value_spec("fallback", "<AGENT>", .Text)
+                flag_spec("no-fallback")
+                flag_spec("wait")
+                flag_spec("detach")
+                flag_spec("json")
+            ]
+            positionals: .AgentAndTask
+        }
+        CommandSpec {
+            kind: .Wait
+            name: "wait"
+            usage: "Usage: brigade wait [OPTIONS] <RUN>"
+            short_help: WAIT_HELP.clone()
+            long_help: WAIT_HELP.clone()
+            options: [value_spec("timeout", "<SECONDS>", .U64), flag_spec("json")]
+            positionals: .RunId
+        }
+        CommandSpec {
+            kind: .Cancel
+            name: "cancel"
+            usage: "Usage: brigade cancel [OPTIONS] <RUN>"
+            short_help: CANCEL_HELP.clone()
+            long_help: CANCEL_HELP.clone()
+            options: [flag_spec("json")]
+            positionals: .RunId
+        }
+        CommandSpec {
+            kind: .Capacity
+            name: "capacity"
+            usage: "Usage: brigade capacity [OPTIONS]"
+            short_help: CAPACITY_HELP.clone()
+            long_help: CAPACITY_HELP.clone()
+            options: [
+                value_spec("clear", "<ACCOUNT>", .Text)
+                flag_conflicts("refresh", ["clear"])
+                flag_spec("json")
+            ]
+            positionals: .None
+        }
+        CommandSpec {
+            kind: .Runs
+            name: "runs"
+            usage: "Usage: brigade runs [OPTIONS]"
+            short_help: runs_short_help()
+            long_help: runs_help()
+            options: [
+                value_spec("state", "<STATE>", .RunStatus)
+                flag_conflicts("prune", ["state", "json"])
+                flag_spec("json")
+            ]
+            positionals: .None
+        }
+        CommandSpec {
+            kind: .Mcp
+            name: "mcp"
+            usage: "Usage: brigade mcp"
+            short_help: mcp_help_text.clone()
+            long_help: mcp_help_text
+            options: []
+            positionals: .None
+        }
+        CommandSpec {
+            kind: .InstallAgents
+            name: "install-agents"
+            usage: "Usage: brigade install-agents"
+            short_help: INSTALL_AGENTS_HELP.clone()
+            long_help: INSTALL_AGENTS_HELP.clone()
+            options: []
+            positionals: .None
+        }
+        CommandSpec {
+            kind: .Execute
+            name: "__exec"
+            usage: "Usage: brigade __exec <RUN>"
+            short_help: EXEC_HELP.clone()
+            long_help: EXEC_HELP.clone()
+            options: []
+            positionals: .RunId
+        }
+    ]
+}
+
+/// Parses `args` (without the program's name) into the command it asks for.
+pub fn read_args(args: Vec<str>) -> Command fails { Misused } {
+    if args.is_empty() { fail Misused { why: root_help() } }
+    let first = args[0]
+    if first == "__launch" { return read_launch(args)? }
+
+    let specs = command_specs()
+    if first == "--" {
+        if args.len() == 1 { fail Misused { why: root_help() } }
+        let next = args[1]
+        if next == "help" || find_command(specs, next).is_some() {
+            fail usage_error("unexpected argument '$next' found", ROOT_USAGE)
+        }
+        fail usage_error("unrecognized subcommand '$next'", ROOT_USAGE)
+    }
+    if first.starts_with("--") {
+        let (name, inline_val) = split_long(first)
+        if name == "help" {
+            if inline_val is .Some(v) {
+                fail usage_error("unexpected value '$v' for '--help' found; no more were expected", ROOT_USAGE)
+            }
+            return .Print(root_help())
+        }
+        if name == "version" {
+            if inline_val is .Some(v) {
+                fail usage_error("unexpected value '$v' for '--version' found; no more were expected", ROOT_USAGE)
+            }
+            return .Print(version_text())
+        }
+        fail usage_error("unexpected argument '--$name' found", ROOT_USAGE)
+    }
+    if first.starts_with("-") && first != "-" {
+        let c = first_char(first, 1)
+        if c == "h" { return .Print(root_help()) }
+        if c == "V" { return .Print(version_text()) }
+        fail usage_error("unexpected argument '-$c' found", ROOT_USAGE)
+    }
+    if first == "help" { return read_help(args, specs)? }
+
+    if find_command(specs, first) is .Some(idx) {
+        return parse_command(specs[idx], args.slice(1, args.len()))?
+    }
+    fail usage_error("unrecognized subcommand '$first'", ROOT_USAGE)
+}
+
+priv fn read_launch(args: Vec<str>) -> Command fails { Misused } {
+    if args.len() < 4 {
+        let missing = ""
+        if args.len() < 2 { missing.push("\n  <FAULT>") }
+        if args.len() < 3 { missing.push("\n  <PATH>") }
+        missing.push("\n  <NAME>")
+        fail usage_error(
+            "the following required arguments were not provided:$missing",
+            "Usage: brigade __launch <FAULT> <PATH> <NAME> [ARGS]...",
+        )
+    }
+    .Launch { fault: args[1].clone(), path: args[2].clone(), argv: args.slice(3, args.len()) }
+}
+
+priv fn read_help(args: Vec<str>, specs: Vec<CommandSpec>) -> Command fails { Misused } {
+    if args.len() == 1 { return .Print(root_help()) }
+    let sub = args[1]
+    if sub == "help" {
+        if args.len() == 2 { return .Print(HELP_COMMAND_HELP.clone()) }
+        fail Misused { why: "error: unrecognized subcommand '${args[2]}'\n\nUsage: brigade help [COMMAND]...\n" }
+    }
+    if find_command(specs, sub) is .Some(idx) {
+        if args.len() == 2 { return .Print(specs[idx].long_help.clone()) }
+        fail usage_error("unrecognized subcommand '${args[2]}'", specs[idx].usage)
+    }
+    fail usage_error("unrecognized subcommand '$sub'", ROOT_USAGE)
+}
+
+priv fn parse_command(spec: CommandSpec, rest: Vec<str>) -> Command fails { Misused } {
+    let vals: Vec<Option<ParsedValue>> = Vec.filled(spec.options.len(), .None)
+    let seen_order: Vec<u64> = []
+    let positional_only = false
+    let pos_run: Option<domain.RunId> = .None
+    let pos_agent: Option<str> = .None
+    let pos_task: Vec<str> = []
+
+    let i: u64 = 0
+    while i < rest.len() {
+        let tok = rest[i]
+        i += 1
+        if positional_only {
+            take_positional(spec, tok, mut pos_run, mut pos_agent, mut pos_task, mut positional_only)?
+            continue
+        }
+        if tok == "--" {
+            positional_only = true
+            continue
+        }
+        if tok.starts_with("--") {
+            let (name, inline_val) = split_long(tok)
+            if name == "help" {
+                if inline_val is .Some(v) {
+                    fail usage_error("unexpected value '$v' for '--help' found; no more were expected", spec.usage)
+                }
+                return .Print(spec.long_help.clone())
+            }
+            let .Some(opt_idx) = find_option(spec, name) else {
+                fail usage_error("unexpected argument '--$name' found", spec.usage)
+            }
+            let opt = spec.options[opt_idx]
+            if opt.kind == .Flag {
+                if inline_val is .Some(v) {
+                    fail usage_error(
+                        "unexpected value '$v' for '--${opt.name}' found; no more were expected",
+                        spec.usage,
+                    )
+                }
+                if vals[opt_idx].is_some() {
+                    fail usage_error("the argument '--${opt.name}' cannot be used multiple times", spec.usage)
+                }
+                vals[opt_idx] = .Some(.Flag)
+                seen_order.push(opt_idx)
+                continue
+            }
+            let raw = take_option_value(spec, opt, inline_val, rest, mut i)?
+            if vals[opt_idx].is_some() {
+                fail usage_error("the argument '${option_label(opt)}' cannot be used multiple times", spec.usage)
+            }
+            let parsed = parse_value(opt, raw)?
+            vals[opt_idx] = .Some(parsed)
+            seen_order.push(opt_idx)
+            continue
+        }
+        if tok.starts_with("-") && tok != "-" {
+            let c = first_char(tok, 1)
+            if c == "h" { return .Print(spec.short_help.clone()) }
+            fail usage_error("unexpected argument '-$c' found", spec.usage)
+        }
+        take_positional(spec, tok, mut pos_run, mut pos_agent, mut pos_task, mut positional_only)?
+    }
+
+    check_conflicts(spec, seen_order)?
+    build_command(spec, vals, pos_run, pos_agent, pos_task)?
+}
+
+/// Reads the raw string value for a value-taking option, rejecting missing values and hyphenated
+/// tokens that clap treats as options instead of values.
+priv fn take_option_value(
+    spec: CommandSpec, opt: OptionSpec, inline_val: Option<str>, rest: Vec<str>, mut i: u64,
+) -> str fails { Misused } {
+    if inline_val is .Some(v) { return v.clone() }
+    if i >= rest.len() { fail missing_value(opt) }
+    let next = rest[i]
+    if next == "--" { fail missing_value(opt) }
+    if next.starts_with("--") {
+        let (next_name, next_inline) = split_long(next)
+        if next_name == "help" {
+            if next_inline is .Some(v) {
+                fail usage_error("unexpected value '$v' for '--help' found; no more were expected", spec.usage)
+            }
+            fail missing_value(opt)
+        }
+        if find_option(spec, next_name) is .Some(next_idx) {
+            if next_inline is .Some(v) && spec.options[next_idx].kind == .Flag {
+                fail usage_error(
+                    "unexpected value '$v' for '--$next_name' found; no more were expected",
+                    spec.usage,
+                )
+            }
+            fail missing_value(opt)
+        }
+        fail usage_error("unexpected argument '--$next_name' found", spec.usage)
+    }
+    if next.starts_with("-") && next != "-" {
+        let c = first_char(next, 1)
+        if c == "h" { fail missing_value(opt) }
+        fail usage_error("unexpected argument '-$c' found", spec.usage)
+    }
+    i += 1
+    next.clone()
+}
+
+priv fn take_positional(
+    spec: CommandSpec,
+    tok: str,
+    mut pos_run: Option<domain.RunId>,
+    mut pos_agent: Option<str>,
+    mut pos_task: Vec<str>,
+    mut positional_only: bool,
+) fails { Misused } {
+    match spec.positionals {
+        .None => fail usage_error("unexpected argument '$tok' found", spec.usage)
+        .RunId => {
+            if pos_run.is_some() { fail usage_error("unexpected argument '$tok' found", spec.usage) }
+            let id = domain.RunId.parse(tok) catch {
+                err => fail value_error("invalid value '$tok' for '<RUN>': ${err.message(.CommandLine)}")
+            }
+            pos_run = .Some(id)
+        }
+        .AgentAndTask => {
+            if pos_agent.is_none() {
+                pos_agent = .Some(tok.clone())
+            } else {
+                pos_task.push(tok.clone())
+                // `trailing_var_arg`: once the task starts, every remaining word stays in it.
+                positional_only = true
+            }
+        }
+    }
+}
+
+priv fn check_conflicts(spec: CommandSpec, seen_order: Vec<u64>) fails { Misused } {
+    for first_idx in seen_order {
+        let first = spec.options[first_idx]
+        let others: Vec<str> = []
+        for other_idx in seen_order {
+            if other_idx == first_idx { continue }
+            let other = spec.options[other_idx]
+            if first.conflicts.contains(other.name) || other.conflicts.contains(first.name) {
+                others.push(option_label(other))
+            }
+        }
+        if others.is_empty() { continue }
+        let label = option_label(first)
+        if others.len() == 1 {
+            fail usage_error("the argument '$label' cannot be used with '${others[0]}'", spec.usage)
+        }
+        let listed = ""
+        for item in others { listed.push("\n  $item") }
+        fail usage_error("the argument '$label' cannot be used with:$listed", spec.usage)
+    }
+}
+
+priv fn build_command(
+    spec: CommandSpec,
+    vals: Vec<Option<ParsedValue>>,
+    pos_run: Option<domain.RunId>,
+    pos_agent: Option<str>,
+    pos_task: Vec<str>,
+) -> Command fails { Misused } {
+    match spec.kind {
+        .Agents => .Agents {
+            refresh: flag_set(spec, vals, "refresh")
+            json: flag_set(spec, vals, "json")
+        }
+        .Run => {
+            let .Some(agent) = pos_agent else { fail missing_required("<AGENT>", spec.usage) }
+            .Run(RunCommand {
+                agent: agent.clone()
+                model: text_opt(spec, vals, "model")
+                effort: effort_opt(spec, vals, "effort")
+                write: flag_set(spec, vals, "write")
+                cwd: text_opt(spec, vals, "cwd")
+                worktree: flag_set(spec, vals, "worktree")
+                resume: text_opt(spec, vals, "resume")
+                account: text_opt(spec, vals, "account")
+                fallback: text_opt(spec, vals, "fallback")
+                no_fallback: flag_set(spec, vals, "no-fallback")
+                wait: flag_set(spec, vals, "wait")
+                detach: flag_set(spec, vals, "detach")
+                json: flag_set(spec, vals, "json")
+                task: pos_task.clone()
+            })
+        }
+        .Wait => {
+            let .Some(run) = pos_run else { fail missing_required("<RUN>", spec.usage) }
+            .Wait {
+                run: run.clone()
+                timeout: u64_opt(spec, vals, "timeout")
+                json: flag_set(spec, vals, "json")
+            }
+        }
+        .Cancel => {
+            let .Some(run) = pos_run else { fail missing_required("<RUN>", spec.usage) }
+            .Cancel {
+                run: run.clone()
+                json: flag_set(spec, vals, "json")
+            }
+        }
+        .Capacity => .Capacity {
+            clear: text_opt(spec, vals, "clear")
+            refresh: flag_set(spec, vals, "refresh")
+            json: flag_set(spec, vals, "json")
+        }
+        .Runs => {
+            if flag_set(spec, vals, "prune") { return .Prune }
+            .Runs {
+                state: status_opt(spec, vals, "state")
+                json: flag_set(spec, vals, "json")
+            }
+        }
+        .Mcp => .Mcp
+        .InstallAgents => .InstallAgents
+        .Execute => {
+            let .Some(run) = pos_run else { fail missing_required("<RUN>", spec.usage) }
+            .Execute(run.clone())
+        }
+    }
+}
+
+priv fn parse_value(opt: OptionSpec, raw: str) -> ParsedValue fails { Misused } {
+    match opt.kind {
+        .Flag => .Flag
+        .Text => .Text(raw.clone())
+        .NonEmpty => {
+            if raw.is_empty() { fail missing_value(opt) }
+            .Text(raw.clone())
+        }
+        .U64 => {
+            if raw.is_empty() {
+                fail value_error("invalid value '' for '${option_label(opt)}': cannot parse integer from empty string")
+            }
+            let n = std.num.parse_u64(raw) catch {
+                std.Malformed { .. } => fail value_error(
+                    "invalid value '$raw' for '${option_label(opt)}': invalid digit found in string",
+                )
+                std.Overflow { .. } => fail value_error(
+                    "invalid value '$raw' for '${option_label(opt)}': number too large to fit in target type",
+                )
+            }
+            .U64(n)
+        }
+        .Effort => {
+            if raw.is_empty() { fail missing_value(opt) }
+            if domain.Effort.parse(raw) is .Some(effort) { return .Effort(effort) }
+            let pv = possible_values(.Effort) ?? ""
+            fail value_error("invalid value '$raw' for '${option_label(opt)}'\n  [possible values: $pv]")
+        }
+        .RunStatus => {
+            if raw.is_empty() { fail missing_value(opt) }
+            if domain.RunStatus.parse(raw) is .Some(status) { return .RunStatus(status) }
+            let pv = possible_values(.RunStatus) ?? ""
+            fail value_error("invalid value '$raw' for '${option_label(opt)}'\n  [possible values: $pv]")
+        }
+    }
+}
+
+priv fn find_command(specs: Vec<CommandSpec>, name: str) -> Option<u64> {
+    for i in 0..specs.len() {
+        if specs[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_option(spec: CommandSpec, name: str) -> Option<u64> {
+    for i in 0..spec.options.len() {
+        if spec.options[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn flag_set(spec: CommandSpec, vals: Vec<Option<ParsedValue>>, name: str) -> bool {
+    let .Some(idx) = find_option(spec, name) else { return false }
+    vals[idx].is_some()
+}
+
+priv fn text_opt(spec: CommandSpec, vals: Vec<Option<ParsedValue>>, name: str) -> Option<str> {
+    let .Some(idx) = find_option(spec, name) else { return .None }
+    if vals[idx] is .Some(.Text(s)) { .Some(s.clone()) } else { .None }
+}
+
+priv fn u64_opt(spec: CommandSpec, vals: Vec<Option<ParsedValue>>, name: str) -> Option<u64> {
+    let .Some(idx) = find_option(spec, name) else { return .None }
+    if vals[idx] is .Some(.U64(n)) { .Some(n) } else { .None }
+}
+
+priv fn effort_opt(spec: CommandSpec, vals: Vec<Option<ParsedValue>>, name: str) -> Option<domain.Effort> {
+    let .Some(idx) = find_option(spec, name) else { return .None }
+    if vals[idx] is .Some(.Effort(e)) { .Some(e) } else { .None }
+}
+
+priv fn status_opt(spec: CommandSpec, vals: Vec<Option<ParsedValue>>, name: str) -> Option<domain.RunStatus> {
+    let .Some(idx) = find_option(spec, name) else { return .None }
+    if vals[idx] is .Some(.RunStatus(s)) { .Some(s) } else { .None }
+}
+
+priv fn split_long(tok: str) -> (str, Option<str>) {
+    let body: view str = tok[2..tok.len()]
+    match try std.text.split_once(body, "=") {
+        .Ok(pair) => (pair.before.clone(), .Some(pair.after.clone()))
+        .Err(_) => (body.to_owned(), .None)
+    }
+}
+
+priv fn first_char(s: str, at: u64) -> str {
+    let d = std.text.decode_char(s, at)
+    let slice: view str = s[at..at + d.len]
+    slice.to_owned()
+}
+
+priv fn option_label(opt: OptionSpec) -> str {
+    if opt.value_name.is_empty() { "--${opt.name}" } else { "--${opt.name} ${opt.value_name}" }
+}
+
+priv fn possible_values(kind: ValueKind) -> Option<str> {
+    match kind {
+        .Effort => .Some(std.text.join(domain.EFFORTS.to_vec().map({ e => e.name() }), ", "))
+        .RunStatus => .Some(std.text.join(domain.RUN_STATUSES.to_vec().map({ s => s.name() }), ", "))
+        _ => .None
+    }
+}
+
+priv fn missing_value(opt: OptionSpec) -> Misused {
+    let msg = "a value is required for '${option_label(opt)}' but none was supplied"
+    if possible_values(opt.kind) is .Some(pv) { msg.push("\n  [possible values: $pv]") }
+    value_error(msg)
+}
+
+priv fn missing_required(name: str, usage: str) -> Misused {
+    usage_error("the following required arguments were not provided:\n  $name", usage)
+}
+
+priv fn usage_error(what: str, usage: str) -> Misused {
+    Misused { why: "error: $what\n\n$usage\n\n$TRY_HELP\n" }
+}
+
+priv fn value_error(what: str) -> Misused {
+    Misused { why: "error: $what\n\n$TRY_HELP\n" }
+}

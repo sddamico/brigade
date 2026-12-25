@@ -134,7 +134,7 @@ priv fn json_pointer(node: wire.Node, pointer: str) -> Option<wire.Node> {
         let token = raw.replace("~1", "/").replace("~0", "~")
         match current.value {
             .Table { .. } => {
-                let .Some(next) = json_field(current, token) else { return .None }
+                let .Some(next) = current.get(token) else { return .None }
                 current = next
             }
             .List { items } => {
@@ -163,7 +163,7 @@ priv fn custom_text(node: wire.Node) -> Option<str> {
         .Whole { n } => .Some("$n")
         .Below { n } => .Some("$n")
         .Real { x } => .Some(std.json.encode(x))
-        .List { .. } | .Table { .. } => .Some(json_compact_sorted(node))
+        .List { .. } | .Table { .. } => .Some(node.in_key_order().compact())
         .Null | .Flag { .. } => .None
     }
 }

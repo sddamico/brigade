@@ -1,0 +1,44 @@
+namespace frontend
+
+/// Events of one name that between them have every field it can have.
+fn events_named(name: domain.EventName) -> Vec<domain.EventKind> {
+    let model = domain.Scope.Model("example-model-30b")
+    let agy = account_named("agy")
+    match name {
+        .RunFinished => [.RunFinished {
+            run: run_named("sol-000001"), agent: agent_named("sol"), account: account_named("codex"), state: .Done
+        }]
+        .LimitHit => [
+            .LimitHit {
+                account: agy.clone(), scope: model.clone(), lifts: .Until(9_000), cause: .Message("out of usage")
+            }
+            .LimitHit {
+                account: agy.clone(), scope: model, lifts: .Probe(run_named("neon-000001")), cause: .Message("out of usage")
+            }
+            .LimitHit {
+                account: agy, scope: .Account, lifts: .RetryAt(2_800)
+                cause: .Quota(domain.UsedUp { name: "example quota", window: .Minutes(300) })
+            }
+        ]
+        .LimitLifted => [
+            .LimitLifted { account: agy.clone(), scope: model }
+            .LimitLifted { account: agy, scope: .Account }
+        ]
+    }
+}
+
+test "each event's payload schema lists the fields the event has" {
+    for name in domain.EVENT_NAMES {
+        let payload = event_type(name).get("payloadSchema") ?? wire.Node.of(.Null)
+        let data = events_named(name).map({ kind => event_data(kind) })
+        let had: Vec<str> = []
+        for each in data { for key in each.keys() { if !had.contains(key) { had.push(key.clone()) } } }
+        let listed = input_names(payload)
+        had.sort()
+        listed.sort()
+        assert listed == had
+        for required in payload.items_at(["required"]) ?? [] {
+            for each in data { assert each.get(required.text_at([]) ?? "") is .Some(_) }
+        }
+    }
+}

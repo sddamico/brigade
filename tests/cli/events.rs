@@ -214,24 +214,35 @@ fn an_event_stream_pushes_each_event_until_it_is_cancelled() {
 #[test]
 fn a_cancelled_next_event_stops_waiting() {
     let sandbox = Sandbox::new();
+    assert!(sandbox.brigade(&["run", "sol", "go"]).status.success());
     let mut mcp = Mcp::start(sandbox.command(&[]));
-    let tasks = PathBuf::from(format!("/proc/{}/task", mcp.child.id()));
-    let threads = || fs::read_dir(&tasks).unwrap().count();
-    // One thread reads requests, one renews leases, and each request has its own.
-    let idle = 2;
+    let (next, _) = mcp.call("next_event", serde_json::json!({ "cursor": "0" }));
+    let server = PathBuf::from(format!("/proc/{}/io", mcp.child.id()));
+    // What the server has read so far. A call that waits reads the event log again every second, and a
+    // server nobody asks anything reads nothing.
+    let read = || {
+        let io = fs::read_to_string(&server).unwrap();
+        io.lines().next().unwrap().to_string()
+    };
 
     let waiting = mcp.ask(
         "tools/call",
-        serde_json::json!({ "name": "next_event", "arguments": { "cursor": "0", "timeout": 50 } }),
+        serde_json::json!({ "name": "next_event", "arguments": { "cursor": next["cursor"], "timeout": 50 } }),
     );
     mcp.request("ping", serde_json::json!({}));
-    assert!(eventually(|| threads() == idle + 1), "{} threads", threads());
+    let asked = read();
+    assert!(eventually(|| read() != asked), "the call doesn't look for events");
     mcp.send(serde_json::json!({
         "jsonrpc": "2.0",
         "method": "notifications/cancelled",
         "params": { "requestId": waiting },
     }));
-    assert!(eventually(|| threads() == idle), "the cancelled call still waits");
+    let is_quiet = || {
+        let before = read();
+        std::thread::sleep(Duration::from_millis(2500));
+        read() == before
+    };
+    assert!(eventually(is_quiet), "the cancelled call still waits");
     assert!(
         mcp.next(Duration::ZERO, |m| m["id"] == waiting).is_none(),
         "a cancelled request got a reply"

@@ -1,0 +1,452 @@
+namespace frontend
+
+priv fn run_cmd(agent: str) -> RunCommand {
+    RunCommand {
+        agent: agent.clone()
+        model: .None
+        effort: .None
+        write: false
+        cwd: .None
+        worktree: false
+        resume: .None
+        account: .None
+        fallback: .None
+        no_fallback: false
+        wait: false
+        detach: false
+        json: false
+        task: []
+    }
+}
+
+priv fn expect_misused(args: Vec<str>) -> str needs { std.test.Asserts } {
+    let .Some(Misused { why }) = (try read_args(args)).err() else { assert false }
+    why
+}
+
+priv fn expect_print(args: Vec<str>) -> str needs { std.test.Asserts } {
+    let .Ok(.Print(text)) = try read_args(args) else { assert false }
+    text
+}
+
+priv struct HelpFixtureCase {
+    args: Vec<str>,
+    exit: u64,
+    body: str,
+}
+
+/// Parses `tests/fixtures/documents/help.txt` into its recorded command lines and outputs.
+priv fn read_help_fixture() -> Vec<HelpFixtureCase> needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let text = std.sys.Fs.read_text("../tests/fixtures/documents/help.txt")?
+    let cases: Vec<HelpFixtureCase> = []
+    let lines = text.lines()
+    let i: u64 = 0
+    while i < lines.len() {
+        let header = lines[i]
+        assert header.starts_with("$ brigade ")
+        let rest = header[10..header.len()].clone()
+        let args: Vec<str> = rest.split(" ")
+        i += 1
+        let exit_line = lines[i]
+        let exit: u64 = if exit_line == "exit 0" { 0 } else if exit_line == "exit 2" { 2 } else { assert false }
+        i += 1
+        assert lines[i] == "--- stdout" || lines[i] == "--- stderr"
+        i += 1
+        let body_lines: Vec<str> = []
+        while i < lines.len() && !lines[i].starts_with("$ brigade ") {
+            body_lines.push(lines[i].clone())
+            i += 1
+        }
+        // A blank line separates consecutive entries in the fixture.
+        if i < lines.len() && !body_lines.is_empty() && body_lines[body_lines.len() - 1].is_empty() {
+            body_lines.truncate(body_lines.len() - 1)
+        }
+        let body = ""
+        for line in body_lines { body.push("$line\n") }
+        cases.push(HelpFixtureCase { args, exit, body })
+    }
+    cases
+}
+
+test "every help and version entry in help.txt matches byte for byte, and every error entry is refused" {
+    provide { std.sys.Host } {
+        let cases = read_help_fixture()?
+        assert cases.len() == 18
+        let checked_prints: u64 = 0
+        let checked_errors: u64 = 0
+        for item in cases {
+            if item.exit == 0 {
+                let expected = item.body.replace("<version>", port.VERSION)
+                let got = expect_print(item.args)
+                std.test.assert_eq_str(std.text.join(item.args, " "), got, expected)
+                checked_prints += 1
+            } else {
+                let why = expect_misused(item.args)
+                assert why.starts_with("error: ")
+                assert why.ends_with("For more information, try '--help'.\n")
+                checked_errors += 1
+            }
+        }
+        assert checked_prints == 10
+        assert checked_errors == 8
+    }
+}
+
+test "short -h, long --help, and help subcommand match clap, including runs -h vs --help" {
+    let root = expect_print(["--help"])
+    assert expect_print(["-h"]) == root
+    assert expect_print(["help"]) == root
+    // No arguments and bare `--` print root help to stderr (Misused).
+    assert expect_misused([]) == root
+    assert expect_misused(["--"]) == root
+
+    for cmd in ["agents", "run", "wait", "cancel", "capacity", "mcp", "install-agents", "__exec"] {
+        let long_text = expect_print([cmd.clone(), "--help"])
+        assert expect_print([cmd.clone(), "-h"]) == long_text
+        assert expect_print(["help", cmd.clone()]) == long_text
+    }
+
+    // `runs` is the only command whose `-h` differs from `--help`.
+    let runs_long = expect_print(["runs", "--help"])
+    let runs_short = expect_print(["runs", "-h"])
+    assert runs_short != runs_long
+    assert expect_print(["help", "runs"]) == runs_long
+    let expected_runs_short = "List runs, oldest first\n\nUsage: brigade runs [OPTIONS]\n\nOptions:\n      --state <STATE>  Only runs in this state [possible values: waiting, running, done, failed,\n                       limited, cancelled, lost]\n      --prune          Delete every finished run's directory. Finished runs older than ${port.KEEP_RUNS_DAYS} days are\n                       deleted anyway\n      --json           Print the result as JSON\n  -h, --help           Print help (see more with '--help')\n"
+    std.test.assert_eq_str("runs -h", runs_short, expected_runs_short)
+
+    // `help help` prints the help subcommand's own help, and `__exec` keeps its exact text.
+    let expected_help_help = "Print this message or the help of the given subcommand(s)\n\nUsage: brigade help [COMMAND]...\n\nArguments:\n  [COMMAND]...  Print help for the subcommand(s)\n"
+    std.test.assert_eq_str("help help", expect_print(["help", "help"]), expected_help_help)
+    assert expect_print(["__exec", "--help"]) == "Usage: brigade __exec <RUN>\n\nArguments:\n  <RUN>  \n\nOptions:\n  -h, --help  Print help\n"
+
+    // `help` rejects unknown subcommands, flags, and extra arguments.
+    assert expect_misused(["help", "unknown"]).contains("unrecognized subcommand 'unknown'")
+    assert expect_misused(["help", "-h"]).contains("unrecognized subcommand '-h'")
+    assert expect_misused(["help", "--help"]).contains("unrecognized subcommand '--help'")
+    assert expect_misused(["help", "--"]).contains("unrecognized subcommand '--'")
+    assert expect_misused(["help", "run", "extra"]).contains("unrecognized subcommand 'extra'")
+    assert expect_misused(["help", "help", "run"]).contains("unrecognized subcommand 'run'")
+}
+
+test "version flags and short flag clusters stop immediately as clap does" {
+    let ver = "brigade ${port.VERSION}\n"
+    let root = expect_print(["--help"])
+    assert expect_print(["-V"]) == ver
+    assert expect_print(["--version"]) == ver
+    assert expect_print(["-V", "agents"]) == ver
+    assert expect_print(["--version", "--help"]) == ver
+    assert expect_print(["-h", "--version"]) == root
+    assert expect_print(["--help", "--unknown"]) == root
+    assert expect_print(["-hV"]) == root
+    assert expect_print(["-Vh"]) == ver
+    assert expect_print(["-hh"]) == root
+    assert expect_print(["-VV"]) == ver
+    assert expect_print(["-h=1"]) == root
+    assert expect_print(["-V=1"]) == ver
+    assert expect_print(["agents", "-hx"]) == expect_print(["agents", "-h"])
+    assert expect_print(["run", "sol", "-h=1"]) == expect_print(["run", "-h"])
+    assert expect_print(["run", "--help", "--unknown"]) == expect_print(["run", "--help"])
+
+    // Subcommands do not have `-V` or `--version`; unknown flags before `--help` still fail.
+    assert expect_misused(["agents", "-V"]).contains("unexpected argument '-V' found")
+    assert expect_misused(["agents", "--version"]).contains("unexpected argument '--version' found")
+    assert expect_misused(["agents", "-xh"]).contains("unexpected argument '-x' found")
+    assert expect_misused(["run", "--unknown", "--help"]).contains("unexpected argument '--unknown' found")
+}
+
+test "every command parses its options in both --name value and --name=value forms" {
+    assert read_args(["agents"])? == .Agents { refresh: false, json: false }
+    assert read_args(["agents", "--refresh", "--json"])? == .Agents { refresh: true, json: true }
+
+    let id = run_named("neon-00000a")
+    assert read_args(["wait", "neon-00000a"])? == .Wait { run: id.clone(), timeout: .None, json: false }
+    assert read_args(["wait", "--timeout", "30", "--json", "neon-00000a"])? == .Wait {
+        run: id.clone(), timeout: .Some(30), json: true
+    }
+    assert read_args(["wait", "neon-00000a", "--timeout=0", "--json"])? == .Wait {
+        run: id.clone(), timeout: .Some(0), json: true
+    }
+
+    assert read_args(["cancel", "neon-00000a"])? == .Cancel { run: id.clone(), json: false }
+    assert read_args(["cancel", "--json", "neon-00000a"])? == .Cancel { run: id.clone(), json: true }
+    assert read_args(["cancel", "neon-00000a", "--json"])? == .Cancel { run: id.clone(), json: true }
+
+    assert read_args(["capacity"])? == .Capacity { clear: .None, refresh: false, json: false }
+    assert read_args(["capacity", "--refresh", "--json"])? == .Capacity { clear: .None, refresh: true, json: true }
+    assert read_args(["capacity", "--clear", "agy", "--json"])? == .Capacity {
+        clear: .Some("agy"), refresh: false, json: true
+    }
+    assert read_args(["capacity", "--clear=claude"])? == .Capacity {
+        clear: .Some("claude"), refresh: false, json: false
+    }
+
+    assert read_args(["runs"])? == .Runs { state: .None, json: false }
+    assert read_args(["runs", "--state", "running", "--json"])? == .Runs { state: .Some(.Running), json: true }
+    assert read_args(["runs", "--state=lost"])? == .Runs { state: .Some(.Lost), json: false }
+    assert read_args(["runs", "--prune"])? == .Prune
+
+    assert read_args(["mcp"])? == .Mcp
+    assert read_args(["install-agents"])? == .InstallAgents
+    assert read_args(["__exec", "neon-00000a"])? == .Execute(id.clone())
+    assert read_args(["__exec", "--", "neon-00000a"])? == .Execute(id)
+
+    let expected_run = RunCommand {
+        agent: "sol"
+        model: .Some("m=1")
+        effort: .Some(.Xhigh)
+        write: true
+        cwd: .Some("/tmp")
+        worktree: true
+        resume: .Some("sess-1")
+        account: .Some("codex")
+        fallback: .Some("opus")
+        no_fallback: true
+        wait: true
+        detach: true
+        json: true
+        task: ["fix", "it"]
+    }
+    assert read_args([
+        "run", "--model=m=1", "--effort", "xhigh", "--write", "sol",
+        "--cwd=/tmp", "--worktree", "--resume", "sess-1", "--account=codex",
+        "--fallback", "opus", "--no-fallback", "--wait", "--detach", "--json",
+        "fix", "it",
+    ])? == .Run(expected_run)
+}
+
+test "double dash ends options on every command" {
+    let id = run_named("neon-00000a")
+    assert read_args(["agents", "--"])? == .Agents { refresh: false, json: false }
+    assert read_args(["capacity", "--"])? == .Capacity { clear: .None, refresh: false, json: false }
+    assert read_args(["runs", "--"])? == .Runs { state: .None, json: false }
+    assert read_args(["mcp", "--"])? == .Mcp
+    assert read_args(["install-agents", "--"])? == .InstallAgents
+    assert read_args(["wait", "--json", "--", "neon-00000a"])? == .Wait {
+        run: id.clone(), timeout: .None, json: true
+    }
+    assert read_args(["wait", "neon-00000a", "--"])? == .Wait { run: id.clone(), timeout: .None, json: false }
+    assert read_args(["cancel", "--", "neon-00000a"])? == .Cancel { run: id, json: false }
+
+    assert expect_misused(["agents", "--", "--json"]).contains("unexpected argument '--json' found")
+    assert expect_misused(["agents", "--", "--"]).contains("unexpected argument '--' found")
+    assert expect_misused(["wait", "--", "neon-00000a", "--json"]).contains("unexpected argument '--json' found")
+    assert expect_misused(["wait", "--", "neon-00000a", "--"]).contains("unexpected argument '--' found")
+    assert expect_misused(["wait", "--", "-h"]).contains("invalid value '-h' for '<RUN>'")
+    assert expect_misused(["--", "run"]).contains("unexpected argument 'run' found")
+    assert expect_misused(["--", "--help"]).contains("unrecognized subcommand '--help'")
+    assert expect_misused(["--", "-"]).contains("unrecognized subcommand '-'")
+    assert expect_misused(["--", "--"]).contains("unrecognized subcommand '--'")
+}
+
+test "run keeps everything after the task starts as literal task words" {
+    // Options before and after <AGENT> are parsed; once a task word appears, nothing else is an option.
+    let a = run_cmd("sol")
+    a.write = true
+    a.json = true
+    a.task = ["check", "--write", "--model", "m", "-h", "--help", "--", "--unknown"]
+    assert read_args([
+        "run", "--write", "sol", "--json", "check", "--write", "--model", "m", "-h", "--help", "--", "--unknown",
+    ])? == .Run(a)
+
+    // Single `-` is not an option: as agent, options after it still parse; as task, it starts the task.
+    let b = run_cmd("-")
+    b.write = true
+    b.task = ["-", "--json"]
+    assert read_args(["run", "-", "--write", "-", "--json"])? == .Run(b)
+
+    let c = run_cmd("sol")
+    c.task = ["-"]
+    assert read_args(["run", "sol", "-"])? == .Run(c)
+
+    // `--` after <AGENT> starts the task without adding `--` itself; a second `--` stays in the task.
+    let d = run_cmd("sol")
+    d.task = ["--write", "--write"]
+    assert read_args(["run", "sol", "--", "--write", "--write"])? == .Run(d)
+
+    let e = run_cmd("sol")
+    e.task = ["--", "world"]
+    assert read_args(["run", "sol", "--", "--", "world"])? == .Run(e)
+
+    let f = run_cmd("sol")
+    f.write = true
+    assert read_args(["run", "sol", "--write", "--"])? == .Run(f)
+
+    // `--` before <AGENT> ends all option parsing, so flags after <AGENT> go straight into task.
+    let g = run_cmd("sol")
+    g.task = ["--write", "go"]
+    assert read_args(["run", "--", "sol", "--write", "go"])? == .Run(g)
+
+    let h = run_cmd("--write")
+    h.task = ["go"]
+    assert read_args(["run", "--", "--write", "go"])? == .Run(h)
+
+    let k = run_cmd("--")
+    assert read_args(["run", "--", "--"])? == .Run(k)
+
+    // Before the task starts, unknown flags and leading-hyphen words are still rejected.
+    assert expect_misused(["run", "sol", "-x"]).contains("unexpected argument '-x' found")
+    assert expect_misused(["run", "sol", "--unknown"]).contains("unexpected argument '--unknown' found")
+}
+
+test "duplicate options, values on flags, and missing option values match clap" {
+    // Duplicate options.
+    assert expect_misused(["agents", "--json", "--json"]).contains("cannot be used multiple times")
+    assert expect_misused(["run", "sol", "--write", "--write"]).contains("cannot be used multiple times")
+    assert expect_misused(["run", "sol", "--model", "a", "--model", "b"]).contains("cannot be used multiple times")
+    assert expect_misused(["run", "sol", "--effort", "low", "--effort", "bad"]).contains("cannot be used multiple times")
+    assert expect_misused(["wait", "neon-00000a", "--timeout", "1", "--timeout", "2"]).contains("cannot be used multiple times")
+    assert expect_misused(["capacity", "--clear", "a", "--clear", "b"]).contains("cannot be used multiple times")
+    assert expect_misused(["runs", "--prune", "--prune"]).contains("cannot be used multiple times")
+    // Duplicate fails during scan, before `-h`.
+    assert expect_misused(["agents", "--json", "--json", "-h"]).contains("cannot be used multiple times")
+
+    // Values on flags.
+    assert expect_misused(["agents", "--json=true"]).contains("unexpected value 'true' for '--json'")
+    assert expect_misused(["agents", "--json="]).contains("unexpected value '' for '--json'")
+    assert expect_misused(["agents", "--json", "--json=1"]).contains("unexpected value '1' for '--json'")
+    assert expect_misused(["--help=1"]).contains("unexpected value '1' for '--help'")
+    assert expect_misused(["--version=1"]).contains("unexpected value '1' for '--version'")
+    assert expect_misused(["run", "sol", "--help=1"]).contains("unexpected value '1' for '--help'")
+
+    // Missing option values (end of args, before `--`, before known options / `-h`, before unknown flags).
+    assert expect_misused(["run", "sol", "--model"]).contains("a value is required for '--model <MODEL>'")
+    assert expect_misused(["run", "sol", "--model", "--write"]).contains("a value is required for '--model <MODEL>'")
+    assert expect_misused(["run", "sol", "--model", "--"]).contains("a value is required for '--model <MODEL>'")
+    assert expect_misused(["run", "sol", "--model", "-h"]).contains("a value is required for '--model <MODEL>'")
+    assert expect_misused(["run", "sol", "--model", "--help"]).contains("a value is required for '--model <MODEL>'")
+    assert expect_misused(["run", "sol", "--model", "a", "--model"]).contains("a value is required for '--model <MODEL>'")
+    assert expect_misused(["run", "sol", "--model", "-foo"]).contains("unexpected argument '-f' found")
+    assert expect_misused(["run", "sol", "--model", "--unknown"]).contains("unexpected argument '--unknown' found")
+    assert expect_misused(["run", "sol", "--model", "--write=1"]).contains("unexpected value '1' for '--write'")
+    assert expect_misused(["wait", "neon-00000a", "--timeout", "-5"]).contains("unexpected argument '-5' found")
+    assert expect_misused(["capacity", "--clear", "--json"]).contains("a value is required for '--clear <ACCOUNT>'")
+    assert expect_misused(["runs", "--state"]).contains("[possible values: waiting, running, done, failed, limited, cancelled, lost]")
+
+    // Single `-` and `--opt=-foo` ARE accepted as values; empty strings match clap's per-type rules.
+    let m = run_cmd("sol")
+    m.model = .Some("-")
+    m.cwd = .Some("-dir")
+    m.resume = .Some("")
+    m.write = true
+    assert read_args(["run", "sol", "--model", "-", "--cwd=-dir", "--resume=", "--write"])? == .Run(m)
+    assert read_args(["capacity", "--clear=", "--json"])? == .Capacity {
+        clear: .Some(""), refresh: false, json: true
+    }
+    assert expect_misused(["run", "sol", "--cwd="]).contains("a value is required for '--cwd <DIR>'")
+    assert expect_misused(["run", "sol", "--cwd", ""]).contains("a value is required for '--cwd <DIR>'")
+    assert expect_misused(["run", "sol", "--effort="]).contains("a value is required for '--effort <EFFORT>'")
+    assert expect_misused(["runs", "--state="]).contains("a value is required for '--state <STATE>'")
+}
+
+test "conflicting options are refused after scanning so -h still prints help" {
+    assert expect_misused(["capacity", "--clear", "agy", "--refresh"]).contains(
+        "the argument '--clear <ACCOUNT>' cannot be used with '--refresh'",
+    )
+    assert expect_misused(["capacity", "--refresh", "--clear", "agy"]).contains(
+        "the argument '--refresh' cannot be used with '--clear <ACCOUNT>'",
+    )
+    assert expect_misused(["runs", "--prune", "--json"]).contains(
+        "the argument '--prune' cannot be used with '--json'",
+    )
+    assert expect_misused(["runs", "--json", "--prune"]).contains(
+        "the argument '--json' cannot be used with '--prune'",
+    )
+    assert expect_misused(["runs", "--prune", "--state", "done"]).contains(
+        "the argument '--prune' cannot be used with '--state <STATE>'",
+    )
+    let multi = expect_misused(["runs", "--prune", "--state", "done", "--json"])
+    assert multi.contains("the argument '--prune' cannot be used with:\n  --state <STATE>\n  --json")
+
+    // `-h` stops scanning before conflicts are checked, while invalid values fail during scanning.
+    assert expect_print(["capacity", "--clear", "agy", "--refresh", "-h"]) == expect_print(["capacity", "-h"])
+    assert expect_print(["runs", "--prune", "--json", "-h"]) == expect_print(["runs", "-h"])
+    assert expect_misused(["runs", "--prune", "--state", "bad"]).contains("invalid value 'bad' for '--state <STATE>'")
+}
+
+test "fixed sets, run ids, and timeouts validate values as clap does" {
+    // Fixed sets are case-sensitive and list every possible value on refusal.
+    assert expect_misused(["run", "sol", "--effort", "HIGH"]) ==
+        "error: invalid value 'HIGH' for '--effort <EFFORT>'\n  [possible values: low, medium, high, xhigh, max, ultra]\n\nFor more information, try '--help'.\n"
+    assert expect_misused(["runs", "--state", "DONE"]) ==
+        "error: invalid value 'DONE' for '--state <STATE>'\n  [possible values: waiting, running, done, failed, limited, cancelled, lost]\n\nFor more information, try '--help'.\n"
+
+    // Invalid run ids use domain.InvalidRunId's CommandLine wording.
+    let expected_bad_id = "error: invalid value '../builder' for '<RUN>': ${domain.InvalidRunId { text: "../builder" }.message(.CommandLine)}\n\nFor more information, try '--help'.\n"
+    assert expect_misused(["wait", "../builder"]) == expected_bad_id
+    assert expect_misused(["cancel", "../builder"]) == expected_bad_id
+    assert expect_misused(["__exec", "../builder"]) == expected_bad_id
+    assert expect_misused(["wait", "-"]).contains("invalid value '-' for '<RUN>'")
+    assert expect_misused(["wait", "neon-00000A"]).contains("invalid value 'neon-00000A' for '<RUN>'")
+
+    // Timeouts match Rust's u64::from_str.
+    let id = run_named("neon-00000a")
+    assert read_args(["wait", "neon-00000a", "--timeout", "+5"])? == .Wait {
+        run: id.clone(), timeout: .Some(5), json: false
+    }
+    assert read_args(["wait", "neon-00000a", "--timeout", "005"])? == .Wait {
+        run: id.clone(), timeout: .Some(5), json: false
+    }
+    assert read_args(["wait", "neon-00000a", "--timeout", "18446744073709551615"])? == .Wait {
+        run: id.clone(), timeout: .Some(std.u64.MAX), json: false
+    }
+    assert read_args(["wait", "neon-00000a", "--timeout", "+18446744073709551615"])? == .Wait {
+        run: id, timeout: .Some(std.u64.MAX), json: false
+    }
+    assert expect_misused(["wait", "neon-00000a", "--timeout="]).contains("cannot parse integer from empty string")
+    assert expect_misused(["wait", "neon-00000a", "--timeout=abc"]).contains("invalid digit found in string")
+    assert expect_misused(["wait", "neon-00000a", "--timeout=-1"]).contains("invalid digit found in string")
+    assert expect_misused(["wait", "neon-00000a", "--timeout=+"]).contains("invalid digit found in string")
+    assert expect_misused(["wait", "neon-00000a", "--timeout= 5"]).contains("invalid digit found in string")
+    assert expect_misused(["wait", "neon-00000a", "--timeout=18446744073709551616"]).contains(
+        "number too large to fit in target type",
+    )
+    assert expect_misused(["wait", "neon-00000a", "--timeout=+18446744073709551616"]).contains(
+        "number too large to fit in target type",
+    )
+}
+
+test "unknown commands, unknown options, and missing or extra positionals are refused" {
+    assert expect_misused(["agent"]).contains("unrecognized subcommand 'agent'")
+    assert expect_misused(["-"]).contains("unrecognized subcommand '-'")
+    assert expect_misused(["--foo"]).contains("unexpected argument '--foo' found")
+    assert expect_misused(["--=1"]).contains("unexpected argument '--' found")
+    assert expect_misused(["-x"]).contains("unexpected argument '-x' found")
+    assert expect_misused(["agents", "-é"]).contains("unexpected argument '-é' found")
+    assert expect_misused(["agents", "--=1"]).contains("unexpected argument '--' found")
+
+    // Missing required positionals.
+    assert expect_misused(["run"]).contains("  <AGENT>")
+    assert expect_misused(["run", "--write"]).contains("  <AGENT>")
+    assert expect_misused(["run", "--"]).contains("  <AGENT>")
+    assert expect_misused(["wait"]).contains("  <RUN>")
+    assert expect_misused(["cancel"]).contains("  <RUN>")
+    assert expect_misused(["__exec"]).contains("  <RUN>")
+
+    // Extra positionals.
+    assert expect_misused(["agents", "extra"]).contains("unexpected argument 'extra' found")
+    assert expect_misused(["capacity", "extra"]).contains("unexpected argument 'extra' found")
+    assert expect_misused(["runs", "extra"]).contains("unexpected argument 'extra' found")
+    assert expect_misused(["mcp", "extra"]).contains("unexpected argument 'extra' found")
+    assert expect_misused(["mcp", "--json"]).contains("unexpected argument '--json' found")
+    assert expect_misused(["install-agents", "extra"]).contains("unexpected argument 'extra' found")
+    assert expect_misused(["wait", "neon-00000a", "extra"]).contains("unexpected argument 'extra' found")
+    assert expect_misused(["cancel", "neon-00000a", "extra"]).contains("unexpected argument 'extra' found")
+    assert expect_misused(["__exec", "neon-00000a", "extra"]).contains("unexpected argument 'extra' found")
+}
+
+test "__launch passes every word past fault and path untouched without reading brigade options" {
+    assert read_args(["__launch", "/tmp/fault", "/usr/bin/cli", "cli", "-h", "--help", "--version", "--", "--json"])? ==
+        .Launch {
+            fault: "/tmp/fault"
+            path: "/usr/bin/cli"
+            argv: ["cli", "-h", "--help", "--version", "--", "--json"]
+        }
+    assert read_args(["__launch", "-h", "--help", "--version"])? == .Launch {
+        fault: "-h"
+        path: "--help"
+        argv: ["--version"]
+    }
+    assert expect_misused(["__launch"]).contains("<FAULT>")
+    assert expect_misused(["__launch", "f"]).contains("<PATH>")
+    assert expect_misused(["__launch", "f", "p"]).contains("<NAME>")
+}

@@ -3,6 +3,7 @@
 namespace domain
 
 /// The options of a call that decide which routes its run may take, or that it's refused.
+@derive(Eq)
 pub struct Request {
     /// As the caller typed it, like `account` and the fallback.
     pub agent: str

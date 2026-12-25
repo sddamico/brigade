@@ -36,16 +36,16 @@ priv fn agy_reply(output: Output) -> (Result<Reply, ParseFailure>, Option<str>) 
     let .Some(v) = (try wire.parse_json(domain.trimmed(output.stdout))).ok() else {
         return (.Err(.NoResult("Antigravity didn't print a JSON result")), .None)
     }
-    let session = session_id(json_field(v, "conversation_id"))
-    let status = json_str(json_field(v, "status")) ?? "no status"
+    let session = session_id(v, "conversation_id")
+    let status = v.text_at(["status"]) ?? "no status"
     if status != "SUCCESS" {
         // agy's error JSON is only a message ("Your AI credits balance is too low to continue."),
         // so the AGY_ERROR line on stderr carries the status; a transport error names it in the
         // message instead.
-        let error_node = json_str(json_field(v, "error"))
+        let error_node = v.text_at(["error"])
         let error_text = error_node.clone() ?? ""
         let is_limit = match agy_error(output.stderr) {
-            .Some(e) => json_is_str(json_field(e, "status"), "RESOURCE_EXHAUSTED")
+            .Some(e) => e.text_at(["status"]) == .Some("RESOURCE_EXHAUSTED")
             .None => false
         }
         if !is_limit {
@@ -64,7 +64,7 @@ priv fn agy_reply(output: Output) -> (Result<Reply, ParseFailure>, Option<str>) 
         }
         return (.Err(failure), session)
     }
-    let result: Result<Reply, ParseFailure> = match json_str(json_field(v, "response")) {
+    let result: Result<Reply, ParseFailure> = match v.text_at(["response"]) {
         .Some(response) => .Ok(Reply { message: domain.trimmed_end(response) })
         .None => .Err(.NoResult("Antigravity's result had no response"))
     }

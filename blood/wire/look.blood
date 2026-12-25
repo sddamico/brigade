@@ -1,0 +1,65 @@
+// Looking into a value that another program made, where anything may be missing or be something else.
+namespace wire
+
+/// The value under `path`, a key for each level, or None when a level lacks its key.
+pub fn Node.at(node: Node, path: [str]) -> Option<Node> {
+    let found = node.clone()
+    for key in path { found = found.get(key)? }
+    .Some(found)
+}
+
+/// The text under `path`, if that's what is there. So for each kind of value below.
+pub fn Node.text_at(node: Node, path: [str]) -> Option<str> {
+    if node.at(path)?.value is .Text { text } { .Some(text.clone()) } else { .None }
+}
+
+pub fn Node.flag_at(node: Node, path: [str]) -> Option<bool> {
+    if node.at(path)?.value is .Flag { is } { .Some(is) } else { .None }
+}
+
+/// The whole number, 0 or more, under `path`.
+pub fn Node.whole_at(node: Node, path: [str]) -> Option<u64> {
+    if node.at(path)?.value is .Whole { n } { .Some(n) } else { .None }
+}
+
+/// The number under `path`, whole or not.
+pub fn Node.real_at(node: Node, path: [str]) -> Option<f64> {
+    match node.at(path)?.value {
+        .Real { x } => .Some(x)
+        .Whole { n } => .Some(n.to_f64())
+        .Below { n } => .Some(n.to_f64())
+        _ => .None
+    }
+}
+
+pub fn Node.items_at(node: Node, path: [str]) -> Option<Vec<Node>> {
+    if node.at(path)?.value is .List { items } { .Some(items.clone()) } else { .None }
+}
+
+/// The keys of a table, as written.
+pub fn Node.keys(node: Node) -> Vec<str> {
+    let .Table { entries } = node.value else { return [] }
+    entries.map({ entry => entry.key.clone() })
+}
+
+/// The table under `path`, by its keys.
+pub fn Node.table_at(node: Node, path: [str]) -> Option<std.BTreeMap<str, Node>> {
+    if node.at(path)?.value is .Table { entries } { .Some(by_key(entries)) } else { .None }
+}
+
+/// The same value with each table's keys in order, as Rust brigade writes a value that has no type of
+/// its own.
+pub fn Node.in_key_order(node: Node) -> Node {
+    match node.value {
+        .List { items } => Node.list(items, Node.in_key_order)
+        .Table { entries } => Node.map(by_key(entries), Node.in_key_order)
+        _ => node.clone()
+    }
+}
+
+/// The last of two entries with one key is the one that counts, as it is to `get`.
+fn by_key(entries: Vec<Entry>) -> std.BTreeMap<str, Node> {
+    let sorted = std.BTreeMap.new<str, Node>()
+    for entry in entries { sorted.insert(entry.key.clone(), entry.node.clone()) }
+    sorted
+}

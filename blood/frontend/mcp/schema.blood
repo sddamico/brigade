@@ -1,0 +1,16 @@
+// JSON Schema, as tools and events describe what they take and give.
+namespace frontend
+
+fn bare(type_name: str) -> wire.Node { wire.Node.table([("type", wire.Node.text(type_name))]) }
+
+fn described(type_name: str, description: str) -> wire.Node {
+    bare(type_name).with("description", wire.Node.text(description))
+}
+
+fn one_of_names(schema: wire.Node, names: Vec<str>) -> wire.Node { schema.with("enum", wire.Node.texts(names)) }
+
+/// An object with these `properties`, which has to have those that are `required`.
+fn object_schema(properties: Vec<(str, wire.Node)>, required: Vec<str>) -> wire.Node {
+    let schema = bare("object").with("properties", wire.Node.table(properties))
+    if required.is_empty() { schema } else { schema.with("required", wire.Node.texts(required)) }
+}

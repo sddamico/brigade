@@ -1,18 +1,152 @@
+// `brigade`'s commands: each asks the machine for what it needs through `port`'s services, prints what
+// came of it, and has an exit status that says how it went.
 namespace frontend
 
-/// Runs the command line `args`, without the program's name, and returns its exit status.
-pub fn run(args: Vec<str>) -> u8 needs { port.Launcher, std.sys.Stdio } fails { std.sys.IoError } {
-    if args.len() == 1 && args[0] == "--version" {
-        std.sys.Stdio.write_out("brigade ${port.VERSION}\n")?
-        return 0
-    }
-    // `__launch <fault> <path> <name> <args>`, which a worker runs to start a harness.
-    if args.len() > 3 && args[0] == "__launch" {
-        try { port.Launcher.launch(args[1], args[2], args.slice(3, args.len()))? } catch {
-            e => std.sys.Stdio.eprintln("brigade: can't start ${args[2]}: $e")
+/// The exit status of a command line that can't be read.
+pub const EXIT_MISUSED: u8 = 2
+/// The exit status of a launcher that couldn't start its program.
+const EXIT_NOT_LAUNCHED: u8 = 127
+
+/// What the commands use.
+pub bundle CommandServices = {
+    ToolServices, port.Caller, port.Installer, port.Worker, std.tasks.Tasks
+}
+
+/// Does what `command` asks and gives its exit status, if that takes nothing of brigade's own: no
+/// settings, no roster and no state, any of which may be unreadable.
+pub fn run_bare(command: Command) -> Option<u8> needs { port.Launcher, std.sys.Stdio } {
+    match command {
+        .Print(text) => .Some(status_of(try print_help(text)))
+        .Launch { fault, path, argv } => {
+            // It returns only when it can't become the program.
+            if (try port.Launcher.launch(fault, path, argv)).err() is .Some(e) {
+                say("brigade: can't start $path: ${port.numbered(e)}\n")
+            }
+            .Some(EXIT_NOT_LAUNCHED)
         }
-        return 127
+        _ => .None
     }
-    std.sys.Stdio.eprintln("brigade: the Blood port only knows --version so far")
-    2
+}
+
+fn print_help(text: str) -> u8 needs { std.sys.Stdio } fails { Failed } {
+    print(text)?
+    0
+}
+
+/// Does what `command` asks, and gives its exit status.
+pub fn run(command: Command) -> u8 needs { CommandServices } { status_of(try dispatch(command)) }
+
+fn status_of(done: Result<u8, Failed>) -> u8 needs { std.sys.Stdio } {
+    match done {
+        .Ok(status) => status
+        .Err(Failed { why }) => {
+            say("brigade: $why\n")
+            1
+        }
+    }
+}
+
+/// What went wrong, as the command line says it.
+fn failed<K: Kinded>(error: K) -> Failed { Failed { why: error.message(.CommandLine) } }
+
+fn dispatch(command: Command) -> u8 needs { CommandServices } fails { Failed } {
+    match command {
+        .Print(text) => print(text)?
+        .Agents { refresh, json } => print_agents(refresh, json)?
+        .Run(asked) => return run_agent(asked)?
+        .Wait { run, timeout, json } => return wait_for_run(run, timeout, json)?
+        .Cancel { run, json } => return cancel_run(run, json)?
+        .Capacity { clear: .Some(account), json, .. } => clear_account(account, json)?
+        .Capacity { clear: .None, refresh, json } => print_capacity(refresh, json)?
+        .Runs { state, json } => print_runs(state, json)?
+        .Prune => {
+            let warnings: Vec<port.Warning> = []
+            let deleted = port.Runs.prune(mut warnings)
+            warn(warnings)
+            print(pruned_text(deleted))?
+        }
+        .Mcp => serve_mcp()
+        .InstallAgents => install_agents()?
+        .Execute(run) => execute_run(run)?
+        .Launch { .. } => return EXIT_NOT_LAUNCHED
+    }
+    0
+}
+
+/// The roster, with a line on stderr for each thing in it that does nothing.
+fn read_roster() -> domain.Roster needs { port.Accounts, std.sys.Stdio } fails { Failed } {
+    let roster = port.Accounts.roster() catch { e => fail failed(e) }
+    for warning in roster.warnings() { say("brigade: warning: ${warning.message(.CommandLine)}\n") }
+    roster
+}
+
+/// In text, what a refresh couldn't read goes to stderr, apart from what it could.
+fn say_failures(failures: Vec<port.RefreshFailure>) needs { std.sys.Stdio } {
+    for failure in failures { say("brigade: ${failure.message(.CommandLine)}\n") }
+}
+
+priv fn print_agents(refresh: bool, json: bool) needs { port.Accounts, port.Clock, std.sys.Stdio } fails { Failed } {
+    let roster = read_roster()?
+    let failures = if refresh { port.Accounts.refresh(roster) } else { [] }
+    let agents = port.Accounts.agents(roster) catch { e => fail failed(e) }
+    if json { return print_json(agents_view(agents, failures, roster, .CommandLine))? }
+    say_failures(failures)
+    print(agents_text(agents, port.Clock.now()))?
+}
+
+priv fn print_capacity(refresh: bool, json: bool) needs { port.Accounts, port.Clock, std.sys.Stdio } fails { Failed } {
+    let roster = read_roster()?
+    let failures = if refresh { port.Accounts.refresh(roster) } else { [] }
+    let accounts = port.Accounts.capacity(roster) catch { e => fail failed(e) }
+    if json { return print_json(capacity_view(accounts, failures, roster, .CommandLine))? }
+    say_failures(failures)
+    print(capacity_text(accounts, port.Clock.now()))?
+}
+
+fn clear_account(account: str, json: bool) needs { port.Accounts, std.sys.Stdio } fails { Failed } {
+    let roster = read_roster()?
+    let cleared = port.Accounts.clear(roster, account) catch { e => fail failed(e) }
+    if !json { return print(cleared_text(account, cleared))? }
+    let accounts = port.Accounts.capacity(roster) catch { e => fail failed(e) }
+    print_json(cleared_view(account, cleared, accounts, roster, .CommandLine))?
+}
+
+fn print_runs(
+    status: Option<domain.RunStatus>, json: bool,
+) needs { port.Clock, port.Runs, std.sys.Stdio } fails { Failed } {
+    let runs = port.Runs.listed(status) catch { e => fail failed(e) }
+    if json { print_json(runs_view(runs))? } else { print(runs_text(runs, status, port.Clock.now()))? }
+}
+
+fn install_agents() needs { port.Accounts, port.Installer, std.sys.Stdio } fails { Failed } {
+    let roster = read_roster()?
+    let built_in = port.Accounts.built_in_roster()
+    match try port.Installer.install(installed_forwarders(roster, built_in)) {
+        .Ok(.Changed(changes)) => print_changes(changes)?
+        .Ok(.UpToDate) => print(UP_TO_DATE_TEXT)?
+        .Ok(.NoneToInstall) => {
+            let users_own = roster.turned_off_agents().any({ name => (try built_in.find_agent(name)).is_err() })
+            print(none_to_install_text(users_own))?
+        }
+        .Err(port.InstallFailed { done, error }) => {
+            print_changes(done)?
+            fail Failed { why: "$error" }
+        }
+    }
+}
+
+fn print_changes(changes: Vec<port.InstallChange>) needs { std.sys.Stdio } fails { Failed } {
+    for change in changes {
+        let line = installed_text(change)
+        if change is .NotOurs(_) { say(line) } else { print(line)? }
+    }
+}
+
+/// `__exec`: a run's worker.
+fn execute_run(run: domain.RunId) needs { port.Worker } fails { Failed } {
+    match try port.Worker.execute(run) {
+        .Ok(()) => {}
+        .Err(.Run(e)) => fail failed(e)
+        .Err(.Signals(why)) => fail Failed { why: "can't trap signals: $why" }
+    }
 }

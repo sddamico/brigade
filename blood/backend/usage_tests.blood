@@ -135,7 +135,7 @@ test "reading Codex's rate limits stops everything the app server started" {
             let server = sh(r#"sleep 30 & echo $! > "$0"; head -n 3 > /dev/null; echo '{"id":2,"result":{}}'; wait"#)
             server.args.push(child.clone())
             let reply = codex_rate_limits(server, READ_TIMEOUT)?
-            assert json_compact_sorted(reply) == "{}"
+            assert reply.in_key_order().compact() == "{}"
             assert pid_file_gone(child)
         })?
     }
@@ -170,7 +170,7 @@ test "Codex windows are stored in minutes" {
         let text = inv_fixture("codex/usage.stdout")?
         let lines = domain.lines_of(text)
         let reply = wire.parse_json(lines[lines.len() - 1])?
-        let .Some(res) = json_field(reply, "result") else { assert false }
+        let .Some(res) = reply.get("result") else { assert false }
         let quotas = codex_quotas(res)?
         assert quotas.len() == 2
         assert quotas[0].name == "codex"
@@ -188,7 +188,7 @@ test "Codex refusing ordinary usage uses up the account whatever its windows say
         let text = inv_fixture("codex/blocked-usage.stdout")?
         let lines = domain.lines_of(text)
         let reply = wire.parse_json(lines[lines.len() - 1])?
-        let .Some(res) = json_field(reply, "result") else { assert false }
+        let .Some(res) = reply.get("result") else { assert false }
         let quotas = codex_quotas(res)?
         assert quotas[0].name == "ordinary usage (workspace owner credits depleted)"
         assert quotas[0].used == 1.0

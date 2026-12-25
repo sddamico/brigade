@@ -21,8 +21,6 @@ fn agent_named(name: str) -> domain.AgentName { domain.AgentName.parse(name) cat
 
 fn run_named(id: str) -> domain.RunId { domain.RunId.parse(id) catch { _ => assert false } }
 
-fn built_in_roster() -> domain.Roster { roster_of(.None) catch { _ => assert false } }
-
 fn is_going(_run: domain.RunId) -> bool { true }
 
 fn has_ended(_run: domain.RunId) -> bool { false }

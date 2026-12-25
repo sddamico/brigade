@@ -1,5 +1,5 @@
-// What brigade prints as text. Forwarder agents hand this output back verbatim, so the footer carries
-// everything the orchestrating agent needs to continue a run.
+// What brigade prints as text for one run. Forwarder agents hand this output back verbatim, so the
+// footer carries everything the orchestrating agent needs to continue a run.
 namespace frontend
 
 /// A detached run's wait slice. It stays under the 2 minute default timeout of Claude Code's shell calls,
@@ -11,3 +11,295 @@ pub const EXIT_STILL_RUNNING: u8 = 3
 /// The exit code of a run that ended on a usage limit, apart from other failures, because retrying it
 /// before the limit resets fails the same way.
 pub const EXIT_LIMITED: u8 = 4
+
+pub fn done_text(
+    run: domain.Run, follow_up: Option<domain.FollowUp>, message: str, worktree: Option<domain.WorktreeReport>,
+) -> str {
+    let route = run.route()
+    let out = "$message\n\n${fell_back(run)}[brigade] ${route.agent} ran in ${route.harness.product()} on the ${route.account} account (${run.model()}, ${effort_label(run.runs_at())}, ${run.access.name()}) as run ${run.id}\n"
+    if follow_up is .Some(next) { out.push(continue_with(next)) }
+    out.push(worktree_lines(run, worktree))
+    out
+}
+
+fn continue_with(follow_up: domain.FollowUp) -> str {
+    let choices = ""
+    if follow_up.model is .Some(model) { choices.push(" --model ${shell_quote(model)}") }
+    if follow_up.effort is .Some(effort) { choices.push(" --effort $effort") }
+    if follow_up.access == .Write { choices.push(" --write") }
+    "[brigade] continue it with: brigade run ${shell_quote("${follow_up.agent}")} --account ${shell_quote("${follow_up.account}")} --resume ${shell_quote(follow_up.session)} --cwd ${shell_quote(follow_up.cwd)}$choices\n"
+}
+
+pub fn failed_text(
+    run: domain.Run, error: str, logs: str, worktree: Option<domain.WorktreeReport>,
+) -> str {
+    let route = run.route()
+    "${fell_back(run)}[brigade] ${route.agent} failed on the ${route.account} account: $error\n${harness_session(run)}${worktree_lines(run, worktree)}[brigade] logs: $logs\n"
+}
+
+/// The session a run that didn't finish left behind, so it can be resumed or deleted. One from a route
+/// the run has since left names that route's account.
+fn harness_session(run: domain.Run) -> str {
+    let .Some(session) = run.harness_session else { return "" }
+    let route = run.routes[session.route].clone()
+    let product = route.harness.product()
+    let on = if session.route == run.current { "" } else { " on the ${route.account} account" }
+    let id = session.id
+    if run.resume is .Some(asked) && asked != id {
+        "[brigade] its $product session$on is $id, a new one, not $asked as asked\n"
+    } else {
+        "[brigade] its $product session$on is $id\n"
+    }
+}
+
+/// Quoted for a POSIX shell when it needs to be, so a printed command can be run as it stands.
+pub fn shell_quote(word: str) -> str {
+    let plain = !word.is_empty()
+    for i in 0..word.len() {
+        if !is_shell_plain(word.byte(i)) {
+            plain = false
+            break
+        }
+    }
+    if plain { return word.clone() }
+    let escaped = word.replace("'", "'\\''")
+    "'$escaped'"
+}
+
+fn is_shell_plain(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
+        b == '_' || b == '-' || b == '.' || b == '/' || b == ':' || b == '@' ||
+        b == '%' || b == '+' || b == '=' || b == ','
+}
+
+/// Hosts often answer without loading the skill, so the advice on what to do next travels in the reply
+/// itself. `account_limited` is whether the whole account is limited too, beside a limit on the run's
+/// model.
+pub fn limited_text(
+    run: domain.Run, limited: domain.Limited, account_limited: bool, logs: str,
+    worktree: Option<domain.WorktreeReport>,
+) -> str needs { port.Clock } {
+    let error = said(limited.cause)
+    let route = run.route()
+    let agent = route.agent
+    let harness = route.harness.product()
+    let account = route.account
+    let on = limited_on(limited.scope, account)
+    let what = if limited.ran {
+        "[brigade] $agent hit a usage limit in $harness: $error\n"
+    } else {
+        "[brigade] $agent didn't run: $on is still limited: $error\n"
+    }
+    let when = match limited.lifts {
+        .Probe(probe) => "[brigade] run $probe is trying $on now, and brigade holds other runs until it ends\n"
+        .Until(until) => "[brigade] $on is limited until ${port.Clock.local_time(until)}\n"
+        .RetryAt(retry) => "[brigade] brigade has no reset time it can use from $harness, so it lets one run try $on again after ${port.Clock.local_time(retry)}\n"
+    }
+    let shared = match limited.scope {
+        .Model(model) if account_limited => "runs on $model share this limit, and the whole $account account is limited too"
+        .Model(model) => "runs on $model share this limit, though other models on the $account account may not"
+        .Account => "agents on the $account account share this limit"
+    }
+    // Each "don't" by name: "don't retry, switch or answer" also reads as "don't retry; switch or
+    // answer".
+    "${fell_back(run)}$what$when[brigade] $shared, so don't retry it, don't switch to another agent and don't answer in its place. Tell the user what it said and let them choose what to do; `brigade capacity` shows which agents are free\n${harness_session(run)}${worktree_lines(run, worktree)}[brigade] logs: $logs\n"
+}
+
+/// Every route the run left behind and why, one line each, and how long it waited for capacity. Where it
+/// went is the run's own line.
+fn fell_back(run: domain.Run) -> str {
+    let out = ""
+    for from in run.fell_back_from {
+        let agent = from.agent
+        let account = from.account
+        let line = match from.why {
+            // True whether the run hit the limit there or passed over one brigade already knew of,
+            // without spending a call.
+            .Limited(cause) => "[brigade] $agent on the $account account is limited: ${said(cause)}\n"
+            .Full => "[brigade] $agent on the $account account was passed over: the account was running as many runs as it takes\n"
+            .TurnedOff { by, origin } => {
+                let turn_off = domain.TurnOff { account: "$account", by, origin: origin.clone() }
+                "[brigade] $agent on the $account account was passed over: it's turned off by ${domain.turned_off_by([turn_off], .None)}\n"
+            }
+        }
+        out.push(line)
+    }
+    if run.waited is .Some(waited) {
+        let took = if waited.secs < 120 { "${waited.secs}s" } else { "${waited.secs / 60} min" }
+        let on = match waited.on {
+            .Slot => "for a free slot"
+            .LimitReset => "for a usage limit to reset"
+            .Probe(probe) => "for run $probe to try a usage limit"
+        }
+        out.push("[brigade] it waited $took $on before it ran\n")
+    }
+    out
+}
+
+pub fn cancelled_text(
+    run: domain.Run, reason: domain.CancelReason, logs: str, worktree: Option<domain.WorktreeReport>,
+) -> str {
+    let how = match reason {
+        .User => "with `brigade cancel`"
+        .Interrupted { signal: 2 } => "because brigade was interrupted (SIGINT)"
+        .Interrupted { signal: 1 } => "because its terminal closed (SIGHUP)"
+        .Interrupted { signal: 15 } => "because brigade was told to stop (SIGTERM)"
+        .Interrupted { signal } => "because brigade got ${domain.signal_name(signal)}"
+        .LeaseLapsed { secs } => "because nobody waited on it for ${secs}s"
+        .WorkerSignal { signal } => "because brigade's worker got ${domain.signal_name(signal)}"
+        .TurnedOff(routes) => {
+            let by: Vec<domain.TurnOff> = []
+            for route in routes {
+                if !by.contains(route.by) { by.push(route.by.clone()) }
+            }
+            let names = routes.map { route => "${route.agent} on the ${route.by.account} account" }
+            "because the roster turned off ${domain.listing(names, "and")}, all it could run on, by ${domain.turned_off_by(by, .None)}"
+        }
+    }
+    "${fell_back(run)}[brigade] run ${run.id} was cancelled $how\n${harness_session(run)}${worktree_lines(run, worktree)}[brigade] logs: $logs\n"
+}
+
+/// Where a run's changes ended up, so an orchestrator relaying only the text still knows what to merge
+/// or clean up.
+fn worktree_lines(run: domain.Run, report: Option<domain.WorktreeReport>) -> str {
+    let .Some(worktree) = run.worktree else { return "" }
+    let path = worktree.path
+    let branch = worktree.branch
+    let out = ""
+    if report is .Some(r) && r.checkout_changed is .Some(change) {
+        out.push("[brigade] warning: the user's checkout ${worktree.checkout} changed during the run: ${checkout_change(change)}. Unless the user did that, the agent worked there instead of in its worktree. Check that checkout before carrying on\n")
+    }
+    let state: Option<domain.WorktreeState> = match report {
+        .Some(r) => .Some(r.worktree.clone())
+        .None => .None
+    }
+    let line = match state {
+        .Some(.Committed { commit }) => "[brigade] its changes are committed as $commit on branch $branch, in worktree $path\n"
+        .Some(.Unchanged) => "[brigade] it changed nothing; its worktree $path is on branch $branch\n"
+        .Some(.Uncommitted { error }) => "[brigade] its changes are uncommitted in worktree $path on branch $branch, because $error\n"
+        .Some(.Removed) => "[brigade] it left no changes, so its worktree and branch $branch were removed\n"
+        .Some(.Kept) | .None => "[brigade] its worktree $path on branch $branch is still there\n"
+        .Some(.OffBranch(off)) => match off.reason {
+            .DetachedCommits => "[brigade] its changes are committed as ${off.commit} in worktree $path, but not on branch $branch: the agent committed on a detached HEAD, which checking out $branch would leave on no branch\n"
+            .UncommittedInTheWay => "[brigade] its changes are in worktree $path, at ${off.commit} on ${head_of(off.on_branch)}, but not on branch $branch: checking out $branch would overwrite what the agent left uncommitted there\n"
+        }
+    }
+    out.push(line)
+    if report is .Some(r) && r.agent_branch is .Some(agent_branch) {
+        let own = agent_branch.name
+        let branch_line = if !agent_branch.diverged.is_empty() {
+            "[brigade] the agent also made branch $own, which went another way; $branch doesn't have what it committed there (${domain.listing(agent_branch.diverged, "and")}), so merge or cherry-pick that if it's wanted\n"
+        } else if state is .Some(.Unchanged) || state is .Some(.Removed) {
+            "[brigade] the agent also made branch $own, with nothing committed on it; delete it if it isn't needed\n"
+        } else {
+            "[brigade] the agent also made branch $own; anything it committed there is on $branch too, so delete it once $branch is merged\n"
+        }
+        out.push(branch_line)
+    }
+    let is_removed = state is .Some(.Removed)
+    if worktree.left_out_uncommitted && !is_removed {
+        out.push("[brigade] note: the worktree started from HEAD, so uncommitted changes in ${worktree.checkout} aren't in it\n")
+    }
+    out
+}
+
+/// What a checkout's HEAD is on: a branch, or None for a detached HEAD.
+fn head_of(branch: Option<str>) -> str {
+    match branch {
+        .Some(name) => "branch $name"
+        .None => "a detached HEAD"
+    }
+}
+
+fn checkout_change(change: domain.CheckoutChange) -> str {
+    match change {
+        .Branch { was, now } => "it's on ${head_of(now)} now, not ${head_of(was)}"
+        .Head { was, now } => "its HEAD moved from ${domain.short_sha(was)} to ${domain.short_sha(now)}"
+    }
+}
+
+fn effort_label(effort: Option<domain.Effort>) -> str {
+    match effort {
+        .Some(level) => "effort $level"
+        .None => "the harness's default effort"
+    }
+}
+
+/// `hold` is what the run will wait on; None when it runs, or ends, at once. The run id stays the
+/// fourth word, where scripts read it.
+pub fn started_text(run: domain.Run, hold: Option<port.Hold>) -> str needs { port.Clock } {
+    let place = match run.worktree {
+        .Some(worktree) => ", in worktree ${worktree.path} on branch ${worktree.branch}"
+        .None => ""
+    }
+    let waiting = match hold {
+        .Some(h) => "; it is waiting ${what_holds(.Some(h.clone()))}"
+        .None => ""
+    }
+    let route = run.route()
+    "[brigade] started run ${run.id} (${route.agent} in ${route.harness.product()}$place)$waiting. Wait for it with: brigade wait ${run.id} --timeout $WAIT_SLICE_SECS\n"
+}
+
+/// `waited` is how long this waiter waited. The hint always offers the standard slice, which fits a
+/// host's shell-call timeout.
+pub fn still_running_text(run: domain.Run, waited: u64) -> str {
+    "[brigade] run ${run.id} is still running; this wait gave up after ${waited}s. Wait again with: brigade wait ${run.id} --timeout $WAIT_SLICE_SECS\n"
+}
+
+pub fn already_finished_text(run: domain.Run) -> str {
+    "[brigade] run ${run.id} had already finished, so there was nothing to cancel\n"
+}
+
+/// For a cancel whose worker is alive but hasn't stopped within the grace period, such as one still
+/// tidying a large worktree.
+pub fn still_stopping_text(run: domain.Run) -> str {
+    "[brigade] run ${run.id} is still stopping: its worker has the cancel and is tidying up. See how it ended with: brigade wait ${run.id} --timeout $WAIT_SLICE_SECS\n"
+}
+
+/// `hold` is what the run waits on; None when a route has just freed up.
+pub fn still_waiting_text(run: domain.Run, hold: Option<port.Hold>, waited: u64) -> str needs { port.Clock } {
+    "[brigade] run ${run.id} is still waiting ${what_holds(hold)}; this wait gave up after ${waited}s. Wait again with: brigade wait ${run.id} --timeout $WAIT_SLICE_SECS\n"
+}
+
+/// What a foreground run says while something holds it, so whoever started it knows it hasn't hung.
+/// None when nothing does.
+pub fn waiting_text(run: domain.Run, hold: Option<port.Hold>) -> Option<str> needs { port.Clock } {
+    match hold {
+        .Some(h) => .Some("[brigade] run ${run.id} is waiting ${what_holds(.Some(h.clone()))}\n")
+        .None => .None
+    }
+}
+
+/// What a waiting run waits for, by the scope of what holds it: "for the agy account, ...", or
+/// "for gemini-4-neon on the agy account, ..." when the limit is on that model alone.
+fn what_holds(hold: Option<port.Hold>) -> str needs { port.Clock } {
+    let .Some(h) = hold else { return "for a slot" }
+    let account = h.route.account
+    match h.held {
+        .Full { max_runs } => "for the $account account, which is already running as many as it takes ($max_runs)"
+        .TurnedOff(turn_off) => {
+            let by = domain.turned_off_by([turn_off.clone()], .None)
+            "for ${h.route.agent} on the $account account, which is turned off by $by, so brigade is cancelling it"
+        }
+        .Limited(limit) => {
+            let on = limited_on(limit.scope, account)
+            match limit.lifts {
+                .Probe(probe) => "for $on, which is probing while run $probe tries its limit"
+                .Until(until) => "for $on, which is limited until ${port.Clock.local_time(until)}"
+                .RetryAt(retry) => "for $on, which is limited, and brigade tries it again after ${port.Clock.local_time(retry)}"
+            }
+        }
+    }
+}
+
+/// What a limit covers, as replies name it.
+fn limited_on(scope: domain.Scope, account: domain.AccountName) -> str {
+    match scope {
+        .Model(model) => "$model on the $account account"
+        .Account => "the $account account"
+    }
+}
+
+pub fn lost_text(run: domain.Run, logs: str) -> str {
+    "[brigade] run ${run.id} stopped without a result; its worker process is gone\n${worktree_lines(run, .None)}[brigade] logs: $logs\n"
+}

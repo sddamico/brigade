@@ -1,4 +1,4 @@
 Workspace {
-    members: ["wire", "domain", "stored", "port", "backend", "frontend", "brigade"]
+    members: ["wire", "domain", "stored", "port", "backend", "frontend", "brigade", "plugin"]
     toolchain: "0.0.23"
 }

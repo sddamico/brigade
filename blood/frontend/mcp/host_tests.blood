@@ -1,0 +1,11 @@
+namespace frontend
+
+test "a root is the local path its file URI names" {
+    assert file_path("file:///home/me/my%20repo") == .Some("/home/me/my repo")
+    assert file_path("file://localhost/work") == .Some("/work")
+    // On another machine.
+    assert file_path("file://server/share") == .None
+    assert file_path("https://example.com/work") == .None
+    // A broken escape.
+    assert file_path("file:///work%2") == .None
+}

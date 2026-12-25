@@ -1,0 +1,247 @@
+// The commands over one run: `run`, `wait` and `cancel`. Whoever waits on a run holds its lease, so it
+// ends soon after they stop.
+namespace frontend
+
+/// How often a foreground run says what holds it, when that changed. It's as often as the worker looks for
+/// a slot. A run can wait hours for a limit.
+const SAY_WHAT_HOLDS_SECS: u64 = 2
+/// A look at whoever started this process runs `ps`; every couple of seconds is plenty.
+const ORPHAN_CHECK_MS: u64 = 2_000
+
+/// Tells when whoever started this process is gone. A waiter whose forwarder was killed outright lives on
+/// as an orphan, and must stop renewing the lease so the run is cancelled. It doesn't cancel by itself: a
+/// harness's shell timeout kills the waiter's callers too, and the forwarder then waits again.
+struct OrphanWatch {
+    /// None when the processes can't be listed. A waiter that can't tell keeps the lease.
+    lineage: Option<port.Lineage>,
+    checked_at: u64,
+    is_orphaned: bool,
+}
+
+fn OrphanWatch.start() -> OrphanWatch needs { port.Caller, port.Clock, std.sys.Stdio } {
+    let lineage: Option<port.Lineage> = match try port.Caller.lineage() {
+        .Ok(lineage) => .Some(lineage)
+        .Err(unlisted) => {
+            say_cant_tell(unlisted)
+            .None
+        }
+    }
+    OrphanWatch { lineage, checked_at: port.Clock.uptime_ms(), is_orphaned: false }
+}
+
+fn OrphanWatch.look(mut watch: OrphanWatch) -> bool needs { port.Caller, port.Clock, std.sys.Stdio } {
+    let now = port.Clock.uptime_ms()
+    if watch.is_orphaned || now.saturating_sub(watch.checked_at) < ORPHAN_CHECK_MS { return watch.is_orphaned }
+    watch.checked_at = now
+    let .Some(lineage) = watch.lineage.clone() else { return false }
+    match try port.Caller.is_gone(lineage) {
+        .Ok(is_gone) => { watch.is_orphaned = is_gone }
+        .Err(unlisted) => {
+            say_cant_tell(unlisted)
+            watch.lineage = .None
+        }
+    }
+    watch.is_orphaned
+}
+
+fn say_cant_tell(unlisted: port.Unlisted) needs { std.sys.Stdio } {
+    say(
+        "brigade: can't tell when whoever started this wait is gone, so it holds the run until it ends: ${unlisted.why}\n"
+    )
+}
+
+/// What the commands over a run use.
+bundle RunServices = { port.Accounts, port.Caller, port.Clock, port.Runs, std.sys.Stdio }
+
+/// `brigade run`.
+fn run_agent(asked: RunCommand) -> u8 needs { RunServices } fails { Failed } {
+    let roster = read_roster()?
+    let request = run_request(asked)?
+    let new = port.Runs.plan(roster, request) catch { e => fail failed(e) }
+    // Read once the run is known to be one that can start, so a refusal doesn't wait for stdin to close.
+    let .Some(task) = port.Task.of(read_task(asked.task)?) else { fail failed(EmptyTask {}) }
+    if asked.detach {
+        let started = start_run(new, task)?
+        if asked.json {
+            print_json(run_view(started, .CommandLine))?
+        } else {
+            print(started_text(started.run, started.hold))?
+        }
+        return 0
+    }
+    // The worker sits in a session of its own, so the foreground run passes these signals on by cancelling
+    // it. Trapped before it starts, so one that comes while it starts cancels it once it has, rather than
+    // killing brigade and leaving the worker unwatched.
+    let trap = port.Caller.trap_signals() catch {
+        e => fail Failed { why: "can't trap signals: ${port.in_words(e)}" }
+    }
+    let ended = try wait_in_foreground(new, task, asked.json, mut trap)
+    let signal = port.Caller.signal(mut trap)
+    port.Caller.release(move trap)
+    let status = ended?
+    // A shell's own convention: 128 plus the signal's number.
+    if signal is .Some(number) { (128 + number).to_u8() } else { status }
+}
+
+fn run_request(asked: RunCommand) -> port.RunRequest needs { port.Caller } fails { Failed } {
+    let fallback = fallback_choice(asked.fallback, asked.no_fallback) catch { e => fail failed(e) }
+    let cwd = match asked.cwd {
+        .Some(cwd) => cwd.clone()
+        .None => port.Caller.cwd() catch { port.NoCwd { why } => fail Failed { why: "no cwd: $why" } }
+    }
+    let options = domain.Request {
+        agent: asked.agent.clone()
+        model: asked.model.clone()
+        effort: asked.effort
+        access: domain.Access.of(asked.write)
+        worktree: asked.worktree
+        resume: asked.resume.clone()
+        account: asked.account.clone()
+        fallback
+    }
+    port.RunRequest { options, cwd, wait: asked.wait }
+}
+
+/// The task as the command line has it, or as stdin does when it has none.
+fn read_task(words: Vec<str>) -> str needs { std.sys.Stdio } fails { Failed } {
+    if !words.is_empty() && words != ["-"] { return std.text.join(words, " ") }
+    if std.sys.Stdio.is_tty(0) { fail Failed { why: "give the task as arguments or on stdin" } }
+    let given = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch {
+        e => fail Failed { why: "can't read the task from stdin: ${port.in_words(e)}" }
+    }
+    given.to_str() catch {
+        _ => fail Failed { why: "can't read the task from stdin: stream did not contain valid UTF-8" }
+    }
+}
+
+fn start_run(new: port.NewRun, task: port.Task) -> port.Standing needs { port.Runs, std.sys.Stdio } fails { Failed } {
+    let warnings: Vec<port.Warning> = []
+    let started = try port.Runs.start(new, task, mut warnings)
+    warn(warnings)
+    match started {
+        .Ok(standing) => standing
+        .Err(e) => fail failed(e)
+    }
+}
+
+/// Starts the run and waits until it ends, a signal has it cancelled, or whoever asked for it is gone.
+fn wait_in_foreground(
+    new: port.NewRun, task: port.Task, json: bool, mut trap: port.SignalTrap,
+) -> u8 needs { RunServices } fails { Failed } {
+    let run = start_run(new, task)?.run.id
+    let watch = OrphanWatch.start()
+    let started = port.Clock.uptime_ms()
+    let said = ""
+    loop {
+        let state = hold_run(run, .Some(SAY_WHAT_HOLDS_SECS), { =>
+            port.Caller.signal(mut trap).is_some() || watch.look()
+        })?
+        if state is .Finished(_) || state is .Lost { break }
+        if port.Caller.signal(mut trap) is .Some(signal) {
+            let _ = stop_run(run, .Interrupted { signal })?
+            break
+        }
+        if watch.look() { break }
+        // What holds it is said for information alone, so a look that fails waits for the next.
+        if (try port.Runs.standing(run)).ok() is .Some(standing) {
+            let line = waiting_text(standing.run, standing.hold) ?? said
+            if line != said { say(line) }
+            said = line
+        }
+    }
+    let standing = port.Runs.standing(run) catch { e => fail failed(e) }
+    print_standing(standing, json, port.Clock.uptime_ms().saturating_sub(started) / 1_000)?
+    exit_status(standing.state)
+}
+
+/// Waits on the run, saying what went wrong on the way.
+fn hold_run(
+    run: domain.RunId, secs: Option<u64>, stopped: || -> bool,
+) -> domain.RunState needs { port.Runs, std.sys.Stdio } fails { Failed } {
+    let warnings: Vec<port.Warning> = []
+    let held = try port.Runs.wait(run, secs, stopped, mut warnings)
+    warn(warnings)
+    match held {
+        .Ok(state) => state
+        .Err(e) => fail failed(e)
+    }
+}
+
+fn stop_run(
+    run: domain.RunId, reason: domain.CancelReason,
+) -> port.CancelOutcome needs { port.Runs, std.sys.Stdio } fails { Failed } {
+    let warnings: Vec<port.Warning> = []
+    let cancelled = try port.Runs.cancel(run, reason, mut warnings)
+    warn(warnings)
+    match cancelled {
+        .Ok(outcome) => outcome
+        .Err(e) => fail failed(e)
+    }
+}
+
+/// `brigade wait`.
+fn wait_for_run(run: domain.RunId, timeout: Option<u64>, json: bool) -> u8 needs { RunServices } fails { Failed } {
+    let started = port.Clock.uptime_ms()
+    let watch = OrphanWatch.start()
+    let _ = hold_run(run, timeout, { => watch.look() })?
+    let standing = port.Runs.standing(run) catch { e => fail failed(e) }
+    print_standing(standing, json, port.Clock.uptime_ms().saturating_sub(started) / 1_000)?
+    exit_status(standing.state)
+}
+
+/// `brigade cancel`.
+fn cancel_run(run: domain.RunId, json: bool) -> u8 needs { RunServices } fails { Failed } {
+    let outcome = stop_run(run, .User)?
+    let standing = port.Runs.standing(run) catch { e => fail failed(e) }
+    if standing.warning is .Some(warning) { warn([warning.clone()]) }
+    let status = cancel_status(outcome, standing.state)
+    if json {
+        print_json(cancel_view(standing, outcome, .CommandLine))?
+    } else {
+        match status {
+            .Stopped => print_run(standing, 0)?
+            .AlreadyFinished => {
+                say(already_finished_text(standing.run))
+                print_run(standing, 0)?
+            }
+            .StillStopping => print(still_stopping_text(standing.run))?
+        }
+    }
+    match status {
+        // The run ended as the caller wanted.
+        .Stopped => 0
+        .AlreadyFinished => exit_status(standing.state)
+        .StillStopping => EXIT_STILL_RUNNING
+    }
+}
+
+/// `waited` is how long the caller has waited on the run, in seconds.
+fn print_standing(
+    standing: port.Standing, json: bool, waited: u64,
+) needs { port.Clock, std.sys.Stdio } fails { Failed } {
+    if standing.warning is .Some(warning) { warn([warning.clone()]) }
+    if json { print_json(run_view(standing, .CommandLine))? } else { print_run(standing, waited)? }
+}
+
+/// A reply, or that there's none yet, goes to stdout, and how a run ended without one to stderr.
+fn print_run(standing: port.Standing, waited: u64) needs { port.Clock, std.sys.Stdio } fails { Failed } {
+    let port.Standing { run, state, logs, worktree, hold, account_limited, .. } = standing
+    match state {
+        .Finished(.Done { message, .. }) => print(done_text(run, run.follow_up(state), message, worktree))?
+        .Finished(.Failed(error)) => say(failed_text(run, failure(error, .CommandLine), logs, worktree))
+        .Finished(.Limited(limited)) => say(limited_text(run, limited, account_limited, logs, worktree))
+        .Finished(.Cancelled(reason)) => say(cancelled_text(run, reason, logs, worktree))
+        .Running => print(still_running_text(run, waited))?
+        .Waiting => print(still_waiting_text(run, hold, waited))?
+        .Lost => say(lost_text(run, logs))
+    }
+}
+
+fn exit_status(state: domain.RunState) -> u8 {
+    match state {
+        .Finished(.Done { .. }) => 0
+        .Finished(.Limited(_)) => EXIT_LIMITED
+        .Finished(.Failed(_) | .Cancelled(_)) | .Lost => 1
+        .Running | .Waiting => EXIT_STILL_RUNNING
+    }
+}

@@ -1,20 +1,21 @@
 namespace frontend
 
-/// A backend that can't start anything.
-layer Nowhere: port.Launcher {
-    fn launch(fault: str, path: str, argv: Vec<str>) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ENOENT } }
+layer NoPrograms: port.Launcher {
+    fn launch(_fault: str, _path: str, _argv: Vec<str>) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ENOENT } }
 }
 
-test "--version says which brigade this is" {
-    provide { Nowhere, std.sys.Stdio.Capture } {
-        assert run(["--version"])? == 0
-        assert std.sys.Stdio.Capture.stdout_text()? == "brigade ${port.VERSION}\n"
+test "help is printed and nothing else is done" {
+    provide { NoPrograms, std.sys.Stdio.Capture } {
+        assert run_bare(.Print("brigade 1.2.3\n")) == .Some(0)
+        assert std.sys.Stdio.Capture.stdout_text()? == "brigade 1.2.3\n"
+        assert run_bare(.Prune) == .None
     }
 }
 
 test "a program that can't be started is named" {
-    provide { Nowhere, std.sys.Stdio.Capture } {
-        assert run(["__launch", "/no/such/fault", "/no/such/cli", "cli", "-p"])? == 127
-        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("brigade: can't start /no/such/cli: ")
+    provide { NoPrograms, std.sys.Stdio.Capture } {
+        let launch = Command.Launch { fault: "/no/such/fault", path: "/no/such/cli", argv: ["cli", "-p"] }
+        assert run_bare(launch) == .Some(127)
+        assert std.sys.Stdio.Capture.stderr_text()? == "brigade: can't start /no/such/cli: No such file or directory (os error 2)\n"
     }
 }

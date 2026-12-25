@@ -3,6 +3,7 @@ namespace backend
 
 pub layer SystemClock: port.Clock needs { Calendar, std.sys.Clock } {
     fn now() -> u64 { now() }
+    fn uptime_ms() -> u64 { std.sys.Clock.now() / 1_000_000 }
     fn local_time(at: u64) -> str { local_time(at) }
     fn utc_timestamp(at: u64) -> str { utc_timestamp(at) }
 }
@@ -22,13 +23,15 @@ pub layer RunsOnDisk(settings: Settings): port.Runs needs { Calendar, Machine } 
     ) -> domain.RunState fails { port.OpenError } {
         open_run(settings, id)?.1.wait(secs, stopped, mut warnings)
     }
-    fn keep(id: domain.RunId, mut warnings: Vec<port.Warning>) -> bool fails { port.OpenError, port.KeepError } {
-        keep_run(open_run(settings, id)?.1, mut warnings)?
+    fn keep(id: domain.RunId, mut warnings: Vec<port.Warning>) -> bool fails { port.KeepError } {
+        let opened = open_run(settings, id) catch { e => fail port.KeepError.Run(e) }
+        keep_run(opened.1, mut warnings)?
     }
     fn cancel(
         id: domain.RunId, reason: domain.CancelReason, mut warnings: Vec<port.Warning>,
-    ) -> port.CancelOutcome fails { port.OpenError, port.CancelError } {
-        open_run(settings, id)?.1.cancel(reason, port.CANCEL_GRACE_SECS, mut warnings)?
+    ) -> port.CancelOutcome fails { port.CancelError } {
+        let opened = open_run(settings, id) catch { e => fail port.CancelError.Run(e) }
+        opened.1.cancel(reason, port.CANCEL_GRACE_SECS, mut warnings)?
     }
     fn standing(id: domain.RunId) -> port.Standing fails { port.StandingError } {
         let opened = open_run(settings, id) catch { e => fail port.StandingError.Run(e) }
@@ -42,10 +45,10 @@ pub layer RunsOnDisk(settings: Settings): port.Runs needs { Calendar, Machine } 
 }
 
 pub layer WorkerOfRun(settings: Settings): port.Worker needs { Calendar, Machine, port.Wording, std.sys.Signals } {
-    fn execute(id: domain.RunId) fails { port.OpenError, std.sys.IoError } {
-        let (run, dir) = open_run(settings, id)?
+    fn execute(id: domain.RunId) fails { port.ExecuteError } {
+        let (run, dir) = open_run(settings, id) catch { e => fail port.ExecuteError.Run(e) }
         if dir.state() is .Finished(_) { return }
-        execute_run(settings, run, dir)?
+        execute_run(settings, run, dir) catch { e => fail port.ExecuteError.Signals(port.in_words(e)) }
     }
 }
 

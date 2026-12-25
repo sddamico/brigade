@@ -107,9 +107,9 @@ priv fn listed_models(
         fail port.ReadError.ModelsNotJson { url: url.clone() }
     }
     let ids: Vec<str> = []
-    if json_array(json_field(v, "data")) is .Some(items) {
+    if v.items_at(["data"]) is .Some(items) {
         for item in items {
-            if json_str(json_field(item, "id")) is .Some(id) { ids.push(id) }
+            if item.text_at(["id"]) is .Some(id) { ids.push(id) }
         }
     }
     if ids.is_empty() { fail port.ReadError.NoModels { url: url.clone() } }
@@ -179,14 +179,14 @@ priv fn claude_quota_line(raw_line: str, local_zone: Option<str>, now: u64) -> O
 /// agy's `/usage` JSON: model groups, each with weekly and five-hour buckets.
 priv fn agy_quotas(text: str) -> Vec<domain.Quota> needs { Calendar } fails { port.ReadError } {
     let .Some(v) = (try wire.parse_json(domain.trimmed(text))).ok() else { fail port.ReadError.AgyNotJson }
-    let .Some(groups) = json_array(json_at(v, ["command", "data", "groups"])) else {
+    let .Some(groups) = v.items_at(["command", "data", "groups"]) else {
         fail port.ReadError.NoAgyGroups
     }
     let quotas: Vec<domain.Quota> = []
     for group in groups {
-        let name = json_str(json_field(group, "name")) ?? "models"
+        let name = group.text_at(["name"]) ?? "models"
         let models: Vec<str> = []
-        if json_str(json_field(group, "description")) is .Some(desc) {
+        if group.text_at(["description"]) is .Some(desc) {
             if (try std.text.split_once(desc, ": ")).ok() is .Some(halves) {
                 for m in halves.after.split(", ") {
                     if !m.contains("(") {
@@ -197,16 +197,16 @@ priv fn agy_quotas(text: str) -> Vec<domain.Quota> needs { Calendar } fails { po
             }
         }
         if models.is_empty() { fail port.ReadError.UnnamedAgyModels { group: name } }
-        if json_array(json_field(group, "buckets")) is .Some(buckets) {
+        if group.items_at(["buckets"]) is .Some(buckets) {
             for bucket in buckets {
-                if json_bool(json_field(bucket, "disabled")) == .Some(true) { continue }
-                let .Some(remaining) = json_f64(json_field(bucket, "remaining_fraction")) else { continue }
-                let window: domain.Window = match json_str(json_field(bucket, "window")) {
+                if bucket.flag_at(["disabled"]) == .Some(true) { continue }
+                let .Some(remaining) = bucket.real_at(["remaining_fraction"]) else { continue }
+                let window: domain.Window = match bucket.text_at(["window"]) {
                     .Some(w) => .Named(w)
                     .None => .Unnamed
                 }
                 // A window with no reset comes with the epoch itself.
-                let resets_at: Option<u64> = match json_str(json_field(bucket, "reset_time")) {
+                let resets_at: Option<u64> = match bucket.text_at(["reset_time"]) {
                     .Some(ts) => match utc_epoch(ts) {
                         .Some(at) if at > 0 => .Some(at)
                         _ => .None
@@ -239,11 +239,11 @@ priv fn codex_rate_limits(
         e => fail port.ReadError.NotStarted { asked: asked.clone(), error: port.in_words(e) }
     }
     match ended {
-        .Answered(reply) => match json_field(reply, "result") {
+        .Answered(reply) => match reply.get("result") {
             .Some(result) => result
             .None => {
-                let err = json_field(reply, "error") ?? wire.Node.of(.Null)
-                fail port.ReadError.CodexRefused(json_compact_sorted(err))
+                let err = reply.get("error") ?? wire.Node.of(.Null)
+                fail port.ReadError.CodexRefused(err.in_key_order().compact())
             }
         }
         .Exited { stderr, .. } => {
@@ -259,7 +259,7 @@ priv fn codex_rate_limits(
 
 priv fn codex_rate_limit_reply(line: str) -> Option<wire.Node> {
     let node = (try wire.parse_json(line)).ok()?
-    if json_u64(json_field(node, "id")) == .Some(2) { .Some(node) } else { .None }
+    if node.whole_at(["id"]) == .Some(2) { .Some(node) } else { .None }
 }
 
 /// The app server's limits: a five-hour and a weekly window per limit, for every model unless the
@@ -267,14 +267,14 @@ priv fn codex_rate_limit_reply(line: str) -> Option<wire.Node> {
 /// run out, the account is used up whatever the windows say. Codex gives no time that ends, and
 /// tells clients not to read one from the windows, so it holds runs for a backoff.
 priv fn codex_quotas(result: wire.Node) -> Vec<domain.Quota> fails { port.ReadError } {
-    let .Some(limits) = json_object(json_field(result, "rateLimitsByLimitId")) else {
+    let .Some(limits) = result.table_at(["rateLimitsByLimitId"]) else {
         fail port.ReadError.NoCodexLimits
     }
     let quotas: Vec<domain.Quota> = []
-    if json_bool(json_field(result, "ordinaryUsageAllowed")) == .Some(false) {
+    if result.flag_at(["ordinaryUsageAllowed"]) == .Some(false) {
         let reason: Option<str> = .None
         for (_, limit) in limits.entries_cloned() {
-            if json_str(json_field(limit, "rateLimitReachedType")) is .Some(found) {
+            if limit.text_at(["rateLimitReachedType"]) is .Some(found) {
                 reason = .Some(found)
                 break
             }
@@ -286,14 +286,14 @@ priv fn codex_quotas(result: wire.Node) -> Vec<domain.Quota> fails { port.ReadEr
         quotas.push(domain.Quota { name, window: .Unnamed, used: 1.0, resets_at: .None, covers: .All })
     }
     for (id, limit) in limits.entries_cloned() {
-        let covers: domain.Covers = match json_str(json_field(limit, "normalModelSlug")) {
+        let covers: domain.Covers = match limit.text_at(["normalModelSlug"]) {
             .Some(slug) => .Models([slug])
             .None => .All
         }
         for key in ["primary", "secondary"] {
-            let .Some(window) = json_field(limit, key) else { continue }
-            let .Some(used) = json_f64(json_field(window, "usedPercent")) else { continue }
-            let win: domain.Window = match json_u64(json_field(window, "windowDurationMins")) {
+            let .Some(window) = limit.get(key) else { continue }
+            let .Some(used) = window.real_at(["usedPercent"]) else { continue }
+            let win: domain.Window = match window.whole_at(["windowDurationMins"]) {
                 .Some(mins) => .Minutes(mins)
                 .None => .Named(key.clone())
             }
@@ -301,7 +301,7 @@ priv fn codex_quotas(result: wire.Node) -> Vec<domain.Quota> fails { port.ReadEr
                 name: id.clone()
                 window: win
                 used: used / 100.0
-                resets_at: json_u64(json_field(window, "resetsAt"))
+                resets_at: window.whole_at(["resetsAt"])
                 covers: covers.clone()
             })
         }

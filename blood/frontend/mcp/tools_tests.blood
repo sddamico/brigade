@@ -1,0 +1,129 @@
+namespace frontend
+
+test "a wait longer than a tool call may take is cut to the limit" {
+    assert wait_secs(.Some(600)) == LONGEST_WAIT_SECS
+    assert wait_secs(.Some(5)) == 5
+    assert wait_secs(.None) == LONGEST_WAIT_SECS
+}
+
+/// A call as a host sends it.
+fn call_of(text: str) -> wire.Node { wire.parse_json(text) catch { _ => assert false } }
+
+/// The tool's arguments with every one of them given.
+fn every_argument(tool: Tool) -> wire.Node {
+    call_of(match tool {
+        .Agents | .Capacity => r#"{"refresh":true}"#
+        .ClearLimits => r#"{"account":"codex"}"#
+        .Run => r#"{"agent":"sol","task":"go","cwd":"/work","write":true,"worktree":true,"model":"example-model-30b","effort":"high","resume":"session-1","account":"codex","fallback":"opus","no_fallback":false,"wait":true}"#
+        .Wait => r#"{"run":"sol-000001","timeout":5}"#
+        .Cancel => r#"{"run":"sol-000001"}"#
+        .Runs => r#"{"state":"running"}"#
+        .NextEvent => r#"{"cursor":"7","timeout":5}"#
+    })
+}
+
+/// Why the tool refuses the call, or None when it takes it.
+fn refusal_of(tool: Tool, given: wire.Node) -> Option<str> {
+    match try read_call(tool, given, CODEX) {
+        .Ok(_) => .None
+        .Err(ToolError { error }) => {
+            assert error.text_at(["kind"]) == .Some("invalid_arguments")
+            error.text_at(["message"])
+        }
+    }
+}
+
+/// `given` with only the arguments `keep` says.
+fn with_only(given: wire.Node, keep: |str| -> bool) -> wire.Node {
+    let kept: Vec<(str, wire.Node)> = []
+    for name in given.keys() {
+        if keep(name) { if given.get(name) is .Some(value) { kept.push((name.clone(), value)) } }
+    }
+    wire.Node.table(kept)
+}
+
+test "each tool takes the arguments its schema lists, and needs those it requires" {
+    for tool in TOOLS {
+        let input = tool.input()
+        let every = every_argument(tool)
+        assert input_names(input) == every.keys()
+        assert refusal_of(tool, every) == .None
+
+        let required = (input.items_at(["required"]) ?? []).map({ name => name.text_at([]) ?? "" })
+        let only_required = with_only(every, { name => required.contains(name) })
+        assert refusal_of(tool, only_required) == .None
+        for name in required {
+            let without = with_only(only_required, { other => other != name })
+            assert refusal_of(tool, without) == .Some("missing field `$name`")
+        }
+    }
+}
+
+test "every argument a schema lists is read" {
+    for tool in TOOLS {
+        let every = every_argument(tool)
+        for name in every.keys() {
+            let refusal = refusal_of(tool, every.with(name, wire.Node.texts([]))) ?? ""
+            assert refusal.starts_with("`$name`: invalid type: sequence, expected ")
+        }
+    }
+}
+
+test "every argument is described, and one the schema doesn't list is refused" {
+    for tool in TOOLS {
+        let input = tool.schema().get("inputSchema") ?? wire.Node.of(.Null)
+        for name in input_names(input) {
+            assert !(input.text_at(["properties", name.clone(), "description"]) ?? "").is_empty()
+        }
+        assert input.flag_at(["additionalProperties"]) == .Some(false)
+        let more = every_argument(tool).with("unlisted", wire.Node.flag(true))
+        assert refusal_of(tool, more).map({ move why => why.starts_with("`unlisted`: unknown field `unlisted`, expected ") }) == .Some(true)
+    }
+}
+
+test "a follow-up and a task are a call the run tool takes" {
+    let run = neon_run()
+    run.access = .Write
+    run.asked_model = .Some("example-model-30b")
+    run.asked_effort = .Some(.High)
+    let done = domain.RunState.Finished(.Done { session: .Some("session-1"), message: "done" })
+    let .Some(follow_up) = run.follow_up(done) else { assert false }
+    let call = follow_up_view(follow_up).with("task", wire.Node.text("go on"))
+    let .Ok(.Run(read)) = try read_call(.Run, call, CODEX) else { assert false }
+    assert read.task == "go on"
+    assert read.cwd == .Some(run.cwd.clone())
+    assert read.options == domain.Request {
+        agent: "neon"
+        model: .Some("example-model-30b")
+        effort: .Some(.High)
+        access: .Write
+        worktree: false
+        resume: .Some("session-1")
+        account: .Some("agy")
+        fallback: .Roster
+    }
+}
+
+test "an argument of the wrong type is named in the refusal" {
+    let whole = "expected a whole number of seconds"
+    let cases: Vec<(Tool, str, str)> = [
+        (.Wait, r#"{"run":"sol-000001","timeout":-1}"#, "`timeout`: invalid value: integer `-1`, $whole")
+        (.Wait, r#"{"run":"sol-000001","timeout":1.5}"#, "`timeout`: invalid type: floating point `1.5`, $whole")
+        (.Wait, r#"{"run":7}"#, "`run`: invalid type: integer `7`, expected a string")
+        (.Run, r#"{"agent":"sol","task":"go","write":"true"}"#, "`write`: invalid type: string \"true\", expected a boolean")
+    ]
+    for (tool, given, refusal) in cases { assert refusal_of(tool, call_of(given)) == .Some(refusal.clone()) }
+}
+
+test "an effort or state that isn't one is refused with the ones there are" {
+    for left_out in [r#""""#, "null"] {
+        assert refusal_of(.Run, call_of("{\"agent\":\"sol\",\"task\":\"go\",\"effort\":$left_out}")) == .None
+        assert refusal_of(.Runs, call_of("{\"state\":$left_out}")) == .None
+    }
+    assert refusal_of(.Run, call_of(r#"{"agent":"sol","task":"go","effort":"extreme"}"#)) == .Some(
+        "`effort`: unknown variant `extreme`, expected one of `low`, `medium`, `high`, `xhigh`, `max`, `ultra`"
+    )
+    assert refusal_of(.Runs, call_of(r#"{"state":"Done"}"#)) == .Some(
+        "`state`: unknown variant `Done`, expected one of `waiting`, `running`, `done`, `failed`, `limited`, `cancelled`, `lost`"
+    )
+}
