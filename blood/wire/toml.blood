@@ -2,9 +2,20 @@
 // only for its syntax tree.
 namespace wire
 
+const BYTE_ORDER_MARK: str = "\u{feff}"
+
+/// `text` without the byte order mark some editors begin a file with. Every place is counted from there.
+fn unmarked(text: str) -> view str {
+    text[if text.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len() } else { 0 }..text.len()]
+}
+
 /// What `text` holds.
-pub fn parse_toml(text: str) -> Node fails { Unreadable } {
-    let tree = toml.parse_cst_bytes_with(text, .V1_1) catch { error => fail syntax_error(text, error).in_toml(text) }
+pub fn parse_toml(text: str) -> Node fails { Unreadable } { parse_unmarked(unmarked(text))? }
+
+fn parse_unmarked(text: str) -> Node fails { Unreadable } {
+    let tree = toml.parse_cst_bytes_with(text, .V1_1) catch {
+        error => fail syntax_error(text, error).in_unmarked_toml(text)
+    }
     let root: Vec<Entry> = []
     for section in tree.sections {
         let entries: Vec<Entry> = []

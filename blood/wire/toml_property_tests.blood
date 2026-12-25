@@ -1,0 +1,29 @@
+namespace wire
+
+test "a broken roster is read or refused at a place it has" (seed: u64, mut t: std.Tape) {
+    let text = """
+    [[catalog]] # é
+    name = "né \\"—\\" 😀"
+    'clé' = ['—', "\\u00e9", 1.5, { a = true, "é" = -1 }]
+    [a."é"]
+    long = \"""
+    une « \\é »\"""
+    """
+    let broken = text
+    for _ in 0..1 + t.pick(3) {
+        let from = broken.floor_char_boundary(t.pick(broken.len() + 1))
+        let to = broken.floor_char_boundary(std.num.min(from + t.pick(6), broken.len()))
+        let odd = ["", "\"", "'", "\\", "[", "]", "{", "}", "=", ",", ".", "#", "\n", "\r\n", " ", "é", "😀", "1_", "-", "x"]
+        broken = "${broken[0..from]}${odd[t.pick(20)]}${broken[std.num.max(from, to)..broken.len()]}"
+    }
+    t.show("text", broken)
+    match try parse_toml(broken) {
+        .Ok(node) => assert node.value is .Table { entries: _ }
+        .Err(e) => {
+            let place = e.why.split("at line ")
+            assert place.len() == 2
+            let line = std.num.parse_u64(place[1].split(", column ")[0])?
+            assert line >= 1 && line <= broken.split("\n").len()
+        }
+    }
+}

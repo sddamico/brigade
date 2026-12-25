@@ -999,3 +999,331 @@ TOML parse error at line 1, column 5
 1 | x = 5s
   |     ^^
 string values must be quoted, expected literal string
+%%
+description = "Un modèle"
+effort = 
+=>
+TOML parse error at line 2, column 10
+  |
+2 | effort = 
+  |          ^
+string values must be quoted, expected literal string
+%%
+name = "z"
+description = "Fast — cheap"
+bogus here
+=>
+TOML parse error at line 3, column 7
+  |
+3 | bogus here
+  |       ^
+key with no value, expected `=`
+%%
+a = 'é—'
+b = 1é
+=>
+TOML parse error at line 2, column 5
+  |
+2 | b = 1é
+  |     ^^^
+string values must be quoted, expected literal string
+%%
+a = "\\é"
+b = 1__0
+=>
+TOML parse error at line 2, column 6
+  |
+2 | b = 1__0
+  |      ^
+`_` may only go between digits, expected nothing
+%%
+a = "\é"
+=>
+TOML parse error at line 1, column 7
+  |
+1 | a = "\é"
+  |       ^
+missing escaped value, expected `b`, `e`, `f`, `n`, `r`, `\`, `"`, `x`, `u`, `U`
+%%
+a = """
+é 😀
+"""
+b = [1 2]
+=>
+TOML parse error at line 4, column 6
+  |
+4 | b = [1 2]
+  |      ^^^
+string values must be quoted, expected literal string
+%%
+a.é = 1
+=>
+TOML parse error at line 1, column 3
+  |
+1 | a.é = 1
+  |   ^^
+invalid unquoted key, expected letters, numbers, `-`, `_`
+%%
+a = é
+=>
+TOML parse error at line 1, column 5
+  |
+1 | a = é
+  |     ^^
+string values must be quoted, expected literal string
+%%
+a = ["é", é]
+=>
+TOML parse error at line 1, column 12
+  |
+1 | a = ["é", é]
+  |            ^^
+string values must be quoted, expected literal string
+%%
+a = "é" é
+=>
+TOML parse error at line 1, column 10
+  |
+1 | a = "é" é
+  |          ^
+unexpected key or value, expected newline, `#`
+%%
+a = "é"
+a = "—"
+=>
+TOML parse error at line 2, column 1
+  |
+2 | a = "—"
+  | ^
+duplicate key
+%%
+["é"
+=>
+TOML parse error at line 1, column 5
+  |
+1 | ["é"
+  |     ^
+unclosed table, expected `]`
+%%
+[é]
+=>
+TOML parse error at line 1, column 2
+  |
+1 | [é]
+  |  ^^
+invalid unquoted key, expected letters, numbers, `-`, `_`
+%%
+a = { "é" = 1 "—" = 2 }
+=>
+TOML parse error at line 1, column 15
+  |
+1 | a = { "é" = 1 "—" = 2 }
+  |               ^
+missing comma between key-value pairs, expected `,`
+%%
+a = '''é''
+=>
+TOML parse error at line 1, column 11
+  |
+1 | a = '''é''
+  |           ^
+invalid multi-line literal string, expected `'`
+%%
+﻿a = 1
+bogus here
+=>
+TOML parse error at line 2, column 7
+  |
+2 | bogus here
+  |       ^
+key with no value, expected `=`
+%%
+﻿a = 1
+=>
+ok
+%%
+a = "é
+=>
+TOML parse error at line 1, column 7
+  |
+1 | a = "é
+  |       ^
+invalid basic string, expected `"`
+%%
+a = 😀1
+=>
+TOML parse error at line 1, column 5
+  |
+1 | a = 😀1
+  |     ^^^^^
+string values must be quoted, expected literal string
+%%
+a = -é
+=>
+TOML parse error at line 1, column 5
+  |
+1 | a = -é
+  |     ^^^
+string values must be quoted, expected literal string
+%%
+# é
+a = 1.é
+=>
+TOML parse error at line 2, column 7
+  |
+2 | a = 1.é
+  |       ^
+invalid fraction, expected digits
+%%
+a = [1 2]
+=>
+TOML parse error at line 1, column 6
+  |
+1 | a = [1 2]
+  |      ^^^
+string values must be quoted, expected literal string
+%%
+a = [true false, 1]
+=>
+TOML parse error at line 1, column 6
+  |
+1 | a = [true false, 1]
+  |      ^^^^^^^^^^
+string values must be quoted, expected literal string
+%%
+a = ["a" 2]
+=>
+TOML parse error at line 1, column 10
+  |
+1 | a = ["a" 2]
+  |          ^
+missing comma between array elements, expected `,`
+%%
+a = [1 "a"]
+=>
+TOML parse error at line 1, column 8
+  |
+1 | a = [1 "a"]
+  |        ^
+missing comma between array elements, expected `,`
+%%
+a = ["a" "b"]
+=>
+TOML parse error at line 1, column 10
+  |
+1 | a = ["a" "b"]
+  |          ^
+missing comma between array elements, expected `,`
+%%
+a = [1
+2]
+=>
+TOML parse error at line 2, column 1
+  |
+2 | 2]
+  | ^
+missing comma between array elements, expected `,`
+%%
+a = [é ü]
+=>
+TOML parse error at line 1, column 6
+  |
+1 | a = [é ü]
+  |      ^^^^^
+string values must be quoted, expected literal string
+%%
+a = [[1] 2]
+=>
+TOML parse error at line 1, column 10
+  |
+1 | a = [[1] 2]
+  |          ^
+missing comma between array elements, expected `,`
+%%
+﻿# x
+
+[[account]]
+name = 7
+=>
+ok
+%%
+a = [1 # c
+ 2]
+=>
+TOML parse error at line 2, column 2
+  |
+2 |  2]
+  |  ^
+missing comma between array elements, expected `,`
+%%
+a = 1 "b"
+=>
+TOML parse error at line 1, column 7
+  |
+1 | a = 1 "b"
+  |       ^
+unexpected key or value, expected newline, `#`
+%%
+a = it's
+=>
+TOML parse error at line 1, column 5
+  |
+1 | a = it's
+  |     ^^^^
+invalid float, expected `inf`
+%%
+a = é "b"
+=>
+TOML parse error at line 1, column 7
+  |
+1 | a = é "b"
+  |       ^
+unexpected key or value, expected newline, `#`
+%%
+a = [it's]
+=>
+TOML parse error at line 1, column 6
+  |
+1 | a = [it's]
+  |      ^^^^
+invalid float, expected `inf`
+%%
+a = tru"e"
+=>
+TOML parse error at line 1, column 5
+  |
+1 | a = tru"e"
+  |     ^^^^^^
+invalid boolean, expected `true`
+%%
+a = {b = 1 "c" = 2}
+=>
+TOML parse error at line 1, column 12
+  |
+1 | a = {b = 1 "c" = 2}
+  |            ^
+missing comma between key-value pairs, expected `,`
+%%
+a = foo "bar" # c
+=>
+TOML parse error at line 1, column 9
+  |
+1 | a = foo "bar" # c
+  |         ^
+unexpected key or value, expected newline, `#`
+%%
+a = [1 [2]]
+=>
+TOML parse error at line 1, column 8
+  |
+1 | a = [1 [2]]
+  |        ^
+missing comma between array elements, expected `,`
+%%
+a = [1 {b = 1}]
+=>
+TOML parse error at line 1, column 8
+  |
+1 | a = [1 {b = 1}]
+  |        ^
+missing comma between array elements, expected `,`

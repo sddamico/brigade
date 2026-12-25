@@ -3,7 +3,9 @@
 namespace wire
 
 /// The sentence for a mistake in `text`, over several lines.
-pub fn Misfit.in_toml(misfit: Misfit, text: str) -> Unreadable {
+pub fn Misfit.in_toml(misfit: Misfit, text: str) -> Unreadable { misfit.in_unmarked_toml(unmarked(text)) }
+
+fn Misfit.in_unmarked_toml(misfit: Misfit, text: str) -> Unreadable {
     let at = misfit.at.start
     let line: u64 = 1
     let line_start: u64 = 0
@@ -26,8 +28,10 @@ pub fn Misfit.in_toml(misfit: Misfit, text: str) -> Unreadable {
     }
 }
 
-/// How many characters there are from `start` to `end`.
+/// How many characters there are from `start` to `end`, or bytes when it's no ASCII character that is at
+/// `end`, as the Rust crate counts them.
 fn columns(text: str, start: u64, end: u64) -> u64 {
+    if end < text.len() && text.byte(end) >= 0x80 { return end - start }
     let count: u64 = 0
     for i in start..end { if i >= text.len() || text.byte(i) & 0xC0 != 0x80 { count += 1 } }
     count
@@ -57,7 +61,11 @@ fn syntax_error(text: str, error: toml.Error) -> Misfit {
         }
         "expected '=' after a key" => bad_key(text, at, in_table)
         "invalid character at the start of a key" => bad_key_start(text, at, around, in_table)
-        "expected ',' or ']' in an array" => says("missing comma between array elements, expected `,`", at)
+        "expected ',' or ']' in an array" => {
+            let start = scalar_start(text, at)
+            let is_word = at < text.len() && !is_among(text.byte(at), "=,[]{}\"'")
+            if start < at && is_word { bad_scalar(text, start, at) } else { says("missing comma between array elements, expected `,`", at) }
+        }
         "unterminated array" => says("unclosed array, expected `]`", at)
         "expected ',' or '}' in an inline table" => {
             if at < text.len() && text.byte(at) == ']' {
@@ -109,7 +117,7 @@ fn Around.at(text: str, at: u64) -> Around {
     while i < at {
         let b = text.byte(i)
         if !around.quotes.is_empty() {
-            if text[i..text.len()].starts_with(around.quotes) {
+            if is_at(text, i, around.quotes) {
                 i += around.quotes.len()
                 around.quotes = ""
             } else {
@@ -120,7 +128,7 @@ fn Around.at(text: str, at: u64) -> Around {
         if b == '"' || b == '\'' {
             let one = if b == '"' { "\"" } else { "'" }
             let three = std.text.repeat(one, 3)
-            around.quotes = if text[i..text.len()].starts_with(three) { three } else { one.clone() }
+            around.quotes = if is_at(text, i, three) { three } else { one.clone() }
             around.quoted_from = i
             i += around.quotes.len()
             line_is_blank = false
@@ -223,7 +231,7 @@ fn bad_value(text: str, at: u64, in_list: bool) -> Misfit {
             let end = scalar_end(text, at)
             let next = end
             while next < text.len() && is_space(text.byte(next)) && text.byte(next) != '\n' { next += 1 }
-            if !is_line_end(text, next) && !in_list && !",]}#".contains(text[next..next + 1]) { return says(END_OF_LINE, next) }
+            if !is_line_end(text, next) && !in_list && !is_among(text.byte(next), ",]}#") { return says(END_OF_LINE, next) }
             bad_scalar(text, at, at)
         }
     }
@@ -262,7 +270,7 @@ fn bad_scalar(text: str, start: u64, at: u64) -> Misfit {
 fn scalar_start(text: str, at: u64) -> u64 {
     let start = at
     let floor = line_start(text, at)
-    while start > floor && !"=,[]{}\"'".contains(text[start - 1..start]) { start -= 1 }
+    while start > floor && !is_among(text.byte(start - 1), "=,[]{}\"'") { start -= 1 }
     while start < at && is_space(text.byte(start)) { start += 1 }
     start
 }
@@ -270,8 +278,10 @@ fn scalar_start(text: str, at: u64) -> u64 {
 /// Where the unquoted value from `start` ends: at what can't be in one, less the space before it.
 fn scalar_end(text: str, start: u64) -> u64 {
     let end = start
-    while end < text.len() && !is_line_end(text, end) && !",[]{}#".contains(text[end..after(text, end)]) {
-        end = after(text, end)
+    while !is_line_end(text, end) && !is_among(text.byte(end), ",[]{}#") {
+        // A quote in a word is part of it.
+        if is_among(text.byte(end), "\"'") && end > start && is_space(text.byte(end - 1)) { break }
+        end += 1
     }
     while end > start && is_space(text.byte(end - 1)) { end -= 1 }
     end
@@ -291,7 +301,19 @@ fn key_at(text: str, at: u64) -> Span {
 
 /// Whether what's at `at` goes on with a bare word, rather than ending it.
 fn is_bare(text: str, at: u64) -> bool {
-    at < text.len() && !is_space(text.byte(at)) && !".=,[]{}\"'#".contains(text[text.floor_char_boundary(at)..after(text, at)])
+    at < text.len() && !is_space(text.byte(at)) && !is_among(text.byte(at), ".=,[]{}\"'#")
+}
+
+/// Whether `what` is at `at`, which may be inside a character.
+fn is_at(text: str, at: u64, what: str) -> bool {
+    if text.len() - at < what.len() { return false }
+    for i in 0..what.len() { if text.byte(at + i) != what.byte(i) { return false } }
+    true
+}
+
+fn is_among(b: u8, marks: str) -> bool {
+    for i in 0..marks.len() { if marks.byte(i) == b { return true } }
+    false
 }
 
 /// Where the character at `at` ends.
