@@ -289,12 +289,13 @@ impl CrashSandbox {
         found
     }
 
+    /// A worker holds its run's lock for as long as it lives. `/proc` would miss
+    /// one that has just started, which has no environment there yet.
     fn until_no_worker(&self) {
         until("the worker is gone", || {
-            !self
-                .processes()
+            self.run_dirs()
                 .iter()
-                .any(|(_, command)| command.contains("brigade __exec"))
+                .all(|dir| fs::File::open(dir.join("worker.lock")).map_or(true, |lock| lock.try_lock().is_ok()))
         });
     }
 
