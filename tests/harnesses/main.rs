@@ -560,5 +560,13 @@ mod signed_in {
             // agy lists a model once per effort.
             assert!(listed.contains(&format!("{model}-")), "no {model} in:\n{listed}");
         }
+        // `invoke_subagent` takes a model by the name listed beside its id,
+        // which the plugin makes from the agent's description.
+        for agent in roster.agents() {
+            for route in agent.routes.iter().filter(|route| route.account == account.name) {
+                let named = format!("{}-low\t{} (Low)", route.model, agent.description);
+                assert!(listed.contains(&named), "no {named} in:\n{listed}");
+            }
+        }
     }
 }

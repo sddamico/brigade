@@ -26,7 +26,7 @@ brigade is three pieces:
 - A plugin for each harness, with a subagent per agent and two skills: `brigade` teaches the host agent the roster and how to start each agent, and `orchestrate` how to share work out across all of them
 - An MCP server, `brigade mcp`, which the plugin registers. Its tools do what the CLI's commands do, and it tells the host when runs finish and limits change
 
-An agent that already lives in the host stays on the host's own subagents: opus in Claude Code is just the Agent tool with `model: "opus"`. agy's subagents can't pick a model, so there neon stays on them only from a session on neon's model. Every other agent gets a forwarder, a small subagent that hands the task to `brigade run` and returns the reply unchanged.
+An agent that already lives in the host stays on the host's own subagents: opus in Claude Code is just the Agent tool with `model: "opus"`. agy's subagents can run on neon's model from a session already on it, or from one on any Gemini model with a personal Google account (agy 1.6.2 or newer); from others, such as a session on a Claude model, neon goes through a forwarder. Every other agent gets a forwarder, a small subagent that hands the task to `brigade run` and returns the reply unchanged.
 
 Runs are read-only unless started with `--write`, or, from a harness, asked to make changes. `--worktree` gives a run its own git worktree on a `brigade/<run id>` branch, so a team of writers doesn't edit the same checkout. [GLOSSARY.md](GLOSSARY.md) defines the terms.
 

@@ -19,7 +19,7 @@ Runs are read-only unless the task has to change files. Ask for a write run only
 
 ## Starting one, by harness
 
-An agent from your own harness's family runs on your ordinary subagents; brigade only adds the agents that live in another CLI, and agents the user defines in their roster with env or args of their own (another login or model server), which `brigade install-agents` gives a subagent of their own. agy's subagents run on the session's model, so in agy that holds only from a session on the agent's model.
+An agent from your own harness's family runs on your ordinary subagents; brigade only adds the agents that live in another CLI, and agents the user defines in their roster with env or args of their own (another login or model server), which `brigade install-agents` gives a subagent of their own. In agy that holds only when the session can give a subagent the agent's model.
 
 ### In Claude Code
 
@@ -38,7 +38,10 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
 
 ### In Antigravity
 
-- {{agy_own}}, and an agent from the user's roster that runs in Antigravity and has no subagent of its own name: `invoke_subagent` with `TypeName: "self"` when the session is on the agent's model, at any effort ({{agy_effort_id_example}}). agy subagents can only pick a tier, not a model id, so `Model: "inherit"` keeps the session's own model. When the session is on another model, use `TypeName: "{{forward}}"` with `agent: <name>` ({{agy_own_or}}, or the roster agent's name) at the top of the prompt instead
+- {{agy_own}}, and an agent from the user's roster that runs in Antigravity and has no subagent of its own name: take the first of these that works:
+  1. When `invoke_subagent`'s `Model` parameter lists the agent's model: `TypeName: "self"` with that `Model`. It lists models by name and effort ({{agy_offered_model_example}}) and refuses ids; `agy models` shows the name of each id. Pick the effort that was asked for, otherwise the roster's, otherwise the session's own, or the closest one listed. agy lists them only in a session on a Gemini model with a personal Google account
+  2. When the session is on the agent's model, at any effort ({{agy_effort_id_example}}), and no other effort was asked for: `TypeName: "self"` with `Model: "inherit"`
+  3. Otherwise `TypeName: "{{forward}}"`, with `agent: <name>` ({{agy_own_or}}, or the roster agent's name) at the top of the prompt. Don't use the tiers (`flash`, `pro`): they don't say which model runs
 - {{agy_forwarded}}: `invoke_subagent` with `TypeName: "<name>"`, a forwarder, with routing in the prompt as above
 - Any other agent from the user's roster: `TypeName: "<name>"` once the user has run `brigade install-agents`, which also gives one to an agent in Antigravity whose env or args, on it or its account, set it apart; otherwise `TypeName: "{{forward}}"`, with `agent: <name>` at the top of the prompt. When you can't tell, `{{forward}}` runs any agent on its own account
 - When agy's terminal sandbox is on, run brigade from the shell with `BypassSandbox: true`: it starts other agents' CLIs, which need the network and config outside the sandbox. With the sandbox off, `{{agy_shell_tool}}` has no such parameter. In print mode under strict permissions, agy denies brigade's commands and the forwarder stops without a reply: tell the user brigade can't run under strict permissions in print mode

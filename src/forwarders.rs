@@ -39,10 +39,11 @@ pub(crate) struct HostFacts {
 enum Native {
     /// Its subagents pick a model, so they run the whole family, as this says.
     AnyModel(&'static str),
-    /// Its subagents run on the session's model alone, as this says, so they
-    /// run an agent of its family only from a session on that agent's model,
-    /// and its forwarders cover the family from any other.
-    SessionModel(&'static str),
+    /// Its subagents pick from the models the session is offered, or run on
+    /// the session's own, as this says. Which it's offered depends on the
+    /// session, so its forwarders cover the family from one that isn't offered
+    /// the agent's.
+    OfferedModel(&'static str),
 }
 
 /// How a host reads its subagent definitions.
@@ -125,7 +126,7 @@ pub(crate) fn host_facts(host: BuiltIn) -> HostFacts {
                 and on every brigade call after it. brigade starts another agent's CLI, which needs the network and \
                 its own config, out of reach of agy's terminal sandbox. Without a sandbox there's no such parameter; \
                 leave it out.",
-            native: Native::SessionModel("`invoke_subagent` and `TypeName: \"self\"`"),
+            native: Native::OfferedModel("`invoke_subagent` with `TypeName: \"self\"`"),
             // The session's own model: agy's tiers all draw on its Gemini
             // allowance, which runs out apart from its Claude one, and a
             // forwarder that can't start leaves a Claude-hosted session with
@@ -307,7 +308,7 @@ fn worktree_hint(host: &Host) -> &'static str {
 /// The host's own family, when its ordinary subagents run all of it, and how.
 /// brigade doesn't know whether a custom host's subagents can pick a model, so
 /// its forwarders cover its own family too, as agy's do (neon from a session
-/// on another model).
+/// that isn't offered its model).
 fn native_family<'a>(host: &Host, agents: &[Listed<'a>]) -> Option<(BuiltIn, Vec<&'a str>, &'static str)> {
     let Host::BuiltIn(built_in) = host else { return None };
     let Native::AnyModel(how) = host_facts(*built_in).native else {
@@ -320,6 +321,12 @@ fn native_family<'a>(host: &Host, agents: &[Listed<'a>]) -> Option<(BuiltIn, Vec
 /// agy lists beside the bare one, is on that agent's model.
 pub(crate) fn effort_id_example(agent: &Listed) -> String {
     format!("`{}-{}` is {}'s", agent.family_route().model, Effort::Low, agent.name())
+}
+
+/// How agy's `invoke_subagent` names `agent`'s model: by its display name,
+/// which is how the built-in roster describes agy's agents, with an effort.
+pub(crate) fn offered_model_example(agent: &Listed) -> String {
+    format!("`{} (Low)` is {} at low effort", agent.agent.description, agent.name())
 }
 
 pub(crate) fn forward_description(host: &Host, agents: &[Listed]) -> String {
@@ -337,7 +344,7 @@ pub(crate) fn forward_description(host: &Host, agents: &[Listed]) -> String {
         (Some((_, Native::AnyModel(how))), Some(_)) => {
             description.push_str(&format!(" Not for {}: run those on {how}.", names(&family).join(", ")));
         }
-        (Some((built_in, Native::SessionModel(how))), Some(example)) => {
+        (Some((built_in, Native::OfferedModel(how))), Some(example)) => {
             let named: Vec<String> = family
                 .iter()
                 .map(|agent| format!("{} (`{}`)", agent.name(), agent.family_route().model))
@@ -345,10 +352,11 @@ pub(crate) fn forward_description(host: &Host, agents: &[Listed]) -> String {
             let named: Vec<&str> = named.iter().map(String::as_str).collect();
             description.push_str(&format!(
                 " Also for {}, or an agent from the user's roster that runs in {} with no env or args on it or its account, \
-                 when this session runs on another model. From a session on the agent's model, at any effort ({}), \
-                 run it with {how} instead.",
+                 when {how} can't run it. It can when its `Model` lists the agent's model by name ({}), or, with \
+                 `Model: \"inherit\"`, when this session is on the agent's model at any effort ({}): use it then instead.",
                 listing(&named, "or"),
                 built_in.product(),
+                offered_model_example(example),
                 effort_id_example(example),
             ));
         }

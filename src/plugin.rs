@@ -11,7 +11,7 @@
 
 use crate::forwarders::{
     Listed, agent_forwarder, distinct, effort_id_example, file_name, forward_description, forwarded, forwarder_body,
-    forwarder_file, host_facts, listed, names, own_family,
+    forwarder_file, host_facts, listed, names, offered_model_example, own_family,
 };
 use crate::report::{EXIT_LIMITED, WAIT_SLICE_SECS};
 use crate::testing::field_names;
@@ -357,6 +357,13 @@ fn brigade_skill_values(agents: &[Listed]) -> Vec<(String, String)> {
                 .map(|agent| effort_id_example(agent))
                 .unwrap_or_default(),
         ),
+        (
+            "agy_offered_model_example",
+            own(BuiltIn::Agy)
+                .first()
+                .map(|agent| offered_model_example(agent))
+                .unwrap_or_default(),
+        ),
         ("agy_shell_tool", host_facts(BuiltIn::Agy).shell_tool.to_string()),
         ("wait_slice_secs", WAIT_SLICE_SECS.to_string()),
         ("max_depth", MAX_DEPTH.to_string()),
@@ -615,7 +622,7 @@ description = "Test agent for agy"
     }
 
     #[test]
-    fn agys_forward_leaves_its_own_family_to_self_only_from_a_session_on_the_agents_model() {
+    fn agys_forward_leaves_its_own_family_to_self_in_a_session_that_can_give_it_the_agents_model() {
         let files = plugin_files(&three_hosts(), "0.0.0", &templates()).unwrap();
         let forward = file(&files, "plugin/agents/forward.md");
         assert!(
@@ -626,7 +633,7 @@ description = "Test agent for agy"
         );
         assert!(
             forward.contains(
-                r#"From a session on the agent's model, at any effort (`agy-model-low` is agy-test's), run it with `invoke_subagent` and `TypeName: \"self\"` instead."#
+                r#"when its `Model` lists the agent's model by name (`Test agent for agy (Low)` is agy-test at low effort), or, with `Model: \"inherit\"`, when this session is on the agent's model at any effort (`agy-model-low` is agy-test's)"#
             ),
             "{forward}"
         );
@@ -675,6 +682,10 @@ description = "Test agent for agy"
         assert_eq!(value("codex_forwarded"), "claude-test and agy-test");
         assert_eq!(value("agy_own"), "agy-test");
         assert_eq!(value("agy_effort_id_example"), "`agy-model-low` is agy-test's");
+        assert_eq!(
+            value("agy_offered_model_example"),
+            "`Test agent for agy (Low)` is agy-test at low effort"
+        );
         assert_eq!(value("agy_forwarded"), "claude-test, codex-a and codex-b");
         assert_eq!(value("agent_names"), "claude-test, codex-a, codex-b, agy-test");
     }
