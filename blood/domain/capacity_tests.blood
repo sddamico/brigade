@@ -1,0 +1,246 @@
+namespace domain
+
+/// An account in Claude Code that offers `agents`, each a name and its model.
+priv fn account_of(name: str, agents: Vec<(str, str)>) -> AccountEntry {
+    let own: Vec<OwnAgent> = []
+    for (agent, model) in agents {
+        own.push(OwnAgent {
+            name: agent.clone()
+            harness: .None
+            model: model.clone()
+            effort: .None
+            efforts: .None
+            description: "A test agent"
+            best_for: .None
+            benchmark: .None
+            env: std.BTreeMap.new()
+            args: []
+        })
+    }
+    AccountEntry {
+        name: name.clone()
+        enabled: true
+        disabled_agents: []
+        harness: .Some("claude")
+        agents: []
+        agent: own
+        max_runs: .None
+        models_url: .None
+        env: std.BTreeMap.new()
+        args: []
+    }
+}
+
+priv fn file_of(account: Vec<AccountEntry>) -> RosterFile {
+    RosterFile {
+        benchmark_sources: std.BTreeMap.new()
+        catalog: []
+        served_model: []
+        account: account.clone()
+        harness: []
+        fallbacks: std.BTreeMap.new()
+    }
+}
+
+priv fn roster_of(account: Vec<AccountEntry>) -> Roster fails { RosterError } {
+    Roster.build(file_of(account), .None)?
+}
+
+priv fn runs_on(accounts: Vec<(str, u64)>) -> std.BTreeMap<AccountName, u64> {
+    let runs: std.BTreeMap<AccountName, u64> = std.BTreeMap.new()
+    for (account, n) in accounts { runs.insert(account_named(account), n) }
+    runs
+}
+
+/// For a listing that shouldn't ask whether a run is going.
+priv fn uncalled(_: RunId) -> bool {
+    assert false
+    false
+}
+
+/// What the roster's one account can take at 2,000, with `state` and `running` runs.
+priv fn capacity_of(roster: Roster, state: AccountState, running: u64) -> AccountCapacity {
+    let listed = roster.listed_accounts(runs_on([("lab", running)]), runs_on([]))
+    listed[0].capacity(roster, no_vars(), state, 2_000, uncalled)
+}
+
+priv fn off(name: str) -> AccountEntry { AccountEntry { enabled: false, ..account_of(name, []) } }
+
+test "an account turned off is listed only while runs are on it" {
+    let roster = roster_of([off("retired"), account_of("lab", []), off("moved"), off("quiet")])?
+    let running = runs_on([("retired", 2)])
+    let waiting = runs_on([("moved", 1), ("lab", 3), ("gone", 1)])
+    let listed = roster.listed_accounts(running, waiting).map { runs =>
+        let account = runs.capacity(roster, no_vars(), AccountState.new(), 0, uncalled)
+        (account.account.clone(), account.running, account.waiting, account.state.clone())
+    }
+    let turned_off: AccountAvailability = .TurnedOff { origin: .BuiltIn }
+    // After the roster's own, and never one the roster doesn't know.
+    assert listed == [
+        (account_named("lab"), 0, 3, AccountAvailability.NoAgents),
+        (account_named("retired"), 2, 0, turned_off.clone()),
+        (account_named("moved"), 0, 1, turned_off.clone())
+    ]
+}
+
+test "an account is full once it runs as many as it takes" {
+    let lab = account_of("lab", [("reader", "example-model-30b")])
+    let capped = roster_of([AccountEntry { max_runs: .Some(2), ..lab.clone() }])?
+    let one = capacity_of(capped, AccountState.new(), 1)
+    assert one.agents[0].state == .Free && one.state == .Free
+    let two = capacity_of(capped, AccountState.new(), 2)
+    assert two.agents[0].state == .Full && two.state == .Full
+    let uncapped = capacity_of(roster_of([lab.clone()])?, AccountState.new(), 9)
+    assert uncapped.agents[0].state == .Free && uncapped.state == .Free
+}
+
+test "a listing asks whether a probe is going only once its backoff ran out" {
+    let roster = roster_of([account_of("lab", [("reader", "example-model-30b")])])?
+    let probe = run_of("reader", 1)
+    let early = AccountState { limit: .Some(backoff(2_001, .Some(probe.clone()))), ..AccountState.new() }
+    // `capacity_of` fails if it's asked.
+    assert capacity_of(roster, early, 0).state is .Limited(limit) && limit.lifts == .RetryAt(2_001)
+
+    let over = AccountState { limit: .Some(backoff(2_000, .Some(probe.clone()))), ..AccountState.new() }
+    let lab = roster.accounts()[0].clone()
+    let gone = roster.offers(no_vars(), lab, over, 0, 2_000, ended)
+    assert gone[0].route.state == .Free
+    let probing = roster.offers(no_vars(), lab, over, 0, 2_000, { run => run == probe })
+    assert probing[0].route.state is .Limited(limit) && limit.lifts == .Probe(probe.clone())
+}
+
+/// The quotas each agent of the roster's one account shows at 2,000, and when they were read.
+priv fn quotas_shown(roster: Roster, quotas: Vec<Quota>) -> Vec<(Vec<str>, Option<u64>)> {
+    let reading = QuotaReading { read_at: 1_500, quotas: quotas.clone() }
+    let state = AccountState { quotas: .Some(reading), ..AccountState.new() }
+    roster.offers(no_vars(), roster.accounts()[0], state, 0, 2_000, uncalled).map { offer =>
+        (offer.route.quotas.map({ q => q.name.clone() }), offer.route.quotas_read_at)
+    }
+}
+
+test "a route shows the quotas on its model and when they were read" {
+    let roster = roster_of([account_of("lab", [
+        ("reader", "example-model-30b"),
+        ("writer", "example-model-70b"),
+        ("editor", "$$MODEL")
+    ])])?
+    let small = quota("small", 0.5, .Some(9_000), .Models(["Example Model 30B"]))
+    let current = quotas_shown(roster, [quota("weekly", 0.5, .Some(9_000), .All), small.clone()])
+    let read: Option<u64> = .Some(1_500)
+    // A model no variable gives yet is covered only by what covers them all.
+    assert current == [(["weekly", "small"], read), (["weekly"], read), (["weekly"], read)]
+    // A quota that has reset says nothing about now.
+    let reset = quotas_shown(roster, [small.clone(), quota("weekly", 0.5, .Some(2_000), .All)])
+    assert reset == [(["small"], read), ([], Option.None), ([], Option.None)]
+}
+
+priv fn limit_on(scope: Scope, lifts: Lifts) -> LimitInEffect {
+    LimitInEffect { scope: scope.clone(), since: 1_000, cause: .Message("credits too low"), lifts: lifts.clone() }
+}
+
+priv fn agent_in(name: str, state: RouteState) -> AgentCapacity {
+    AgentCapacity { name: agent_named(name), model: "example-$name", state: state.clone() }
+}
+
+priv fn limited_agent(name: str) -> AgentCapacity {
+    agent_in(name, .Limited(limit_on(on_model("example-$name"), .Until(9_000))))
+}
+
+/// The roster's first agent as listed at 2,000, each account's state as `state_of` gives it.
+priv fn first_listed(roster: Roster, env: Env, state_of: str -> AccountState) -> ListedAgent {
+    let offers: Vec<Offer> = []
+    for account in roster.accounts() {
+        let state = state_of(account.name.text)
+        offers.append_cloned(roster.offers(env, account, state, 0, 2_000, uncalled))
+    }
+    roster.listed_agents(env, offers)[0].clone()
+}
+
+/// Whether a run of the roster's first agent would start with the accounts `limited`, and the
+/// variable that refuses it.
+priv fn starts_with(roster: Roster, env: Env, limited: Vec<str>) -> (bool, Option<str>) {
+    let first = first_listed(roster, env, { account =>
+        let state = AccountState.new()
+        if limited.contains(account) {
+            let _ = state.record_limit(.Account, "out of usage", .Some(9_000), 1_000)
+        }
+        state
+    })
+    (first.free, first.refused.clone().map({ move unset => unset.var.name.clone() }))
+}
+
+test "an agent is free by its fallback unless a run of it is refused" {
+    let fallbacks: std.BTreeMap<str, str> = std.BTreeMap.new()
+    fallbacks.insert("reader", "writer")
+    let accounts: Vec<AccountEntry> = [
+        account_of("lab", [("reader", "example-model-30b")]),
+        account_of("shop", [("writer", "$$MODEL")])
+    ]
+    let roster = Roster.build(RosterFile { fallbacks, ..file_of(accounts) }, .None)?
+    let set = Env.from_pairs([("MODEL", "example-model-70b")])
+    // A run starts on writer.
+    assert starts_with(roster, set, ["lab"]) == (true, Option.None)
+    assert starts_with(roster, set, ["lab", "shop"]) == (false, Option.None)
+    // A run plans writer's route too, however free reader's own is.
+    assert starts_with(roster, no_vars(), []) == (false, Option.Some("MODEL"))
+}
+
+/// How the roster's first agent is described while its account serves `serving`.
+priv fn described_by(roster: Roster, serving: Vec<str>) -> (Option<str>, str, Option<str>) {
+    let first = first_listed(roster, no_vars(), { _ =>
+        AccountState { serving: serving.clone(), ..AccountState.new() }
+    })
+    (first.served_model.clone(), first.description.clone(), first.best_for.clone())
+}
+
+test "a served model describes an agent only when it's the one listed and known" {
+    let known = ServedModelEntry {
+        id: "example-model-30b"
+        description: .None
+        best_for: .Some("private work")
+        benchmark: .None
+    }
+    let file = RosterFile { served_model: [known], ..file_of([account_of("lab", [("reader", "local")])]) }
+    let roster = Roster.build(file, .None)?
+    // An entry with no description leaves the agent's.
+    assert described_by(roster, ["example-model-30b"]) ==
+        (Option.Some("example-model-30b"), "A test agent", Option.Some("private work"))
+    // With two models listed, the list doesn't say which one runs.
+    let undescribed: Vec<Vec<str>> = [[], ["example-model-70b"], ["example-model-30b", "example-model-70b"]]
+    for serving in undescribed {
+        assert described_by(roster, serving) == (Option.None, "A test agent", Option.None)
+    }
+}
+
+test "a run waits out a full route however its fallback stands" {
+    let limited: RouteState = .Limited(limit_on(.Account, .Until(9_000)))
+    // An agent's own routes, then its fallback's one free route.
+    assert starts_now([limited.clone(), limited.clone()], [.Free])
+    // The run waits for the slot.
+    assert !starts_now([limited.clone(), .Full], [.Free])
+    assert !starts_now([.Full], [.Free])
+}
+
+test "an account whose every model is limited says so in its state" {
+    assert account_availability(.None, [limited_agent("neon"), limited_agent("helium")]) == .EveryModelLimited
+    // A run on helium would start.
+    assert account_availability(.None, [limited_agent("neon"), agent_in("helium", .Free)]) == .Free
+    // Helium waits for a slot, not a limit.
+    assert account_availability(.None, [limited_agent("neon"), agent_in("helium", .Full)]) == .Full
+    assert account_availability(.None, []) == .NoAgents
+}
+
+test "an account is judged by the agents whose variables are set" {
+    let unset = agent_in("neon", .UnsetVar { name: "MODEL", gap: .Unset })
+    assert account_availability(.None, [unset.clone()]) == .EveryAgentUnsetVar
+    // Neon waits for no slot, so the account isn't full.
+    assert account_availability(.None, [unset.clone(), limited_agent("helium")]) == .EveryModelLimited
+    assert account_availability(.None, [unset.clone(), agent_in("helium", .Free)]) == .Free
+}
+
+test "a limit on the whole account is the account's state" {
+    let on_account = limit_on(.Account, .Until(9_000))
+    // Not every model limited, which is for limits on each model alone.
+    assert account_availability(.Some(on_account.clone()), [agent_in("neon", .Limited(on_account.clone()))]) ==
+        .Limited(on_account.clone())
+}

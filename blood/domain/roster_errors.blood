@@ -1,0 +1,226 @@
+// What the roster says when something in it can't work, does nothing, or isn't there.
+namespace domain
+
+/// Something in a roster file that loads but does nothing, for whoever reads the roster to tell its
+/// user. It names accounts and agents as the file does, since the names in an entry that turns
+/// things off aren't checked.
+@derive(Eq)
+pub enum RosterWarning {
+    /// A `disabled_agents` entry naming an agent the account doesn't offer: a typo, or a catalog
+    /// agent brigade has since dropped. It's no reason to stop brigade in every harness, so the
+    /// roster loads without it. `offers` are the agents it does offer.
+    TurnsOffWhatItDoesntOffer { origin: Origin, account: str, agent: str, offers: Vec<str> }
+    /// An entry for an account the roster already has that neither defines anything nor turns
+    /// anything off, so that account stays as it was.
+    ChangesNothing { origin: Origin, account: str }
+}
+
+impl Show for RosterWarning {
+    fn show(x: RosterWarning, mut out: str) {
+        match x {
+            .TurnsOffWhatItDoesntOffer { origin, account, agent, offers } => {
+                out.push("$origin: account `$account` has `$agent` in `disabled_agents`, but doesn't offer it, ")
+                out.push("so that turns nothing off; ")
+                if offers.is_empty() {
+                    out.push("it offers no agents: an entry that sets anything besides `enabled` and ")
+                    out.push("`disabled_agents` replaces the account of its name")
+                } else {
+                    out.push("try one of: ${std.text.join(offers, ", ")}")
+                }
+            }
+            .ChangesNothing { origin, account } => {
+                out.push("$origin: account `$account` neither defines anything nor turns anything off, so the ")
+                out.push("account of that name stays as it is; `enabled = false` turns it off, and an entry with a ")
+                out.push("`harness` replaces it")
+            }
+        }
+    }
+}
+
+/// An account entry's key that turned something off, and where it is.
+@derive(Eq)
+pub struct TurnOff {
+    /// As the entry has it: the name of an account that's turned off isn't checked.
+    pub account: str
+    pub by: Switch
+    pub origin: Origin
+}
+
+/// The key of an account entry that turns something off.
+@derive(Copy, Eq)
+pub enum Switch {
+    /// `enabled = false`: the account, and every agent it offers.
+    Enabled
+    /// `disabled_agents`: the agents it names, on that account alone.
+    DisabledAgents
+}
+
+/// The key as a roster file has it.
+impl Show for Switch {
+    fn show(x: Switch, mut out: str) {
+        match x {
+            .Enabled => out.push("`enabled = false`")
+            .DisabledAgents => out.push("`disabled_agents`")
+        }
+    }
+}
+
+/// "`disabled_agents` on account `agy`", without the file, which `turned_off_by` names once for
+/// every turn-off in it.
+impl Show for TurnOff {
+    fn show(x: TurnOff, mut out: str) { out.push("${x.by} on account `${x.account}`") }
+}
+
+/// The turn-offs of one roster file.
+priv struct FileTurnOffs { origin: Origin, keys: Vec<str> }
+
+/// The turn-offs as a message says what turned something off: each file once, after its turn-offs,
+/// but for `named`, the file the message is already about.
+pub fn turned_off_by(by: Vec<TurnOff>, named: Option<Origin>) -> str {
+    let files: Vec<FileTurnOffs> = []
+    for turn_off in by {
+        match files.find_index({ file => file.origin == turn_off.origin }) {
+            .Some(i) => files[i].keys.push("$turn_off")
+            .None => files.push(FileTurnOffs { origin: turn_off.origin.clone(), keys: ["$turn_off"] })
+        }
+    }
+    let said = files.map { file =>
+        let keys = listing(file.keys, "and")
+        if named == .Some(file.origin.clone()) { keys } else { "$keys in ${file.origin}" }
+    }
+    listing(said, "and")
+}
+
+/// A turn-off and the agents it took off its account, as the entry has them.
+priv struct Switched { turn_off: TurnOff, agents: Vec<str> }
+
+/// One thing in a roster file that can't work.
+@derive(Eq)
+pub struct RosterError { pub origin: Origin, pub subject: Subject, pub problem: str }
+
+impl Show for RosterError {
+    fn show(x: RosterError, mut out: str) { out.push("${x.origin}: ${x.subject} ${x.problem}") }
+}
+
+/// What in a roster a problem is with, by its name there.
+@derive(Eq)
+pub enum Subject {
+    Agent(str)
+    Account(str)
+    ServedModel(str)
+    Harness(str)
+    BenchmarkSource(str)
+}
+
+impl Show for Subject {
+    fn show(x: Subject, mut out: str) {
+        match x {
+            .Agent(name) => out.push("agent `$name`")
+            .Account(name) => out.push("account `$name`")
+            .ServedModel(id) => out.push("served model `$id`")
+            .Harness(name) => out.push("harness `$name`")
+            .BenchmarkSource(key) => out.push("benchmark source `$key`")
+        }
+    }
+}
+
+/// Why a name, as it was typed or a roster file has it, isn't one of the roster's agents.
+@derive(Eq)
+pub enum NoAgent {
+    /// Not the catalog's either: `known` are the roster's agents.
+    Unknown { name: str, known: Vec<AgentName> }
+    /// A catalog agent no account opts into, which an account on one of `harnesses` could.
+    NotOffered { name: str, harnesses: Vec<str> }
+    /// Every account that offered it turned it off, as `by` say.
+    TurnedOff { name: str, by: Vec<TurnOff> }
+}
+
+pub fn NoAgent.name(n: NoAgent) -> str {
+    match n {
+        .Unknown { name, .. } => name.clone()
+        .NotOffered { name, .. } => name.clone()
+        .TurnedOff { name, .. } => name.clone()
+    }
+}
+
+/// Reads on after the name: "neon isn't offered by any account". A message about the roster file
+/// `named` leaves that file's name out.
+priv fn NoAgent.is_not(n: NoAgent, named: Option<Origin>) -> str {
+    match n {
+        .Unknown { .. } => "isn't in the roster"
+        .NotOffered { .. } => "isn't offered by any account"
+        .TurnedOff { by, .. } => "is turned off by ${turned_off_by(by, named)}"
+    }
+}
+
+/// What to do instead, after a semicolon. A user who turned an agent off meant to, so nothing is
+/// offered that would turn it back on.
+priv fn NoAgent.remedy(n: NoAgent) -> str {
+    match n {
+        .TurnedOff { .. } => ""
+        .Unknown { known, .. } => "; try one of: ${std.text.join(shown(known), ", ")}"
+        .NotOffered { name, harnesses } => {
+            let harness = if harnesses.len() == 1 {
+                "`harness = \"${harnesses[0]}\"`"
+            } else {
+                "one of those harnesses"
+            }
+            let lead = "; the catalog has it for ${listing(harnesses, "or")}, so declare an account in your roster with"
+            "$lead $harness and `agents = [\"$name\"]`"
+        }
+    }
+}
+
+/// `is_not`, then the remedy if there is one.
+priv fn no_agent_reason(n: NoAgent, named: Option<Origin>) -> str { "${n.is_not(named)}${n.remedy()}" }
+
+/// As a refused run says it: "no agent `x` in the roster; try one of: …".
+impl Show for NoAgent {
+    fn show(x: NoAgent, mut out: str) {
+        match x {
+            .Unknown { name, .. } => out.push("no agent `$name` in the roster")
+            .NotOffered { name, .. } => out.push("no account offers `$name`")
+            .TurnedOff { name, .. } => out.push("agent `$name` ${x.is_not(.None)}")
+        }
+        out.push(x.remedy())
+    }
+}
+
+/// Why a name, as it was typed, isn't one of the roster's accounts.
+@derive(Eq)
+pub enum NoAccount {
+    /// `known` are the roster's accounts.
+    Unknown { name: str, known: Vec<AccountName> }
+    /// `enabled = false` on it, in `origin`.
+    TurnedOff { name: str, origin: Origin }
+}
+
+impl Show for NoAccount {
+    fn show(x: NoAccount, mut out: str) {
+        match x {
+            .Unknown { name, known } => {
+                out.push("there's no account `$name`; the accounts are ${listing(shown(known), "and")}")
+            }
+            .TurnedOff { name, origin } => {
+                out.push("account `$name` is turned off by ${Switch.Enabled} in $origin")
+            }
+        }
+    }
+}
+
+/// Why one agent can't be another's fallback.
+@derive(Eq)
+pub enum FallbackError { ItSelf, NoAgent(NoAgent) }
+
+/// Reads on after the agent's name: "sol can't fall back to itself".
+impl Show for FallbackError {
+    fn show(x: FallbackError, mut out: str) { out.push(fallback_reason(x, .None)) }
+}
+
+/// As `Show` has it, for a message about the roster file `named`.
+priv fn fallback_reason(e: FallbackError, named: Option<Origin>) -> str {
+    match e {
+        .ItSelf => "can't fall back to itself"
+        .NoAgent(no_agent) => "can't fall back to `${no_agent.name()}`, which ${no_agent_reason(no_agent, named)}"
+    }
+}

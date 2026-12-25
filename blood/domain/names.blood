@@ -1,0 +1,54 @@
+// The names a roster gives agents, accounts and harnesses, and the one rule for them. A run id
+// starts with its agent's name, so the rule also bounds what an id can be. An agent's name and an
+// account's are each a type of their own, so one can't be passed for the other.
+namespace domain
+
+/// The rule as a refusal says it: "needs a name that …".
+pub const NAME_RULE: str = "starts with a lowercase letter and has only lowercase letters, digits and hyphens"
+
+/// A lowercase letter, then lowercase letters, digits and hyphens.
+priv fn is_valid_name(name: str) -> bool {
+    if name.is_empty() || !is_lower(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(is_lower(b) || is_digit(b) || b == '-') { return false }
+    }
+    true
+}
+
+priv fn is_lower(b: u8) -> bool { b >= 'a' && b <= 'z' }
+
+priv fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// An agent's name, which only parsing makes.
+@derive(Eq, Hash, Ord)
+pub struct AgentName { priv text: str }
+
+/// An account's name, which only parsing makes.
+@derive(Eq, Hash, Ord)
+pub struct AccountName { priv text: str }
+
+@derive(Eq)
+pub struct InvalidName { pub text: str }
+
+pub fn AgentName.parse(text: str) -> AgentName fails { InvalidName } {
+    if !is_valid_name(text) { fail InvalidName { text: text.clone() } }
+    AgentName { text: text.clone() }
+}
+
+pub fn AccountName.parse(text: str) -> AccountName fails { InvalidName } {
+    if !is_valid_name(text) { fail InvalidName { text: text.clone() } }
+    AccountName { text: text.clone() }
+}
+
+impl Show for AgentName {
+    fn show(x: AgentName, mut out: str) { out.push(x.text) }
+}
+
+impl Show for AccountName {
+    fn show(x: AccountName, mut out: str) { out.push(x.text) }
+}
+
+impl Show for InvalidName {
+    fn show(x: InvalidName, mut out: str) { out.push("`${x.text}` isn't a name: one $NAME_RULE") }
+}

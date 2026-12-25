@@ -1,0 +1,325 @@
+// The roster: a catalog of the agents brigade knows, and the accounts that offer them. An account
+// opts into catalog agents by name, or defines agents of its own. An agent several accounts offer has
+// a route through each, and a run takes the first route with capacity, in account order.
+namespace domain
+
+/// The name of the generic forwarder every harness gets, so no roster agent may take it.
+pub const FORWARD: str = "forward"
+
+/// A named intelligence a task can go to, and where it runs: an agent is in the roster because an
+/// account offers it.
+@derive(Eq)
+pub struct Agent {
+    pub name: AgentName
+    /// As the roster writes it.
+    pub description: str
+    /// What the agent is best at, for whoever picks agents for tasks.
+    pub best_for: Option<str>
+    pub benchmark: Option<Benchmark>
+    /// The agent a run switches to when every route of this one is limited.
+    pub fallback: Option<AgentName>
+    pub defined_by: DefinedBy
+    pub routes: Routes<Route>
+}
+
+/// Whether `host` gets a brigade forwarder for the agent. One from the host's own family, which its
+/// first route's harness says, runs on the host's ordinary subagents instead, so brigade never
+/// stands in for them. A catalog agent is the host's own model whatever login offers it, but an
+/// agent an account defines with env or args of its own is something else: an ordinary subagent runs
+/// with the session's login and model server.
+pub fn Agent.forwarded_in(a: Agent, host: Host) -> bool {
+    let route = a.routes.first
+    route.harness.name() != host.name() ||
+        (a.defined_by == .Account && (!route.env.is_empty() || !route.args.is_empty()))
+}
+
+/// An agent's routes, or what is said of each, in account order: at least one.
+@derive(Eq)
+pub struct Routes<T> {
+    /// The one a run tries first.
+    pub first: T
+    pub rest: Vec<T>
+}
+
+pub fn Routes.only<T>(move first: T) -> Routes<T> { Routes { first, rest: [] } }
+
+/// All of them, in order.
+pub fn Routes.all<T: std.Clone>(r: Routes<T>) -> Vec<T> {
+    let all: Vec<T> = [r.first.clone()]
+    for route in r.rest { all.push(route.clone()) }
+    all
+}
+
+/// The ones `keep` holds for, or None when it holds for none.
+pub fn Routes.filter<T: std.Clone>(r: Routes<T>, keep: T -> bool) -> Option<Routes<T>> {
+    let kept = r.all().filter(keep)
+    if kept.is_empty() { return .None }
+    .Some(Routes { first: kept[0].clone(), rest: kept.slice(1, kept.len()) })
+}
+
+/// What in the roster defines an agent: a catalog entry, which accounts opt into, or an account, as
+/// an agent of its own.
+@derive(Copy, Eq)
+pub enum DefinedBy { Catalog, Account }
+
+/// The credentials a route's runs draw on, and so share usage limits with.
+@derive(Eq)
+pub struct Account {
+    pub name: AccountName
+    /// The harness its catalog agents run in; an account of only its own agents may have none.
+    pub harness: Option<Harness>
+    /// How many runs the account serves at once; no cap when unset.
+    pub max_runs: Option<u32>
+    /// An OpenAI-style model list (`/v1/models`) saying which model the account's server has loaded.
+    pub models_url: Option<str>
+    /// For everything brigade starts on the account: its runs, and reading its usage.
+    pub env: std.BTreeMap<str, str>
+    pub args: Vec<str>
+    pub source: Source
+    /// The agents it offers, in its entry's order.
+    priv agents: Vec<AgentName>
+}
+
+pub fn Account.resolve(a: Account, vars: Env) -> Resolved<()> fails { UnsetVar } {
+    NeededBy.Account(a.name.clone()).resolve((), a.env, a.args, vars)?
+}
+
+/// An agent as one account offers it: what a run on it starts there.
+@derive(Eq)
+pub struct Route {
+    pub agent: AgentName
+    pub account: AccountName
+    pub harness: Harness
+    pub model: str
+    /// None leaves the effort to the harness's own default.
+    pub effort: Option<Effort>
+    /// The efforts it takes: its model's in its harness.
+    pub efforts: Vec<Effort>
+    /// The account's, then the agent's own.
+    pub env: std.BTreeMap<str, str>
+    pub args: Vec<str>
+}
+
+priv fn Route.needed_by(r: Route) -> NeededBy { .Route { agent: r.agent.clone(), account: r.account.clone() } }
+
+pub fn Route.resolve(r: Route, vars: Env) -> Resolved<str> fails { UnsetVar } {
+    let model = r.needed_by().expand_model(r.model, vars)?
+    r.needed_by().resolve(model, r.env, r.args, vars)?
+}
+
+/// The model as a listing names it: the template when a variable it reads isn't set or leaves it
+/// blank, beside the route's state, which names that variable.
+pub fn Route.listed_model(r: Route, vars: Env) -> str {
+    r.needed_by().expand_model(r.model, vars) catch { UnsetVar { .. } => r.model.clone() }
+}
+
+/// The model this route's account keeps limits and usage by: its model with variables expanded, and
+/// with any effort suffix stripped.
+pub fn Route.limit_model(r: Route, vars: Env) -> str fails { UnsetVar } {
+    ModelId.parse(r.harness, r.needed_by().expand_model(r.model, vars)?).model
+}
+
+/// How an agent's model scored on a benchmark, for comparing agents when picking one for a task.
+@derive(Eq)
+pub struct Benchmark {
+    pub source: BenchmarkSource
+    /// Its score on the source's index, out of 100.
+    pub intelligence: f64
+    /// What one of the index's tasks cost, in US dollars, through the source's providers; unset for
+    /// a model run on the user's own hardware.
+    pub cost_per_task: Option<f64>
+    pub minutes_per_task: Option<f64>
+    /// The effort the figures were measured at.
+    pub effort: Option<Effort>
+}
+
+/// Where benchmark figures come from, and when they were read.
+@derive(Eq)
+pub struct BenchmarkSource {
+    /// What the roster calls it, e.g. `aa`.
+    pub key: str
+    pub name: str
+    pub url: str
+    /// A date, YYYY-MM-DD.
+    pub read: str
+}
+
+/// What a local server's model is, for an account that serves whichever model is loaded: matched by
+/// the id the server reports.
+@derive(Eq)
+priv struct ServedModel {
+    id: str
+    description: Option<str>
+    best_for: Option<str>
+    benchmark: Option<Benchmark>
+}
+
+@derive(Copy, Eq)
+pub enum Source { BuiltIn, User }
+
+/// The roster file something was read from, for saying where a problem is.
+@derive(Eq)
+pub enum Origin {
+    BuiltIn
+    /// The user's, by its path.
+    User(str)
+}
+
+priv fn source_of(o: Origin) -> Source {
+    match o {
+        .BuiltIn => .BuiltIn
+        .User(_) => .User
+    }
+}
+
+impl Show for Origin {
+    fn show(x: Origin, mut out: str) {
+        match x {
+            .BuiltIn => out.push("built-in roster")
+            .User(path) => out.push(path)
+        }
+    }
+}
+
+pub struct Roster {
+    /// In the order their first routes come.
+    priv agents: Vec<Agent>
+    priv accounts: Vec<Account>
+    priv served_models: Vec<ServedModel>
+    priv hosts: Vec<Host>
+    /// The catalog's agents no account offers, each with the harnesses the catalog has a model for
+    /// it in.
+    priv unoffered: std.BTreeMap<AgentName, Vec<str>>
+    /// Harness name to the model ids the catalog has in it.
+    priv catalog_models: std.BTreeMap<str, Vec<str>>
+    /// What the roster files turned off, each with the agents it took off its account.
+    priv turned_off: Vec<Switched>
+    priv warnings: Vec<RosterWarning>
+}
+
+/// Whether `fallback` can take over runs of `agent`, as the roster's `[fallbacks]` or a call may
+/// ask, each in its own words: the fallback's agent when it can.
+pub fn Roster.check_fallback(r: Roster, agent: str, fallback: str) -> Agent fails { FallbackError } {
+    if agent == fallback { fail FallbackError.ItSelf }
+    r.find_agent(fallback) catch { no_agent => fail FallbackError.NoAgent(no_agent) }
+}
+
+/// The agent called `name`, as it was typed or a roster file has it, or why the roster has none by
+/// that name.
+pub fn Roster.find_agent(r: Roster, name: str) -> Agent fails { NoAgent } {
+    for agent in r.agents { if agent.name.text == name { return agent.clone() } }
+    let by: Vec<TurnOff> = []
+    for switched in r.turned_off { if switched.agents.contains(name) { by.push(switched.turn_off.clone()) } }
+    if !by.is_empty() { fail NoAgent.TurnedOff { name: name.clone(), by } }
+    for (unoffered, harnesses) in r.unoffered.entries_cloned() {
+        if unoffered.text == name { fail NoAgent.NotOffered { name: name.clone(), harnesses: harnesses.clone() } }
+    }
+    fail NoAgent.Unknown { name: name.clone(), known: r.names() }
+}
+
+/// What in the roster files loaded but does nothing.
+pub fn Roster.warnings(r: Roster) -> Vec<RosterWarning> { r.warnings.clone() }
+
+/// What turned `agent` off on `account`, if anything did.
+pub fn Roster.turned_off_on(r: Roster, account: AccountName, agent: AgentName) -> Option<TurnOff> {
+    for switched in r.turned_off {
+        if switched.turn_off.account == account.text && switched.agents.contains(agent.text) {
+            return .Some(switched.turn_off.clone())
+        }
+    }
+    .None
+}
+
+/// The account called `name`, as it was typed, or why the roster has none by that name.
+pub fn Roster.find_account(r: Roster, name: str) -> Account fails { NoAccount } {
+    for account in r.accounts { if account.name.text == name { return account.clone() } }
+    for turn_off in turned_off_accounts(r) {
+        if turn_off.account == name {
+            fail NoAccount.TurnedOff { name: name.clone(), origin: turn_off.origin.clone() }
+        }
+    }
+    fail NoAccount.Unknown { name: name.clone(), known: r.accounts.map { account => account.name.clone() } }
+}
+
+/// The accounts the roster files turned off with `enabled = false`.
+priv fn turned_off_accounts(r: Roster) -> Vec<TurnOff> {
+    r.turned_off.map({ switched => switched.turn_off.clone() }).filter { turn_off => turn_off.by == .Enabled }
+}
+
+/// The agents the roster files turned off that no account offers, as the files have them.
+pub fn Roster.turned_off_agents(r: Roster) -> Vec<str> {
+    let names: Vec<str> = []
+    for switched in r.turned_off {
+        for name in switched.agents { if (try r.find_agent(name)).is_err() { names.push(name.clone()) } }
+    }
+    names
+}
+
+/// What the roster knows about the model a server reports it's serving.
+priv fn served_model(r: Roster, id: str) -> Option<ServedModel> {
+    for model in r.served_models { if model.id == id { return .Some(model.clone()) } }
+    .None
+}
+
+/// The harnesses brigade agents can be tagged in from: every built-in one, and each custom one with
+/// a `host` section.
+pub fn Roster.hosts(r: Roster) -> Vec<Host> { r.hosts.clone() }
+
+/// Every agent an account offers, in the order their first routes come.
+pub fn Roster.agents(r: Roster) -> Vec<Agent> { r.agents.clone() }
+
+pub fn Roster.agent(r: Roster, name: AgentName) -> Option<Agent> {
+    for agent in r.agents { if agent.name == name { return .Some(agent.clone()) } }
+    .None
+}
+
+pub fn Roster.names(r: Roster) -> Vec<AgentName> { r.agents.map { agent => agent.name.clone() } }
+
+/// Every account, in the order runs try them.
+pub fn Roster.accounts(r: Roster) -> Vec<Account> { r.accounts.clone() }
+
+pub fn Roster.account(r: Roster, name: AccountName) -> Option<Account> {
+    for account in r.accounts { if account.name == name { return .Some(account.clone()) } }
+    .None
+}
+
+/// The routes through an account, in the order it offers its agents.
+pub fn Roster.routes_on(r: Roster, account: AccountName) -> Vec<Route> {
+    offered_on(r, account).map { offered => offered.route.clone() }
+}
+
+/// An agent an account offers, with its route there.
+priv struct Offered { agent: Agent, route: Route }
+
+/// The agents an account offers, in its order, each with its route there.
+priv fn offered_on(r: Roster, account: AccountName) -> Vec<Offered> {
+    let .Some(offering) = r.account(account) else { return [] }
+    let offered: Vec<Offered> = []
+    for name in offering.agents {
+        if r.agent(name) is .Some(agent) {
+            for route in agent.routes.all() {
+                if route.account == account { offered.push(Offered { agent: agent.clone(), route: route.clone() }) }
+            }
+        }
+    }
+    offered
+}
+
+/// The model ids runs on the account can name: its routes' models, with variables expanded and any
+/// effort suffix stripped, then the catalog's in its harness.
+pub fn Roster.model_ids(r: Roster, account: Account, env: Env) -> Vec<str> {
+    let ids = limit_models_on(r, account.name, env)
+    if account.harness is .Some(harness) {
+        for model in r.catalog_models.get_cloned(harness.name()) ?? [] { ids.push(model.clone()) }
+    }
+    ids
+}
+
+/// The models the account's routes keep limits by, but for those whose variables aren't set.
+priv fn limit_models_on(r: Roster, account: AccountName, env: Env) -> Vec<str> {
+    let models: Vec<str> = []
+    for route in r.routes_on(account) {
+        if (try route.limit_model(env)).ok() is .Some(model) { models.push(model.clone()) }
+    }
+    models
+}

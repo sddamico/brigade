@@ -1,0 +1,129 @@
+namespace domain
+
+/// A harness brigade handles in code, quirks and all.
+@derive(Copy, Eq)
+pub enum BuiltIn { Claude, Codex, Agy }
+
+pub const BUILT_INS: [BuiltIn; 3] = [.Claude, .Codex, .Agy]
+
+/// Its name in a roster, which is also its CLI's program name and a name no custom harness can
+/// take.
+pub fn BuiltIn.name(b: BuiltIn) -> str {
+    match b {
+        .Claude => "claude"
+        .Codex => "codex"
+        .Agy => "agy"
+    }
+}
+
+pub fn BuiltIn.parse(name: str) -> Option<BuiltIn> {
+    for b in BUILT_INS { if b.name() == name { return .Some(b) } }
+    .None
+}
+
+pub fn BuiltIn.product(b: BuiltIn) -> str {
+    match b {
+        .Claude => "Claude Code"
+        .Codex => "Codex"
+        .Agy => "Antigravity"
+    }
+}
+
+/// The effort levels the harness's CLI accepts. agy's Gemini 4 families only come in low through
+/// xhigh tiers.
+pub fn BuiltIn.efforts(b: BuiltIn) -> Vec<Effort> {
+    match b {
+        .Claude => [.Low, .Medium, .High, .Xhigh, .Max]
+        .Codex => [.Low, .Medium, .High, .Xhigh, .Max, .Ultra]
+        .Agy => [.Low, .Medium, .High, .Xhigh]
+    }
+}
+
+/// The CLI an agent runs in: a built-in one, or a custom one declared in the user's roster.
+@derive(Eq)
+pub enum Harness {
+    BuiltIn(BuiltIn)
+    Custom(CustomHarness)
+}
+
+pub fn Harness.name(h: Harness) -> str {
+    match h {
+        .BuiltIn(b) => b.name()
+        .Custom(custom) => custom.name.clone()
+    }
+}
+
+pub fn Harness.program(h: Harness) -> str {
+    match h {
+        .BuiltIn(b) => b.name()
+        .Custom(custom) => custom.program.clone()
+    }
+}
+
+pub fn Harness.product(h: Harness) -> str {
+    match h {
+        .BuiltIn(b) => b.product()
+        .Custom(custom) => custom.product.clone() ?? custom.name.clone()
+    }
+}
+
+pub fn Harness.efforts(h: Harness) -> Vec<Effort> {
+    match h {
+        .BuiltIn(b) => b.efforts()
+        .Custom(custom) => custom.efforts.clone()
+    }
+}
+
+/// A custom harness declared without `resume_args` can't continue a session.
+pub fn Harness.can_resume(h: Harness) -> bool {
+    match h {
+        .BuiltIn(_) => true
+        .Custom(custom) => !custom.resume_args.is_empty()
+    }
+}
+
+impl Show for Harness {
+    fn show(x: Harness, mut out: str) { out.push(x.name()) }
+}
+
+/// A harness brigade agents can be tagged in from, through forwarders: a built-in one, or a custom
+/// harness with a `host` section.
+@derive(Eq)
+pub enum Host {
+    BuiltIn(BuiltIn)
+    Custom { name: str, spec: HostSpec }
+}
+
+/// The host a custom harness is, if it has a `host` section.
+pub fn Host.custom(harness: CustomHarness) -> Option<Host> {
+    match harness.host {
+        .Some(spec) => .Some(.Custom { name: harness.name.clone(), spec: spec.clone() })
+        .None => .None
+    }
+}
+
+/// The name of the harness it is.
+pub fn Host.name(h: Host) -> str {
+    match h {
+        .BuiltIn(b) => b.name()
+        .Custom { name, .. } => name.clone()
+    }
+}
+
+/// What a model id names in its harness: the model, and the effort the id picks when it picks one.
+@derive(Eq)
+pub struct ModelId { pub model: str, pub effort: Option<Effort> }
+
+/// agy lists each model once per effort (`gemini-helium-low` and so on) beside the bare id the
+/// catalog names with `--effort`. Each is the one model, whose usage runs out at every effort at
+/// once.
+pub fn ModelId.parse(harness: Harness, id: str) -> ModelId {
+    if harness is .BuiltIn(.Agy) {
+        for effort in EFFORTS {
+            if (try id.strip_suffix("-$effort")).ok() is .Some(model) {
+                return ModelId { model: model.clone(), effort: .Some(effort) }
+            }
+        }
+    }
+    ModelId { model: id.clone(), effort: .None }
+}

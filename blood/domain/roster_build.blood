@@ -1,0 +1,563 @@
+// Making a roster from its files' entries, in steps: `merge` lays the user roster over the built-in
+// one, `resolve_catalog` checks the harnesses, benchmark sources and catalog once, `build_routes`
+// makes the accounts and the agents they offer, and `set_fallbacks` checks the fallbacks.
+namespace domain
+
+priv const NO_DESCRIPTION: str = "needs a description"
+priv const NAME_PROBLEM: str = "needs a name that starts with a lowercase letter and has only lowercase letters, digits and hyphens"
+
+/// A roster file as read, and which one it is.
+pub struct LoadedRoster { pub file: RosterFile, pub origin: Origin }
+
+/// An entry of a roster file, with the file it's from.
+priv struct Sourced<T> { entry: T, origin: Origin }
+
+/// The error for `problem` with the entry, called `subject` there.
+priv fn Sourced.invalid<T>(s: Sourced<T>, subject: Subject, problem: str) -> RosterError {
+    RosterError { origin: s.origin.clone(), subject: subject.clone(), problem: problem.clone() }
+}
+
+/// `problem` with the names that would work in place of the one it's about.
+priv fn with_choices(problem: str, known: Vec<str>) -> str {
+    "$problem; try one of: ${std.text.join(known, ", ")}"
+}
+
+/// The roster `built_in` writes, with the user's laid over it: the user's catalog entries and
+/// accounts replace the built-in ones of the same name and add the rest.
+pub fn Roster.build(built_in: RosterFile, user: Option<LoadedRoster>) -> Roster fails { RosterError } {
+    let files: Vec<LoadedRoster> = [LoadedRoster { file: built_in.clone(), origin: .BuiltIn }]
+    if user is .Some(loaded) { files.push(loaded.clone()) }
+    let merged = merge(files)?
+    let roster = build_routes(merged, resolve_catalog(merged)?)?
+    set_fallbacks(mut roster, merged.fallbacks)?
+    roster
+}
+
+/// The built-in roster with the user's laid over it, each entry still as its file wrote it.
+priv struct Merged {
+    benchmark_sources: std.BTreeMap<str, Sourced<SourceEntry>>
+    harnesses: Vec<Sourced<CustomHarness>>
+    catalog: Vec<Sourced<CatalogEntry>>
+    served_models: Vec<Sourced<ServedModelEntry>>
+    accounts: Vec<MergedAccount>
+    fallbacks: std.BTreeMap<str, Sourced<str>>
+    warnings: Vec<RosterWarning>
+}
+
+/// An account as the roster files lay it out: the entry that defines it, and the one whose `enabled`
+/// and `disabled_agents` hold, which is a later entry that only switches things off, or the
+/// definition itself.
+priv struct MergedAccount { definition: Sourced<AccountEntry>, switches: Sourced<AccountEntry> }
+
+/// Lays each roster over the ones before it: an entry replaces the one of the same name, in its
+/// place, and the rest are added. A file that names one thing twice is invalid.
+priv fn merge(files: Vec<LoadedRoster>) -> Merged fails { RosterError } {
+    let merged = Merged {
+        benchmark_sources: std.BTreeMap.new()
+        harnesses: []
+        catalog: []
+        served_models: []
+        accounts: []
+        fallbacks: std.BTreeMap.new()
+        warnings: []
+    }
+    for loaded in files {
+        let file = loaded.file
+        let origin = loaded.origin
+        for (key, source) in file.benchmark_sources.entries_cloned() {
+            merged.benchmark_sources.insert(key.clone(), Sourced { entry: source.clone(), origin: origin.clone() })
+        }
+        lay_over(mut merged.harnesses, file.harness, origin, { h => h.name.clone() }, { name =>
+            .Harness(name.clone())
+        })?
+        lay_over(mut merged.catalog, file.catalog, origin, { c => c.name.clone() }, { name => .Agent(name.clone()) })?
+        lay_over(mut merged.served_models, file.served_model, origin, { m => m.id.clone() }, { id =>
+            .ServedModel(id.clone())
+        })?
+        for i in 0..file.account.len() {
+            let layer = Sourced { entry: file.account[i].clone(), origin: origin.clone() }
+            lay_account_over(mut merged, layer, file.account.slice(0, i))?
+        }
+        for (agent, fallback) in file.fallbacks.entries_cloned() {
+            merged.fallbacks.insert(agent.clone(), Sourced { entry: fallback.clone(), origin: origin.clone() })
+        }
+    }
+    merged
+}
+
+priv fn lay_over<T: std.Clone>(
+    mut merged: Vec<Sourced<T>>,
+    entries: Vec<T>,
+    origin: Origin,
+    name: T -> str,
+    subject: str -> Subject
+) fails { RosterError } {
+    let seen: Vec<str> = []
+    for entry in entries {
+        let called = name(entry)
+        let layer = Sourced { entry: entry.clone(), origin: origin.clone() }
+        if seen.contains(called) { fail layer.invalid(subject(called), "is defined twice") }
+        match merged.find_index({ existing => name(existing.entry) == called }) {
+            .Some(i) => { merged[i] = layer }
+            .None => merged.push(layer)
+        }
+        seen.push(called)
+    }
+}
+
+/// Lays an account entry over the ones merged so far. `before` is the entries before it in its file.
+priv fn lay_account_over(
+    mut merged: Merged,
+    layer: Sourced<AccountEntry>,
+    before: Vec<AccountEntry>
+) fails { RosterError } {
+    let entry = layer.entry
+    let subject = Subject.Account(entry.name.clone())
+    for other in before {
+        if other.name == entry.name {
+            if only_turns_off(other) != only_turns_off(entry) {
+                fail layer.invalid(
+                    subject,
+                    "is defined twice; put `enabled` and `disabled_agents` in its definition"
+                )
+            }
+            fail layer.invalid(subject, "is defined twice")
+        }
+    }
+    match merged.accounts.find_index({ account => account.definition.entry.name == entry.name }) {
+        .Some(i) => {
+            if only_switches(entry) {
+                if !only_turns_off(entry) {
+                    merged.warnings.push(.ChangesNothing { origin: layer.origin.clone(), account: entry.name.clone() })
+                }
+                merged.accounts[i].switches = layer.clone()
+            } else {
+                merged.accounts[i] = MergedAccount { definition: layer.clone(), switches: layer.clone() }
+            }
+        }
+        .None => {
+            if only_turns_off(entry) {
+                let known = listing(merged.accounts.map { account => account.definition.entry.name.clone() }, "and")
+                fail layer.invalid(
+                    subject,
+                    "only turns things off, but there's no account of that name; the accounts are $known"
+                )
+            }
+            merged.accounts.push(MergedAccount { definition: layer.clone(), switches: layer.clone() })
+        }
+    }
+}
+
+/// What accounts draw on, checked and resolved once: the harnesses, the benchmark sources, the
+/// catalog's agents and the served models.
+priv struct Catalog {
+    harnesses: Vec<CustomHarness>
+    benchmark_sources: std.BTreeMap<str, BenchmarkSource>
+    agents: Vec<CatalogAgent>
+    served_models: Vec<ServedModel>
+}
+
+priv struct CatalogAgent { name: AgentName, entry: CatalogEntry, origin: Origin, benchmark: Option<Benchmark> }
+
+/// The harness `name` names, or what's wrong with the name, to follow "names" or "runs in".
+priv fn Catalog.known_harness(c: Catalog, name: str) -> Harness fails { Problem } {
+    if BuiltIn.parse(name) is .Some(built_in) { return .BuiltIn(built_in) }
+    for harness in c.harnesses { if harness.name == name { return .Custom(harness.clone()) } }
+    fail Problem { text: with_choices("`$name`, which isn't a harness brigade knows", c.harness_names()) }
+}
+
+/// The harness an account or its own agent names, or what's wrong with the name.
+priv fn Catalog.runs_in(c: Catalog, name: str) -> Harness fails { Problem } {
+    c.known_harness(name) catch { Problem { text } => fail Problem { text: "runs in $text" } }
+}
+
+priv fn Catalog.harness_names(c: Catalog) -> Vec<str> {
+    let names: Vec<str> = []
+    for built_in in BUILT_INS { names.push(built_in.name()) }
+    for harness in c.harnesses { names.push(harness.name.clone()) }
+    names
+}
+
+priv fn Catalog.agent(c: Catalog, name: str) -> Option<CatalogAgent> {
+    for agent in c.agents { if agent.name.text == name { return .Some(agent.clone()) } }
+    .None
+}
+
+/// The benchmark an entry writes, with its source in full, or what's wrong with it.
+priv fn Catalog.benchmark(c: Catalog, entry: Option<BenchmarkEntry>) -> Option<Benchmark> fails { Problem } {
+    let .Some(written) = entry else { return .None }
+    let .Some(source) = c.benchmark_sources.get_cloned(written.source) else {
+        let problem = "has a benchmark from `${written.source}`, which isn't a benchmark source"
+        fail Problem { text: with_choices(problem, c.benchmark_sources.keys_cloned()) }
+    }
+    let score = written.intelligence
+    if !(score >= 0.0 && score <= 100.0) { fail Problem { text: "scores ${plain_number(score)}, outside 0 to 100" } }
+    if (written.cost_per_task ?? 0.0) < 0.0 || (written.minutes_per_task ?? 0.0) < 0.0 {
+        fail Problem { text: "has a negative cost or time per task" }
+    }
+    .Some(Benchmark {
+        source
+        intelligence: score
+        cost_per_task: written.cost_per_task
+        minutes_per_task: written.minutes_per_task
+        effort: written.effort
+    })
+}
+
+/// A number as a sentence has it: 140 rather than 140.0.
+priv fn plain_number(x: f64) -> str {
+    let text = "$x"
+    match (try text.strip_suffix(".0")).ok() {
+        .Some(whole) => whole.clone()
+        .None => text
+    }
+}
+
+priv fn resolve_catalog(merged: Merged) -> Catalog fails { RosterError } {
+    let catalog = Catalog { harnesses: [], benchmark_sources: std.BTreeMap.new(), agents: [], served_models: [] }
+    for (key, source) in merged.benchmark_sources.entries_cloned() {
+        let entry = source.entry
+        if !is_date(entry.read) {
+            fail source.invalid(
+                .BenchmarkSource(key.clone()),
+                "was read on `${entry.read}`, which isn't a YYYY-MM-DD date"
+            )
+        }
+        let known = BenchmarkSource {
+            key: key.clone()
+            name: entry.name.clone()
+            url: entry.url.clone()
+            read: entry.read.clone()
+        }
+        catalog.benchmark_sources.insert(key.clone(), known)
+    }
+    for harness in merged.harnesses {
+        let entry = harness.entry
+        let subject = Subject.Harness(entry.name.clone())
+        if !is_valid_name(entry.name) { fail harness.invalid(subject, NAME_PROBLEM) }
+        if BuiltIn.parse(entry.name) is .Some(_) { fail harness.invalid(subject, "has a built-in harness's name") }
+        entry.check() catch { Problem { text } => fail harness.invalid(subject, text) }
+        catalog.harnesses.push(entry.clone())
+    }
+    for model in merged.served_models {
+        let entry = model.entry
+        let subject = Subject.ServedModel(entry.id.clone())
+        if entry.description is .Some(description) && is_blank(description) {
+            fail model.invalid(subject, NO_DESCRIPTION)
+        }
+        let benchmark = catalog.benchmark(entry.benchmark) catch {
+            Problem { text } => fail model.invalid(subject, text)
+        }
+        catalog.served_models.push(ServedModel {
+            id: entry.id.clone()
+            description: entry.description.clone()
+            best_for: entry.best_for.clone()
+            benchmark
+        })
+    }
+    for sourced in merged.catalog {
+        let agent = resolve_agent(sourced, catalog) catch {
+            Problem { text } => fail sourced.invalid(.Agent(sourced.entry.name.clone()), text)
+        }
+        catalog.agents.push(agent)
+    }
+    catalog
+}
+
+/// The catalog agent an entry defines, given the harnesses and benchmark sources of `catalog`.
+priv fn resolve_agent(sourced: Sourced<CatalogEntry>, catalog: Catalog) -> CatalogAgent fails { Problem } {
+    let entry = sourced.entry
+    let name = agent_name(entry.name)?
+    if is_blank(entry.description) { fail Problem { text: NO_DESCRIPTION } }
+    for (harness, model) in entry.models.entries_cloned() {
+        let _ = names_harness(catalog, harness)?
+        if is_blank(model) { fail Problem { text: "needs a model for $harness" } }
+    }
+    for (harness, efforts) in entry.efforts.entries_cloned() {
+        check_efforts(efforts, names_harness(catalog, harness)?)?
+    }
+    let benchmark = catalog.benchmark(entry.benchmark)?
+    CatalogAgent { name, entry: entry.clone(), origin: sourced.origin.clone(), benchmark }
+}
+
+priv fn names_harness(catalog: Catalog, name: str) -> Harness fails { Problem } {
+    catalog.known_harness(name) catch { Problem { text } => fail Problem { text: "names $text" } }
+}
+
+/// The accounts, each one's routes, and the agents those routes are of. An agent more than one
+/// account defines keeps what the first says of it.
+priv fn build_routes(merged: Merged, catalog: Catalog) -> Roster fails { RosterError } {
+    let hosts: Vec<Host> = []
+    for built_in in BUILT_INS { hosts.push(.BuiltIn(built_in)) }
+    for harness in catalog.harnesses { if Host.custom(harness) is .Some(host) { hosts.push(host.clone()) } }
+    let roster = Roster {
+        agents: []
+        accounts: []
+        served_models: catalog.served_models.clone()
+        hosts
+        unoffered: std.BTreeMap.new()
+        catalog_models: std.BTreeMap.new()
+        turned_off: []
+        warnings: merged.warnings.clone()
+    }
+    for account in merged.accounts { if turn_off(mut roster, account) { add_account(mut roster, account, catalog)? } }
+    for agent in catalog.agents {
+        for (harness, model) in agent.entry.models.entries_cloned() {
+            let known = roster.catalog_models.get_cloned(harness) ?? []
+            known.push(model.clone())
+            roster.catalog_models.insert(harness.clone(), known)
+        }
+        if roster.agent(agent.name) is .None {
+            let harnesses = catalog.harness_names().filter { name => agent.entry.models.contains(name) }
+            roster.unoffered.insert(agent.name.clone(), harnesses)
+        }
+    }
+    roster
+}
+
+/// Notes what `account`'s entry turns off, and whether the account itself is still on.
+priv fn turn_off(mut roster: Roster, account: MergedAccount) -> bool {
+    let name = account.definition.entry.name
+    let offers = offered_by(account.definition.entry)
+    let switches = account.switches.entry
+    let origin = account.switches.origin
+    for agent in switches.disabled_agents {
+        if !offers.contains(agent) {
+            roster.warnings.push(.TurnsOffWhatItDoesntOffer {
+                origin: origin.clone()
+                account: name.clone()
+                agent: agent.clone()
+                offers: offers.clone()
+            })
+        }
+    }
+    let disabled = switches.disabled_agents.filter { agent => offers.contains(agent) }
+    if !switches.enabled {
+        let all = TurnOff { account: name.clone(), by: .Enabled, origin: origin.clone() }
+        roster.turned_off.push(Switched { turn_off: all, agents: offers })
+    } else if !disabled.is_empty() {
+        let some = TurnOff { account: name.clone(), by: .DisabledAgents, origin: origin.clone() }
+        roster.turned_off.push(Switched { turn_off: some, agents: disabled })
+    }
+    switches.enabled
+}
+
+/// Adds an account that's turned on, and a route for each agent it offers.
+priv fn add_account(mut roster: Roster, account: MergedAccount, catalog: Catalog) fails { RosterError } {
+    let definition = account.definition
+    let entry = definition.entry
+    let disabled = account.switches.entry.disabled_agents
+    let subject = Subject.Account(entry.name.clone())
+    let name = AccountName.parse(entry.name) catch {
+        InvalidName { .. } => fail definition.invalid(subject, NAME_PROBLEM)
+    }
+    if entry.max_runs == .Some(0) {
+        fail definition.invalid(subject, "has max_runs 0, so it could never run anything")
+    }
+    let harness: Option<Harness> = .None
+    if entry.harness is .Some(named) {
+        harness = .Some(catalog.runs_in(named) catch { Problem { text } => fail definition.invalid(subject, text) })
+    }
+    let offered: Vec<AgentName> = []
+    for listed in entry.agents {
+        if !disabled.contains(listed) {
+            let agent = catalog_offer(listed, name, definition, harness, catalog, offered)?
+            offered.push(agent.name.clone())
+            add_offer(mut roster, agent)
+        }
+    }
+    for own in entry.agent {
+        if !disabled.contains(own.name) {
+            let agent = own_offer(own, name, entry, catalog, offered) catch {
+                Problem { text } => fail definition.invalid(.Agent(own.name.clone()), text)
+            }
+            offered.push(agent.name.clone())
+            add_offer(mut roster, agent)
+        }
+    }
+    roster.accounts.push(Account {
+        name
+        harness
+        max_runs: entry.max_runs
+        models_url: entry.models_url.clone()
+        env: entry.env.clone()
+        args: entry.args.clone()
+        source: source_of(definition.origin)
+        agents: offered
+    })
+}
+
+/// Adds an agent as one more account offers it: only its route when an earlier account already said
+/// what the agent is.
+priv fn add_offer(mut roster: Roster, offered: Agent) {
+    match roster.agents.find_index({ agent => agent.name == offered.name }) {
+        .Some(i) => roster.agents[i].routes.rest.push(offered.routes.first.clone())
+        .None => roster.agents.push(offered.clone())
+    }
+}
+
+/// The catalog agent that `account`, called `account_name`, lists as `listed`, as the account offers
+/// it, in its `harness`. `offered` are the agents the account already offers.
+priv fn catalog_offer(
+    listed: str,
+    account_name: AccountName,
+    account: Sourced<AccountEntry>,
+    harness: Option<Harness>,
+    catalog: Catalog,
+    offered: Vec<AgentName>
+) -> Agent fails { RosterError } {
+    let subject = Subject.Account(account.entry.name.clone())
+    let .Some(runs_in) = harness else {
+        fail account.invalid(subject, "offers `$listed` but names no harness to run it in")
+    }
+    let .Some(agent) = catalog.agent(listed) else {
+        let known = catalog.agents.map { agent => "${agent.name}" }
+        fail account.invalid(subject, with_choices("offers `$listed`, which isn't in the catalog", known))
+    }
+    let entry = agent.entry
+    let .Some(model) = entry.models.get_cloned(runs_in.name()) else {
+        if account.origin is .BuiltIn && agent.origin is .User(_) {
+            // The user's entry dropped the model a built-in account runs it on.
+            let offers = "but account `${account.entry.name}` of the built-in roster offers it"
+            fail RosterError {
+                origin: agent.origin.clone()
+                subject: .Agent(listed.clone())
+                problem: "has no $runs_in model, $offers"
+            }
+        }
+        fail account.invalid(subject, "offers `$listed`, which the catalog has no $runs_in model for")
+    }
+    if offered.contains(agent.name) { fail account.invalid(subject, "offers `$listed` twice") }
+    Agent {
+        name: agent.name.clone()
+        description: entry.description.clone()
+        best_for: entry.best_for.clone()
+        benchmark: agent.benchmark.clone()
+        fallback: .None
+        defined_by: .Catalog
+        routes: Routes.only(Route {
+            agent: agent.name.clone()
+            account: account_name.clone()
+            harness: runs_in.clone()
+            model
+            effort: .None
+            efforts: entry.efforts.get_cloned(runs_in.name()) ?? runs_in.efforts()
+            env: account.entry.env.clone()
+            args: account.entry.args.clone()
+        })
+    }
+}
+
+/// The agent `own` as `account`, which defines it and is called `account_name`, offers it. `offered`
+/// are the agents the account already offers.
+priv fn own_offer(
+    own: OwnAgent,
+    account_name: AccountName,
+    account: AccountEntry,
+    catalog: Catalog,
+    offered: Vec<AgentName>
+) -> Agent fails { Problem } {
+    let name = agent_name(own.name)?
+    if is_blank(own.model) { fail Problem { text: "needs a model" } }
+    if is_blank(own.description) { fail Problem { text: NO_DESCRIPTION } }
+    if catalog.agent(own.name) is .Some(_) {
+        let offer = "offer that agent with `agents = [\"$name\"]` on account `$account_name`"
+        fail Problem { text: "has a catalog agent's name; $offer" }
+    }
+    let harness = match (own.harness.clone(), account.harness.clone()) {
+        (.Some(named), _) => catalog.runs_in(named)?
+        (.None, .Some(named)) => catalog.runs_in(named)?
+        (.None, .None) => fail Problem { text: "names no harness, and its account doesn't either" }
+    }
+    if offered.contains(name) { fail Problem { text: "is offered twice by account `$account_name`" } }
+    check_efforts(own.efforts.clone() ?? [], harness)?
+    let efforts = own.efforts.clone() ?? harness.efforts()
+    if own.effort is .Some(effort) && !efforts.contains(effort) {
+        fail Problem { text: "has effort `$effort`, but takes ${effort_phrase(efforts)}" }
+    }
+    let benchmark = catalog.benchmark(own.benchmark)?
+    let env = account.env.clone()
+    for (key, value) in own.env.entries_cloned() { env.insert(key.clone(), value.clone()) }
+    let args = account.args.clone()
+    args.append_cloned(own.args)
+    Agent {
+        name: name.clone()
+        description: own.description.clone()
+        best_for: own.best_for.clone()
+        benchmark
+        fallback: .None
+        defined_by: .Account
+        routes: Routes.only(Route {
+            agent: name
+            account: account_name.clone()
+            harness
+            model: own.model.clone()
+            effort: own.effort
+            efforts
+            env
+            args
+        })
+    }
+}
+
+/// Fallbacks name agents from the whole roster, built-in ones included, so they're checked once
+/// every account is in.
+priv fn set_fallbacks(mut roster: Roster, fallbacks: std.BTreeMap<str, Sourced<str>>) fails { RosterError } {
+    for (name, sourced) in fallbacks.entries_cloned() {
+        let subject = Subject.Agent(name.clone())
+        let named: Option<Origin> = .Some(sourced.origin.clone())
+        let fallback = roster.check_fallback(name, sourced.entry) catch {
+            error => fail sourced.invalid(subject, fallback_reason(error, named))
+        }
+        let _ = roster.find_agent(name) catch {
+            no_agent => fail sourced.invalid(subject, "has a fallback, but ${no_agent_reason(no_agent, named)}")
+        }
+        for i in 0..roster.agents.len() {
+            if roster.agents[i].name.text == name { roster.agents[i].fallback = .Some(fallback.name.clone()) }
+        }
+    }
+}
+
+/// An agent's name as a roster file has it, or what's wrong with it.
+priv fn agent_name(text: str) -> AgentName fails { Problem } {
+    let name = AgentName.parse(text) catch { InvalidName { .. } => fail Problem { text: NAME_PROBLEM } }
+    if text == FORWARD { fail Problem { text: "can't be called `$FORWARD`, the generic forwarder's name" } }
+    name
+}
+
+/// Refuses the first effort a model is listed as taking in `harness` that its harness doesn't take.
+priv fn check_efforts(listed: Vec<Effort>, harness: Harness) fails { Problem } {
+    let supported = harness.efforts()
+    for effort in listed {
+        if !supported.contains(effort) {
+            fail Problem { text: "takes effort `$effort` in $harness, which takes ${effort_phrase(supported)}" }
+        }
+    }
+}
+
+/// Whether `text` is a date on the calendar, YYYY-MM-DD.
+priv fn is_date(text: str) -> bool {
+    if text.len() != 10 || text.byte(4) != '-' || text.byte(7) != '-' { return false }
+    let .Some(year) = digits_in(text, 0, 4) else { return false }
+    let .Some(month) = digits_in(text, 5, 7) else { return false }
+    let .Some(day) = digits_in(text, 8, 10) else { return false }
+    let is_leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    let days: u64 = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+        4 | 6 | 9 | 11 => 30
+        2 => if is_leap { 29 } else { 28 }
+        _ => return false
+    }
+    day >= 1 && day <= days
+}
+
+/// The number the digits from `from` to `to` write, if they're all digits.
+priv fn digits_in(text: str, from: u64, to: u64) -> Option<u64> {
+    let n: u64 = 0
+    for i in from..to {
+        let b = text.byte(i)
+        if !is_digit(b) { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    .Some(n)
+}

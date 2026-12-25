@@ -1,0 +1,238 @@
+// Which routes a run may take, and every reason to refuse one that the roster, the environment and
+// the call's options give between them.
+namespace domain
+
+/// The options of a call that decide which routes its run may take, or that it's refused.
+pub struct Request {
+    /// As the caller typed it, like `account` and the fallback.
+    pub agent: str
+    pub model: Option<str>
+    pub effort: Option<Effort>
+    pub access: Access
+    pub worktree: bool
+    pub resume: Option<str>
+    pub account: Option<str>
+    pub fallback: FallbackChoice
+}
+
+/// Which agent takes the run over when none of its agent's routes can.
+@derive(Eq)
+pub enum FallbackChoice {
+    /// The one the roster gives the agent, if any.
+    Roster
+    Agent(str)
+    None
+}
+
+/// Why a run can't start with the options its call gives.
+@derive(Eq)
+pub enum Refusal {
+    NoAgent(NoAgent)
+    NoAccount(NoAccount)
+    /// `offered_by` are the accounts that do offer it, in account order. `turned_off` is set when
+    /// this one offers it but turned it off.
+    AccountDoesntOffer {
+        account: AccountName
+        agent: AgentName
+        offered_by: Vec<AccountName>
+        turned_off: Option<TurnOff>
+    }
+    /// A session is on one account, and the agent has routes through several.
+    ResumeNeedsAccount { agent: AgentName, accounts: Vec<AccountName> }
+    /// None of the routes the run could take takes the effort asked for.
+    EffortNotTaken { agent: AgentName, routes: Vec<RouteEfforts> }
+    CantResume { agent: AgentName, harness: Harness }
+    Fallback { agent: AgentName, error: FallbackError }
+    UnsetVar(UnsetRoute)
+    /// The call gives an option whose value says nothing.
+    Blank(Blank)
+    WorktreeNeedsWrite
+    WorktreeWithResume
+    FallbackWithResume
+}
+
+/// An option of a run whose value names something, so can't be blank.
+@derive(Copy, Eq)
+pub enum Blank { Model, Resume }
+
+/// A variable the route of `agent` on `account` needs that isn't set.
+@derive(Eq)
+pub struct UnsetRoute {
+    pub agent: AgentName
+    pub account: AccountName
+    pub var: UnsetVar
+    /// What the route is to the run.
+    pub role: RouteRole
+}
+
+/// The efforts one route takes.
+@derive(Eq)
+pub struct RouteEfforts { pub account: AccountName, pub harness: Harness, pub takes: Vec<Effort> }
+
+/// What a route that needs an unset variable is to the run, which decides how the run can go ahead
+/// without it.
+@derive(Eq)
+pub enum RouteRole {
+    /// The route the run tries first: the run needs it.
+    First
+    /// Another route of the agent, which a run pinned to `first_account` leaves out.
+    Later { first_account: AccountName }
+    /// A route of the fallback of agent `of`.
+    Fallback { of: AgentName, named_by: NamedBy }
+}
+
+/// Where a run's fallback was named, which decides what runs without it.
+@derive(Copy, Eq)
+pub enum NamedBy {
+    /// The call alone: without it, the run takes the roster's fallback, if any.
+    Call
+    /// The roster, whether or not the call names the same agent.
+    Roster
+}
+
+/// A route a run may take.
+@derive(Eq)
+pub struct PlannedRoute {
+    pub route: Route
+    /// The route's, with its variables expanded, so a missing one is reported before anything
+    /// starts and the run names the model its harness really gets.
+    pub model: str
+}
+
+/// The agent of a run, and the routes the run may take, in the order it tries them.
+@derive(Eq)
+pub struct Plan { pub agent: Agent, pub routes: Vec<PlannedRoute> }
+
+/// The agent a run may switch to, and where it was named.
+priv struct NamedFallback { agent: Agent, named_by: NamedBy }
+
+/// The plan of the run `request` asks for.
+pub fn Roster.plan(r: Roster, env: Env, request: Request) -> Plan fails { Refusal } {
+    if says_nothing(request.model) { fail Refusal.Blank(.Model) }
+    if says_nothing(request.resume) { fail Refusal.Blank(.Resume) }
+    let resumes = request.resume is .Some(_)
+    if request.worktree && request.access != .Write { fail Refusal.WorktreeNeedsWrite }
+    if request.worktree && resumes { fail Refusal.WorktreeWithResume }
+    // A resumed session lives in its own harness, where no other agent can pick it up.
+    if resumes && request.fallback is .Agent(_) { fail Refusal.FallbackWithResume }
+    let agent = r.find_agent(request.agent) catch { no_agent => fail Refusal.NoAgent(no_agent) }
+    let own = own_routes(r, agent, request)?
+    let routes = plan_own(own, env) catch { unset => fail Refusal.UnsetVar(unset) }
+    let harness = own.first.harness
+    if resumes && !harness.can_resume() {
+        fail Refusal.CantResume { agent: agent.name.clone(), harness: harness.clone() }
+    }
+    if asked_fallback(r, agent, request)? is .Some(fallback) {
+        let more = plan_fallback(agent, fallback, env) catch { unset => fail Refusal.UnsetVar(unset) }
+        routes.append_cloned(more)
+    }
+    Plan { agent, routes }
+}
+
+/// The routes a run of `agent`, one of the roster's, tries when the call gives no options, or why
+/// it's refused, as `plan` answers that call.
+pub fn Roster.plan_bare(r: Roster, agent: Agent, env: Env) -> Vec<PlannedRoute> fails { UnsetRoute } {
+    let routes = plan_own(agent.routes, env)?
+    if roster_fallback(r, agent) is .Some(fallback) { routes.append_cloned(plan_fallback(agent, fallback, env)?) }
+    routes
+}
+
+priv fn says_nothing(value: Option<str>) -> bool {
+    match value {
+        .Some(text) => is_blank(text)
+        .None => false
+    }
+}
+
+/// An agent's own routes, planned. The run is refused when any of them needs a variable that isn't
+/// set, and the first that does says why.
+priv fn plan_own(own: Routes<Route>, env: Env) -> Vec<PlannedRoute> fails { UnsetRoute } {
+    let planned: Vec<PlannedRoute> = [plan_route(own.first, env, .First)?]
+    for route in own.rest {
+        planned.push(plan_route(route, env, .Later { first_account: own.first.account.clone() })?)
+    }
+    planned
+}
+
+/// The routes of the fallback of `agent`, planned, and refused as its own are. The fallback's own
+/// fallback isn't followed: a run switches agent once.
+priv fn plan_fallback(agent: Agent, fallback: NamedFallback, env: Env) -> Vec<PlannedRoute> fails { UnsetRoute } {
+    let planned: Vec<PlannedRoute> = []
+    for route in fallback.agent.routes.all() {
+        let role = RouteRole.Fallback { of: agent.name.clone(), named_by: fallback.named_by }
+        planned.push(plan_route(route, env, role)?)
+    }
+    planned
+}
+
+priv fn plan_route(route: Route, env: Env, role: RouteRole) -> PlannedRoute fails { UnsetRoute } {
+    let resolved = route.resolve(env) catch {
+        unset => fail UnsetRoute {
+            agent: route.agent.clone()
+            account: route.account.clone()
+            var: unset
+            role: role.clone()
+        }
+    }
+    PlannedRoute { route: route.clone(), model: resolved.model.clone() }
+}
+
+priv fn roster_fallback(roster: Roster, agent: Agent) -> Option<NamedFallback> {
+    let .Some(name) = agent.fallback else { return .None }
+    let .Some(fallback) = roster.agent(name) else { return .None }
+    .Some(NamedFallback { agent: fallback.clone(), named_by: .Roster })
+}
+
+/// The fallback the run may switch to, and where it was named.
+priv fn asked_fallback(roster: Roster, agent: Agent, request: Request) -> Option<NamedFallback> fails { Refusal } {
+    match request.fallback {
+        .Agent(name) => {
+            let fallback = roster.check_fallback(agent.name.text, name) catch {
+                error => fail Refusal.Fallback { agent: agent.name.clone(), error }
+            }
+            let named_by: NamedBy = if agent.fallback == .Some(fallback.name.clone()) { .Roster } else { .Call }
+            .Some(NamedFallback { agent: fallback, named_by })
+        }
+        // A resumed session leaves the roster's fallback out, too.
+        .Roster => if request.resume is .None { roster_fallback(roster, agent) } else { .None }
+        .None => .None
+    }
+}
+
+/// The routes of `agent`, one of the roster's, that the run may take.
+priv fn own_routes(roster: Roster, agent: Agent, request: Request) -> Routes<Route> fails { Refusal } {
+    let routes = agent.routes.clone()
+    if request.account is .Some(typed) {
+        let account = roster.find_account(typed) catch { no_account => fail Refusal.NoAccount(no_account) }
+        let .Some(on_account) = routes.filter({ route => route.account == account.name }) else {
+            fail Refusal.AccountDoesntOffer {
+                account: account.name.clone()
+                agent: agent.name.clone()
+                offered_by: accounts_of(routes)
+                turned_off: roster.turned_off_on(account.name, agent.name)
+            }
+        }
+        routes = on_account.clone()
+    }
+    if request.resume is .Some(_) && !routes.rest.is_empty() {
+        fail Refusal.ResumeNeedsAccount { agent: agent.name.clone(), accounts: accounts_of(routes) }
+    }
+    // A chosen model belongs to one route's harness.
+    if request.model is .Some(_) { routes.rest.clear() }
+    let .Some(effort) = request.effort else { return routes }
+    let .Some(taking) = routes.filter({ route => route.efforts.contains(effort) }) else {
+        let efforts = routes.all().map { route =>
+            RouteEfforts {
+                account: route.account.clone()
+                harness: route.harness.clone()
+                takes: route.efforts.clone()
+            }
+        }
+        fail Refusal.EffortNotTaken { agent: agent.name.clone(), routes: efforts }
+    }
+    taking.clone()
+}
+
+priv fn accounts_of(routes: Routes<Route>) -> Vec<AccountName> {
+    routes.all().map { route => route.account.clone() }
+}

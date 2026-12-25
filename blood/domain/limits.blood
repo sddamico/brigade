@@ -1,0 +1,678 @@
+// What brigade remembers about each account between runs: whether it's limited and until when, and
+// how close the harness last said it was to a limit. Runs on a limited account end or wait without
+// spending a call.
+//
+// Where a rule asks `alive`, it's whether a run probing a backoff is still going.
+namespace domain
+
+/// How long an account whose harness gave no reset time counts as limited before brigade lets one
+/// run try it again. Each try that's limited too doubles it, up to the cap.
+pub const FIRST_BACKOFF_SECS: u64 = 1_800
+priv const MAX_BACKOFF_SECS: u64 = 28_800
+
+@derive(Eq)
+pub struct AccountState {
+    /// A limit on the whole account, which only a harness that says so sets: Claude Code's
+    /// five-hour and seven-day windows, and a ChatGPT plan's limit.
+    pub limit: Option<Limit>
+    /// Limits on one model, by model id. Usage can run out for one model and not another, as when
+    /// agy credits still cover a cheaper model.
+    pub models: std.BTreeMap<str, Limit>
+    pub usage: Option<Usage>
+    /// The quotas the harness last reported; None until brigade is asked to read them.
+    pub quotas: Option<QuotaReading>
+    /// The models the account's server said it had loaded, when last asked.
+    pub serving: Vec<str>
+}
+
+/// An account brigade remembers nothing of.
+pub fn AccountState.new() -> AccountState {
+    AccountState { limit: .None, models: std.BTreeMap.new(), usage: .None, quotas: .None, serving: [] }
+}
+
+/// An account's quotas as its harness reported them at `read_at`.
+@derive(Eq)
+pub struct QuotaReading { pub read_at: u64, pub quotas: Vec<Quota> }
+
+/// Whether the quota with the least room, of those `on` picks out, reset after `since` and by
+/// `now`. That quota is the likeliest one behind a limit hit at `since`. Of several with as little
+/// room, all of them.
+priv fn QuotaReading.fullest_has_reset(r: QuotaReading, on: Covers -> bool, since: u64, now: u64) -> bool {
+    let fullest: Option<f64> = .None
+    for quota in r.quotas {
+        if on(quota.covers) && (fullest is .None || quota.used > (fullest ?? 0.0)) { fullest = .Some(quota.used) }
+    }
+    let .Some(most_used) = fullest else { return false }
+    for quota in r.quotas {
+        if on(quota.covers) && quota.used >= most_used {
+            let has_reset = match quota.resets_at {
+                .Some(at) => since < at && at <= now
+                .None => false
+            }
+            if !has_reset { return false }
+        }
+    }
+    true
+}
+
+/// What a limit is on: the whole account, or one model on it.
+@derive(Eq, Ord)
+pub enum Scope { Account, Model(str) }
+
+/// The models a quota covers.
+@derive(Eq)
+pub enum Covers {
+    All
+    /// By the model ids runs name them by, where the roster has one, and otherwise by the harness's
+    /// names for them.
+    Models(Vec<str>)
+}
+
+pub fn Covers.is_all(c: Covers) -> bool { c is .All }
+
+pub fn Covers.includes(c: Covers, model: str) -> bool {
+    match c {
+        .All => true
+        .Models(models) => {
+            for named in models { if covers_model(named, model) { return true } }
+            false
+        }
+    }
+}
+
+/// The scopes a quota covering these models limits: the whole account, or each of `routed` it
+/// covers and each model it names that none of `routed` is.
+priv fn Covers.scopes(c: Covers, routed: Vec<str>) -> Vec<Scope> {
+    match c {
+        .All => [.Account]
+        .Models(models) => {
+            let scopes: Vec<Scope> = []
+            for model in routed { if c.includes(model) { scopes.push(.Model(model.clone())) } }
+            for named in models {
+                let on_a_route = false
+                for model in routed { if covers_model(named, model) { on_a_route = true } }
+                if !on_a_route { scopes.push(.Model(named.clone())) }
+            }
+            scopes
+        }
+    }
+}
+
+/// What a quota covering these models limits, for a run on `model`.
+priv fn Covers.scope(c: Covers, model: str) -> Scope {
+    match c {
+        .All => .Account
+        .Models(_) => .Model(model.clone())
+    }
+}
+
+pub const FIVE_HOURS_MINS: u64 = 300
+pub const WEEK_MINS: u64 = 10_080
+
+/// The length of a quota's or usage report's window, as the harness gave it.
+@derive(Eq)
+pub enum Window {
+    Minutes(u64)
+    /// The harness's own word for it, such as agy's "weekly".
+    Named(str)
+    /// The harness gave none apart from the quota's name.
+    Unnamed
+}
+
+/// A usage window a set of models on an account share, as the harness reports it: Claude Code's
+/// weekly windows, agy's model groups, Codex's five-hour and weekly limits.
+@derive(Eq)
+pub struct Quota {
+    /// The harness's name for the window, model group or limit.
+    pub name: str
+    pub window: Window
+    /// The share of the window used, from 0 to 1.
+    pub used: f64
+    pub resets_at: Option<u64>
+    pub covers: Covers
+}
+
+/// The quota with each model it covers named by the one of `ids` that is the same model spelled
+/// another way, so what it holds back is named as runs name it.
+pub fn Quota.naming_models_by(q: Quota, ids: Vec<str>) -> Quota {
+    match q.covers {
+        .All => q.clone()
+        .Models(models) => {
+            let renamed = models.map { named => id_of(named, ids) }
+            Quota { covers: .Models(renamed), ..q.clone() }
+        }
+    }
+}
+
+priv fn id_of(named: str, ids: Vec<str>) -> str {
+    for id in ids { if is_same_model(named, id) { return id.clone() } }
+    named.clone()
+}
+
+/// When a used-up quota stops holding runs back: when it resets, or when the harness gave no reset
+/// time, a backoff after brigade read it. None for one that has room or holds nothing any more.
+priv fn Quota.lifts(q: Quota, read_at: u64, now: u64) -> Option<Lifts> {
+    if !(q.used >= 1.0) { return .None }
+    match q.resets_at {
+        .Some(at) => if at > now { .Some(.Until(at)) } else { .None }
+        .None => {
+            let at = read_at.saturating_add(FIRST_BACKOFF_SECS)
+            if at > now { .Some(.RetryAt(at)) } else { .None }
+        }
+    }
+}
+
+/// The limit a used-up quota puts on `scope`, while it holds runs back.
+priv fn Quota.hold(q: Quota, scope: Scope, read_at: u64, now: u64) -> Option<LimitInEffect> {
+    let .Some(lifts) = q.lifts(read_at, now) else { return .None }
+    let used_up = UsedUp { name: q.name.clone(), window: q.window.clone() }
+    .Some(LimitInEffect { scope: scope.clone(), since: read_at, cause: .Quota(used_up), lifts })
+}
+
+/// Whether a quota's name for a model covers the model id a route or run uses: its words appear in
+/// the id in order.
+priv fn covers_model(named: str, model: str) -> bool { words_left_over(named, model).is_some() }
+
+/// Whether a quota's name for a model is the model id, spelled another way. agy's "Claude Opus 5.5"
+/// is its `claude-opus-5-5`, and since agy 1.6.1 its "Gemini Neon" is `gemini-4-neon`, so an id may
+/// also carry the generation the name leaves out.
+priv fn is_same_model(named: str, id: str) -> bool {
+    let .Some(left) = words_left_over(named, id) else { return false }
+    for word in left {
+        for i in 0..word.len() { if !is_digit(word.byte(i)) { return false } }
+    }
+    true
+}
+
+/// The words of `id` that `named` leaves out, when all of named's words are in id in order.
+priv fn words_left_over(named: str, id: str) -> Option<Vec<str>> {
+    let id_words = model_words(id)
+    let left: Vec<str> = []
+    let at: u64 = 0
+    for word in model_words(named) {
+        while at < id_words.len() && id_words[at] != word {
+            left.push(id_words[at].clone())
+            at += 1
+        }
+        if at == id_words.len() { return .None }
+        at += 1
+    }
+    for i in at..id_words.len() { left.push(id_words[i].clone()) }
+    .Some(left)
+}
+
+priv fn model_words(name: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..name.len() + 1 {
+        if i == name.len() || is_word_break(name.byte(i)) {
+            if i > from { words.push(name[from..i].lower()) }
+            from = i + 1
+        }
+    }
+    words
+}
+
+priv fn is_word_break(b: u8) -> bool { b == ' ' || b == '-' || b == '.' || b == '_' }
+
+/// Whether a run on a route would start now, and if not, what holds it back.
+@derive(Eq)
+pub enum Availability {
+    Free
+    /// Its account is running as many runs as it takes.
+    Full { max_runs: u32 }
+    Limited(LimitInEffect)
+}
+
+/// A limit or used-up quota holding runs back now.
+@derive(Eq)
+pub struct LimitInEffect { pub scope: Scope, pub since: u64, pub cause: Cause, pub lifts: Lifts }
+
+/// What a limit in effect comes from.
+@derive(Eq)
+pub enum Cause {
+    /// A limit a run hit, in the harness's own words.
+    Message(str)
+    /// A quota the harness reported as used up when brigade read it.
+    Quota(UsedUp)
+}
+
+/// The quota a limit in effect comes from, by the harness's name for it and its window.
+@derive(Eq)
+pub struct UsedUp { pub name: str, pub window: Window }
+
+/// When a limit in effect lets runs through again, as far as brigade knows.
+@derive(Eq)
+pub enum Lifts {
+    /// When the harness said it resets.
+    Until(u64)
+    /// With no reset time, when brigade lets one run try it again.
+    RetryAt(u64)
+    /// The run trying it now that its backoff ran out. Brigade holds the rest until that run ends.
+    Probe(RunId)
+}
+
+/// Whether `a` lifts after `b`. A probe is a run going now, so a limit with a time still ahead
+/// outlasts it.
+priv fn Lifts.is_after(a: Lifts, b: Lifts) -> bool {
+    let .Some(a_at) = a.at() else { return false }
+    let .Some(b_at) = b.at() else { return true }
+    a_at > b_at
+}
+
+/// The time set for it to let runs through; None while a probe tries it.
+priv fn Lifts.at(l: Lifts) -> Option<u64> {
+    match l {
+        .Until(at) => .Some(at)
+        .RetryAt(at) => .Some(at)
+        .Probe(_) => .None
+    }
+}
+
+/// Of the limits holding one run back, the one that lifts last, which is how long the run is held:
+/// the latest time, and the first of those with the same one.
+priv fn lifting_last(held: Vec<LimitInEffect>) -> Option<LimitInEffect> {
+    if held.is_empty() { return .None }
+    let last: u64 = 0
+    for i in 1..held.len() { if held[i].lifts.is_after(held[last].lifts) { last = i } }
+    .Some(held[last].clone())
+}
+
+/// Of the limits in `held`, the one on each scope that lifts last, in the order the scopes first
+/// come in.
+priv fn lifting_last_on_each_scope(held: Vec<LimitInEffect>) -> Vec<LimitInEffect> {
+    let lasting: Vec<LimitInEffect> = []
+    for limit in held {
+        match lasting.find_index({ other => other.scope == limit.scope }) {
+            .Some(i) => {
+                let outlasts = limit.lifts.is_after(lasting[i].lifts)
+                if outlasts { lasting[i] = limit.clone() }
+            }
+            .None => lasting.push(limit.clone())
+        }
+    }
+    lasting
+}
+
+/// What a clear forgot that was holding runs back or reading as used up.
+@derive(Copy, Eq)
+pub struct Forgot {
+    pub limits: u64
+    pub quotas: u64
+    /// The harness's usage report said its window was used up.
+    pub used_up_window: bool
+}
+
+/// The quotas as last read, less any that have reset since: their use then says nothing about now.
+pub fn AccountState.current_quotas(s: AccountState, now: u64) -> Vec<Quota> {
+    let .Some(reading) = s.quotas else { return [] }
+    reading.quotas.filter { quota => !is_past(quota.resets_at, now) }
+}
+
+/// The harness's latest usage report, unless its window has reset since: what it said of that
+/// window says nothing about the one after.
+pub fn AccountState.current_usage(s: AccountState, now: u64) -> Option<Usage> {
+    match s.usage {
+        .Some(usage) if !is_past(usage.resets_at, now) => .Some(usage.clone())
+        _ => .None
+    }
+}
+
+priv fn is_past(at: Option<u64>, now: u64) -> bool {
+    match at {
+        .Some(passes) => passes <= now
+        .None => false
+    }
+}
+
+/// Whether a run on `model` would start now: held by what `holding` gives, and otherwise full once
+/// the account has `max_runs` running. `running` counts the account's running runs, which reads
+/// every run, so it's only called for an account with `max_runs`.
+pub fn AccountState.availability(
+    s: AccountState,
+    model: str,
+    asking: Option<RunId>,
+    running: () -> u64,
+    max_runs: Option<u32>,
+    now: u64,
+    alive: RunId -> bool
+) -> Availability {
+    if s.holding(model, asking, now, alive) is .Some(limit) { return .Limited(limit.clone()) }
+    if max_runs is .Some(max) && running() >= max { return .Full { max_runs: max } }
+    .Free
+}
+
+/// What holds a run on `model` back now: a limit on the account or on the model, or a used-up quota
+/// covering it. Of several at once, the one that lifts last. `asking` is the run that asks, which a
+/// probe it is itself doesn't hold back; readers that aren't a run pass None.
+pub fn AccountState.holding(
+    s: AccountState,
+    model: str,
+    asking: Option<RunId>,
+    now: u64,
+    alive: RunId -> bool
+) -> Option<LimitInEffect> {
+    let held: Vec<LimitInEffect> = []
+    if s.limit is .Some(limit) { push_some(mut held, limit.hold(.Account, asking, now, alive)) }
+    if s.models.get_cloned(model) is .Some(limit) {
+        push_some(mut held, limit.hold(.Model(model.clone()), asking, now, alive))
+    }
+    if s.quotas is .Some(reading) {
+        for quota in reading.quotas {
+            if quota.covers.includes(model) {
+                push_some(mut held, quota.hold(quota.covers.scope(model), reading.read_at, now))
+            }
+        }
+    }
+    lifting_last(held)
+}
+
+/// The limit holding the whole account back now, if one does: its own, or a used-up quota on every
+/// model, whichever lifts last.
+pub fn AccountState.account_limit(s: AccountState, now: u64, alive: RunId -> bool) -> Option<LimitInEffect> {
+    let held: Vec<LimitInEffect> = []
+    if s.limit is .Some(limit) { push_some(mut held, limit.hold(.Account, .None, now, alive)) }
+    if s.quotas is .Some(reading) {
+        for quota in reading.quotas {
+            if quota.covers.is_all() { push_some(mut held, quota.hold(.Account, reading.read_at, now)) }
+        }
+    }
+    lifting_last(held)
+}
+
+priv fn push_some(mut held: Vec<LimitInEffect>, limit: Option<LimitInEffect>) {
+    if limit is .Some(one) { held.push(one.clone()) }
+}
+
+/// Marks `run` as the probe of each backoff limit on `model` or the account that has run out, so
+/// other runs wait for how it goes. For a caller that got `Free` and starts.
+pub fn AccountState.claim_probe(mut s: AccountState, model: str, run: RunId, now: u64) {
+    if s.limit.clone() is .Some(limit) { s.limit = .Some(limit.claimed(run, now)) }
+    if s.models.get_cloned(model) is .Some(limit) { s.models.insert(model.clone(), limit.claimed(run, now)) }
+}
+
+/// Lets go of every limit `run` was probing, once its attempt has ended, so the next run may try
+/// them.
+pub fn AccountState.release_probe(mut s: AccountState, run: RunId) {
+    if s.limit.clone() is .Some(limit) { s.limit = .Some(limit.released(run)) }
+    for (model, limit) in s.models.entries_cloned() { s.models.insert(model.clone(), limit.released(run)) }
+}
+
+/// What holds runs back now on each scope, judged apart from the others, so a limit on the account
+/// doesn't hide one on a model: the account's limit, each model's limit, and each used-up quota.
+/// `routed` is the models the account's routes use. A quota's hold on one of them goes by that model
+/// id, and on any other model, which a run reaches by choosing it, by the quota's name for it. Of
+/// several on one scope, the one that lifts last.
+pub fn AccountState.in_effect(
+    s: AccountState,
+    routed: Vec<str>,
+    now: u64,
+    alive: RunId -> bool
+) -> Vec<LimitInEffect> {
+    let held: Vec<LimitInEffect> = []
+    if s.limit is .Some(limit) { push_some(mut held, limit.hold(.Account, .None, now, alive)) }
+    for (model, limit) in s.models.entries_cloned() {
+        push_some(mut held, limit.hold(.Model(model.clone()), .None, now, alive))
+    }
+    if s.quotas is .Some(reading) {
+        for quota in reading.quotas {
+            for scope in quota.covers.scopes(routed) { push_some(mut held, quota.hold(scope, reading.read_at, now)) }
+        }
+    }
+    lifting_last_on_each_scope(held)
+}
+
+/// Records that a run hit a usage limit on `scope`, and returns it as it now holds runs back.
+/// `until` is the harness's reset time, later than `now`, if it gave one.
+pub fn AccountState.record_limit(
+    mut s: AccountState,
+    scope: Scope,
+    message: str,
+    until: Option<u64>,
+    now: u64
+) -> LimitInEffect {
+    let previous = match scope {
+        .Account => s.limit.clone()
+        .Model(model) => s.models.get_cloned(model)
+    }
+    let reset = match until {
+        .Some(at) => Reset.At(at)
+        .None => match previous {
+            .Some(limit) => limit.reset.hit_again(now)
+            .None => first_backoff(now)
+        }
+    }
+    // A hit after the earlier limit's reset time is a new limit: the one that reset is over.
+    let since = match previous {
+        .Some(limit) if !limit.reset.is_over(now) => limit.since
+        _ => now
+    }
+    let limit = Limit { since, last_hit: now, message: message.clone(), reset }
+    let in_effect = LimitInEffect {
+        scope: scope.clone()
+        since
+        cause: .Message(message.clone())
+        lifts: limit.reset.lifts()
+    }
+    match scope {
+        .Account => { s.limit = .Some(limit) }
+        .Model(model) => s.models.insert(model.clone(), limit)
+    }
+    in_effect
+}
+
+/// Records that a run on `model` got through an attempt that began at `started`, so neither the
+/// model nor the account is under a limit no run has hit since then. A limit a run hit since stays,
+/// even one that began earlier, as when a run going since before a backoff finds the limit while a
+/// probe tries it: the attempt was let through before that hit, and says nothing about it.
+pub fn AccountState.record_success(mut s: AccountState, model: str, started: u64) {
+    if s.limit.clone() is .Some(limit) && limit.last_hit < started { s.limit = .None }
+    if s.models.get_cloned(model) is .Some(limit) && limit.last_hit < started { let _ = s.models.remove(model) }
+}
+
+/// Keeps the usage an attempt on `model` that began at `started` reported when it ended without a
+/// limit. Not once a run hit a limit on the model or the account since: what the harness said of
+/// the account then is the newer word.
+pub fn AccountState.record_usage(mut s: AccountState, usage: Usage, model: str, started: u64) {
+    if s.limit is .Some(limit) && limit.last_hit >= started { return }
+    if s.models.get_cloned(model) is .Some(limit) && limit.last_hit >= started { return }
+    s.usage = .Some(usage.clone())
+}
+
+/// Whether reading the quotas again may end a limit on `model` or the account: one with no reset
+/// time, whose quota has reset since a run last hit it. Never so once `record_quotas` has kept a
+/// reading taken since.
+pub fn AccountState.wants_quotas(s: AccountState, model: str, now: u64) -> bool {
+    let .Some(reading) = s.quotas else { return false }
+    if s.limit is .Some(limit) && limit.outlasts_its_quota(reading, { covers => covers.is_all() }, now) {
+        return true
+    }
+    let .Some(limit) = s.models.get_cloned(model) else { return false }
+    limit.outlasts_its_quota(reading, { covers => covers.includes(model) }, now)
+}
+
+/// Keeps the quotas read at `now`, and ends each limit with no reset time they show to be over: the
+/// quota behind it, by the reading before, has reset since a run last hit the limit.
+pub fn AccountState.record_quotas(mut s: AccountState, quotas: Vec<Quota>, now: u64) {
+    let before = s.quotas.clone()
+    s.quotas = .Some(QuotaReading { read_at: now, quotas: quotas.clone() })
+    let .Some(reading) = before else { return }
+    if s.limit.clone() is .Some(limit) && ends(limit, quotas, reading, { covers => covers.is_all() }, now) {
+        s.limit = .None
+    }
+    for (model, limit) in s.models.entries_cloned() {
+        if ends(limit, quotas, reading, { covers => covers.includes(model) }, now) { let _ = s.models.remove(model) }
+    }
+}
+
+/// Whether `quotas`, just read, show that `limit` is over, given the reading `before` them.
+priv fn ends(limit: Limit, quotas: Vec<Quota>, before: QuotaReading, on: Covers -> bool, now: u64) -> bool {
+    let covered = false
+    for quota in quotas { if on(quota.covers) { covered = true } }
+    covered && limit.outlasts_its_quota(before, on, now)
+}
+
+/// Forgets every limit and every used-up quota still holding runs back, for a user who knows they're
+/// over, such as agy credits topped up. A limit that had lapsed goes too, but only what held runs
+/// back is counted: the rest was over already.
+pub fn AccountState.clear(mut s: AccountState, now: u64, alive: RunId -> bool) -> Forgot {
+    let limits: u64 = 0
+    if s.limit is .Some(limit) && limit.lifts(.None, now, alive) is .Some(_) { limits += 1 }
+    for (_, limit) in s.models.entries_cloned() { if limit.lifts(.None, now, alive) is .Some(_) { limits += 1 } }
+    s.limit = .None
+    s.models.clear()
+    // A report that the window is used up is the limit the user says is over.
+    let used_up_window = false
+    if s.current_usage(now) is .Some(usage) && usage.status == .Rejected { used_up_window = true }
+    if s.usage.clone() is .Some(usage) && usage.status == .Rejected { s.usage = .None }
+    let quotas: u64 = 0
+    if s.quotas.clone() is .Some(reading) {
+        let kept = reading.quotas.filter { quota => quota.lifts(reading.read_at, now) is .None }
+        quotas = reading.quotas.len() - kept.len()
+        s.quotas = .Some(QuotaReading { read_at: reading.read_at, quotas: kept })
+    }
+    Forgot { limits, quotas, used_up_window }
+}
+
+/// A usage limit a run hit, as brigade remembers it.
+@derive(Eq)
+pub struct Limit {
+    /// When a run first hit it.
+    pub since: u64
+    /// When a run last hit it: later than `since` once runs that were going when it began, or a
+    /// probe, found it again.
+    pub last_hit: u64
+    /// The harness's own message about the limit.
+    pub message: str
+    pub reset: Reset
+}
+
+/// When a limit stops holding runs back.
+@derive(Eq)
+pub enum Reset {
+    /// When the harness said the limit resets.
+    At(u64)
+    /// The harness gave no reset time, so brigade backs off for `secs` and then lets one run, the
+    /// probe, try the limit.
+    Backoff { retry_at: u64, secs: u64, probe: Option<RunId> }
+}
+
+priv fn first_backoff(now: u64) -> Reset {
+    .Backoff { retry_at: now.saturating_add(FIRST_BACKOFF_SECS), secs: FIRST_BACKOFF_SECS, probe: .None }
+}
+
+/// The reset of a limit that had this one, once a run hits it at `now` and the harness gives no
+/// reset time.
+priv fn Reset.hit_again(r: Reset, now: u64) -> Reset {
+    match r {
+        // The limit outlasted its backoff, whether the probe found out or a run that was already
+        // going.
+        .Backoff { retry_at, secs, .. } if now >= retry_at => {
+            let longer = std.num.min(secs.saturating_mul(2), MAX_BACKOFF_SECS)
+            .Backoff { retry_at: now.saturating_add(longer), secs: longer, probe: .None }
+        }
+        // Runs already going when the limit hit find it too; they don't move the retry.
+        .Backoff { retry_at, secs, .. } => .Backoff { retry_at, secs, probe: .None }
+        // A hit with no reset time may be another limit on the same scope, as Claude Code's
+        // seven-day window is while its five-hour one waits to reset. So the earlier reset time
+        // stays, but as the end of a backoff: one run tries before the rest go.
+        .At(at) if now < at => .Backoff { retry_at: at, secs: FIRST_BACKOFF_SECS, probe: .None }
+        .At(_) => first_backoff(now)
+    }
+}
+
+/// Whether the harness's reset time has passed.
+priv fn Reset.is_over(r: Reset, now: u64) -> bool {
+    match r {
+        .At(at) => now >= at
+        .Backoff { .. } => false
+    }
+}
+
+/// When the limit lets go, with no run trying it.
+priv fn Reset.at(r: Reset) -> u64 {
+    match r {
+        .At(at) => at
+        .Backoff { retry_at, .. } => retry_at
+    }
+}
+
+priv fn Reset.lifts(r: Reset) -> Lifts {
+    match r {
+        .At(at) => .Until(at)
+        .Backoff { retry_at, .. } => .RetryAt(retry_at)
+    }
+}
+
+/// Whether the limit has no reset time and the quota behind it, the fullest in `reading` of those
+/// `on` picks out, has reset since a run last hit the limit.
+priv fn Limit.outlasts_its_quota(l: Limit, reading: QuotaReading, on: Covers -> bool, now: u64) -> bool {
+    l.reset is .Backoff { .. } && reading.fullest_has_reset(on, l.last_hit, now)
+}
+
+/// The limit with `run` as its probe, if it's a backoff that has run out.
+priv fn Limit.claimed(l: Limit, run: RunId, now: u64) -> Limit {
+    match l.reset {
+        .Backoff { retry_at, secs, .. } if now >= retry_at => {
+            Limit { reset: .Backoff { retry_at, secs, probe: .Some(run.clone()) }, ..l.clone() }
+        }
+        _ => l.clone()
+    }
+}
+
+/// The limit without its probe, if that's `run`.
+priv fn Limit.released(l: Limit, run: RunId) -> Limit {
+    match l.reset {
+        .Backoff { retry_at, secs, probe: .Some(probe) } if probe == run => {
+            Limit { reset: .Backoff { retry_at, secs, probe: .None }, ..l.clone() }
+        }
+        _ => l.clone()
+    }
+}
+
+/// When the limit stops holding the run `asking` back, if it holds it: until it frees up, and after
+/// a backoff runs out, while another run that's still going tries it.
+priv fn Limit.lifts(l: Limit, asking: Option<RunId>, now: u64, alive: RunId -> bool) -> Option<Lifts> {
+    if now < l.reset.at() { return .Some(l.reset.lifts()) }
+    if l.reset is .Backoff { probe: .Some(probe), .. } {
+        let is_asking = asking is .Some(run) && run == probe
+        if !is_asking && alive(probe) { return .Some(.Probe(probe.clone())) }
+    }
+    .None
+}
+
+/// The limit as it holds a run on `scope` back, if it does.
+priv fn Limit.hold(
+    l: Limit,
+    scope: Scope,
+    asking: Option<RunId>,
+    now: u64,
+    alive: RunId -> bool
+) -> Option<LimitInEffect> {
+    let .Some(lifts) = l.lifts(asking, now, alive) else { return .None }
+    .Some(LimitInEffect { scope: scope.clone(), since: l.since, cause: .Message(l.message.clone()), lifts })
+}
+
+/// The harness's latest word on how much of a usage window the account has used, which only Claude
+/// Code reports with every run.
+@derive(Eq)
+pub struct Usage {
+    pub at: u64
+    pub status: UsageStatus
+    pub window: Window
+    /// How much of the window is used, from 0 to 1.
+    pub utilization: Option<f64>
+    pub resets_at: Option<u64>
+}
+
+/// Where the account stands in the usage window, by the harness's word.
+@derive(Eq)
+pub enum UsageStatus {
+    Allowed
+    /// Close to the window's limit.
+    AllowedWarning
+    /// At the window's limit.
+    Rejected
+    /// A status brigade doesn't know, by the harness's name for it.
+    Other(str)
+}

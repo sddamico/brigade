@@ -1,0 +1,45 @@
+namespace domain
+
+/// Where a run stands, as `brigade runs`, the `--json` views and the event log name it.
+@derive(Copy, Eq)
+pub enum RunStatus { Waiting, Running, Done, Failed, Limited, Cancelled, Lost }
+
+/// Every status: the two a run goes through, then the ways it ends.
+pub const RUN_STATUSES: [RunStatus; 7] = [.Waiting, .Running, .Done, .Failed, .Limited, .Cancelled, .Lost]
+
+/// The statuses a run's recorded outcome gives it.
+pub const FINISHED_STATUSES: [RunStatus; 4] = [.Done, .Failed, .Limited, .Cancelled]
+
+pub fn RunStatus.name(s: RunStatus) -> str {
+    match s {
+        .Waiting => "waiting"
+        .Running => "running"
+        .Done => "done"
+        .Failed => "failed"
+        .Limited => "limited"
+        .Cancelled => "cancelled"
+        .Lost => "lost"
+    }
+}
+
+pub fn RunStatus.parse(name: str) -> Option<RunStatus> {
+    for s in RUN_STATUSES { if s.name() == name { return .Some(s) } }
+    .None
+}
+
+/// What it means, as a phrase with no full stop.
+pub fn RunStatus.described(s: RunStatus) -> str {
+    match s {
+        .Waiting => "Accepted, but held until one of its routes has capacity"
+        .Running => "Its harness is working on the task"
+        .Done => "Finished, with the agent's reply"
+        .Failed => "Ended in an error"
+        .Limited => "Ended on a usage limit"
+        .Cancelled => "Stopped by a cancel, an interrupt or its lease lapsing"
+        .Lost => "Its worker died without recording an outcome, or whoever started it stopped before it got a worker"
+    }
+}
+
+impl Show for RunStatus {
+    fn show(x: RunStatus, mut out: str) { out.push(x.name()) }
+}

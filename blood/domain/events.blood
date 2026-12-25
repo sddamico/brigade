@@ -1,0 +1,151 @@
+// What brigade logs of runs and usage limits, for an orchestrator to act on: the events, reading on
+// through them from a cursor, and which of them a change to the limits in effect calls for.
+namespace domain
+
+@derive(Eq)
+pub struct Event {
+    /// Increases by one with each event, and is never reused.
+    pub id: u64
+    pub at: u64
+    pub kind: EventKind
+}
+
+@derive(Eq)
+pub enum EventKind {
+    /// A run recorded its outcome: done, failed, limited or cancelled.
+    RunFinished { run: RunId, agent: AgentName, account: AccountName, state: RunStatus }
+    /// A usage limit took effect, on one model or with no model on the whole account, or changed
+    /// while in effect.
+    LimitHit { account: AccountName, scope: Scope, lifts: Lifts, cause: Cause }
+    /// A limit reset, was cleared, or ended with a run that got through.
+    LimitLifted { account: AccountName, scope: Scope }
+}
+
+/// What each kind of event is called, in the log and over MCP.
+@derive(Copy, Eq)
+pub enum EventName { RunFinished, LimitHit, LimitLifted }
+
+pub const EVENT_NAMES: [EventName; 3] = [.RunFinished, .LimitHit, .LimitLifted]
+
+pub fn EventName.name(e: EventName) -> str {
+    match e {
+        .RunFinished => "run_finished"
+        .LimitHit => "limit_hit"
+        .LimitLifted => "limit_lifted"
+    }
+}
+
+/// The event called `name`, as an MCP client names it.
+pub fn EventName.parse(name: str) -> Option<EventName> {
+    for e in EVENT_NAMES { if e.name() == name { return .Some(e) } }
+    .None
+}
+
+pub fn EventKind.name(k: EventKind) -> EventName {
+    match k {
+        .RunFinished { .. } => .RunFinished
+        .LimitHit { .. } => .LimitHit
+        .LimitLifted { .. } => .LimitLifted
+    }
+}
+
+/// The limit an event is about: its account, and what on it the limit covers.
+@derive(Eq, Ord)
+pub struct LimitKey { pub account: AccountName, pub scope: Scope }
+
+/// The event log as this brigade reads it.
+@derive(Eq)
+pub struct EventLog {
+    /// The events it can read, oldest first.
+    pub events: Vec<Event>
+    /// The highest id in it, whether or not this brigade can read the event that has it, or 0 before
+    /// the first.
+    pub newest: u64
+}
+
+/// Some of the events after a cursor, and the cursor to ask again with.
+@derive(Eq)
+pub struct EventPage {
+    pub events: Vec<Event>
+    /// The last event here when there are more to come, otherwise the log's end, so asking again
+    /// never rereads events the filter left out.
+    pub next: u64
+    /// Some events after the cursor are gone: pruned from the log, or older than the caller wanted.
+    pub truncated: bool
+    pub has_more: bool
+}
+
+/// The events of `log` after `cursor`, oldest first: at most `max` of them, only those named
+/// `filter` when one is given, and none older than `max_age_secs` at `now`.
+pub fn EventLog.page(
+    log: EventLog,
+    cursor: u64,
+    filter: Option<EventName>,
+    max: u64,
+    max_age_secs: Option<u64>,
+    now: u64
+) -> EventPage {
+    let oldest = match max_age_secs {
+        .Some(age) => now.saturating_sub(age)
+        .None => 0
+    }
+    let truncated = !log.events.is_empty() && log.events[0].id > cursor.saturating_add(1)
+    let has_more = false
+    let events: Vec<Event> = []
+    for event in log.events {
+        let is_wanted = event.id > cursor && (filter is .None || filter == .Some(event.kind.name()))
+        if !is_wanted { continue }
+        if event.at < oldest {
+            truncated = true
+        } else if events.len() == max {
+            has_more = true
+        } else {
+            events.push(event.clone())
+        }
+    }
+    let next = std.num.max(log.newest, cursor)
+    if has_more && !events.is_empty() { next = events[events.len() - 1].id }
+    EventPage { events, next, truncated, has_more }
+}
+
+/// The events that bring a log holding `logged` up to date with `current`, the limits in effect: a
+/// `limit_hit` for each that it doesn't have as it is now, and a `limit_lifted` for each it has
+/// that's no longer in effect. On an account that isn't `watched`, whether a limit lifted can't be
+/// told, so none is said to have.
+pub fn limit_changes(
+    logged: Vec<Event>,
+    current: std.BTreeMap<LimitKey, LimitInEffect>,
+    watched: AccountName -> bool
+) -> Vec<EventKind> {
+    let latest: std.BTreeMap<LimitKey, EventKind> = std.BTreeMap.new()
+    for event in logged {
+        match event.kind {
+            .RunFinished { .. } => {}
+            .LimitHit { account, scope, .. } => {
+                latest.insert(LimitKey { account: account.clone(), scope: scope.clone() }, event.kind.clone())
+            }
+            .LimitLifted { account, scope } => {
+                latest.insert(LimitKey { account: account.clone(), scope: scope.clone() }, event.kind.clone())
+            }
+        }
+    }
+    let kinds: Vec<EventKind> = []
+    for (key, limit) in current.entries_cloned() {
+        let hit: EventKind = .LimitHit {
+            account: key.account.clone()
+            scope: limit.scope.clone()
+            lifts: limit.lifts.clone()
+            cause: limit.cause.clone()
+        }
+        // An orchestrator schedules from the latest `limit_hit`, so a limit that moves its reset,
+        // doubles its backoff, gets a probe or another cause without lifting is logged again.
+        let is_logged = latest.get_cloned(key) is .Some(kind) && kind == hit
+        if !is_logged { kinds.push(move hit) }
+    }
+    for (key, kind) in latest.entries_cloned() {
+        if kind is .LimitHit { .. } && !current.contains(key) && watched(key.account) {
+            kinds.push(.LimitLifted { account: key.account.clone(), scope: key.scope.clone() })
+        }
+    }
+    kinds
+}

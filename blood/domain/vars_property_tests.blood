@@ -1,0 +1,168 @@
+// What a roster's templates turn into: `$VAR` in models, env and args, and a custom harness's
+// `{placeholder}`s. A wrong reading sends a run a different credential, model or task than the
+// roster and the caller gave.
+namespace domain
+
+priv const VAR_NAMES: [str; 4] = ["A", "AB", "_b1", "TOKEN"]
+
+/// What a value may hold: anything, with syntax that would mean something in a template made likely.
+priv fn draw_value(mut t: std.Tape) -> str {
+    let syntax = [r"$A", r"${B}", r"pa$$word", r"$", r"{cwd}", r"{model}", r"{{prompt}}", r"{", r"}"]
+    let blanks = ["", " ", "\t", "\u{a0}", " \u{a0}"]
+    match t.pick(3) {
+        0 => t.utf8(12)
+        1 => blanks[t.pick(5)].clone()
+        _ => syntax[t.pick(9)].clone()
+    }
+}
+
+/// A stretch of a `$VAR` template, as its author means it.
+priv enum Part { Text(str), Var { name: str, braced: bool } }
+
+priv fn draw_parts(mut t: std.Tape) -> Vec<Part> {
+    let parts: Vec<Part> = []
+    for _ in 0..t.pick(6) {
+        if t.bool() {
+            parts.push(.Var { name: VAR_NAMES[t.pick(4)].clone(), braced: t.bool() })
+        } else {
+            parts.push(.Text(draw_value(mut t)))
+        }
+    }
+    parts
+}
+
+/// The template that says `parts`: a `$` of text doubled, and a variable braced where what follows
+/// would read as more of its name.
+priv fn template_of(parts: Vec<Part>) -> str {
+    let template = ""
+    for i in 0..parts.len() {
+        let before = match parts[parts.len() - 1 - i] {
+            .Text(text) => text.replace(r"$", r"$$")
+            .Var { name, braced } => {
+                let runs_on = !template.is_empty() && is_var_byte(template.byte(0))
+                if braced || runs_on { "$${$name}" } else { "$$$name" }
+            }
+        }
+        template = "$before$template"
+    }
+    template
+}
+
+/// Values for some of the variables.
+priv fn draw_vars(mut t: std.Tape) -> std.BTreeMap<str, str> {
+    let vars: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for name in VAR_NAMES { if t.bool() { vars.insert(name.clone(), draw_value(mut t)) } }
+    vars
+}
+
+priv fn env_of(vars: std.BTreeMap<str, str>) -> Env { Env.from_pairs(vars.entries_cloned()) }
+
+test "a template expands to what its author wrote with each variable's value" (seed: u64, mut t: std.Tape) {
+    let parts = draw_parts(mut t)
+    let vars = draw_vars(mut t)
+    let template = template_of(parts)
+    t.show("template", template)
+    let expected = ""
+    let unset: Option<str> = .None
+    for part in parts {
+        match part {
+            .Text(text) => expected.push(text)
+            .Var { name, .. } => match vars.get_cloned(name) {
+                .Some(value) => expected.push(value)
+                .None => if unset is .None { unset = .Some(name.clone()) }
+            }
+        }
+    }
+    let needed_by: NeededBy = .Account(account_named("lab"))
+    let read = try needed_by.expand(template, env_of(vars))
+    match unset {
+        .Some(name) => assert read.err() == .Some(UnsetVar { name: name.clone(), needed_by, gap: .Unset })
+        .None => assert read.ok() == .Some(expected)
+    }
+}
+
+test "a route's model is never blank" (seed: u64, mut t: std.Tape) {
+    let template = if t.bool() { draw_value(mut t) } else { template_of(draw_parts(mut t)) }
+    // The roster refuses a model that's blank as written.
+    t.assume(!is_blank(template))
+    let vars = draw_vars(mut t)
+    t.show("template", template)
+    let route: NeededBy = .Route { agent: agent_named("reader"), account: account_named("lab") }
+    match try route.expand_model(template, env_of(vars)) {
+        .Ok(model) => assert !is_blank(model)
+        .Err(unset) => {
+            assert template.contains(unset.name)
+            assert (unset.gap == .Unset) == !vars.contains(unset.name)
+        }
+    }
+}
+
+/// A stretch of a custom harness's argument.
+priv enum Stretch { Text(str), Placeholder(str) }
+
+/// Text that is no placeholder, though it has braces, as JSON in an argument does.
+priv fn draw_literal(mut t: std.Tape) -> str {
+    let braced = [r#"{"deny":["edit"]}"#, r"{}", r"{ ", r"{ model }", r"{Model}", "{\u{e9}", r"}", r"}}"]
+    if t.bool() { return braced[t.pick(8)].clone() }
+    t.utf8(12).replace(r"{", "").replace(r"}", "")
+}
+
+priv fn draw_stretches(mut t: std.Tape, names: Vec<str>) -> Vec<Stretch> {
+    let stretches: Vec<Stretch> = []
+    for _ in 0..t.pick(6) {
+        if t.bool() {
+            stretches.push(.Placeholder(names[t.pick(names.len())].clone()))
+        } else {
+            stretches.push(.Text(draw_literal(mut t)))
+        }
+    }
+    stretches
+}
+
+/// The stretches with `value` in each placeholder's place.
+priv fn filled(stretches: Vec<Stretch>, value: str -> str) -> str {
+    let out = ""
+    for stretch in stretches {
+        match stretch {
+            .Text(text) => out.push(text)
+            .Placeholder(name) => out.push(value(name))
+        }
+    }
+    out
+}
+
+priv fn argument_of(stretches: Vec<Stretch>) -> str { filled(stretches, { name => "{$name}" }) }
+
+priv fn names_in(stretches: Vec<Stretch>) -> Vec<str> {
+    let names: Vec<str> = []
+    for stretch in stretches { if stretch is .Placeholder(name) { names.push(name.clone()) } }
+    names
+}
+
+test "a placeholder gives way to its value and everything else stays" (seed: u64, mut t: std.Tape) {
+    let stretches = draw_stretches(mut t, ["model", "prompt", "cwd"])
+    let model = draw_value(mut t)
+    let prompt = draw_value(mut t)
+    let cwd = draw_value(mut t)
+    let template = argument_of(stretches)
+    t.show("template", template)
+    let expected = filled(stretches, { name =>
+        if name == "model" { model.clone() } else if name == "prompt" { prompt.clone() } else { cwd.clone() }
+    })
+    assert fill(template, [("model", model), ("prompt", prompt), ("cwd", cwd)]) == expected
+    assert placeholders(template) == names_in(stretches)
+}
+
+test "a custom harness works when it takes the model and asks for nothing unknown" (seed: u64, mut t: std.Tape) {
+    let args: Vec<str> = []
+    let asks_for: Vec<str> = []
+    for _ in 0..t.uint_span(1, 3) {
+        let stretches = draw_stretches(mut t, ["model", "prompt", "cwd", "session", "modle"])
+        args.push(argument_of(stretches))
+        asks_for.append_cloned(names_in(stretches))
+    }
+    t.show("args", std.text.join(args, " | "))
+    let works = asks_for.contains("model") && !asks_for.contains("session") && !asks_for.contains("modle")
+    let harness = CustomHarness { args, ..muse(.Json(pointers())) }
+    assert (wrong_with(harness) == "") == works
+}

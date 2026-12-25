@@ -8,6 +8,8 @@ cd "$(dirname "$0")/../blood"
 blood check
 blood lint
 blood test
+# The tests that take a seed, on more input than the few seeds each gets above.
+blood test --seeds 300 | grep -v '^skipped'
 
 # Everything a package's functions ask for, one service a line.
 needs() {

@@ -27,6 +27,22 @@ jobs:
       - uses: actions/checkout@v5
       - run: rustup toolchain install --no-self-update
       - run: cargo test --locked --release ${{ matrix.tests }}
+  blood-properties:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: jdx/mise-action@v3
+        with:
+          install: false
+          cache: false
+      - env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          mise install github:anomalyco/blood
+          mise bin-paths github:anomalyco/blood >> "$GITHUB_PATH"
+      # Other seeds each night. A failure prints the token that replays it.
+      - run: cd blood && blood test --seeds "$((GITHUB_RUN_NUMBER * 20000)):20000"
   crashes:
     runs-on: ubuntu-latest
     timeout-minutes: 30

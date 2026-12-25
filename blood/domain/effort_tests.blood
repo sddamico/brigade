@@ -1,6 +1,13 @@
 namespace domain
 
-test "every effort is known by its name" {
+test "every fixed value is known by its name" {
     for e in EFFORTS { assert Effort.parse(e.name()) == .Some(e) }
-    assert Effort.parse("huge") == .None
+    for a in ACCESS_MODES { assert Access.parse(a.name()) == .Some(a) }
+    for s in RUN_STATUSES { assert RunStatus.parse(s.name()) == .Some(s) }
+    assert Effort.parse("huge") == .None && Access.parse("") == .None && RunStatus.parse("Done") == .None
+}
+
+test "a list of efforts reads as what something takes" {
+    assert effort_phrase([.Low, .Medium]) == "effort low, medium"
+    assert effort_phrase([]) == "no effort levels"
 }

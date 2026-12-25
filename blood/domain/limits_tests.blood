@@ -1,0 +1,571 @@
+namespace domain
+
+priv fn going(_: RunId) -> bool { true }
+
+priv fn ended(_: RunId) -> bool { false }
+
+/// A run of `agent` with the id `<agent>-00000<n>`.
+priv fn run_of(agent: str, n: u32) -> RunId { RunId.new(agent_named(agent), n) }
+
+priv fn on_model(name: str) -> Scope { .Model(name.clone()) }
+
+priv fn backoff(retry_at: u64, probe: Option<RunId>) -> Limit {
+    let reset: Reset = .Backoff { retry_at, secs: FIRST_BACKOFF_SECS, probe: probe.clone() }
+    Limit { since: 0, last_hit: 0, message: "credits too low", reset }
+}
+
+priv fn reset_at(until: u64) -> Limit {
+    Limit { since: 0, last_hit: 0, message: "try again later", reset: .At(until) }
+}
+
+priv fn quota(name: str, used: f64, resets_at: Option<u64>, covers: Covers) -> Quota {
+    Quota { name: name.clone(), window: .Named("weekly"), used, resets_at, covers: covers.clone() }
+}
+
+priv fn used_up(name: str) -> Cause { .Quota(UsedUp { name: name.clone(), window: .Named("weekly") }) }
+
+priv fn read_at_1000(quotas: Vec<Quota>) -> Option<QuotaReading> {
+    .Some(QuotaReading { read_at: 1_000, quotas: quotas.clone() })
+}
+
+priv fn models(limits: Vec<(str, Limit)>) -> std.BTreeMap<str, Limit> {
+    let map: std.BTreeMap<str, Limit> = std.BTreeMap.new()
+    for (model, limit) in limits { map.insert(model.clone(), limit.clone()) }
+    map
+}
+
+/// A run on `model` with no `max_runs` to count against, as a reader that isn't a run sees it.
+priv fn available(state: AccountState, model: str, now: u64) -> Availability {
+    state.availability(model, .None, { => 0 }, .None, now, going)
+}
+
+priv fn held_by(scope: Scope, limit: Limit, lifts: Lifts) -> LimitInEffect {
+    LimitInEffect {
+        scope: scope.clone()
+        since: limit.since
+        cause: .Message(limit.message.clone())
+        lifts: lifts.clone()
+    }
+}
+
+test "a model's limit hit again holds that model alone until a run on it succeeds" {
+    let state = AccountState.new()
+    let _ = state.record_limit(on_model("helium"), "credits too low", .None, 1_000)
+    let again = state.record_limit(on_model("helium"), "credits too low", .None, 9_000)
+    // It's still the limit first hit then.
+    assert again.since == 1_000
+    assert available(state, "helium", 9_000) == .Limited(again.clone())
+    assert available(state, "neon", 9_000) == .Free
+    state.record_success("helium", 9_001)
+    assert available(state, "helium", 9_001) == .Free
+}
+
+test "a limit with a reset time has no backoff" {
+    let state = AccountState.new()
+    let recorded = state.record_limit(.Account, "try again later", .Some(9_000), 1_000)
+    assert recorded.lifts == .Until(9_000)
+    // With a reset time, no run has to try it first.
+    state.claim_probe("any-model", run_of("neon", 1), 9_500)
+    assert state.limit.clone().map({ move limit => limit.reset }) == .Some(.At(9_000))
+    assert available(state, "any-model", 8_999) == .Limited(recorded.clone())
+    assert available(state, "any-model", 9_000) == .Free
+}
+
+test "a run already going when the limit hit doesn't move the retry" {
+    let state = AccountState.new()
+    let first = state.record_limit(on_model("helium"), "credits too low", .None, 1_000)
+    let second = state.record_limit(on_model("helium"), "credits still too low", .None, 1_500)
+    assert second.lifts == first.lifts
+    assert second.cause == .Message("credits still too low")
+}
+
+test "a hit with no reset time keeps an earlier reset time but lets one run try first" {
+    let state = AccountState.new()
+    let _ = state.record_limit(.Account, "session limit, resets 1am", .Some(9_000), 1_000)
+    // It may be the same limit, or another on the same scope that the earlier reset won't lift.
+    let later = state.record_limit(.Account, "weekly limit", .None, 1_500)
+    assert later.lifts == .RetryAt(9_000)
+    // The rest wait for the run trying it.
+    state.claim_probe("any-model", run_of("opus", 1), 9_000)
+    let other = state.holding("any-model", .Some(run_of("opus", 2)), 9_000, going)
+    assert other.map({ move limit => limit.lifts }) == .Some(.Probe(run_of("opus", 1)))
+    // That run is limited too.
+    let again = state.record_limit(.Account, "weekly limit", .None, 9_100)
+    assert again.lifts == .RetryAt(9_100 + FIRST_BACKOFF_SECS * 2)
+}
+
+test "a limit with a reset time frees up when it passes" {
+    let state = AccountState { limit: .Some(reset_at(9_000)), ..AccountState.new() }
+    let limited = held_by(.Account, reset_at(9_000), .Until(9_000))
+    assert available(state, "any-model", 8_999) == .Limited(limited.clone())
+    assert state.account_limit(8_999, going) == .Some(limited.clone())
+    assert available(state, "any-model", 9_000) == .Free
+    assert state.account_limit(9_000, going) == .None
+}
+
+priv fn with_neon(account: Limit, neon: Limit) -> AccountState {
+    AccountState { limit: .Some(account.clone()), models: models([("neon", neon.clone())]), ..AccountState.new() }
+}
+
+test "a model under its own limit and the account's is held by the one that lifts last" {
+    let state = with_neon(reset_at(3_000), reset_at(9_000))
+    let on_neon = held_by(on_model("neon"), reset_at(9_000), .Until(9_000))
+    // The account's limit lifts first, and neon's still holds it.
+    assert available(state, "neon", 2_000) == .Limited(on_neon.clone())
+    assert available(state, "helium", 2_000) == .Limited(held_by(.Account, reset_at(3_000), .Until(3_000)))
+    assert available(state, "neon", 3_000) == .Limited(on_neon.clone())
+    assert available(with_neon(reset_at(9_000), reset_at(3_000)), "neon", 2_000) ==
+        .Limited(held_by(.Account, reset_at(9_000), .Until(9_000)))
+    // A backoff is a time like a reset.
+    assert available(with_neon(reset_at(3_000), backoff(9_000, .None)), "neon", 2_000) ==
+        .Limited(held_by(on_model("neon"), backoff(9_000, .None), .RetryAt(9_000)))
+    // A probe is a run going now, and the reset is still ahead.
+    let probed = with_neon(backoff(1_000, .Some(run_of("neon", 1))), reset_at(3_000))
+    assert available(probed, "neon", 2_000) ==
+        .Limited(held_by(on_model("neon"), reset_at(3_000), .Until(3_000)))
+}
+
+test "a used-up quota that resets after both limits holds a model longest" {
+    let weekly = AccountState {
+        quotas: read_at_1000([quota("weekly", 1.0, .Some(9_000), .All)])
+        ..with_neon(reset_at(3_000), reset_at(4_000))
+    }
+    let limit = LimitInEffect { scope: .Account, since: 1_000, cause: used_up("weekly"), lifts: .Until(9_000) }
+    assert available(weekly, "neon", 2_000) == .Limited(limit.clone())
+    assert weekly.account_limit(2_000, going) == .Some(limit.clone())
+}
+
+priv fn limited_at(account: u64, neon: u64) -> AccountState {
+    let state = AccountState.new()
+    let _ = state.record_limit(.Account, "try again later", .Some(9_000), account)
+    let _ = state.record_limit(on_model("neon"), "credits too low", .None, neon)
+    let _ = state.record_limit(on_model("helium"), "credits too low", .None, 1_000)
+    state
+}
+
+test "a run that gets through clears only limits recorded before it started" {
+    let both = limited_at(1_000, 1_000)
+    both.record_success("neon", 1_001)
+    assert both.limit is .None && !both.models.contains("neon")
+    // A run on neon says nothing about helium.
+    assert both.models.contains("helium")
+
+    // The run was let through before neon's limit hit.
+    let neon_since = limited_at(1_000, 2_000)
+    neon_since.record_success("neon", 1_500)
+    assert neon_since.limit is .None && neon_since.models.contains("neon")
+
+    // A limit recorded the second the run started came after the run was let through.
+    let account_since = limited_at(2_000, 1_000)
+    account_since.record_success("neon", 2_000)
+    assert account_since.limit is .Some(_) && !account_since.models.contains("neon")
+}
+
+priv fn reading(at: u64, status: UsageStatus) -> Usage {
+    Usage { at, status: status.clone(), window: .Minutes(FIVE_HOURS_MINS), utilization: .None, resets_at: .None }
+}
+
+test "a probe that gets through leaves a limit a run hit after the probe started" {
+    let ran_out: u64 = 1_000 + FIRST_BACKOFF_SECS
+    // A run going since before the limit began finds it while the probe is trying it.
+    let state = AccountState.new()
+    let _ = state.record_limit(on_model("neon"), "credits too low", .None, 1_000)
+    let alone = state.clone()
+    state.claim_probe("neon", run_of("neon", 1), ran_out)
+    let found = state.record_limit(on_model("neon"), "credits too low", .None, ran_out + 60)
+    assert found.since == 1_000
+    state.usage = .Some(reading(ran_out + 60, .Rejected))
+    state.record_usage(reading(ran_out + 90, .Allowed), "neon", ran_out)
+    state.record_success("neon", ran_out)
+    assert state.models.contains("neon")
+    assert state.usage == .Some(reading(ran_out + 60, .Rejected))
+
+    // No run hit the limit once the probe had started.
+    alone.claim_probe("neon", run_of("neon", 1), ran_out)
+    alone.record_success("neon", ran_out)
+    assert alone.models.is_empty()
+}
+
+test "a scope under two used-up quotas is held by the one that lifts last" {
+    let state = AccountState {
+        quotas: read_at_1000([
+            quota("five-hour", 1.0, .Some(5_000), .All),
+            quota("weekly", 1.0, .Some(9_000), .All),
+            quota("Gemini five-hour", 1.0, .Some(4_000), .Models(["neon"])),
+            quota("Gemini weekly", 1.0, .Some(8_000), .Models(["neon"]))
+        ])
+        ..AccountState.new()
+    }
+    assert state.in_effect(["neon"], 2_000, going) == [
+        LimitInEffect { scope: .Account, since: 1_000, cause: used_up("weekly"), lifts: .Until(9_000) },
+        LimitInEffect { scope: on_model("neon"), since: 1_000, cause: used_up("Gemini weekly"), lifts: .Until(8_000) }
+    ]
+    // The same one the account shows.
+    assert state.account_limit(2_000, going).map({ move limit => limit.lifts }) == .Some(.Until(9_000))
+}
+
+test "a quota with a sliver left holds nothing" {
+    let sliver = AccountState {
+        quotas: read_at_1000([quota("weekly", 1.0 - 0.00004, .Some(9_000), .All)])
+        ..AccountState.new()
+    }
+    assert available(sliver, "neon", 2_000) == .Free
+}
+
+test "a limit hit after the last one's reset time is a new limit" {
+    let state = AccountState.new()
+    let _ = state.record_limit(.Account, "try again later", .Some(5_000), 1_000)
+    // A run already going found the same limit.
+    assert state.record_limit(.Account, "try again later", .Some(5_000), 2_000).since == 1_000
+    assert state.record_limit(.Account, "try again later", .Some(9_000), 6_000).since == 6_000
+    // A run that started before the new limit hit doesn't clear it.
+    state.record_success("any-model", 5_500)
+    assert state.limit is .Some(_)
+}
+
+test "a usage reading from before a limit doesn't replace the one that came with it" {
+    let state = AccountState.new()
+    state.record_usage(reading(1_000, .Allowed), "opus", 900)
+    assert state.usage == .Some(reading(1_000, .Allowed))
+    // The attempt began before the limit hit.
+    state.usage = .Some(reading(2_000, .Rejected))
+    let _ = state.record_limit(.Account, "try again later", .Some(9_000), 2_000)
+    state.record_usage(reading(2_500, .AllowedWarning), "opus", 1_500)
+    assert state.usage == .Some(reading(2_000, .Rejected))
+    // The limit's reset passed and a run started after it.
+    state.record_usage(reading(9_500, .Allowed), "opus", 9_100)
+    assert state.usage == .Some(reading(9_500, .Allowed))
+}
+
+test "a run is held while another run probes a backoff that ran out" {
+    let probe = run_of("neon", 1)
+    let limit = backoff(1_000, .Some(probe.clone()))
+    let state = AccountState { models: models([("neon", limit.clone())]), ..AccountState.new() }
+    let probing = held_by(on_model("neon"), limit, .Probe(probe.clone()))
+    assert state.holding("neon", .Some(run_of("neon", 2)), 2_000, going) == .Some(probing.clone())
+    // A reader that isn't a run sees the probe too.
+    assert state.holding("neon", .None, 2_000, going) == .Some(probing.clone())
+    // The probe itself goes ahead.
+    assert state.holding("neon", .Some(probe.clone()), 2_000, going) == .None
+    // A probe that ended without saying how it went holds nothing.
+    assert state.holding("neon", .Some(run_of("neon", 2)), 2_000, ended) == .None
+    assert state.account_limit(2_000, going) == .None
+}
+
+test "a limited account is limited before it is full" {
+    let state = AccountState { limit: .Some(reset_at(5_000)), ..AccountState.new() }
+    assert state.availability("any-model", .None, { => 2 }, .Some(2), 1_000, going) is .Limited(_)
+    assert state.availability("any-model", .None, { => 2 }, .Some(2), 5_000, going) == .Full { max_runs: 2 }
+    assert state.availability("any-model", .None, { => 1 }, .Some(2), 5_000, going) == .Free
+}
+
+test "only backoffs that ran out get a probe" {
+    let state = AccountState {
+        models: models([("neon", backoff(1_000, .None)), ("helium", backoff(5_000, .None))])
+        ..AccountState.new()
+    }
+    state.claim_probe("neon", run_of("neon", 1), 2_000)
+    assert state.models.get_cloned("neon") == .Some(backoff(1_000, .Some(run_of("neon", 1))))
+    state.claim_probe("helium", run_of("helium", 1), 2_000)
+    assert state.models.get_cloned("helium") == .Some(backoff(5_000, .None))
+}
+
+priv fn count(mut counts: u64) -> u64 {
+    counts += 1
+    0
+}
+
+test "an account without max_runs doesn't count its runs" {
+    let counts: u64 = 0
+    let counted = AccountState.new().availability("any-model", .None, { => count(mut counts) }, .None, 1_000, going)
+    assert counted == .Free && counts == 0
+}
+
+test "a run lets go of the limits it probed" {
+    let sol = run_of("sol", 1)
+    let astra = run_of("astra", 1)
+    let state = AccountState {
+        limit: .Some(backoff(1_000, .Some(sol.clone())))
+        models: models([
+            ("gpt-6.2-sol", backoff(1_000, .Some(sol.clone()))),
+            ("gpt-6.1-astra", backoff(1_000, .Some(astra.clone())))
+        ])
+        ..AccountState.new()
+    }
+    state.release_probe(sol)
+    assert state.limit == .Some(backoff(1_000, .None))
+    assert state.models.get_cloned("gpt-6.2-sol") == .Some(backoff(1_000, .None))
+    // Another run's probe stays.
+    assert state.models.get_cloned("gpt-6.1-astra") == .Some(backoff(1_000, .Some(astra.clone())))
+    // The next run may try the limits.
+    assert state.holding("gpt-6.2-sol", .Some(run_of("astra", 2)), 2_000, going) == .None
+}
+
+priv fn scopes_of(limits: Vec<LimitInEffect>) -> Vec<Scope> { limits.map { limit => limit.scope.clone() } }
+
+test "a limit on the account doesn't hide one on a model" {
+    let state = AccountState {
+        limit: .Some(reset_at(9_000))
+        models: models([("neon", backoff(1_000, .Some(run_of("neon", 1))))])
+        quotas: read_at_1000([quota("Gemini Models", 1.0, .Some(9_000), .Models(["helium"]))])
+        ..AccountState.new()
+    }
+    let in_effect = state.in_effect(["neon", "helium"], 2_000, going)
+    assert scopes_of(in_effect) == [.Account, on_model("neon"), on_model("helium")]
+    let causes = in_effect.map { limit => limit.cause.clone() }
+    assert causes == [.Message("try again later"), .Message("credits too low"), used_up("Gemini Models")]
+    // Neon's probe ended, while the account limit and helium's used-up quota still hold.
+    assert scopes_of(state.in_effect(["neon"], 2_000, ended)) == [.Account, on_model("helium")]
+}
+
+test "every model a limit or a used-up quota holds is listed once, whether or not a route uses it" {
+    let state = AccountState {
+        models: models([("gemini-4-neon", backoff(5_000, .None)), ("example-model", backoff(5_000, .None))])
+        quotas: read_at_1000([
+            quota("Gemini Models", 1.0, .Some(5_000), .Models(["gemini-4-neon", "gemini-4-carbon", "example-model"])),
+            quota("Gemini weekly", 1.0, .Some(8_000), .Models(["gemini-4-carbon"])),
+            quota("Claude models", 1.0, .Some(5_000), .Models(["Claude Opus 5.5"])),
+            quota("Everything", 1.0, .Some(5_000), .All),
+            quota("Spare", 0.4, .Some(5_000), .Models(["gemini-helium"]))
+        ])
+        ..AccountState.new()
+    }
+    let routed: Vec<str> = ["gemini-4-neon", "claude-opus-5-5"]
+    let held = state.in_effect(routed, 2_000, going)
+    // One hold a scope, the one that lifts last, and a route's model by its id however the quota
+    // spells it.
+    assert scopes_of(held) == [
+        on_model("example-model"),
+        on_model("gemini-4-neon"),
+        on_model("gemini-4-carbon"),
+        on_model("claude-opus-5-5"),
+        .Account
+    ]
+    assert held.map({ limit => limit.cause.clone() }) == [
+        .Message("credits too low"),
+        .Message("credits too low"),
+        used_up("Gemini weekly"),
+        used_up("Claude models"),
+        used_up("Everything")
+    ]
+    assert state.in_effect(routed, 8_000, going).is_empty()
+}
+
+/// Neon on a limit it hit at 2,000 with no reset time, with `before` the quotas read just after.
+priv fn backing_off(before: Vec<Quota>) -> AccountState {
+    let state = AccountState.new()
+    let _ = state.record_limit(on_model("neon"), "credits too low", .None, 2_000)
+    state.record_quotas(before, 2_000)
+    state
+}
+
+priv fn weekly(used: f64, resets_at: u64) -> Quota {
+    quota("Weekly", used, .Some(resets_at), .Models(["neon", "helium"]))
+}
+
+test "a backoff ends once the quota behind it is read after its reset" {
+    let state = backing_off([weekly(0.99, 3_000)])
+    // The week it was hit in goes on.
+    state.record_quotas([weekly(0.99, 3_000)], 2_999)
+    assert state.models.contains("neon")
+    state.record_quotas([weekly(0.01, 9_000)], 3_000)
+    assert available(state, "neon", 3_000) == .Free
+}
+
+test "quotas are wanted again from the reset of the one behind a backoff until they're read" {
+    let state = backing_off([weekly(0.99, 3_000)])
+    // The week it was hit in goes on.
+    assert !state.wants_quotas("neon", 2_999)
+    assert state.wants_quotas("neon", 3_000)
+    // No limit holds helium.
+    assert !state.wants_quotas("helium", 3_000)
+    // The harness may still give the week that just ended.
+    state.record_quotas([weekly(0.99, 3_000)], 3_000)
+    assert !state.wants_quotas("neon", 3_000)
+
+    // An account's limit holds every model.
+    let on_account = AccountState.new()
+    let _ = on_account.record_limit(.Account, "out of usage", .None, 2_000)
+    on_account.record_quotas([quota("Session", 1.0, .Some(3_000), .All)], 2_000)
+    assert on_account.wants_quotas("neon", 3_000)
+}
+
+test "quotas aren't wanted for a limit that says when it resets" {
+    let state = AccountState.new()
+    let _ = state.record_limit(on_model("neon"), "back at 5,000", .Some(5_000), 2_000)
+    state.record_quotas([weekly(0.99, 3_000)], 2_000)
+    assert !state.wants_quotas("neon", 4_000)
+}
+
+test "a run trying a limit holds nothing back once its quota has reset" {
+    let state = backing_off([weekly(0.99, 90_000)])
+    state.claim_probe("neon", run_of("neon", 1), 80_000)
+    let probed = state.holding("neon", .None, 90_000, going)
+    assert probed.map({ move limit => limit.lifts }) == .Some(.Probe(run_of("neon", 1)))
+    state.record_quotas([weekly(0.01, 99_000)], 90_000)
+    assert available(state, "neon", 90_000) == .Free
+}
+
+test "a backoff outlasts the reset of a quota that had more room than another" {
+    let state = backing_off([weekly(0.99, 9_000), quota("Five-hour", 0.2, .Some(3_000), .Models(["neon"]))])
+    state.record_quotas([weekly(0.99, 9_000), quota("Five-hour", 0.0, .Some(6_000), .Models(["neon"]))], 3_000)
+    assert state.models.contains("neon")
+}
+
+test "quotas read after a reset end only the limits they cover" {
+    let state = backing_off([weekly(0.99, 3_000)])
+    let _ = state.record_limit(on_model("opus"), "credits too low", .None, 2_000)
+    let _ = state.record_limit(.Account, "credits too low", .None, 2_000)
+    let _ = state.record_limit(on_model("helium"), "back at 5,000", .Some(5_000), 2_000)
+    state.record_quotas([weekly(0.01, 9_000)], 3_000)
+    assert state.models.keys_cloned() == ["helium", "opus"]
+    assert state.limit is .Some(_)
+}
+
+test "quotas that leave out a limited model don't end its limit" {
+    let state = backing_off([weekly(0.99, 3_000)])
+    state.record_quotas([quota("Claude models", 0.0, .Some(9_000), .Models(["opus"]))], 3_000)
+    assert state.models.contains("neon")
+}
+
+test "a limit hit since a quota reset backs off" {
+    let state = backing_off([weekly(0.99, 3_000)])
+    let _ = state.record_limit(on_model("neon"), "credits too low", .None, 3_500)
+    state.record_quotas([weekly(0.01, 9_000)], 3_500)
+    assert state.models.contains("neon")
+}
+
+test "clearing an account forgets its used-up quotas" {
+    let on_neon: Covers = .Models(["gemini-4-neon"])
+    let state = AccountState {
+        models: models([("gemini-helium", backoff(5_000, .None))])
+        quotas: read_at_1000([
+            quota("Gemini weekly", 1.0, .Some(5_000), on_neon),
+            quota("Gemini five-hour", 0.4, .Some(5_000), on_neon),
+            quota("Gemini daily", 1.0, .Some(1_500), on_neon)
+        ])
+        ..AccountState.new()
+    }
+    assert available(state, "gemini-4-neon", 2_000) is .Limited(_)
+    assert state.clear(2_000, going) == Forgot { limits: 1, quotas: 1, used_up_window: false }
+    assert available(state, "gemini-4-neon", 2_000) == .Free
+    assert available(state, "gemini-helium", 2_000) == .Free
+    // Quotas with room, or that reset already, hold nothing.
+    let kept = match state.quotas {
+        .Some(left) => left.quotas.map { q => q.name.clone() }
+        .None => []
+    }
+    assert kept == ["Gemini five-hour", "Gemini daily"]
+    assert state.clear(2_000, going) == Forgot { limits: 0, quotas: 0, used_up_window: false }
+}
+
+priv fn usage_until(status: UsageStatus, resets_at: Option<u64>) -> Option<Usage> {
+    .Some(Usage { resets_at, ..reading(1_000, status) })
+}
+
+test "a usage reading is dropped once its window resets" {
+    let state = AccountState { usage: usage_until(.Rejected, .Some(5_000)), ..AccountState.new() }
+    assert state.current_usage(4_999) == state.usage
+    assert state.current_usage(5_000) == .None
+    // A reading with no reset time stands until the next one.
+    let undated = AccountState { usage: usage_until(.AllowedWarning, .None), ..AccountState.new() }
+    assert undated.current_usage(std.u64.MAX) == undated.usage
+}
+
+test "clear forgets a used-up usage reading" {
+    let state = AccountState { usage: usage_until(.Rejected, .Some(5_000)), ..AccountState.new() }
+    assert state.clear(2_000, going).used_up_window
+    assert state.usage == .None
+    // A reading with room left holds nothing to forget.
+    let close = usage_until(.AllowedWarning, .Some(5_000))
+    let warned = AccountState { usage: close.clone(), ..AccountState.new() }
+    assert warned.clear(2_000, going) == Forgot { limits: 0, quotas: 0, used_up_window: false }
+    assert warned.usage == close
+}
+
+priv fn lapsing() -> AccountState {
+    AccountState {
+        limit: .Some(reset_at(5_000))
+        models: models([("gemini-4-neon", backoff(5_000, .Some(run_of("neon", 1))))])
+        usage: usage_until(.Rejected, .Some(5_000))
+        ..AccountState.new()
+    }
+}
+
+test "clear counts only what was holding runs back" {
+    let holding = lapsing()
+    assert holding.clear(4_999, ended) == Forgot { limits: 2, quotas: 0, used_up_window: true }
+    // Each reset has passed, so the account was free already, and what had lapsed is gone all the
+    // same.
+    let state = lapsing()
+    assert state.clear(5_000, ended) == Forgot { limits: 0, quotas: 0, used_up_window: false }
+    assert state == AccountState.new()
+    // A run still probing neon's limit holds the others back.
+    let probed = lapsing()
+    assert probed.clear(5_000, going).limits == 1
+}
+
+test "a used-up quota limits the models it covers until it resets" {
+    let gemini = quota("Gemini Models", 1.0, .Some(5_000), .Models(["gemini-neon", "gemini-carbon"]))
+    let claude = quota("Claude and GPT models", 0.07, .Some(4_000), .Models(["claude-opus-5.5"]))
+    let state = AccountState { quotas: read_at_1000([gemini.clone(), claude.clone()]), ..AccountState.new() }
+    assert available(state, "gemini-4-carbon", 2_000) == .Limited(LimitInEffect {
+        scope: on_model("gemini-4-carbon")
+        since: 1_000
+        cause: used_up("Gemini Models")
+        lifts: .Until(5_000)
+    })
+    // Its group has room.
+    assert available(state, "claude-opus-5-5", 2_000) == .Free
+    assert available(state, "gemini-4-neon", 5_000) == .Free
+
+    let spent = AccountState { quotas: read_at_1000([Quota { used: 1.0, ..claude.clone() }]), ..AccountState.new() }
+    assert available(spent, "claude-opus-5-5", 2_000) is .Limited(_)
+    // With no reset time, a backoff from when brigade read it.
+    let undated = Quota { used: 1.0, resets_at: .None, ..claude.clone() }
+    let backing = AccountState { quotas: read_at_1000([undated]), ..AccountState.new() }
+    let held = backing.holding("claude-opus-5-5", .None, 2_000, going)
+    assert held.map({ move limit => limit.lifts }) == .Some(.RetryAt(1_000 + FIRST_BACKOFF_SECS))
+}
+
+test "a quota names each model by the id that is the same model" {
+    let named: Covers = .Models(["claude-opus-5.5", "gemini-carbon", "gemini-4", "gpt-oss-120b"])
+    let read = quota("Claude and GPT models", 1.0, .None, named)
+    // A name that only covers an id, or that no id is, stays the harness's.
+    assert read.naming_models_by(["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5"]).covers ==
+        .Models(["claude-opus-5-5", "gemini-4-carbon", "gemini-4", "gpt-oss-120b"])
+}
+
+test "a quota on every model holds the account and a model quota only its models" {
+    let routed: Vec<str> = ["gemini-4-neon", "gpt-6.2-sol"]
+    let on_models = AccountState {
+        quotas: read_at_1000([quota("Gemini Models", 1.0, .Some(5_000), .Models(["gemini-4-neon"]))])
+        ..AccountState.new()
+    }
+    assert on_models.account_limit(2_000, going) == .None
+    assert available(on_models, "gpt-6.2-sol", 2_000) == .Free
+    assert scopes_of(on_models.in_effect(routed, 2_000, going)) == [on_model("gemini-4-neon")]
+
+    let on_account = AccountState {
+        quotas: read_at_1000([quota("codex", 1.0, .Some(5_000), .All)])
+        ..AccountState.new()
+    }
+    let limit = LimitInEffect { scope: .Account, since: 1_000, cause: used_up("codex"), lifts: .Until(5_000) }
+    assert on_account.account_limit(2_000, going) == .Some(limit.clone())
+    // And so every model on it, as a limit on the account.
+    assert available(on_account, "gpt-6.2-sol", 2_000) == .Limited(limit.clone())
+    assert scopes_of(on_account.in_effect(routed, 2_000, going)) == [.Account]
+}
+
+test "the backoff doubles and never passes eight hours" {
+    let state = AccountState.new()
+    let at: u64 = 1_000
+    let waits: Vec<u64> = []
+    for _ in 0..6 {
+        if state.record_limit(on_model("helium"), "no", .None, at).lifts is .RetryAt(retry_at) {
+            waits.push((retry_at - at) / 60)
+            at = retry_at
+        }
+    }
+    assert waits == [30, 60, 120, 240, 480, 480]
+}

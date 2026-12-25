@@ -1,0 +1,118 @@
+// Which of a run's routes it takes, and what it waits for while none can take it.
+namespace domain
+
+/// What keeps a route from taking a run now.
+@derive(Eq)
+pub enum Held {
+    /// Its account is running as many runs as it takes.
+    Full { max_runs: u32 }
+    Limited(LimitInEffect)
+    /// The roster turned the route's agent or account off since the run started.
+    TurnedOff(TurnOff)
+}
+
+/// What keeps a route with this availability from taking a run; None when nothing does.
+pub fn Held.of(availability: Availability) -> Option<Held> {
+    match availability {
+        .Free => .None
+        .Full { max_runs } => .Some(.Full { max_runs })
+        .Limited(limit) => .Some(.Limited(limit.clone()))
+    }
+}
+
+/// A route of a run, by its place among them, and what holds it.
+@derive(Eq)
+pub struct On<T> { pub route: u64, pub held: T }
+
+/// What holds a run none of whose routes can take it, given what held each of the routes it looked
+/// at, of which there is at least one.
+@derive(Eq)
+pub enum Holding {
+    /// A slot on `route`, which is full. A slot frees up whenever a run there ends, so a full route
+    /// holds the run before any limit does.
+    Slot { route: u64, max_runs: u32 }
+    /// Every route is limited or turned off: each limited route and its limit, in order.
+    Limits(Vec<On<LimitInEffect>>)
+    /// The roster turned off every route: each one and what turned it off.
+    TurnedOff(Vec<On<TurnOff>>)
+}
+
+/// What keeps a route from taking a run, as `look_over` reads it, for `Held` and for what a listing
+/// shows of a route.
+pub trait Holds {
+    /// Whether it's the account running as many runs as it takes, which a run waits out, rather
+    /// than a limit.
+    fn is_full(x: Self) -> bool
+}
+
+impl Holds for Held {
+    fn is_full(x: Held) -> bool { x is .Full { .. } }
+}
+
+/// How a look at a run's routes came out.
+@derive(Eq)
+pub enum Look<H> {
+    /// The run takes this route, the first that nothing holds.
+    Free(u64)
+    /// What held each route looked at, in order.
+    Held(Vec<H>)
+}
+
+/// Looks at a run's routes in order, the first `own` of which are its own agent's and the rest its
+/// fallback's, until `look_at` finds one that nothing holds. `look_at` gets the route and what held
+/// the ones before it.
+///
+/// The fallback's routes are looked at only once every own route is limited or turned off. A full
+/// route frees a slot when a run on it ends, so the run waits there rather than hand its task to
+/// another agent.
+pub fn look_over<H: Holds>(own: u64, routes: u64, look_at: (u64, Vec<H>) -> Option<H> fails E) -> Look<H> fails E {
+    let looked: Vec<H> = []
+    let any_full = false
+    for route in 0..routes {
+        if route == own && any_full { break }
+        match look_at(route, looked)? {
+            .Some(held) => {
+                if held.is_full() { any_full = true }
+                looked.push(held)
+            }
+            .None => return .Free(route)
+        }
+    }
+    .Held(looked)
+}
+
+/// What holds a run, given what held each of the routes it looked at.
+pub fn Holding.of(looked: Vec<Held>) -> Holding {
+    let limits: Vec<On<LimitInEffect>> = []
+    let turned_off: Vec<On<TurnOff>> = []
+    for route in 0..looked.len() {
+        match looked[route] {
+            .Full { max_runs } => return .Slot { route, max_runs }
+            .Limited(limit) => limits.push(On { route, held: limit.clone() })
+            .TurnedOff(turn_off) => turned_off.push(On { route, held: turn_off.clone() })
+        }
+    }
+    if limits.is_empty() { .TurnedOff(turned_off) } else { .Limits(limits) }
+}
+
+/// Whether a run held this way waits rather than ends: a full route frees up as runs on it end, but
+/// only a run asked to wait outlasts its limits, and none outlasts the roster turning off all it
+/// could run on.
+pub fn Holding.waits(h: Holding, wait: bool) -> bool {
+    match h {
+        .Slot { .. } => true
+        .Limits(_) => wait
+        .TurnedOff(_) => false
+    }
+}
+
+/// The route a run held this way waits on, and what holds it there. A run that waits out its limits
+/// waits on its first limited route's, and the worker of one that's turned off cancels it on its
+/// next look.
+pub fn Holding.waits_on(h: Holding) -> On<Held> {
+    match h {
+        .Slot { route, max_runs } => On { route, held: .Full { max_runs } }
+        .Limits(limits) => On { route: limits[0].route, held: .Limited(limits[0].held.clone()) }
+        .TurnedOff(turned_off) => On { route: turned_off[0].route, held: .TurnedOff(turned_off[0].held.clone()) }
+    }
+}

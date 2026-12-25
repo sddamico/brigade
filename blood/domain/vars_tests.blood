@@ -1,0 +1,28 @@
+namespace domain
+
+priv fn no_vars() -> Env { Env.from_pairs([]) }
+
+test "expand keeps a lone dollar" { assert expand("cost $$ 5 $${", no_vars())? == "cost $$ 5 $${" }
+
+test "a doubled dollar is one literal dollar and names no variable" {
+    let vars = Env.from_pairs([("HOME", "/home/someone"), ("word", "unused")])
+    assert expand(r"pa$$word", vars)? == r"pa$word"
+    assert expand(r"$$HOME $HOME", vars)? == r"$HOME /home/someone"
+    assert expand(r"$$${HOME}", vars)? == r"$/home/someone"
+    assert expand(r"cost $$$ 5", no_vars())? == r"cost $$ 5"
+}
+
+test "a variable that isn't set, or is blank where a model is needed, is named" {
+    let vars = Env.from_pairs([("BLANK", " \u{a0}"), ("SET", "x")])
+    let route = NeededBy.Route { agent: agent_named("neon"), account: account_named("agy") }
+    let said = try { route.expand(r"$SET/$GONE/$ALSO_GONE", vars)? } catch { e => "$e" }
+    assert said == r"`neon` on the agy account needs $GONE, which isn't set"
+    let model = try { route.expand_model(r"${BLANK}", vars)? } catch { e => "$e" }
+    assert model == r"`neon` on the agy account needs $BLANK, which is blank"
+    assert route.expand(r"${BLANK}", vars)? == " \u{a0}"
+}
+
+test "a text is blank when it has only white space of any script" {
+    for text in ["", " \t\r\n", "\u{a0}\u{2003}\u{3000}"] { assert is_blank(text) }
+    for text in ["x", " \u{200b} ", "é"] { assert !is_blank(text) }
+}

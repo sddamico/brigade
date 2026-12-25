@@ -1,0 +1,23 @@
+namespace domain
+
+/// Whether a run may change files. Read-only runs remove the harness's file-edit tools; Codex
+/// additionally sandboxes its shell read-only.
+@derive(Copy, Eq)
+pub enum Access { ReadOnly, Write }
+
+pub const ACCESS_MODES: [Access; 2] = [.ReadOnly, .Write]
+
+/// What a run that was or wasn't asked to write may do.
+pub fn Access.of(write: bool) -> Access { if write { .Write } else { .ReadOnly } }
+
+pub fn Access.name(a: Access) -> str {
+    match a {
+        .ReadOnly => "read-only"
+        .Write => "write"
+    }
+}
+
+pub fn Access.parse(name: str) -> Option<Access> {
+    for a in ACCESS_MODES { if a.name() == name { return .Some(a) } }
+    .None
+}

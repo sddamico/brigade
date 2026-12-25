@@ -1,0 +1,189 @@
+// Harnesses the user declares in their roster: how to start the CLI and read its reply, as templates
+// instead of code, so a CLI brigade doesn't know can join without a release. This is the declaration
+// and its checks; the backend runs one.
+namespace domain
+
+@derive(Eq)
+pub struct CustomHarness {
+    pub name: str
+    /// The name replies use for it ("hit a usage limit in Muse Code"); the harness's name when
+    /// unset.
+    pub product: Option<str>
+    pub program: str
+    /// Passed on every run. `{model}` is required. `{prompt}` puts the task in an argument; without
+    /// it the task goes on stdin.
+    pub args: Vec<str>
+    /// The levels of brigade's scale the CLI takes; none means no `--effort`.
+    pub efforts: Vec<Effort>
+    pub effort_args: Vec<str>
+    /// Without these, a read-only run is read-only only because its task says so.
+    pub read_only_args: Vec<str>
+    pub write_args: Vec<str>
+    pub resume_args: Vec<str>
+    pub output: OutputSpec
+    /// How the harness hosts brigade agents, if it can.
+    pub host: Option<HostSpec>
+}
+
+/// Where the harness's output keeps the reply, by its format.
+@derive(Eq)
+pub enum OutputSpec {
+    /// Plain text: stdout is the reply, and a failing exit status is a failure.
+    Text { limit_signs: Vec<str> }
+    /// One JSON object on stdout.
+    Json(Pointers)
+    /// A JSON event per line: the session from the first event that has one, the reply and error
+    /// from the last.
+    Jsonl(Pointers)
+}
+
+/// JSON pointers (`/result`) into a JSON harness's output.
+@derive(Eq)
+pub struct Pointers {
+    pub reply: str
+    pub session: Option<str>
+    pub error: Option<str>
+    pub limit_signs: Vec<str>
+}
+
+/// Text that, in the error or on stderr, means the account hit a usage limit.
+pub fn OutputSpec.limit_signs(o: OutputSpec) -> Vec<str> {
+    match o {
+        .Text(limit_signs) => limit_signs.clone()
+        .Json(pointers) => pointers.limit_signs.clone()
+        .Jsonl(pointers) => pointers.limit_signs.clone()
+    }
+}
+
+@derive(Eq)
+pub struct HostSpec {
+    /// Where the harness finds the user's own subagents. `~/` and `$VAR` expand.
+    pub agents_dir: str
+    /// The forwarder's file name, from `{name}`.
+    pub file: str
+    /// The forwarder file, from `{name}`, `{description}` (quoted, so it fits YAML and TOML),
+    /// `{instructions}` and `{marker}` (a line brigade knows its files by; put it in a comment).
+    pub template: str
+    /// The harness's shell tool, which the forwarder's instructions name.
+    pub shell_tool: str
+}
+
+/// What's wrong with one thing in a roster, to read on after what it is: "needs a program".
+@derive(Eq)
+pub struct Problem { pub text: str }
+
+impl Show for Problem {
+    fn show(x: Problem, mut out: str) { out.push(x.text) }
+}
+
+pub fn CustomHarness.check(h: CustomHarness) fails { Problem } {
+    if is_blank(h.program) { fail Problem { text: "needs a program" } }
+    check_all("args", h.args, ["model", "prompt", "cwd"])?
+    check_all("effort_args", h.effort_args, ["effort"])?
+    check_all("read_only_args", h.read_only_args, [])?
+    check_all("write_args", h.write_args, [])?
+    check_all("resume_args", h.resume_args, ["session"])?
+    if !uses(h.args, "model") { fail Problem { text: "needs `{model}` in args" } }
+    if !h.efforts.is_empty() && !uses(h.effort_args, "effort") {
+        fail Problem { text: "lists efforts, so it needs `{effort}` in effort_args" }
+    }
+    if !h.resume_args.is_empty() && !uses(h.resume_args, "session") {
+        fail Problem { text: "needs `{session}` in resume_args" }
+    }
+    match h.output {
+        .Text(_) => {}
+        .Json(pointers) => check_pointers(pointers)?
+        .Jsonl(pointers) => check_pointers(pointers)?
+    }
+    if h.host is .Some(host) { host.check()? }
+}
+
+priv fn HostSpec.check(h: HostSpec) fails { Problem } {
+    check_placeholders("host.file", h.file, ["name"])?
+    check_placeholders("host.template", h.template, ["name", "description", "instructions", "marker"])?
+    if !placeholders(h.file).contains("name") { fail Problem { text: "needs `{name}` in host.file" } }
+    let used = placeholders(h.template)
+    for needed in ["marker", "instructions"] {
+        if !used.contains(needed) { fail Problem { text: "needs `{$needed}` in host.template" } }
+    }
+}
+
+priv fn check_pointers(p: Pointers) fails { Problem } {
+    for given in [Option.Some(p.reply.clone()), p.session.clone(), p.error.clone()] {
+        if given is .Some(pointer) && !pointer.starts_with("/") {
+            fail Problem { text: "has output pointer `$pointer`, which should start with `/`" }
+        }
+    }
+}
+
+priv fn uses(templates: Vec<str>, name: str) -> bool {
+    for template in templates { if placeholders(template).contains(name) { return true } }
+    false
+}
+
+priv fn check_all(field: str, templates: Vec<str>, allowed: Vec<str>) fails { Problem } {
+    for template in templates { check_placeholders(field, template, allowed)? }
+}
+
+/// Refuses the first placeholder in `field`'s template that nothing fills there.
+priv fn check_placeholders(field: str, template: str, allowed: Vec<str>) fails { Problem } {
+    for used in placeholders(template) {
+        if !allowed.contains(used) {
+            fail Problem { text: "has `{$used}` in $field, which takes ${placeholder_list(allowed)}" }
+        }
+    }
+}
+
+priv fn placeholder_list(names: Vec<str>) -> str {
+    if names.is_empty() { return "no placeholders" }
+    std.text.join(names.map { name => "`{$name}`" }, ", ")
+}
+
+/// The `{name}` placeholders in `template`. Braces around anything else, like JSON in an argument,
+/// are left alone.
+pub fn placeholders(template: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let at: u64 = 0
+    while (try template.find_from("{", at)).ok() is .Some(open) {
+        at = open + 1
+        if (try template.find_from("}", at)).ok() is .Some(close) {
+            let name = template[at..close].clone()
+            if is_placeholder_name(name) { found.push(move name) }
+        }
+    }
+    found
+}
+
+priv fn is_placeholder_name(name: str) -> bool {
+    for i in 0..name.len() { if !(is_lower(name.byte(i)) || name.byte(i) == '_') { return false } }
+    !name.is_empty()
+}
+
+/// Fills the template's placeholders in one pass, so nothing a value brings in, like `{cwd}` in a
+/// task, is taken for a placeholder itself.
+pub fn fill(template: str, values: Vec<(str, str)>) -> str {
+    let out = ""
+    let at: u64 = 0
+    while (try template.find_from("{", at)).ok() is .Some(open) {
+        out.push(template[at..open])
+        at = open + 1
+        match value_at(template, at, values) {
+            .Some((value, after)) => {
+                out.push(value)
+                at = after
+            }
+            .None => out.push("{")
+        }
+    }
+    out.push(template[at..template.len()])
+    out
+}
+
+/// The value of the placeholder whose name starts at `at`, and where the text after it starts; None
+/// when there's no such placeholder.
+priv fn value_at(template: str, at: u64, values: Vec<(str, str)>) -> Option<(str, u64)> {
+    let .Some(close) = (try template.find_from("}", at)).ok() else { return .None }
+    let name: view str = template[at..close]
+    for (known, value) in values { if known == name { return .Some((value.clone(), close + 1)) } }
+    .None
+}

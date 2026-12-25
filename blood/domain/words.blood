@@ -1,0 +1,26 @@
+namespace domain
+
+/// Words as an English list: "a", "a and b", "a, b and c" with `last` as the final joiner.
+pub fn listing(words: Vec<str>, last: str) -> str {
+    let n = words.len()
+    if n == 0 { return "" }
+    if n == 1 { return words[0].clone() }
+    "${std.text.join(words.slice(0, n - 1), ", ")} $last ${words[n - 1]}"
+}
+
+/// What each item says of itself.
+pub fn shown<T: std.Show>(items: Vec<T>) -> Vec<str> { items.map { item => "$item" } }
+
+/// Whether a model or description says nothing: it has only what Unicode calls white space.
+pub fn is_blank(text: str) -> bool {
+    for c in text.chars() { if !is_space(c) { return false } }
+    true
+}
+
+priv fn is_space(c: u32) -> bool {
+    match c {
+        0x09 | 0x0a | 0x0b | 0x0c | 0x0d | 0x20 | 0x85 | 0xa0 | 0x1680 => true
+        0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 => true
+        _ => c >= 0x2000 && c <= 0x200a
+    }
+}

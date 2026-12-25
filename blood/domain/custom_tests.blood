@@ -1,0 +1,71 @@
+namespace domain
+
+priv fn pointers() -> Pointers {
+    Pointers { reply: "/result", session: .Some("/session_id"), error: .Some("/error"), limit_signs: ["usage limit"] }
+}
+
+priv fn muse(output: OutputSpec) -> CustomHarness {
+    CustomHarness {
+        name: "muse"
+        product: .Some("Muse Code")
+        program: "muse-code"
+        args: ["exec", "--model", "{model}"]
+        efforts: [.Low, .High]
+        effort_args: ["--effort={effort}"]
+        read_only_args: ["--read-only"]
+        write_args: ["--yolo"]
+        resume_args: ["--resume", "{session}"]
+        output: output.clone()
+        host: .None
+    }
+}
+
+priv fn hosting(file: str, template: str) -> CustomHarness {
+    let host = HostSpec {
+        agents_dir: "~/.muse/agents"
+        file: file.clone()
+        template: template.clone()
+        shell_tool: "shell"
+    }
+    CustomHarness { host: .Some(host), ..muse(.Json(pointers())) }
+}
+
+/// What `check` says is wrong with a harness, or nothing.
+priv fn wrong_with(harness: CustomHarness) -> str { (try harness.check()).err().map({ move e => e.text }) ?? "" }
+
+test "a host's templates take only the placeholders its forwarders fill" {
+    let template = "# {marker}\n{name}: {description}\n{instructions}"
+    assert wrong_with(hosting("{name}.md", template)) == ""
+    assert wrong_with(hosting("{name}-{model}.md", template)) == "has `{model}` in host.file, which takes `{name}`"
+    assert wrong_with(hosting("lab.md", template)) == "needs `{name}` in host.file"
+    assert wrong_with(hosting("{name}.md", "{marker}{instructions}{model}")) ==
+        "has `{model}` in host.template, which takes `{name}`, `{description}`, `{instructions}`, `{marker}`"
+    assert wrong_with(hosting("{name}.md", "{instructions}")) == "needs `{marker}` in host.template"
+}
+
+test "check catches templates that can't work" {
+    let json = muse(.Json(pointers()))
+    assert wrong_with(json) == ""
+    assert wrong_with(CustomHarness { program: " ", ..json.clone() }) == "needs a program"
+    assert wrong_with(CustomHarness { args: ["exec"], ..json.clone() }) == "needs `{model}` in args"
+    assert wrong_with(CustomHarness { args: ["{model}", "{modle}"], ..json.clone() }) ==
+        "has `{modle}` in args, which takes `{model}`, `{prompt}`, `{cwd}`"
+    assert wrong_with(CustomHarness { write_args: ["{model}"], ..json.clone() }) ==
+        "has `{model}` in write_args, which takes no placeholders"
+    assert wrong_with(CustomHarness { effort_args: ["--effort"], ..json.clone() }) ==
+        "lists efforts, so it needs `{effort}` in effort_args"
+    assert wrong_with(CustomHarness { resume_args: ["--resume"], ..json.clone() }) ==
+        "needs `{session}` in resume_args"
+    let bare_pointer = OutputSpec.Jsonl(Pointers { session: .Some("session_id"), ..pointers() })
+    assert wrong_with(muse(bare_pointer)) == "has output pointer `session_id`, which should start with `/`"
+}
+
+test "JSON in an argument isn't a placeholder" {
+    let deny = "--settings={\"deny\":[\"edit\"]}"
+    assert wrong_with(CustomHarness { args: ["{model}", deny], ..muse(.Json(pointers())) }) == ""
+    assert placeholders("{a}{b_c}{}{D}{x y}{{e}") == ["a", "b_c", "e"]
+}
+
+test "what a value brings in is never filled itself" {
+    assert fill("{a}-{b}-{c}-{", [("a", "{b}"), ("b", "2")]) == "{b}-2-{c}-{"
+}

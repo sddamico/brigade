@@ -1,0 +1,149 @@
+namespace domain
+
+/// The environment's variables as `main` read them at startup. Everything else reads this
+/// snapshot, never the process's own environment. A roster passes credentials through variables,
+/// so it has no `Show`.
+pub struct Env { priv vars: std.BTreeMap<str, str> }
+
+pub fn Env.from_pairs(pairs: Vec<(str, str)>) -> Env {
+    let vars: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for (name, value) in pairs { vars.insert(name.clone(), value.clone()) }
+    Env { vars }
+}
+
+pub fn Env.get(e: Env, name: str) -> Option<str> { e.vars.get_cloned(name) }
+
+/// What a template with an unset variable belongs to.
+@derive(Eq)
+pub enum NeededBy {
+    Route { agent: AgentName, account: AccountName }
+    Account(AccountName)
+    Harness(str)
+    ModelsUrl(AccountName)
+}
+
+/// Why a variable leaves a template without a value: it isn't set, or it's set to nothing a
+/// route's model can be.
+@derive(Copy, Eq)
+pub enum VarGap { Unset, Blank }
+
+@derive(Eq)
+pub struct UnsetVar { pub name: str, pub needed_by: NeededBy, pub gap: VarGap }
+
+/// What a template lacks, as a refused run and a listing both say it.
+pub fn needs_var(name: str, gap: VarGap) -> str {
+    let why = match gap {
+        .Unset => "isn't set"
+        .Blank => "is blank"
+    }
+    "needs $$$name, which $why"
+}
+
+impl Show for UnsetVar {
+    fn show(x: UnsetVar, mut out: str) {
+        match x.needed_by {
+            .Route { agent, account } => out.push("`$agent` on the $account account")
+            .Account(account) => out.push("the $account account")
+            .Harness(harness) => out.push("harness `$harness`'s agents_dir")
+            .ModelsUrl(account) => out.push("the $account account's models_url")
+        }
+        out.push(" ${needs_var(x.name, x.gap)}")
+    }
+}
+
+/// A route's model, env and args with their variables expanded: what its harness starts with. An
+/// account has no model of its own.
+@derive(Eq)
+pub struct Resolved<M> { pub model: M, pub env: Vec<(str, str)>, pub args: Vec<str> }
+
+pub fn NeededBy.expand(n: NeededBy, value: str, env: Env) -> str fails { UnsetVar } {
+    expand(value, env) catch { Unset { name } => fail UnsetVar { name, needed_by: n.clone(), gap: .Unset } }
+}
+
+/// A route's model, expanded. The roster refuses a blank model, so one that expands to nothing is
+/// its first variable's doing.
+pub fn NeededBy.expand_model(n: NeededBy, template: str, env: Env) -> str fails { UnsetVar } {
+    let model = n.expand(template, env)?
+    if is_blank(model) {
+        for piece in pieces(template) {
+            if piece is .Var(name) { fail UnsetVar { name: name.clone(), needed_by: n.clone(), gap: .Blank } }
+        }
+    }
+    model
+}
+
+pub fn NeededBy.resolve<M>(
+    n: NeededBy,
+    move model: M,
+    env: std.BTreeMap<str, str>,
+    args: Vec<str>,
+    vars: Env
+) -> Resolved<M> fails { UnsetVar } {
+    let expanded_env: Vec<(str, str)> = []
+    for (name, value) in env.entries_cloned() { expanded_env.push((name.clone(), n.expand(value, vars)?)) }
+    let expanded_args: Vec<str> = []
+    for arg in args { expanded_args.push(n.expand(arg, vars)?) }
+    Resolved { model, env: expanded_env, args: expanded_args }
+}
+
+/// The first variable of a template that isn't set.
+pub struct Unset { pub name: str }
+
+/// Expands a template's variables from the environment.
+pub fn expand(value: str, env: Env) -> str fails { Unset } {
+    let out = ""
+    for piece in pieces(value) {
+        match piece {
+            .Text(text) => out.push(text)
+            .Var(name) => out.push(env.get(name) ?? fail Unset { name: name.clone() })
+        }
+    }
+    out
+}
+
+/// A template's literal text and the variables it reads, in order.
+priv enum Piece { Text(str), Var(str) }
+
+/// `$NAME` and `${NAME}` are variables. `$$` is one `$` of text, so a credential can hold one. A
+/// lone `$` is text.
+priv fn pieces(value: str) -> Vec<Piece> {
+    let found: Vec<Piece> = []
+    let n = value.len()
+    let at: u64 = 0
+    while (try value.find_from("$", at)).ok() is .Some(dollar) {
+        found.push(.Text(value[at..dollar].clone()))
+        let after = dollar + 1
+        if after < n && value.byte(after) == '$' {
+            found.push(.Text("$"))
+            at = after + 1
+            continue
+        }
+        let (from, to, tail) = var_at(value, after)
+        if from == to {
+            found.push(.Text("$"))
+            at = after
+            continue
+        }
+        found.push(.Var(value[from..to].clone()))
+        at = tail
+    }
+    found.push(.Text(value[at..n].clone()))
+    found
+}
+
+/// The variable named just after a `$`: where its name starts and ends, which is one place when
+/// there's none, and where the text after it starts.
+priv fn var_at(value: str, after: u64) -> (u64, u64, u64) {
+    let n = value.len()
+    if after < n && value.byte(after) == '{' {
+        return match (try value.find_from("}", after + 1)).ok() {
+            .Some(close) => (after + 1, close, close + 1)
+            .None => (after, after, after)
+        }
+    }
+    let end = after
+    while end < n && is_var_byte(value.byte(end)) { end += 1 }
+    (after, end, end)
+}
+
+priv fn is_var_byte(b: u8) -> bool { is_lower(b) || is_digit(b) || (b >= 'A' && b <= 'Z') || b == '_' }

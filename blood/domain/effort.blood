@@ -22,10 +22,12 @@ pub fn Effort.parse(name: str) -> Option<Effort> {
     .None
 }
 
-/// The efforts something takes, as a message says it after "takes".
-pub fn phrase(efforts: [Effort]) -> str {
-    if efforts.len() == 0 { return "no effort levels" }
-    let names: Vec<str> = []
-    for e in efforts { names.push(e.name()) }
-    "effort ${std.text.join(names, ", ")}"
+impl Show for Effort {
+    fn show(x: Effort, mut out: str) { out.push(x.name()) }
+}
+
+/// The efforts something takes, as a message says it after "takes": "effort low, medium, high".
+pub fn effort_phrase(efforts: Vec<Effort>) -> str {
+    if efforts.is_empty() { return "no effort levels" }
+    "effort ${std.text.join(shown(efforts), ", ")}"
 }

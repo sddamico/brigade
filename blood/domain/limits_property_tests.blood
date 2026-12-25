@@ -1,0 +1,306 @@
+// Every history an account can go through: runs that start, get through, hit limits, fail or die, in
+// any order and at any time, with quotas read and limits cleared between them. What brigade lets
+// start is checked against what the harness said, by the rules in GLOSSARY.md.
+namespace domain
+
+priv const HOUR: u64 = 60 * 60
+priv const LONGEST_BACKOFF: u64 = 8 * HOUR
+priv const ROUTED: [str; 2] = ["example-large", "example-small"]
+
+/// A run of a history, by the number in its id.
+priv struct Going { who: u64, model: str, started: u64 }
+
+/// What the harness last said of a scope: that runs on it are out of usage.
+@derive(Copy)
+priv struct Said {
+    last_hit: u64
+    /// No run may start on the scope before this.
+    not_before: u64
+    /// How long runs are held at a time when it gave no reset time, and one run at a time finds out
+    /// if it's over.
+    backoff: Option<u64>
+}
+
+priv struct History {
+    state: AccountState
+    now: u64
+    max_runs: Option<u32>
+    going: Vec<Going>
+    /// The runs whose last attempt ended, which may go again.
+    ended: Vec<u64>
+    started: u64
+    said: std.BTreeMap<Scope, Said>
+    quotas: Vec<Quota>
+    quotas_read_at: u64
+}
+
+priv fn draw_secs(mut t: std.Tape) -> u64 {
+    let edges = [FIRST_BACKOFF_SECS - 1, FIRST_BACKOFF_SECS, HOUR, 5 * HOUR, LONGEST_BACKOFF]
+    match t.pick(3) {
+        0 => t.uint_span(1, 9)
+        1 => edges[t.pick(5)]
+        _ => t.uint_span(1, 2 * LONGEST_BACKOFF - 1)
+    }
+}
+
+priv fn draw_some_secs(mut t: std.Tape, percent: u64) -> Option<u64> {
+    if t.pick(100) < 100 - percent { return .None }
+    .Some(draw_secs(mut t))
+}
+
+priv fn draw_model(mut t: std.Tape) -> str { ROUTED[t.pick(2)].clone() }
+
+priv fn run_numbered(who: u64) -> RunId { RunId.new(agent_named("example"), who.to_u32()) }
+
+/// The scopes a limit on would hold a run on `model` back.
+priv fn scopes_on(model: str) -> Vec<Scope> { [.Account, .Model(model.clone())] }
+
+/// When a limit lifts; None, before any time, while a run tries it.
+priv fn lifts_at(limit: LimitInEffect) -> Option<u64> {
+    match limit.lifts {
+        .Until(at) => .Some(at)
+        .RetryAt(at) => .Some(at)
+        .Probe(_) => .None
+    }
+}
+
+priv fn is_going(going: Vec<Going>, run: RunId) -> bool {
+    going.find_index({ one => run_numbered(one.who) == run }) is .Some(_)
+}
+
+priv fn free_for(h: History, model: str, asking: Option<RunId>) -> Availability {
+    let going = h.going
+    h.state.availability(model, asking, { => going.len() }, h.max_runs, h.now, { run => is_going(going, run) })
+}
+
+/// Whether a run `picked` holds for is going that started on the scope since it last hit its limit,
+/// and so shows whether the limit is over.
+priv fn is_trying(h: History, scope: Scope, picked: u64 -> bool) -> bool {
+    let .Some(said) = h.said.get_cloned(scope) else { return false }
+    for run in h.going {
+        if picked(run.who) && run.started > said.last_hit && scopes_on(run.model).contains(scope) { return true }
+    }
+    false
+}
+
+/// Checks a start brigade allowed against everything the harness said.
+priv fn check_start(h: History, model: str) {
+    if h.max_runs is .Some(max) { assert h.going.len() < max.to_u64() }
+    for scope in scopes_on(model) {
+        if h.said.get_cloned(scope) is .Some(said) {
+            assert h.now >= said.not_before
+            // Only one run at a time tries a limit with no reset time.
+            assert said.backoff is .None || !is_trying(h, scope, { _ => true })
+        }
+    }
+    for quota in h.quotas {
+        let still_holds = quota.used >= 1.0 && quota.resets_at is .Some(at) && at > h.now
+        assert !(still_holds && quota.covers.includes(model))
+    }
+}
+
+/// Ends a run's attempt as the worker does.
+priv fn end_run(mut h: History, run: Going, mut t: std.Tape) {
+    let now = h.now
+    match t.pick(8) {
+        // It got through.
+        0 | 1 => {
+            h.state.record_success(run.model, run.started)
+            for scope in scopes_on(run.model) {
+                let is_over = h.said.get_cloned(scope) is .Some(said) && said.last_hit < run.started
+                if is_over { let _ = h.said.remove(scope) }
+            }
+        }
+        // It failed for some other reason.
+        2 => {}
+        // Its worker died, so nothing about the attempt was recorded, and the run never goes again.
+        3 => return
+        _ => {
+            let scope: Scope = if t.bool() { .Account } else { .Model(run.model.clone()) }
+            let until = draw_some_secs(mut t, 30).map({ move secs => now + secs })
+            let _ = h.state.record_limit(scope, "out of usage", until, now)
+            h.said.insert(scope.clone(), said_since(h.said.get_cloned(scope), until, now))
+        }
+    }
+    h.state.release_probe(run_numbered(run.who))
+    h.ended.push(run.who)
+}
+
+/// What a limit hit at `now` says of its scope, after what was `said` of it before.
+priv fn said_since(said: Option<Said>, until: Option<u64>, now: u64) -> Said {
+    if until is .Some(at) { return Said { last_hit: now, not_before: at, backoff: .None } }
+    let before: Option<u64> = .None
+    if said is .Some(earlier) {
+        if now < earlier.not_before {
+            let backoff = earlier.backoff ?? FIRST_BACKOFF_SECS
+            return Said { last_hit: now, not_before: earlier.not_before, backoff: .Some(backoff) }
+        }
+        before = earlier.backoff
+    }
+    let secs = match before {
+        .Some(last) => std.num.min(LONGEST_BACKOFF, 2 * last)
+        .None => FIRST_BACKOFF_SECS
+    }
+    Said { last_hit: now, not_before: now + secs, backoff: .Some(secs) }
+}
+
+/// Whether quotas that cover `scope` hold it back, as `covers` has it.
+priv fn is_on(scope: Scope, covers: Covers) -> bool {
+    match covers {
+        .All => true
+        .Models(models) => scope is .Model(model) && models.contains(model)
+    }
+}
+
+/// Whether quotas read now, which cover `covered`, show the limit on `scope` to be over: the fullest
+/// quota on it when last read has reset since the limit was last hit.
+priv fn has_reset(h: History, scope: Scope, said: Said, covered: Vec<Covers>) -> bool {
+    let before = h.quotas.filter { quota => is_on(scope, quota.covers) }
+    let is_any_used_up = before.find_index({ quota => quota.used >= 1.0 }) is .Some(_)
+    let fullest = before.filter { quota => !is_any_used_up || quota.used >= 1.0 }
+    let are_reset = true
+    for quota in fullest {
+        let is_reset = quota.resets_at is .Some(at) && at > said.last_hit && at <= h.now
+        if !is_reset { are_reset = false }
+    }
+    let is_covered = covered.find_index({ covers => is_on(scope, covers) }) is .Some(_)
+    said.backoff is .Some(_) && is_covered && !fullest.is_empty() && are_reset
+}
+
+priv fn read_quotas(mut h: History, mut t: std.Tape) {
+    let read: Vec<Quota> = []
+    for _ in 0..t.pick(3) {
+        let used = if t.bool() { 1.0 } else { 0.99 }
+        let now = h.now
+        let resets_at = draw_some_secs(mut t, 50).map({ move secs => now + secs })
+        let covers: Covers = if t.bool() { .All } else { .Models([draw_model(mut t)]) }
+        read.push(Quota { name: "weekly", window: .Unnamed, used, resets_at, covers })
+    }
+    let covered = read.map { quota => quota.covers.clone() }
+    for (scope, said) in h.said.entries_cloned() {
+        if has_reset(h, scope, said, covered) { let _ = h.said.remove(scope) }
+    }
+    let now = h.now
+    h.quotas = read.clone()
+    h.quotas_read_at = now
+    h.state.record_quotas(read, now)
+}
+
+priv fn clear_all(mut h: History) {
+    let going = h.going.clone()
+    let now = h.now
+    let _ = h.state.clear(now, { run => is_going(going, run) })
+    h.said.clear()
+    // One with room holds nothing back, so it's kept.
+    let read_at = h.quotas_read_at
+    h.quotas = h.quotas.filter { quota =>
+        quota.used < 1.0 || (quota.resets_at ?? read_at + FIRST_BACKOFF_SECS) <= now
+    }
+    for model in ROUTED { assert !(free_for(h, model, .None) is .Limited(_)) }
+}
+
+priv fn take_step(mut h: History, mut t: std.Tape) {
+    let kind = t.pick(26)
+    if kind < 10 {
+        // A new run starts, or one whose last attempt ended goes again, as one that waited out a
+        // limit does.
+        let model = draw_model(mut t)
+        let who = h.started + 1
+        let goes_again = t.bool() && !h.ended.is_empty()
+        if goes_again { who = h.ended[h.ended.len() - 1] }
+        if !h.ended.is_empty() { h.ended.truncate(h.ended.len() - 1) }
+        if !goes_again { h.started = who }
+        let run = run_numbered(who)
+        t.show("start", "$run on $model")
+        if free_for(h, model, .Some(run.clone())) == .Free {
+            check_start(h, model)
+            let now = h.now
+            h.state.claim_probe(model, run, now)
+            h.going.push(Going { who, model, started: now })
+        }
+    } else if kind < 18 {
+        if !h.going.is_empty() {
+            let which = t.pick(h.going.len())
+            let run = h.going[which].clone()
+            t.show("end", "${run_numbered(run.who)}")
+            h.going = h.going.filter { one => one.who != run.who }
+            end_run(mut h, run, mut t)
+        }
+    } else if kind < 24 {
+        let secs = draw_secs(mut t)
+        t.show("pass", secs)
+        h.now += secs
+    } else if kind == 24 {
+        read_quotas(mut h, mut t)
+    } else {
+        clear_all(mut h)
+    }
+}
+
+priv fn latest(limits: Vec<LimitInEffect>) -> Option<u64> {
+    let last: Option<u64> = .None
+    for limit in limits {
+        if lifts_at(limit) is .Some(at) { last = .Some(std.num.max(at, last ?? 0)) }
+    }
+    last
+}
+
+/// A run that could start now may, and a run held back is told of the limit that lifts last of those
+/// brigade lists.
+priv fn check_holds(h: History) {
+    let going = h.going
+    let off_routes = h.state.in_effect([], h.now, { run => is_going(going, run) })
+    for model in ROUTED {
+        if free_for(h, model, .None) == .Free { check_start(h, model) }
+        assert (h.state.limit is .Some(_)) == h.said.contains(.Account)
+        assert h.state.models.contains(model) == h.said.contains(.Model(model.clone()))
+        let held = h.state.holding(model, .None, h.now, { run => is_going(going, run) })
+        let listed = h.state.in_effect([model.clone()], h.now, { run => is_going(going, run) })
+        for listing in [listed, off_routes.clone()] {
+            let on_it = listing.filter { limit => scopes_on(model).contains(limit.scope) }
+            match held {
+                .Some(limit) => {
+                    assert on_it.contains(limit)
+                    // No other limit lifts later.
+                    assert lifts_at(limit) == latest(on_it)
+                }
+                .None => assert on_it.is_empty()
+            }
+        }
+        if held is .Some(limit) && limit.lifts is .Probe(probe) {
+            assert is_trying(h, limit.scope, { who => run_numbered(who) == probe })
+        }
+    }
+}
+
+/// The latest any of it can hold a run back once no run is going.
+priv fn over_by(h: History) -> u64 {
+    let last = h.now
+    for (_, said) in h.said.entries_cloned() { last = std.num.max(last, said.not_before) }
+    for quota in h.quotas {
+        last = std.num.max(last, quota.resets_at ?? h.quotas_read_at + FIRST_BACKOFF_SECS)
+    }
+    last
+}
+
+test "limits hold runs back until they lift and no longer" (seed: u64, mut t: std.Tape) {
+    let max_runs: Option<u32> = if t.bool() { .Some((1 + t.pick(3)).to_u32()) } else { .None }
+    let h = History {
+        state: AccountState.new()
+        now: 1_800_000_000
+        max_runs
+        going: []
+        ended: []
+        started: 0
+        said: std.BTreeMap.new()
+        quotas: []
+        quotas_read_at: 0
+    }
+    for _ in 0..t.uint_span(1, 59) {
+        take_step(mut h, mut t)
+        check_holds(h)
+    }
+    h.going = []
+    h.now = over_by(h)
+    for model in ROUTED { assert free_for(h, model, .None) == .Free }
+}

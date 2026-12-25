@@ -1,0 +1,47 @@
+namespace domain
+
+priv const TOKEN_DIGITS: u64 = 6
+priv const HEX_DIGITS: str = "0123456789abcdef"
+
+/// A run's id, `<agent name>-<6 hex digits>`, as `brigade run --detach` prints it. One that comes
+/// in from outside (the command line, an MCP call, a state file) is parsed, so it can only ever
+/// name a directory inside the runs directory.
+@derive(Eq, Hash, Ord)
+pub struct RunId { priv text: str }
+
+@derive(Eq)
+pub struct InvalidRunId { pub text: str }
+
+pub fn RunId.parse(text: str) -> RunId fails { InvalidRunId } {
+    let n = text.len()
+    if n <= TOKEN_DIGITS + 1 { fail InvalidRunId { text: text.clone() } }
+    let dash = n - TOKEN_DIGITS - 1
+    if text.byte(dash) != '-' { fail InvalidRunId { text: text.clone() } }
+    for i in dash + 1..n {
+        let b = text.byte(i)
+        if !(is_digit(b) || (b >= 'a' && b <= 'f')) { fail InvalidRunId { text: text.clone() } }
+    }
+    let agent: view str = text[0..dash]
+    if !is_valid_name(agent) { fail InvalidRunId { text: text.clone() } }
+    RunId { text: text.clone() }
+}
+
+/// The id of a run of `agent`, told apart from the agent's other runs by `token`'s low 24 bits.
+pub fn RunId.new(agent: AgentName, token: u32) -> RunId {
+    let text = "$agent-"
+    for i in 0..TOKEN_DIGITS {
+        let digit = (token >> ((TOKEN_DIGITS - 1 - i) * 4).to_u32() & 0xf).to_u64()
+        text.push(HEX_DIGITS[digit..digit + 1])
+    }
+    RunId { text }
+}
+
+impl Show for RunId {
+    fn show(x: RunId, mut out: str) { out.push(x.text) }
+}
+
+impl Show for InvalidRunId {
+    fn show(x: InvalidRunId, mut out: str) {
+        out.push("`${x.text}` isn't a run id: one is an agent's name, a hyphen and $TOKEN_DIGITS hex digits")
+    }
+}

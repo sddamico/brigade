@@ -1,0 +1,120 @@
+namespace domain
+
+priv fn full(max_runs: u32) -> Held { .Full { max_runs } }
+
+priv fn limit(lifts: Lifts) -> LimitInEffect {
+    LimitInEffect { scope: .Account, since: 0, cause: .Message("out of usage"), lifts: lifts.clone() }
+}
+
+priv fn until(at: u64) -> LimitInEffect { limit(.Until(at)) }
+
+priv fn probed() -> LimitInEffect { limit(.Probe(run_of("neon", 2))) }
+
+priv fn turned_off(account: str) -> TurnOff {
+    TurnOff { account: account.clone(), by: .DisabledAgents, origin: .User("roster.toml") }
+}
+
+/// Where a look at `own` and then `fallback` comes out, given what holds each route, and the routes
+/// it looked at on the way.
+priv fn look(own: Vec<Option<Held>>, fallback: Vec<Option<Held>>) -> (Look<Held>, Vec<u64>) {
+    let routes = own.clone()
+    routes.append_cloned(fallback)
+    let looked_at: Vec<u64> = []
+    let look = look_over(own.len(), routes.len(), { route, before =>
+        let held_before: Vec<Held> = []
+        for i in 0..route { if routes[i] is .Some(held) { held_before.push(held.clone()) } }
+        assert before == held_before
+        looked_at.push(route)
+        routes[route].clone()
+    })
+    (look, looked_at)
+}
+
+priv fn each_held(held: Vec<Held>) -> Vec<Option<Held>> { held.map { h => Option.Some(h.clone()) } }
+
+test "a route is held by what its account has no room for" {
+    assert Held.of(.Free) == .None
+    assert Held.of(.Full { max_runs: 2 }) == .Some(full(2))
+    assert Held.of(.Limited(probed())) == .Some(.Limited(probed()))
+}
+
+test "a run takes its first free route and looks no further" {
+    assert look([.None, .None], [.None]) == (Look.Free(0), [0])
+    let held: Vec<Held> = [full(1), .Limited(until(60)), .TurnedOff(turned_off("agy"))]
+    for h in held { assert look([.Some(h.clone()), .None, .None], [.None]) == (Look.Free(1), [0, 1]) }
+}
+
+test "a run looks at its fallback once every own route is limited or turned off" {
+    let limited: Held = .Limited(until(60))
+    let off: Held = .TurnedOff(turned_off("agy"))
+    let owns: Vec<Vec<Held>> = [[limited.clone()], [off.clone()], [off.clone(), .Limited(probed())]]
+    for own in owns {
+        let (look, _) = look(each_held(own), [.None])
+        assert look == .Free(own.len())
+    }
+    assert look([.Some(limited.clone())], [.Some(off.clone()), .None]) == (Look.Free(2), [0, 1, 2])
+    // A full route of the fallback's leaves its others to try.
+    let (past_full, _) = look([.Some(limited.clone())], [.Some(full(1)), .None])
+    assert past_full == .Free(2)
+    let (none_free, _) = look([.Some(limited.clone())], [.Some(off.clone())])
+    assert none_free == .Held([limited.clone(), off.clone()])
+}
+
+test "a run with a full own route never looks at its fallback" {
+    let limited: Held = .Limited(until(60))
+    let owns: Vec<Vec<Held>> = [
+        [full(1)],
+        [full(1), limited.clone()],
+        [limited.clone(), .TurnedOff(turned_off("agy")), full(1)]
+    ]
+    for own in owns {
+        let every_own: Vec<u64> = []
+        for i in 0..own.len() { every_own.push(i) }
+        assert look(each_held(own), [.None]) == (Look.Held(own.clone()), every_own)
+    }
+}
+
+@derive(Eq)
+priv struct Unreadable { why: str }
+
+test "a look ends at a route that can't be read" {
+    let look = try look_over(1, 2, { route, _ =>
+        if route > 0 { fail Unreadable { why: "damaged" } }
+        Option.Some(Held.Limited(until(60)))
+    })
+    assert look.err() == .Some(Unreadable { why: "damaged" })
+}
+
+test "a run waits on the first full route before any limit" {
+    let held = Holding.of([.TurnedOff(turned_off("agy")), .Limited(until(60)), full(1), full(2)])
+    // A slot frees up when any run ends, and a limit may not for hours.
+    assert held == .Slot { route: 2, max_runs: 1 }
+    // A slot needs no asking to wait for.
+    assert held.waits(false)
+    assert held.waits_on() == On { route: 2, held: full(1) }
+}
+
+test "a run asked to wait out its limits waits on the first even if another lifts sooner" {
+    let held = Holding.of([
+        .TurnedOff(turned_off("agy")),
+        .Limited(until(90)),
+        .Limited(probed()),
+        .Limited(until(60))
+    ])
+    // The routes left still hold the run, as limits it may wait out.
+    assert held == .Limits([
+        On { route: 1, held: until(90) },
+        On { route: 2, held: probed() },
+        On { route: 3, held: until(60) }
+    ])
+    assert held.waits(true) && !held.waits(false)
+    assert held.waits_on() == On { route: 1, held: .Limited(until(90)) }
+}
+
+test "a run ends as turned off only once the roster turned off every route" {
+    let held = Holding.of([.TurnedOff(turned_off("agy")), .TurnedOff(turned_off("work"))])
+    assert held == .TurnedOff([On { route: 0, held: turned_off("agy") }, On { route: 1, held: turned_off("work") }])
+    // Nothing it could wait for is left.
+    assert !held.waits(true)
+    assert held.waits_on() == On { route: 0, held: .TurnedOff(turned_off("agy")) }
+}

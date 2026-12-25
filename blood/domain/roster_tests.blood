@@ -1,0 +1,14 @@
+namespace domain
+
+test "a read date has to be on the calendar" {
+    for date in ["2026-11-27", "2028-02-29"] { assert is_date(date) }
+    for date in ["2026-02-29", "2026-02-31", "2026-04-31", "2026-13-01", "2026-00-10", "yesterday"] {
+        assert !is_date(date)
+    }
+}
+
+test "a number in a sentence has no needless decimals" {
+    assert plain_number(140.0) == "140"
+    assert plain_number(-0.5) == "-0.5"
+    assert plain_number(100.25) == "100.25"
+}

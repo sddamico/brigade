@@ -1,0 +1,40 @@
+namespace domain
+
+/// A name a test writes out.
+priv fn agent_named(text: str) -> AgentName {
+    assert is_valid_name(text)
+    AgentName { text: text.clone() }
+}
+
+priv fn account_named(text: str) -> AccountName {
+    assert is_valid_name(text)
+    AccountName { text: text.clone() }
+}
+
+test "a name is a lowercase letter and then letters, digits and hyphens" {
+    for name in ["a", "neon", "lab-claude", "x9-"] { assert "${AgentName.parse(name)?}" == name }
+    for name in ["", " ", "Neon", "neon ", "foo bar", "9lab", "-lab", "lab_claude", "lab.claude", "../neon", "lab/x",
+        "é", "labé", "neon\n"] {
+        assert (try AccountName.parse(name)).err() == .Some(InvalidName { text: name.clone() })
+    }
+}
+
+test "a run id is an agent name and a token and nothing else" {
+    for id in ["neon-0a1b2c", "lab-claude-ffffff", "a-000000"] { assert "${RunId.parse(id)?}" == id }
+    for id in ["../x", "../../elsewhere/neon-0a1b2c", "/tmp/neon-0a1b2c", "neon-zzzzzz", "neon-00000g",
+        "neon-0A1B2C", "neon-0a1b2", "neon-0a1b2c3", "neon", "-0a1b2c", "Neon-0a1b2c", "neon/x-0a1b2c", ""] {
+        assert (try RunId.parse(id)).err() == .Some(InvalidRunId { text: id.clone() })
+    }
+}
+
+test "a new run's id is its agent's name and the token's low 24 bits" {
+    assert "${RunId.new(agent_named("lab-claude"), 0xab00_01cf)}" == "lab-claude-0001cf"
+    assert "${RunId.new(agent_named("neon"), 0xffff_ffff)}" == "neon-ffffff"
+}
+
+test "a refused name or id says the rule" {
+    let name = try { "${AgentName.parse("Neon")?}" } catch { e => "$e" }
+    assert name == "`Neon` isn't a name: one $NAME_RULE"
+    let id = try { "${RunId.parse("x")?}" } catch { e => "$e" }
+    assert id == "`x` isn't a run id: one is an agent's name, a hyphen and 6 hex digits"
+}

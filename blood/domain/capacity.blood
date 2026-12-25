@@ -1,0 +1,346 @@
+// What each account and agent can take right now, for the orchestrators that choose between them:
+// decided from the roster, each account's state and the runs on it, which the backend reads. It
+// gives facts; the frontends say them.
+namespace domain
+
+/// Whether a run on a route would start now, and if not, what holds it back.
+@derive(Eq)
+pub enum RouteState {
+    Free
+    /// Its account is running as many runs as it takes.
+    Full
+    /// Its model, env or args need the variable `name`, which isn't set, so `run` refuses it
+    /// whatever its account has room for.
+    UnsetVar { name: str, gap: VarGap }
+    /// A limit on the route's model or on its whole account.
+    Limited(LimitInEffect)
+}
+
+priv fn route_state(availability: Availability) -> RouteState {
+    match availability {
+        .Free => .Free
+        .Full { .. } => .Full
+        .Limited(limit) => .Limited(limit.clone())
+    }
+}
+
+impl Holds for RouteState {
+    fn is_full(x: RouteState) -> bool { x == .Full }
+}
+
+/// What a listing shows of a route on an account in `state`: its model as `Route.listed_model` names
+/// it, and whether a run on it would start now. `running` counts the runs going on the account,
+/// which takes `max_runs`.
+priv fn listed_route(
+    route: Route,
+    env: Env,
+    state: AccountState,
+    running: u64,
+    max_runs: Option<u32>,
+    now: u64,
+    alive: RunId -> bool
+) -> (str, RouteState) {
+    let model = route.listed_model(env)
+    let _ = route.resolve(env) catch {
+        UnsetVar { name, gap, .. } => return (model, RouteState.UnsetVar { name: name.clone(), gap })
+    }
+    let meant = route.limit_model(env) catch {
+        UnsetVar { name, gap, .. } => return (model, RouteState.UnsetVar { name: name.clone(), gap })
+    }
+    (model, route_state(state.availability(meant, .None, { => running }, max_runs, now, alive)))
+}
+
+/// What an account can take now.
+@derive(Eq)
+pub enum AccountAvailability {
+    /// A run on at least one of its agents would start at once.
+    Free
+    /// None would, and a slot or a model's limit holds each of them.
+    Full
+    /// Each of its agents is held by a limit on its own model.
+    EveryModelLimited
+    /// Each of its agents needs a variable that isn't set.
+    EveryAgentUnsetVar
+    NoAgents
+    /// `enabled = false` in `origin` turned it off while runs were going or waiting on it, so it's
+    /// listed until they end.
+    TurnedOff { origin: Origin }
+    /// A limit on the whole account.
+    Limited(LimitInEffect)
+}
+
+/// `limit` is the limit on the whole account, if one holds it. Without one, the account is judged by
+/// the agents whose variables are set: the rest wait for neither a slot nor a limit.
+priv fn account_availability(limit: Option<LimitInEffect>, agents: Vec<AgentCapacity>) -> AccountAvailability {
+    if limit is .Some(on_account) { return .Limited(on_account.clone()) }
+    if agents.is_empty() { return .NoAgents }
+    let is_every_one_unset = true
+    let is_every_model_limited = true
+    for agent in agents {
+        match agent.state {
+            .UnsetVar { .. } => {}
+            .Free => return .Free
+            .Full => {
+                is_every_one_unset = false
+                is_every_model_limited = false
+            }
+            .Limited(_) => { is_every_one_unset = false }
+        }
+    }
+    if is_every_one_unset { return .EveryAgentUnsetVar }
+    if is_every_model_limited { .EveryModelLimited } else { .Full }
+}
+
+pub struct AccountCapacity {
+    pub account: AccountName
+    pub agents: Vec<AgentCapacity>
+    pub max_runs: Option<u32>
+    pub running: u64
+    pub waiting: u64
+    pub state: AccountAvailability
+    /// The limits on models none of its routes use, which a run reaches by choosing its own model.
+    pub other_limits: Vec<LimitInEffect>
+    pub usage: Option<Usage>
+    /// The quotas the harness reported when last asked, by `refresh`.
+    pub quotas: Vec<Quota>
+    pub quotas_read_at: Option<u64>
+    /// The models the account's server said it had loaded, when last asked.
+    pub serving: Vec<str>
+}
+
+/// An agent as one account offers it.
+pub struct AgentCapacity {
+    pub name: AgentName
+    pub model: str
+    /// The limit holding it back may be on the whole account.
+    pub state: RouteState
+}
+
+/// An account that `Roster.listed_accounts` lists, with the runs on it.
+pub struct AccountRuns {
+    pub name: AccountName
+    priv max_runs: Option<u32>
+    /// The file that turned it off, if one did.
+    priv turned_off: Option<Origin>
+    priv running: u64
+    priv waiting: u64
+}
+
+/// Every account of the roster, in the order runs try them, then those it turned off that runs are
+/// still going or waiting on, given how many are on each account.
+pub fn Roster.listed_accounts(
+    r: Roster,
+    running: std.BTreeMap<AccountName, u64>,
+    waiting: std.BTreeMap<AccountName, u64>
+) -> Vec<AccountRuns> {
+    let listed: Vec<AccountRuns> = []
+    for account in r.accounts() {
+        listed.push(AccountRuns {
+            name: account.name.clone()
+            max_runs: account.max_runs
+            turned_off: .None
+            running: running.get_cloned(account.name) ?? 0
+            waiting: waiting.get_cloned(account.name) ?? 0
+        })
+    }
+    for turn_off in turned_off_accounts(r) {
+        // The file's name for it isn't checked, and no run is on an account whose name can't be one.
+        let .Some(name) = (try AccountName.parse(turn_off.account)).ok() else { continue }
+        if running.contains(name) || waiting.contains(name) {
+            listed.push(AccountRuns {
+                name: name.clone()
+                max_runs: .None
+                turned_off: .Some(turn_off.origin.clone())
+                running: running.get_cloned(name) ?? 0
+                waiting: waiting.get_cloned(name) ?? 0
+            })
+        }
+    }
+    listed
+}
+
+/// What the account, whose state is `state`, can take at `now`.
+pub fn AccountRuns.capacity(
+    a: AccountRuns,
+    roster: Roster,
+    env: Env,
+    state: AccountState,
+    now: u64,
+    alive: RunId -> bool
+) -> AccountCapacity {
+    let agents: Vec<AgentCapacity> = []
+    for route in roster.routes_on(a.name) {
+        let (model, on_route) = listed_route(route, env, state, a.running, a.max_runs, now, alive)
+        agents.push(AgentCapacity { name: route.agent.clone(), model, state: on_route })
+    }
+    let routed = limit_models_on(roster, a.name, env)
+    let other_limits: Vec<LimitInEffect> = []
+    for limit in state.in_effect(routed, now, alive) {
+        if limit.scope is .Model(model) && !routed.contains(model) { other_limits.push(limit.clone()) }
+    }
+    let availability = match a.turned_off {
+        .Some(origin) => AccountAvailability.TurnedOff { origin: origin.clone() }
+        .None => account_availability(state.account_limit(now, alive), agents)
+    }
+    AccountCapacity {
+        account: a.name.clone()
+        agents
+        max_runs: a.max_runs
+        running: a.running
+        waiting: a.waiting
+        state: availability
+        other_limits
+        usage: state.current_usage(now)
+        quotas: state.current_quotas(now)
+        quotas_read_at: state.quotas.clone().map({ move reading => reading.read_at })
+        serving: state.serving.clone()
+    }
+}
+
+/// An agent as an orchestrator picks it: what it's good for, and whether each of its routes would
+/// take a run now.
+pub struct ListedAgent {
+    pub name: AgentName
+    /// What it is, as the roster writes it, or as the served model's entry does.
+    pub description: str
+    pub best_for: Option<str>
+    pub benchmark: Option<Benchmark>
+    /// The model the server of its first route's account reports serving, when the roster knows that
+    /// model, which then gives the best-for and benchmark, and the description when its entry has
+    /// one.
+    pub served_model: Option<str>
+    pub fallback: Option<AgentName>
+    /// Whether a run that names only the agent would start now: on one of its routes, or on one of
+    /// its fallback's once its own are all limited.
+    pub free: bool
+    /// Why such a run is refused, whatever its routes have room for.
+    pub refused: Option<UnsetRoute>
+    pub routes: Routes<ListedRoute>
+}
+
+pub struct ListedRoute {
+    pub route: Route
+    pub account: Account
+    /// The route's model as `Route.listed_model` names it.
+    pub model: str
+    /// The limit holding it back may be on the whole account.
+    pub state: RouteState
+    /// The runs going on its account.
+    pub running: u64
+    /// The account's quotas covering the route's model, as last read.
+    pub quotas: Vec<Quota>
+    pub quotas_read_at: Option<u64>
+    /// The models the account's server said it had loaded, when last asked.
+    pub serving: Vec<str>
+}
+
+/// An agent an account offers, with its route there as it stands.
+pub struct Offer { pub agent: Agent, pub route: ListedRoute }
+
+/// The agents `account` offers, in its order, each with its route there, given the account's state
+/// and how many runs are going on it.
+pub fn Roster.offers(
+    r: Roster,
+    env: Env,
+    account: Account,
+    state: AccountState,
+    running: u64,
+    now: u64,
+    alive: RunId -> bool
+) -> Vec<Offer> {
+    let offers: Vec<Offer> = []
+    for offered in offered_on(r, account.name) {
+        let route = offered.route
+        let (model, on_route) = listed_route(route, env, state, running, account.max_runs, now, alive)
+        let meant = (try route.limit_model(env)).ok()
+        let quotas: Vec<Quota> = []
+        for quota in state.current_quotas(now) {
+            let covers = match meant {
+                .Some(id) => quota.covers.includes(id)
+                .None => quota.covers.is_all()
+            }
+            if covers { quotas.push(quota.clone()) }
+        }
+        let read_at: Option<u64> = .None
+        if !quotas.is_empty() && state.quotas is .Some(reading) { read_at = .Some(reading.read_at) }
+        let listed = ListedRoute {
+            route: route.clone()
+            account: account.clone()
+            model
+            state: on_route
+            running
+            quotas
+            quotas_read_at: read_at
+            serving: state.serving.clone()
+        }
+        offers.push(Offer { agent: offered.agent.clone(), route: listed })
+    }
+    offers
+}
+
+/// An agent and what is listed of each of its routes.
+priv struct AgentRoutes { agent: Agent, routes: Routes<ListedRoute> }
+
+/// Every agent, in roster order, with its routes in account order. `offers` is what each account of
+/// the roster offers, in that order.
+pub fn Roster.listed_agents(r: Roster, env: Env, offers: Vec<Offer>) -> Vec<ListedAgent> {
+    // Agents come in the order of their first routes, as the roster has them.
+    let grouped: Vec<AgentRoutes> = []
+    for offer in offers {
+        match grouped.find_index({ other => other.agent.name == offer.agent.name }) {
+            .Some(i) => grouped[i].routes.rest.push(offer.route.clone())
+            .None => grouped.push(AgentRoutes { agent: offer.agent.clone(), routes: Routes.only(offer.route.clone()) })
+        }
+    }
+    let listed: Vec<ListedAgent> = []
+    for group in grouped {
+        let agent = group.agent
+        let fallback: Vec<RouteState> = []
+        for other in grouped {
+            if agent.fallback == .Some(other.agent.name.clone()) { fallback = states(other.routes) }
+        }
+        let starts = starts_now(states(group.routes), fallback)
+        // The agent is described by the account of its first route, so only what that account serves
+        // can describe it instead. A server listing several models may list every one it can load,
+        // so the list doesn't say which one runs.
+        let serving = group.routes.first.serving
+        let served: Option<ServedModel> = if serving.len() == 1 { served_model(r, serving[0]) } else { .None }
+        let refused = (try r.plan_bare(agent, env)).err()
+        let entry = ListedAgent {
+            name: agent.name.clone()
+            description: agent.description.clone()
+            best_for: agent.best_for.clone()
+            benchmark: agent.benchmark.clone()
+            served_model: .None
+            fallback: agent.fallback.clone()
+            free: starts && refused is .None
+            refused: refused.clone()
+            routes: group.routes.clone()
+        }
+        // The roster's best-for and benchmark are of the model it names, not of the one being served.
+        if served is .Some(model) {
+            entry.description = model.description.clone() ?? agent.description.clone()
+            entry.best_for = model.best_for.clone()
+            entry.benchmark = model.benchmark.clone()
+            entry.served_model = .Some(model.id.clone())
+        }
+        listed.push(move entry)
+    }
+    listed
+}
+
+priv fn states(routes: Routes<ListedRoute>) -> Vec<RouteState> {
+    routes.all().map { route => route.state.clone() }
+}
+
+/// Whether a run that names only an agent would start now, given how the agent's routes stand and
+/// then its fallback's. It looks at them by the rule its worker looks by.
+priv fn starts_now(own: Vec<RouteState>, fallback: Vec<RouteState>) -> bool {
+    let planned = own.clone()
+    planned.append_cloned(fallback)
+    let look = look_over(own.len(), planned.len(), { route, _ =>
+        let state = planned[route]
+        if state == .Free { Option.None } else { Option.Some(state.clone()) }
+    })
+    look is .Free(_)
+}

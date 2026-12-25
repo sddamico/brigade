@@ -1,0 +1,75 @@
+// Run ids as they come in from a command line, an MCP call or a state file. One names a directory
+// brigade reads, writes and deletes, so it must never lead outside the runs directory.
+namespace domain
+
+priv fn draw_from(mut t: std.Tape, alphabet: str, max: u64) -> str {
+    let out = ""
+    for _ in 0..t.pick(max + 1) {
+        let i = t.pick(alphabet.len())
+        out.push(alphabet[i..i + 1])
+    }
+    out
+}
+
+/// An agent's name of up to `max` bytes.
+priv fn draw_name(mut t: std.Tape, max: u64) -> str {
+    let first = draw_from(mut t, "abcxyz", 1)
+    let rest = draw_from(mut t, "abcxyz019-", max - 1)
+    if first.is_empty() { "a$rest" } else { "$first$rest" }
+}
+
+priv fn draw_id(mut t: std.Tape) -> str {
+    RunId.new(agent_named(draw_name(mut t, 9)), t.pick(0x1000000).to_u32()).text.clone()
+}
+
+/// Ids, and what an id with something wrong with it looks like.
+priv fn draw_text(mut t: std.Tape) -> str {
+    let odd = ["/", "..", ".", "\\", "\0", "\n", " ", "~", "-", "é", "٣"]
+    match t.pick(3) {
+        0 => {
+            let pieces: Vec<str> = []
+            for _ in 0..t.pick(4) {
+                pieces.push(match t.pick(9) {
+                    0 | 1 | 2 => draw_name(mut t, 9)
+                    3 | 4 | 5 => draw_from(mut t, "0123456789abcdef", 6)
+                    6 => draw_from(mut t, "0123456789abcdefABCDEF", 7)
+                    7 => odd[t.pick(11)].clone()
+                    _ => t.utf8(12)
+                })
+            }
+            std.text.join(pieces, "-")
+        }
+        1 => {
+            let before = t.utf8(4)
+            let id = draw_id(mut t)
+            let after = t.utf8(4)
+            "$before$id$after"
+        }
+        _ => {
+            let id = draw_id(mut t)
+            let at = t.pick(id.len() + 1)
+            let added = if t.bool() { odd[t.pick(11)].clone() } else { t.utf8(4) }
+            "${id[0..at]}$added${id[at..id.len()]}"
+        }
+    }
+}
+
+test "a run id only ever names a directory right inside the runs directory" (seed: u64, mut t: std.Tape) {
+    let text = draw_text(mut t)
+    t.show("text", text)
+    // With neither a slash nor a dot, it's the one component of a path.
+    let is_plain = !text.is_empty()
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !(is_lower(b) || is_digit(b) || b == '-') { is_plain = false }
+    }
+    match try RunId.parse(text) {
+        .Ok(id) => assert "$id" == text && is_plain
+        .Err(invalid) => assert invalid == InvalidRunId { text }
+    }
+}
+
+test "an agent's name and a token are a run id" (seed: u64, mut t: std.Tape) {
+    let id = draw_id(mut t)
+    assert "${RunId.parse(id)?}" == id
+}

@@ -1,0 +1,17 @@
+namespace domain
+
+test "an agy model id with an effort suffix names the bare model at that effort" {
+    let agy: Harness = .BuiltIn(.Agy)
+    let claude: Harness = .BuiltIn(.Claude)
+    assert ModelId.parse(agy, "claude-opus-5-5-low") == ModelId { model: "claude-opus-5-5", effort: .Some(.Low) }
+    assert ModelId.parse(agy, "gemini-helium-xhigh") == ModelId { model: "gemini-helium", effort: .Some(.Xhigh) }
+    for id in ["gemini-helium", "gemini-pro-orchestrator"] {
+        assert ModelId.parse(agy, id) == ModelId { model: id.clone(), effort: .None }
+    }
+    assert ModelId.parse(claude, "example-model-high") == ModelId { model: "example-model-high", effort: .None }
+}
+
+test "every built-in harness is known by its name" {
+    for b in BUILT_INS { assert BuiltIn.parse(b.name()) == .Some(b) }
+    assert BuiltIn.parse("muse") == .None
+}

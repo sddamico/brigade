@@ -1,0 +1,154 @@
+namespace domain
+
+priv fn finished(n: u32) -> EventKind {
+    let sol = agent_named("sol")
+    .RunFinished { run: RunId.new(sol, n), agent: sol, account: account_named("codex"), state: .Done }
+}
+
+priv fn lifted(account: str, scope: Scope) -> EventKind {
+    .LimitLifted { account: account_named(account), scope: scope.clone() }
+}
+
+priv fn finish(id: u64, at: u64) -> Event { Event { id, at, kind: finished(1) } }
+
+priv fn lift(id: u64, at: u64) -> Event { Event { id, at, kind: lifted("agy", .Account) } }
+
+priv fn log_of(events: Vec<Event>) -> EventLog {
+    let newest: u64 = 0
+    for event in events { newest = event.id }
+    EventLog { events: events.clone(), newest }
+}
+
+priv fn ids(page: EventPage) -> Vec<u64> { page.events.map { event => event.id } }
+
+test "a page stops at max and says there is more" {
+    let log = log_of([finish(1, 0), lift(2, 0), finish(3, 0), lift(4, 0), finish(5, 0), lift(6, 0)])
+    let first = log.page(0, .Some(.RunFinished), 2, .None, 0)
+    assert ids(first) == [1, 3] && first.has_more
+    // The next page starts after the last event of this one.
+    assert first.next == 3
+    let rest = log.page(first.next, .Some(.RunFinished), 2, .None, 0)
+    assert ids(rest) == [5] && !rest.has_more
+    // Nothing is left, so the cursor passes the other events too.
+    assert rest.next == 6
+    assert ids(log.page(2, .None, 3, .None, 0)) == [3, 4, 5]
+}
+
+test "a cursor older than the log is truncated" {
+    let pruned = log_of([finish(4, 0), finish(5, 0)])
+    assert pruned.page(1, .None, 10, .None, 0).truncated
+    assert !pruned.page(3, .None, 10, .None, 0).truncated
+    // An empty log lost nothing.
+    assert !log_of([]).page(3, .None, 10, .None, 0).truncated
+    // Event 1 is older than the caller asked for.
+    let recent = log_of([finish(1, 100), finish(2, 900)]).page(0, .None, 10, .Some(200), 1_000)
+    assert ids(recent) == [2] && recent.truncated
+}
+
+test "an empty page moves the cursor to the log's end, and never back" {
+    let none = log_of([finish(1, 0), lift(2, 0), lift(3, 0)]).page(1, .Some(.RunFinished), 10, .None, 0)
+    assert none == EventPage { events: [], next: 3, truncated: false, has_more: false }
+    assert log_of([]).page(7, .None, 10, .None, 0).next == 7
+}
+
+test "a full page with nothing after it has no more" {
+    let all_of_them = log_of([finish(1, 0), finish(2, 0), lift(3, 0)]).page(0, .Some(.RunFinished), 2, .None, 0)
+    assert !all_of_them.has_more && all_of_them.next == 3
+}
+
+priv fn neon_model() -> Scope { .Model("gemini-4-neon") }
+
+priv fn hit(account: str, scope: Scope, lifts: Lifts, cause: Cause) -> EventKind {
+    .LimitHit { account: account_named(account), scope: scope.clone(), lifts: lifts.clone(), cause: cause.clone() }
+}
+
+/// A limit on `scope` of `account` until 5,000.
+priv fn until_5000(account: str, scope: Scope) -> EventKind {
+    hit(account, scope, .Until(5_000), .Message("out of usage"))
+}
+
+/// The limits in effect that `hits` say.
+priv fn in_effect_of(hits: Vec<EventKind>) -> std.BTreeMap<LimitKey, LimitInEffect> {
+    let map: std.BTreeMap<LimitKey, LimitInEffect> = std.BTreeMap.new()
+    for kind in hits {
+        if kind is .LimitHit { account, scope, lifts, cause } {
+            let limit = LimitInEffect { scope: scope.clone(), since: 1_000, cause: cause.clone(), lifts: lifts.clone() }
+            map.insert(LimitKey { account: account.clone(), scope: scope.clone() }, limit)
+        }
+    }
+    assert map.len() == hits.len()
+    map
+}
+
+priv fn log_events(kinds: Vec<EventKind>) -> Vec<Event> {
+    let events: Vec<Event> = []
+    for kind in kinds { events.push(Event { id: events.len() + 1, at: 1_000, kind: kind.clone() }) }
+    events
+}
+
+/// What a log of `kinds` is missing once the limits `hits` say are in effect, with every account
+/// watched.
+priv fn changes(kinds: Vec<EventKind>, hits: Vec<EventKind>) -> Vec<EventKind> {
+    limit_changes(log_events(kinds), in_effect_of(hits), { _ => true })
+}
+
+test "a limit is logged again when any part of it changes" {
+    let out: Cause = .Message("out of usage")
+    let versions: Vec<EventKind> = [
+        hit("agy", neon_model(), .Until(5_000), out),
+        hit("agy", neon_model(), .Until(6_000), out),
+        hit("agy", neon_model(), .RetryAt(5_000), out),
+        hit("agy", neon_model(), .Probe(run_of("neon", 1)), out),
+        hit("agy", neon_model(), .Probe(run_of("neon", 2)), out),
+        hit("agy", neon_model(), .Until(5_000), .Message("credits too low")),
+        hit("agy", neon_model(), .Until(5_000), .Quota(UsedUp { name: "weekly", window: .Unnamed })),
+        hit("agy", neon_model(), .Until(5_000), .Quota(UsedUp { name: "weekly", window: .Minutes(300) }))
+    ]
+    for logged in versions {
+        for current in versions {
+            let changed: Vec<EventKind> = if logged == current { [] } else { [current.clone()] }
+            assert changes([logged.clone()], [current.clone()]) == changed
+        }
+    }
+}
+
+test "only the last event of a limit says whether the log has it" {
+    let out: Cause = .Message("out of usage")
+    let until_4000 = hit("agy", neon_model(), .Until(4_000), out)
+    let until = until_5000("agy", neon_model())
+    let relogged: Vec<EventKind> = [until_4000.clone(), until.clone(), finished(1)]
+    assert changes(relogged, [until.clone()]) == []
+    assert changes(relogged, [until_4000.clone()]) == [until_4000.clone()]
+    // One limit lifts once.
+    assert changes(relogged, []) == [lifted("agy", neon_model())]
+    let ended_since: Vec<EventKind> = [until.clone(), lifted("agy", neon_model())]
+    assert changes(ended_since, []) == []
+    assert changes(ended_since, [until.clone()]) == [until.clone()]
+}
+
+test "each scope of each account has limits of its own" {
+    let logged: Vec<EventKind> = [
+        until_5000("agy", neon_model()),
+        until_5000("agy", .Account),
+        until_5000("other-agy", neon_model()),
+        until_5000("codex", .Account)
+    ]
+    let current: Vec<EventKind> = [
+        until_5000("claude", .Account),
+        until_5000("agy", neon_model()),
+        until_5000("codex", .Model("gpt-6"))
+    ]
+    assert changes(logged, current) == [
+        until_5000("claude", .Account),
+        until_5000("codex", .Model("gpt-6")),
+        lifted("agy", .Account),
+        lifted("codex", .Account),
+        lifted("other-agy", neon_model())
+    ]
+}
+
+test "a limit on an account nobody watches isn't known to have lifted" {
+    let logged = log_events([until_5000("agy", .Account), until_5000("codex", .Account)])
+    let changed = limit_changes(logged, std.BTreeMap.new(), { account => "$account" != "agy" })
+    assert changed == [lifted("codex", .Account)]
+}
