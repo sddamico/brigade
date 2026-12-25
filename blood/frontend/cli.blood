@@ -1,14 +1,14 @@
 namespace frontend
 
 /// Runs the command line `args`, without the program's name, and returns its exit status.
-pub fn run(args: Vec<str>) -> u8 needs { port.Backend, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn run(args: Vec<str>) -> u8 needs { port.Launcher, std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() == 1 && args[0] == "--version" {
         std.sys.Stdio.write_out("brigade ${port.VERSION}\n")?
         return 0
     }
     // `__launch <fault> <path> <name> <args>`, which a worker runs to start a harness.
     if args.len() > 3 && args[0] == "__launch" {
-        try { port.Backend.launch(args[1], args[2], args.slice(3, args.len()))? } catch {
+        try { port.Launcher.launch(args[1], args[2], args.slice(3, args.len()))? } catch {
             e => std.sys.Stdio.eprintln("brigade: can't start ${args[2]}: $e")
         }
         return 127

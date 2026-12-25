@@ -6,7 +6,7 @@ namespace backend
 /// its stdout is dropped, and its stderr replaces what `log` holds. Gives its pid.
 fn start_worker(
     path: str, argv: Vec<str>, move held: FileLock, log: str,
-) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } fails { FileFault } {
+) -> i32 needs { Environment, std.sys.Fs, std.sys.ProcSys } fails { FileFault } {
     let FileLock { fd: lock_fd } = move held
     defer std.sys.Fs.close_quiet(move lock_fd)
     let null = std.sys.Fs.open("/dev/null", .ReadWrite) catch {
@@ -25,7 +25,7 @@ fn start_worker(
 /// descriptors and none of this process's others.
 fn start_session(
     path: str, argv: Vec<str>, streams: [i32; 3],
-) -> i32 needs { std.sys.Env, std.sys.ProcSys } fails { std.os.Errno } {
+) -> i32 needs { Environment, std.sys.ProcSys } fails { std.os.Errno } {
     let actions = std.sys.SpawnActions { words: [0; 12] }
     let _ = std.sys.ProcSys.actions_init(mut actions)
     defer std.sys.ProcSys.actions_destroy(mut actions)
@@ -44,7 +44,7 @@ fn start_session(
     let _ = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut every)
 
     let pid = std.sys.SpawnPid { value: 0 }
-    let code = std.sys.ProcSys.spawn_attrs(mut pid, path, .Some(actions), .Some(attrs), argv, environment().assignments())?
+    let code = std.sys.ProcSys.spawn_attrs(mut pid, path, .Some(actions), .Some(attrs), argv, Environment.variables().assignments())?
     if code != 0 { fail std.os.Errno { code } }
     pid.value
 }

@@ -1,0 +1,34 @@
+// The event log, as a frontend reads it.
+namespace port
+
+pub shareable service Events {
+    /// Appends the limit events the accounts' state calls for, and gives the accounts whose state it
+    /// can't read.
+    fn reconcile(roster: domain.Roster) -> Vec<domain.UnreadableState> fails { LogError };
+    /// The newest event's id, or 0 before the first one.
+    fn latest() -> u64 fails { LogError };
+    /// At most `max` events after `cursor`, of the kind `named` when it's given, and none older than
+    /// `max_age_secs`.
+    fn after(
+        cursor: u64, named: Option<domain.EventName>, max: u64, max_age_secs: Option<u64>,
+    ) -> domain.EventPage fails { LogError };
+}
+
+/// Why the event log couldn't be read or brought up to date.
+@derive(std.Eq)
+pub enum LogError {
+    /// The log is there and can't be read. Nothing is added to it then: its newest id isn't known, so
+    /// the next event could reuse one.
+    Unreadable(domain.FileError),
+    /// The log couldn't be locked or written, as the system said it.
+    Unwritten(str),
+}
+
+impl std.Show for LogError {
+    fn show(x: LogError, mut out: str) {
+        match x {
+            .Unreadable(e) => out.push("can't read the event log ${e.path}: ${e.error}")
+            .Unwritten(why) => out.push(why)
+        }
+    }
+}

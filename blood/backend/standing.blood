@@ -1,0 +1,120 @@
+// Where runs stand, for the frontends to show: a run's state with everything there is to say about it,
+// and the runs of a listing. A run's worker changes it while it's read, so the order of the reads is what
+// keeps the parts true together, and nobody else pairs a run's state with what holds it.
+namespace backend
+
+/// Where the run in `dir` stands now.
+fn standing_of(
+    settings: Settings, dir: RunDir,
+) -> port.Standing needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.StandingError } {
+    let state = dir.state()
+    let run = dir.run() catch { e => fail port.StandingError.Run(e) }
+    let settled = settle(settings, dir, run, state)?
+    // A worker records what became of the worktree before the outcome.
+    let worktree: Option<domain.WorktreeReport> = .None
+    let warning: Option<port.Warning> = .None
+    match try dir.worktree_report() {
+        .Ok(report) => worktree = report
+        .Err(error) => warning = .Some(.WorktreeUnknown(error))
+    }
+    let account_limited = is_account_limited_too(settings, settled.run, settled.state)
+    port.Standing {
+        run: settled.run.clone()
+        state: settled.state.clone()
+        logs: dir.path.clone()
+        worktree
+        warning
+        hold: settled.hold.clone()
+        account_limited
+    }
+}
+
+/// Where a run that was just started in `dir` stands: waiting, with what holds it, when it will wait for
+/// a route, and otherwise running, since its worker takes a free route on its first look, or ends it as
+/// limited.
+fn standing_at_start(
+    settings: Settings, run: domain.Run, dir: RunDir,
+) -> port.Standing needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    // An account state that can't be read leaves the hold out rather than the run's id: the run has
+    // started, and a caller without its id can only start it again.
+    let hold = (try will_wait_for(settings, run)).ok() ?? .None
+    // Read after the hold, as in `settle`.
+    let waits = dir.state() == .Waiting && hold is .Some(_)
+    port.Standing {
+        run: run.clone()
+        state: if waits { .Waiting } else { .Running }
+        logs: dir.path.clone()
+        worktree: .None
+        warning: .None
+        hold: if waits { hold } else { .None }
+        account_limited: false
+    }
+}
+
+/// The runs in `status`, or every run when none is asked for, oldest first.
+fn listed_runs(
+    settings: Settings, status: Option<domain.RunStatus>,
+) -> Vec<port.Listed> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
+    let listed: Vec<port.Listed> = []
+    for found in list_runs(settings) {
+        if !is_in(found.state, status) { continue }
+        let settled = settle(settings, found.dir, found.run, found.state) catch {
+            // It was pruned meanwhile.
+            port.StandingError.Run(_) => continue
+            port.StandingError.Account(unreadable) => fail unreadable
+        }
+        if !is_in(settled.state, status) { continue }
+        let route = match settled.hold {
+            .Some(hold) => hold.route.clone()
+            .None => settled.run.route().clone()
+        }
+        listed.push(port.Listed { run: settled.run.clone(), state: settled.state.clone(), route })
+    }
+    listed
+}
+
+fn is_in(state: domain.RunState, status: Option<domain.RunStatus>) -> bool {
+    match status {
+        .Some(asked) => state.status() == asked
+        .None => true
+    }
+}
+
+/// A run, its state and what holds it, all true at one time.
+struct Settled {
+    run: domain.Run,
+    state: domain.RunState,
+    hold: Option<port.Hold>,
+}
+
+/// What holds the run in `dir` back, given its state and then its record as just read, with the state and
+/// record that are true along with it.
+fn settle(
+    settings: Settings, dir: RunDir, run: domain.Run, state: domain.RunState,
+) -> Settled needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.StandingError } {
+    if state != .Waiting { return Settled { run: run.clone(), state: state.clone(), hold: .None } }
+    let hold = try waiting_for(settings, run)
+    // A worker that took its slot while the hold was read counts its run on the account, which can read as
+    // the run holding itself.
+    let moved_on = dir.state()
+    if moved_on == .Waiting {
+        return match hold {
+            .Ok(held) => Settled { run: run.clone(), state: .Waiting, hold: held }
+            .Err(unreadable) => fail port.StandingError.Account(unreadable)
+        }
+    }
+    // A worker names the route it takes in the record before it takes the slot.
+    let taken = dir.run() catch { e => fail port.StandingError.Run(e) }
+    Settled { run: taken, state: moved_on, hold: .None }
+}
+
+fn is_account_limited_too(
+    settings: Settings, run: domain.Run, state: domain.RunState,
+) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    let .Finished(.Limited(limited)) = state else { return false }
+    if limited.scope == .Account { return false }
+    // An account state brigade can't read leaves the reply as it would be without it, rather than keeping
+    // the reply from printing.
+    let .Some(account) = (try load_account(settings, run.route().account)).ok() else { return false }
+    account.account_limit(now(), { id => is_run_going(settings, id) }) is .Some(_)
+}

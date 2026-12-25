@@ -9,22 +9,22 @@ fn settings_with(pairs: Vec<(str, str)>) -> Settings fails { BadSetting } {
 test "brigade can't start without a home, or with a depth or lease that isn't one" {
     assert (try Settings.of(domain.Env.from_pairs([]))).err() == .Some(BadSetting { why: "HOME is not set" })
     let refused = [
-        (LEASE_VAR, "0", "BRIGADE_LEASE_SECS is `0`, not a whole number of seconds above 0")
-        (LEASE_VAR, "soon", "BRIGADE_LEASE_SECS is `soon`, not a whole number of seconds above 0")
-        (DEPTH_VAR, "-1", "BRIGADE_DEPTH is `-1`, not a number")
-        (DEPTH_VAR, "4294967296", "BRIGADE_DEPTH is `4294967296`, not a number")
+        (port.LEASE_VAR, "0", "BRIGADE_LEASE_SECS is `0`, not a whole number of seconds above 0")
+        (port.LEASE_VAR, "soon", "BRIGADE_LEASE_SECS is `soon`, not a whole number of seconds above 0")
+        (port.DEPTH_VAR, "-1", "BRIGADE_DEPTH is `-1`, not a number")
+        (port.DEPTH_VAR, "4294967296", "BRIGADE_DEPTH is `4294967296`, not a number")
     ]
     for each in refused {
         assert (try settings_with([(each.0.clone(), each.1.clone())])).err() == .Some(BadSetting { why: each.2.clone() })
     }
-    assert settings_with([(LEASE_VAR, "1")])?.lease_secs == 1
-    assert settings_with([(DEPTH_VAR, "2")])?.depth == 2
+    assert settings_with([(port.LEASE_VAR, "1")])?.lease_secs == 1
+    assert settings_with([(port.DEPTH_VAR, "2")])?.depth == 2
 }
 
 test "a blank variable is as good as one that isn't set" {
-    let settings = settings_with([("XDG_STATE_HOME", ""), (LEASE_VAR, ""), (DEPTH_VAR, "")])?
+    let settings = settings_with([("XDG_STATE_HOME", ""), (port.LEASE_VAR, ""), (port.DEPTH_VAR, "")])?
     assert settings.state_dir == "/home/me/.local/state/brigade"
-    assert settings.lease_secs == DEFAULT_LEASE_SECS
+    assert settings.lease_secs == port.DEFAULT_LEASE_SECS
     assert settings.depth == 0
 }
 

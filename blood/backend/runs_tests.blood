@@ -53,7 +53,7 @@ priv fn worktree_run(settings: Settings, path: str) -> RunDir needs {
 }
 
 test "a run whose worker can't start leaves no run and no worktree" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         in_temp_dir({ dir =>
             let settings = settings_in(dir)
             let new = new_run(repo_in(dir)?)
@@ -72,7 +72,7 @@ test "a run whose worker can't start leaves no run and no worktree" {
 }
 
 test "a worker that can't be recorded is stopped" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let warnings: Vec<port.Warning> = []
             let worker: i32 = 0
@@ -91,7 +91,7 @@ test "a worker that can't be recorded is stopped" {
 }
 
 test "a run whose starter died before it got a worker is lost, and a cancel reaps it" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             set_clock(1_000)
             let run = waiting_run(settings)?
@@ -108,7 +108,7 @@ test "a run whose starter died before it got a worker is lost, and a cancel reap
 }
 
 test "a second reaper leaves what the first one recorded" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let run = worktree_run(settings, "${settings.home}/gone")?
             // The first reaper removed the worktree, and recorded that and the outcome.
@@ -125,7 +125,7 @@ test "a second reaper leaves what the first one recorded" {
 }
 
 test "reaping a run keeps what its worker recorded of its worktree" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let run = worktree_run(settings, "${settings.home}/gone")?
             // Its worker committed the work, and died before it recorded an outcome.
@@ -141,7 +141,7 @@ test "reaping a run keeps what its worker recorded of its worktree" {
 }
 
 test "an outcome that can't be read is reported as that, and left as it is" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let run = waiting_run(settings)?
             run.write_pid(dead_pid()?)?
@@ -159,7 +159,7 @@ test "an outcome that can't be read is reported as that, and left as it is" {
 }
 
 test "a cancel whose reason can't be read still cancels" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         with_state({ settings =>
             let run = waiting_run(settings)?
             let warnings: Vec<port.Warning> = []
@@ -173,7 +173,7 @@ test "a cancel whose reason can't be read still cancels" {
 }
 
 test "a run whose worker's pid can't be read isn't taken for lost" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             set_clock(1_000)
             let run = waiting_run(settings)?
@@ -185,7 +185,7 @@ test "a run whose worker's pid can't be read isn't taken for lost" {
 }
 
 test "a reap that can't read the harness's pid says it may still be running" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let run = waiting_run(settings)?
             run.write_pid(dead_pid()?)?
@@ -199,7 +199,7 @@ test "a reap that can't read the harness's pid says it may still be running" {
 }
 
 test "a reap stops what the harness left running, and says how many processes that was" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let run = waiting_run(settings)?
             run.write_pid(dead_pid()?)?
@@ -217,7 +217,7 @@ test "a reap stops what the harness left running, and says how many processes th
 }
 
 test "a cancel doesn't reap a worker that is still alive" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             // Its worker is alive but slow to stop, as when it's tidying a large worktree.
             let run = waiting_run(settings)?
@@ -233,7 +233,7 @@ test "a cancel doesn't reap a worker that is still alive" {
 }
 
 test "a run is listed on the route it took, and not the one before" {
-    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys, std.tasks.PoolTasks } {
         with_state({ settings =>
             let routes: Vec<domain.RunRoute> = []
             for account in ["claude", "claude-work"] {
@@ -265,7 +265,7 @@ test "a run is listed on the route it took, and not the one before" {
 }
 
 test "a record from another version is reported as that, not as missing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         with_state({ settings =>
             let made = waiting_run_on(settings, [neon()])?
             let id = made.0
@@ -286,7 +286,7 @@ test "a record from another version is reported as that, not as missing" {
 }
 
 test "a record that can't be read is unreadable, not missing" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let made = waiting_run_on(settings, [neon()])?
             let file = made.1.file("run.json")
@@ -329,7 +329,7 @@ test "a lease renewed after the clock stepped back counts as fresh" {
 }
 
 test "a run is kept alive until it ends" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             set_clock(1_000)
             let run = waiting_run(settings)?
@@ -354,7 +354,7 @@ test "a run is kept alive until it ends" {
 }
 
 test "whoever holds a run logs the end its worker didn't, once" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let run = waiting_run(settings)?
             // Its worker recorded this and was killed before it logged it.
@@ -370,7 +370,7 @@ test "whoever holds a run logs the end its worker didn't, once" {
 }
 
 test "a run that's still going is given back once the wait is over" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let run = waiting_run(settings)?
             let warnings: Vec<port.Warning> = []
@@ -383,7 +383,7 @@ test "a run that's still going is given back once the wait is over" {
 }
 
 test "finished runs older than a week are pruned, and younger ones kept" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let warnings: Vec<port.Warning> = []
             set_clock(1_000_000)
@@ -405,7 +405,7 @@ test "finished runs older than a week are pruned, and younger ones kept" {
 }
 
 test "a run directory left without a record goes once a finished run would" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let warnings: Vec<port.Warning> = []
             let starting = allocate_run(settings, agent_named("neon"))?.1.clone()
@@ -423,7 +423,7 @@ test "a run directory left without a record goes once a finished run would" {
 }
 
 test "a prune drops an unreadable run once its worker is gone" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>
             let gone = waiting_run(settings)?
             gone.write_pid(dead_pid()?)?
@@ -444,7 +444,7 @@ test "a prune drops an unreadable run once its worker is gone" {
 }
 
 test "a run directory that can't be made is an error, not an id to try again" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         with_state({ settings =>
             let name = ""
             for _ in 0..300 { name.push("n") }
@@ -454,7 +454,7 @@ test "a run directory that can't be made is an error, not an id to try again" {
 }
 
 test "an attempt's logs are kept, numbered, when another starts" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         with_state({ settings =>
             let run = waiting_run(settings)?
             let warnings: Vec<port.Warning> = []

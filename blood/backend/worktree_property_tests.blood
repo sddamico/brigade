@@ -88,7 +88,7 @@ priv fn draw_between_runs(mut t: std.Tape) -> Vec<PropAct> {
 /// A repo with a commit, whose git config keeps new files out of `git status` when `untracked` says so.
 priv fn prop_repo(
     dir: str, untracked: Option<str>,
-) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+) -> str needs { Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let repo = "$dir/repo"
     init_repo(repo, "main")?
     if untracked is .Some(mode) { let _ = git(repo, ["config", "status.showUntrackedFiles", mode.clone()]) }
@@ -107,7 +107,7 @@ priv fn prop_write(worktree: str, file: str, text: u8) needs { std.sys.Fs } fail
 
 priv fn prop_take(
     worktree: domain.Worktree, act: PropAct,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+) needs { Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let path = worktree.path
     match act {
         .Write(file, text) => prop_write(path, file, text)?
@@ -141,7 +141,7 @@ priv fn prop_take(
 }
 
 /// Every commit something still points at: a branch, a stash, or the HEAD of a worktree.
-priv fn prop_commits(repo: str) -> std.BTreeSet<str> needs { std.sys.Env, std.sys.Process } {
+priv fn prop_commits(repo: str) -> std.BTreeSet<str> needs { Environment, std.sys.Process } {
     let args: Vec<str> = ["rev-list", "--all"]
     for line in git(repo, ["worktree", "list", "--porcelain"]).lines() {
         if (try std.text.strip_prefix(line, "HEAD ")).ok() is .Some(sha) { args.push(sha) }
@@ -154,7 +154,7 @@ priv fn prop_commits(repo: str) -> std.BTreeSet<str> needs { std.sys.Env, std.sy
 /// The files whose changes aren't in HEAD, and what each now holds; None for one that was deleted.
 priv fn prop_uncommitted(
     path: str,
-) -> std.BTreeMap<str, Option<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) -> std.BTreeMap<str, Option<str>> needs { Environment, std.sys.Fs, std.sys.Process } {
     let status = git(path, ["status", "--porcelain", "--untracked-files=all", "--no-renames", "-z"])
     let files = std.BTreeMap.new<str, Option<str>>()
     for entry in status.split("\0") {
@@ -166,12 +166,12 @@ priv fn prop_uncommitted(
     files
 }
 
-priv fn prop_tip(repo: str, branch: str) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+priv fn prop_tip(repo: str, branch: str) -> Option<str> needs { Environment, std.sys.Process } {
     try_git(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/$branch"]).ok()
 }
 
 /// Every branch but the run's, and the commit it's at.
-priv fn prop_other_branches(worktree: domain.Worktree) -> std.BTreeSet<str> needs { std.sys.Env, std.sys.Process } {
+priv fn prop_other_branches(worktree: domain.Worktree) -> std.BTreeSet<str> needs { Environment, std.sys.Process } {
     let branches = git(worktree.repo, ["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"])
     let found = std.BTreeSet.new<str>()
     let prefix = "${worktree.branch} "
@@ -192,7 +192,7 @@ priv struct PropLeft {
 
 priv fn prop_left_by(
     worktree: domain.Worktree,
-) -> PropLeft needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) -> PropLeft needs { Environment, std.sys.Fs, std.sys.Process } {
     PropLeft {
         commits: prop_commits(worktree.repo)
         uncommitted: prop_uncommitted(worktree.path)
@@ -206,7 +206,7 @@ priv fn prop_left_by(
 /// committed since or not.
 priv fn check_prop_kept(
     left: PropLeft, worktree: domain.Worktree,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) needs { Environment, std.sys.Fs, std.sys.Process } {
     let now = prop_commits(worktree.repo)
     for sha in left.commits.to_vec_cloned() { assert now.contains(sha) }
     for (file, text) in left.uncommitted.entries_cloned() {
@@ -227,7 +227,7 @@ priv fn check_prop_kept(
 /// Checks that what brigade says of the worktree is so.
 priv fn check_prop_true(
     state: domain.WorktreeState, worktree: domain.Worktree,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) needs { Environment, std.sys.Fs, std.sys.Process } {
     let path = worktree.path
     let tip = prop_tip(worktree.repo, worktree.branch)
     if state == .Removed {
@@ -261,7 +261,7 @@ priv fn check_prop_true(
 
 priv fn run_prop_history(
     mut t: std.Tape,
-) needs { Files, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, CreateError, GitError } {
+) needs { Environment, Files, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, CreateError, GitError } {
     let untracked: Option<str> = if t.bool() { .None } else { .Some("no") }
     let first = draw_prop_run(mut t)
     let stages: Vec<(Vec<PropAct>, PropRun)> = [([], first)]
@@ -303,22 +303,22 @@ priv fn run_prop_history(
 }
 
 test "putting a worktree away loses none of the agent's work" (seed: u64) {
-    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
         let tape = std.tape.fresh(seed)
         run_prop_history(mut tape)?
     }
 }
 
 test "property runs leave the repo a git hook runs them from alone" {
-    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
         in_temp_dir({ home =>
             let hooked = prop_repo(home, .None)?
             let refs_before = git(hooked, ["for-each-ref"])
             let config_before = git(hooked, ["config", "--local", "--list"])
             let dirty_before = prop_uncommitted(hooked)
 
-            let from_a_hook = env_patch([("GIT_DIR", "$hooked/.git"), ("GIT_INDEX_FILE", "$hooked/.git/index")])
-            provide { std.sys.Env.Overlay(from_a_hook) } {
+            let from_a_hook = [("GIT_DIR", "$hooked/.git"), ("GIT_INDEX_FILE", "$hooked/.git/index")]
+            provide { EnvironmentOf(clean_env().with(from_a_hook)) } {
                 for seed in 1..9 {
                     let tape = std.tape.fresh(seed)
                     run_prop_history(mut tape)?

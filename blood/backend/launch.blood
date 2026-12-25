@@ -14,7 +14,7 @@ const PR_SET_PDEATHSIG: i32 = 1
 /// goes in the file `fault` too, for the worker.
 pub fn launch(
     fault: str, path: str, argv: Vec<str>,
-) needs { Native, std.sys.Env, std.sys.Fs, std.sys.ProcSys } fails { std.os.Errno } {
+) needs { Native, Environment, std.sys.Fs, std.sys.ProcSys } fails { std.os.Errno } {
     become(path, argv) catch {
         std.os.Errno { code } => {
             // Without it the worker still has the exit status, and what the frontend says of this.
@@ -24,7 +24,7 @@ pub fn launch(
     }
 }
 
-fn become(path: str, argv: Vec<str>) needs { Native, std.sys.Env, std.sys.ProcSys } fails { std.os.Errno } {
+fn become(path: str, argv: Vec<str>) needs { Native, Environment, std.sys.ProcSys } fails { std.os.Errno } {
     if std.os.target() is .Linux { Native.prctl(PR_SET_PDEATHSIG, std.sys.SIGKILL.to_u64())? }
-    let _ = std.sys.ProcSys.execve(path, argv, environment().assignments())?
+    let _ = std.sys.ProcSys.execve(path, argv, Environment.variables().assignments())?
 }

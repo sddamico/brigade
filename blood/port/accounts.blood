@@ -1,6 +1,23 @@
 // The accounts' state as a frontend changes it, and the roster it reads.
 namespace port
 
+/// The roster, and what its accounts and agents can take.
+pub shareable service Accounts {
+    /// The built-in roster with the user's laid over it.
+    fn roster() -> domain.Roster fails { LoadError };
+    fn built_in_roster() -> domain.Roster;
+    /// Every account of the roster, in the order runs try them, then those it turned off that runs are
+    /// still going or waiting on.
+    fn capacity(roster: domain.Roster) -> Vec<domain.AccountCapacity> fails { domain.UnreadableState };
+    /// Every agent, in roster order, with its routes in account order.
+    fn agents(roster: domain.Roster) -> Vec<domain.ListedAgent> fails { domain.UnreadableState };
+    /// Reads every account's quotas from its harness, and the models each model server lists, and
+    /// records them. Gives what couldn't be read or recorded.
+    fn refresh(roster: domain.Roster) -> Vec<RefreshFailure>;
+    /// Forgets every limit and used-up quota on the account a caller names, one of the roster's.
+    fn clear(roster: domain.Roster, account: str) -> Cleared fails { ClearError };
+}
+
 /// What clearing an account did to its stored state.
 @derive(std.Eq)
 pub enum Cleared {
@@ -41,4 +58,118 @@ impl std.Show for LoadError {
             .Invalid(e) => out.push("$e")
         }
     }
+}
+
+/// Why `clear` changed nothing.
+@derive(std.Eq)
+pub enum ClearError {
+    NoAccount(domain.NoAccount),
+    /// The account's state couldn't be locked or saved, as the system said it.
+    State(str),
+}
+
+/// Something a refresh couldn't read from an account, or read and couldn't record.
+@derive(std.Eq)
+pub struct RefreshFailure {
+    pub account: domain.AccountName,
+    pub what: Refreshed,
+    pub error: RefreshError,
+}
+
+/// What a refresh reads from an account.
+@derive(Copy, std.Eq)
+pub enum Refreshed { Usage, ServedModels }
+
+@derive(std.Eq)
+pub enum RefreshError {
+    Unread(ReadError),
+    /// It was read, but didn't reach the account's state.
+    Unrecorded(ChangeError),
+}
+
+/// Who a read asks, by the program it runs for it.
+@derive(std.Eq)
+pub enum Asked {
+    /// A harness, for its account's usage.
+    Harness(str),
+    /// The model server at this URL, for the models it lists.
+    ModelServer(str),
+}
+
+impl std.Show for Asked {
+    fn show(x: Asked, mut out: str) {
+        match x {
+            .Harness(program) => out.push("`$program`")
+            .ModelServer(url) => out.push("`curl $url`")
+        }
+    }
+}
+
+/// Why an account's quotas or a server's models couldn't be read.
+@derive(std.Eq)
+pub enum ReadError {
+    /// The read was never tried.
+    Unset(domain.UnsetVar),
+    NotStarted { asked: Asked, error: str },
+    TimedOut { asked: Asked, after_secs: u64 },
+    /// The program exited without what it was asked for.
+    Failed { asked: Asked, stderr: str },
+    /// Claude Code printed no usage windows, as it does for a login with no subscription, or none
+    /// at all.
+    NoWindows,
+    AgyNotJson,
+    NoAgyGroups,
+    /// This one of agy's model groups doesn't say which models it covers.
+    UnnamedAgyModels { group: str },
+    /// The Codex app server exited without a reply, and without saying why.
+    NoCodexReply,
+    /// The Codex app server replied with this error, formatted as JSON.
+    CodexRefused(str),
+    NoCodexLimits,
+    ModelsNotJson { url: str },
+    NoModels { url: str },
+}
+
+impl std.Show for ReadError {
+    fn show(x: ReadError, mut out: str) {
+        match x {
+            .Unset(unset) => out.push("$unset")
+            .NotStarted { asked, error } => out.push("can't run $asked: $error")
+            .TimedOut { asked, after_secs } => {
+                let what = match asked {
+                    .Harness(_) => "report usage"
+                    .ModelServer(_) => "list models"
+                }
+                out.push("$asked didn't $what within ${after_secs}s")
+            }
+            .Failed { asked, stderr } => {
+                let said = last_nonempty_line(stderr) ?? "no output"
+                out.push("$asked failed: $said")
+            }
+            .NoWindows => out.push(
+                "Claude Code's /usage reported no usage windows; is the account logged in to a subscription?"
+            )
+            .AgyNotJson => out.push("agy didn't print its usage as JSON")
+            .NoAgyGroups => out.push("agy's usage has no model groups")
+            .UnnamedAgyModels { group } => out.push(
+                "agy's usage doesn't say which models its group `$group` covers"
+            )
+            .NoCodexReply => out.push("the Codex app server didn't report rate limits")
+            .CodexRefused(error) => out.push("the Codex app server said: $error")
+            .NoCodexLimits => out.push("the Codex app server's reply has no rate limits")
+            .ModelsNotJson { url } => out.push("$url didn't list models as JSON")
+            .NoModels { url } => out.push("$url listed no models")
+        }
+    }
+}
+
+priv fn last_nonempty_line(text: str) -> Option<str> {
+    let lines = domain.lines_of(text)
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let trimmed = domain.trimmed(lines[i])
+        if !trimmed.is_empty() { return .Some(trimmed) }
+    }
+    .None
 }

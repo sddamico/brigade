@@ -5,7 +5,7 @@ priv const WT_BRANCH: str = "brigade/sol-0a1b2c"
 /// A repo on a run's branch with one commit, standing in for its worktree.
 priv fn on_runs_branch(
     path: str,
-) -> domain.Worktree needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+) -> domain.Worktree needs { Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     init_repo(path, WT_BRANCH)?
     let _ = git(path, ["commit", "-q", "--allow-empty", "-m", "start"])
     let base = git(path, ["rev-parse", "HEAD"])
@@ -27,7 +27,7 @@ priv fn on_runs_branch(
 /// A worktree a run made, in a repo of its own.
 priv fn made_worktree(
     home: str,
-) -> (Settings, domain.Worktree) needs { Files, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, CreateError } {
+) -> (Settings, domain.Worktree) needs { Files, Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, CreateError } {
     let settings = settings_in(home)
     let (worktree, _) = create_worktree(settings, repo_in(home)?, run_named("sol-0a1b2c"))?
     let _ = git(worktree.path, ["commit", "-q", "--allow-empty", "-m", "the run's"])
@@ -35,7 +35,7 @@ priv fn made_worktree(
 }
 
 test "work left in an unfinished rebase is committed on the run's branch" {
-    provide { std.sys.Host, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let worktree = on_runs_branch(dir)?
             let _ = git(dir, ["-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "HEAD"])
@@ -54,7 +54,7 @@ test "work left in an unfinished rebase is committed on the run's branch" {
 }
 
 test "a detached HEAD with commits off the run's branch is left where it is" {
-    provide { std.sys.Host, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let worktree = on_runs_branch(dir)?
             let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "the run's own"])
@@ -88,7 +88,7 @@ test "every variable git knows a repo by is kept from it" {
 }
 
 test "a worktree whose branch is gone is still the run's and starts from its HEAD" {
-    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let (settings, worktree) = made_worktree(dir)?
             let head = git(worktree.path, ["rev-parse", "HEAD"])
@@ -111,7 +111,7 @@ test "a worktree whose branch is gone is still the run's and starts from its HEA
 }
 
 test "a worktree git can't read is an error and not a directory like any other" {
-    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let (settings, worktree) = made_worktree(dir)?
             let beside = std.path.join(settings.worktrees_dir(), "notes")
@@ -127,7 +127,7 @@ test "a worktree git can't read is an error and not a directory like any other" 
 }
 
 test "a worktree can be continued in while its checkout is on a branch with no commit" {
-    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let (settings, worktree) = made_worktree(dir)?
             let _ = git(worktree.repo, ["checkout", "-q", "--orphan", "pages"])
@@ -167,7 +167,7 @@ priv fn repeat_str(piece: str, times: u64) -> str {
 }
 
 test "branchable refuses missing directories, non-repos, empty repos and uncommitted subdirectories" {
-    provide { std.sys.Host, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let missing = std.path.join(dir, "missing")
             let missing_err = (try branchable(missing)).err()
@@ -201,7 +201,7 @@ priv layer MissingGit: std.sys.Process needs { std.sys.Process } {
 }
 
 test "a git that isn't installed says so" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         let missing = (try output_of(std.sys.command("no-such-git"))).err()
         assert missing == .Some(GitError { why: "can't run git: No such file or directory (os error 2)" })
         provide { MissingGit } {
@@ -214,7 +214,7 @@ test "a git that isn't installed says so" {
 }
 
 test "checkout_change notices when the user's checkout moves branch or HEAD" {
-    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let (_, worktree) = made_worktree(dir)?
             assert checkout_change(worktree) == .None
@@ -234,7 +234,7 @@ test "checkout_change notices when the user's checkout moves branch or HEAD" {
 }
 
 test "a failed worktree add cleans up a branch it created and leaves an existing one alone" {
-    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let settings = settings_in(dir)
             let repo = repo_in(dir)?
@@ -260,7 +260,7 @@ test "a failed worktree add cleans up a branch it created and leaves an existing
 }
 
 test "uncommitted changes on a detached HEAD with commits are committed there or reported with its commit" {
-    provide { std.sys.Host, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let worktree = on_runs_branch(dir)?
             let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "the run's own"])
@@ -290,7 +290,7 @@ test "uncommitted changes on a detached HEAD with commits are committed there or
 }
 
 test "uncommitted changes in the way of the run's branch leave the worktree off branch" {
-    provide { std.sys.Host, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let worktree = on_runs_branch(dir)?
             std.sys.write_text(std.path.join(dir, "f"), "one")?
@@ -312,7 +312,7 @@ test "uncommitted changes in the way of the run's branch leave the worktree off 
 }
 
 test "paths work through symlinks, quoted git names and sibling directories" {
-    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let real_home = std.path.join(dir, "real-home")
             let link_home = std.path.join(dir, "link-home")
@@ -354,7 +354,7 @@ test "paths work through symlinks, quoted git names and sibling directories" {
 }
 
 test "a failing pre-commit hook stops the commit and leaves changes uncommitted" {
-    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let (settings, worktree) = made_worktree(dir)?
             refuse_commits(worktree.repo, "hook blocked")?
@@ -370,7 +370,7 @@ test "a failing pre-commit hook stops the commit and leaves changes uncommitted"
 }
 
 test "tidy_unrecorded removes clean unrecorded worktrees and keeps dirty or in-use ones" {
-    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let settings = settings_in(dir)
             let repo = repo_in(dir)?

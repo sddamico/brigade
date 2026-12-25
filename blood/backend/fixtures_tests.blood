@@ -93,22 +93,19 @@ fn waiting_run(settings: Settings) -> RunDir needs { std.sys.Clock, std.sys.Fs }
     waiting_run_on(settings, [neon()])?.1.clone()
 }
 
-/// An environment that keeps this machine's own git config from a test's repos.
-fn own_git_config() -> std.sys.EnvPatch { env_patch([("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null")]) }
-
-fn env_patch(vars: Vec<(str, str)>) -> std.sys.EnvPatch {
-    let patch = std.sys.EnvPatch.new()
-    for (name, value) in vars { patch = patch.set(name, value) catch { _ => assert false } }
-    patch
+/// An environment with nothing of the user's in it, their git config included.
+fn clean_env() -> domain.Env {
+    domain.Env.from_pairs([
+        ("PATH", "/usr/local/bin:/usr/bin:/bin")
+        ("GIT_CONFIG_NOSYSTEM", "1")
+        ("GIT_CONFIG_GLOBAL", "/dev/null")
+    ])
 }
 
 /// What git prints for `args` in `dir`, trimmed, or what it says when it refuses.
-fn try_git(dir: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Process } {
+fn try_git(dir: str, args: Vec<str>) -> Result<str, str> needs { Environment, std.sys.Process } {
     let command = git_command(dir, args)
-    command.env = .Some(without_repo_vars(environment()).with([
-        ("GIT_CONFIG_NOSYSTEM", "1")
-        ("GIT_CONFIG_GLOBAL", "/dev/null")
-    ]).assignments())
+    command.env = .Some(without_repo_vars(clean_env()).assignments())
     let output = std.sys.Process.run_status(command) catch { e => return .Err(in_words(e)) }
     if output.status is .Code { code: 0 } {
         .Ok(domain.trimmed_end(output.stdout))
@@ -118,7 +115,7 @@ fn try_git(dir: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Env, st
 }
 
 /// What git prints for `args` in `dir`, which it can't refuse.
-fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } {
+fn git(dir: str, args: Vec<str>) -> str needs { Environment, std.sys.Process } {
     match try_git(dir, args) {
         .Ok(printed) => printed
         .Err(refusal) => {
@@ -132,7 +129,7 @@ fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } {
 /// too, as someone made up, with no hooks and nothing of the user's.
 fn init_repo(
     path: str, branch: str,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+) needs { Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     std.sys.Fs.make_dir_all(path)?
     let _ = git(path, ["init", "--quiet", "-b", branch.clone()])
     let file = "$path/.git/config"
@@ -158,7 +155,7 @@ const REPO_CONFIG: str = """
 /// A repo in `dir`, on main, with one commit, which has `file.txt` in it.
 fn repo_in(
     dir: str,
-) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+) -> str needs { Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let repo = "$dir/repo"
     init_repo(repo, "main")?
     std.sys.write_text("$repo/file.txt", "v1\n")?
@@ -170,7 +167,7 @@ fn repo_in(
 /// Makes the hooks of the repo at `path` refuse every commit, saying `why`.
 fn refuse_commits(
     path: str, why: str,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+) needs { Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let hooks = "$path/.git/refusing"
     std.sys.Fs.make_dir_all(hooks)?
     std.sys.write_text("$hooks/pre-commit", "#!/bin/sh\necho '$why' >&2\nexit 1\n")?

@@ -36,7 +36,7 @@ priv enum Unreclaimed {
 /// The checkout containing `cwd`, when a worktree can be made from it: a git repo with a commit to
 /// branch from, which has `cwd` in it. The run runs in the same directory of the worktree, which
 /// starts from HEAD, so it has no directory that's empty or untracked there.
-pub fn branchable(cwd: str) -> str needs { std.sys.Env, std.sys.Process } fails { port.CantBranch } {
+pub fn branchable(cwd: str) -> str needs { Environment, std.sys.Process } fails { port.CantBranch } {
     let found = toplevel(cwd) catch { e => fail port.CantBranch.Git(e.why) }
     let .Some(root) = found else { fail port.CantBranch.NotInARepo { cwd: cwd.clone() } }
     let has_head = object_at(root, "HEAD") catch { e => fail port.CantBranch.Git(e.why) }
@@ -51,7 +51,7 @@ pub fn branchable(cwd: str) -> str needs { std.sys.Env, std.sys.Process } fails 
 /// `cwd` is of the repo.
 pub fn create_worktree(
     settings: Settings, cwd: str, run_id: domain.RunId,
-) -> (domain.Worktree, str) needs { std.sys.Env, std.sys.Process } fails { CreateError } {
+) -> (domain.Worktree, str) needs { Environment, std.sys.Process } fails { CreateError } {
     let root = branchable(cwd) catch { cant => fail CreateError.CantBranch(cant) }
     let prefix = git_in(cwd, ["rev-parse", "--show-prefix"]) catch { e => fail CreateError.Git(e.why) }
     let status = git_in(root, ["status", "--porcelain"]) catch { e => fail CreateError.Git(e.why) }
@@ -104,7 +104,7 @@ pub fn create_worktree(
 /// starts from HEAD, and `finish_worktree` makes the branch again.
 pub fn existing_worktree(
     settings: Settings, cwd: str,
-) -> Option<domain.Worktree> needs { std.sys.Env, std.sys.Process } fails { GitError } {
+) -> Option<domain.Worktree> needs { Environment, std.sys.Process } fails { GitError } {
     if !path_starts_with(cwd, settings.worktrees_dir()) { return .None }
     let .Some(path) = toplevel(cwd)? else { return .None }
     let .Some(name) = (try std.path.file_name(path)).ok() else { return .None }
@@ -141,7 +141,7 @@ pub fn existing_worktree(
 /// One that isn't as it was made stays, and so does one that isn't `unused`.
 pub fn tidy_unrecorded(
     settings: Settings, run: domain.RunId, unused: str -> bool,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) needs { Environment, std.sys.Fs, std.sys.Process } {
     let dir = settings.worktrees_dir()
     let .Some(repos) = (try std.sys.Fs.list(dir)).ok() else { return }
     for entry in repos {
@@ -159,12 +159,12 @@ priv fn branch_of(run: domain.RunId) -> str { "brigade/$run" }
 
 priv fn branch_ref(branch: str) -> str { "refs/heads/$branch" }
 
-priv fn head_of(checkout: str) -> str needs { std.sys.Env, std.sys.Process } fails { GitError } {
+priv fn head_of(checkout: str) -> str needs { Environment, std.sys.Process } fails { GitError } {
     domain.trimmed(git_in(checkout, ["rev-parse", "HEAD"])?)
 }
 
 /// None for a detached HEAD.
-priv fn current_branch(checkout: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { GitError } {
+priv fn current_branch(checkout: str) -> Option<str> needs { Environment, std.sys.Process } fails { GitError } {
     let branch = domain.trimmed(git_in(checkout, ["branch", "--show-current"])?)
     if branch.is_empty() { .None } else { .Some(branch) }
 }
@@ -176,7 +176,7 @@ pub fn short_sha(sha: str) -> str {
 
 priv fn checkout_change(
     worktree: domain.Worktree,
-) -> Option<domain.CheckoutChange> needs { std.sys.Env, std.sys.Process } {
+) -> Option<domain.CheckoutChange> needs { Environment, std.sys.Process } {
     let branch = (try current_branch(worktree.checkout)).ok()?
     if branch != worktree.checkout_branch {
         return .Some(.Branch { was: worktree.checkout_branch.clone(), now: branch })
@@ -276,7 +276,7 @@ priv fn subject(task: str) -> str {
 /// committed or removed.
 pub fn finish_worktree(
     worktree: domain.Worktree, finish: Finish,
-) -> domain.WorktreeReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) -> domain.WorktreeReport needs { Environment, std.sys.Fs, std.sys.Process } {
     let outcome: (domain.WorktreeState, Option<domain.AgentBranch>) = match try reclaim_branch(worktree) {
         .Ok(agent_branch) => {
             let state: domain.WorktreeState = match finish {
@@ -319,7 +319,7 @@ pub fn finish_worktree(
 /// has nothing left to commit, but its commits still count as the run's changes.
 priv fn commit_worktree(
     worktree: domain.Worktree, message: str,
-) -> domain.WorktreeState needs { std.sys.Env, std.sys.Process } {
+) -> domain.WorktreeState needs { Environment, std.sys.Process } {
     match try commit_changes(worktree, message) {
         .Ok(now) if now == worktree.base => .Unchanged
         .Ok(now) => .Committed { commit: short_sha(now) }
@@ -330,7 +330,7 @@ priv fn commit_worktree(
 /// Commits any uncommitted changes at the worktree's HEAD, and returns HEAD.
 priv fn commit_changes(
     worktree: domain.Worktree, message: str,
-) -> str needs { std.sys.Env, std.sys.Process } fails { GitError } {
+) -> str needs { Environment, std.sys.Process } fails { GitError } {
     if has_changes(worktree.path)? {
         let _ = git_in(worktree.path, ["add", "--all"])?
         let _ = git_in(worktree.path, ["commit", "--quiet", "-m", message.clone()])?
@@ -340,7 +340,7 @@ priv fn commit_changes(
 
 /// Whether a worktree has changes its HEAD doesn't, new files among them even where the user's git
 /// config keeps those out of `git status`.
-priv fn has_changes(worktree: str) -> bool needs { std.sys.Env, std.sys.Process } fails { GitError } {
+priv fn has_changes(worktree: str) -> bool needs { Environment, std.sys.Process } fails { GitError } {
     let status = git_in(worktree, ["status", "--porcelain", "--untracked-files=normal"])?
     !domain.trimmed(status).is_empty()
 }
@@ -355,7 +355,7 @@ priv fn has_changes(worktree: str) -> bool needs { std.sys.Env, std.sys.Process 
 /// started isn't the agent's, and is only returned for commits the run's branch doesn't have.
 priv fn reclaim_branch(
     worktree: domain.Worktree,
-) -> Option<domain.AgentBranch> needs { std.sys.Env, std.sys.Process } fails { Unreclaimed } {
+) -> Option<domain.AgentBranch> needs { Environment, std.sys.Process } fails { Unreclaimed } {
     let current = current_branch(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
     if current == .Some(worktree.branch.clone()) { return .None }
     let run = branch_ref(worktree.branch)
@@ -417,7 +417,7 @@ priv fn reclaim_branch(
 /// to remove.
 priv fn tidy_worktree(
     worktree: domain.Worktree,
-) -> domain.WorktreeState needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) -> domain.WorktreeState needs { Environment, std.sys.Fs, std.sys.Process } {
     if worktree.reused { return .Kept }
     remove_if_clean(worktree, worktree.base)
 }
@@ -430,7 +430,7 @@ priv fn tidy_worktree(
 /// was, so a worktree that isn't there only has its branch left to remove.
 pub fn remove_if_clean(
     worktree: domain.Worktree, base: str,
-) -> domain.WorktreeState needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) -> domain.WorktreeState needs { Environment, std.sys.Fs, std.sys.Process } {
     let there = path_exists(worktree.path)
     let clean = !there || (try has_changes(worktree.path)).ok() == .Some(false)
     let branch_at_base = at_commit(worktree.repo, branch_ref(worktree.branch), base)
@@ -447,7 +447,7 @@ pub fn remove_if_clean(
 
 priv fn at_commit(
     dir: str, rev: str, base: str,
-) -> bool needs { std.sys.Env, std.sys.Process } {
+) -> bool needs { Environment, std.sys.Process } {
     match try git_in(dir, ["rev-parse", rev.clone()]) {
         .Ok(commit) => domain.trimmed(commit) == base
         .Err(_) => false
@@ -462,7 +462,7 @@ priv fn base_key(branch: str) -> str { "branch.$branch.brigadeBase" }
 /// commit isn't known is kept.
 pub fn tidy_abandoned(
     worktree: domain.Worktree,
-) -> domain.WorktreeState needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) -> domain.WorktreeState needs { Environment, std.sys.Fs, std.sys.Process } {
     match try git_in(worktree.path, ["config", base_key(worktree.branch)]) {
         .Ok(recorded) => remove_if_clean(worktree, domain.trimmed(recorded))
         .Err(_) if !worktree.reused => remove_if_clean(worktree, worktree.base)
@@ -471,26 +471,26 @@ pub fn tidy_abandoned(
 }
 
 /// None for a directory that isn't in a repo.
-priv fn toplevel(dir: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { GitError } {
+priv fn toplevel(dir: str) -> Option<str> needs { Environment, std.sys.Process } fails { GitError } {
     let args: Vec<str> = ["rev-parse", "--show-toplevel"]
     // git exits with 128 whatever went wrong, so only its message, which it translates, tells no
     // repo from one it can't use.
     let cmd = git_command(dir, args)
-    cmd.env = .Some(without_repo_vars(environment()).with([("LC_ALL", "C")]).assignments())
+    cmd.env = .Some(without_repo_vars(Environment.variables()).with([("LC_ALL", "C")]).assignments())
     let output = output_of(cmd)?
     if output.stderr.contains("not a git repository (or any") { return .None }
     .Some(domain.trimmed(printed(args, output)?))
 }
 
 /// The object `name` stands for, or None when there's no such object.
-priv fn object_at(dir: str, name: str) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { GitError } {
+priv fn object_at(dir: str, name: str) -> Option<str> needs { Environment, std.sys.Process } fails { GitError } {
     let object = ask(dir, ["rev-parse", "--verify", "--quiet", name.clone()])?
     object.map { move text => domain.trimmed(text) }
 }
 
 /// The repo a checkout belongs to, which for a worktree is the main checkout rather than the
 /// worktree itself.
-priv fn main_checkout(root: str) -> str needs { std.sys.Env, std.sys.Process } fails { GitError } {
+priv fn main_checkout(root: str) -> str needs { Environment, std.sys.Process } fails { GitError } {
     let common = domain.trimmed(git_in(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?)
     if (try std.path.file_name(common)).ok() == .Some(".git") {
         if (try std.path.parent(common)).ok() is .Some(parent) { return parent }
@@ -498,22 +498,22 @@ priv fn main_checkout(root: str) -> str needs { std.sys.Env, std.sys.Process } f
     common
 }
 
-priv fn git_in(dir: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { GitError } {
+priv fn git_in(dir: str, args: Vec<str>) -> str needs { Environment, std.sys.Process } fails { GitError } {
     let output = output_of(git_command(dir, args))?
     printed(args, output)?
 }
 
 /// What git prints for a question it answers with its exit code, or None when its answer is no: it
 /// exits with 1 for that, and with another code when it can't tell.
-priv fn ask(dir: str, args: Vec<str>) -> Option<str> needs { std.sys.Env, std.sys.Process } fails { GitError } {
+priv fn ask(dir: str, args: Vec<str>) -> Option<str> needs { Environment, std.sys.Process } fails { GitError } {
     let output = output_of(git_command(dir, args))?
     if output.status is .Code { code: 1 } { return .None }
     .Some(printed(args, output)?)
 }
 
-priv fn git_command(dir: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+priv fn git_command(dir: str, args: Vec<str>) -> std.sys.Command needs { Environment } {
     let command = std.sys.command("git")
-    command.env = .Some(without_repo_vars(environment()).assignments())
+    command.env = .Some(without_repo_vars(Environment.variables()).assignments())
     command.args.push("-C")
     command.args.push(dir.clone())
     command.args.append_cloned(args)

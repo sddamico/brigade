@@ -8,6 +8,103 @@ pub const KEEP_RUNS_SECS: u64 = 7 * 24 * 60 * 60
 /// as still stopping.
 pub const CANCEL_GRACE_SECS: u64 = 15
 
+/// Runs, from planning one to what became of it. A run is known by its id. What goes wrong on the way to
+/// something that's done all the same is added to `warnings`, for the caller to say.
+pub shareable service Runs {
+    /// The run `request` asks for, checked against the roster: the routes it may take, in the order it
+    /// tries them. Every refusal that doesn't depend on the task is here, so a caller need only read the
+    /// task once it knows the run can start.
+    fn plan(roster: domain.Roster, request: RunRequest) -> NewRun fails { PlanError };
+    /// Starts a planned run in the background, and gives it as it stands: waiting, when none of its
+    /// routes has capacity.
+    fn start(new: NewRun, task: Task, mut warnings: Vec<Warning>) -> Standing fails { StartError };
+    /// Holds the run until it ends, `secs` run out or `stopped` says so, and gives its state.
+    fn wait(
+        id: domain.RunId, secs: Option<u64>, stopped: || -> bool, mut warnings: Vec<Warning>,
+    ) -> domain.RunState fails { OpenError };
+    /// Keeps the run alive though nobody waits on it, and reaps it if its worker died, which can take
+    /// longer than another run's lease lasts. Whether it has to be kept on.
+    fn keep(id: domain.RunId, mut warnings: Vec<Warning>) -> bool fails { OpenError, KeepError };
+    fn cancel(
+        id: domain.RunId, reason: domain.CancelReason, mut warnings: Vec<Warning>,
+    ) -> CancelOutcome fails { OpenError, CancelError };
+    fn standing(id: domain.RunId) -> Standing fails { StandingError };
+    /// The runs in `status`, or every run when none is asked for, oldest first.
+    fn listed(status: Option<domain.RunStatus>) -> Vec<Listed> fails { domain.UnreadableState };
+    /// How long a run lives with nobody waiting on it.
+    fn lease_secs() -> u64;
+    /// Deletes every finished run, and gives how many there were.
+    fn prune(mut warnings: Vec<Warning>) -> u64;
+}
+
+pub service Worker {
+    /// Does a run's worker's job, in the process that `Runs.start` started for it.
+    fn execute(id: domain.RunId) fails { OpenError, std.sys.IoError };
+}
+
+/// What a caller asks for when it starts a run, but for the task.
+pub struct RunRequest {
+    pub options: domain.Request,
+    pub cwd: str,
+    /// Wait until one of its routes has capacity instead of ending as limited.
+    pub wait: bool,
+}
+
+/// Why a run can't start as asked.
+@derive(std.Eq)
+pub enum PlanError {
+    InCodexSandbox,
+    /// The caller is itself a brigade worker at the deepest level, `depth`.
+    TooDeep { depth: u32 },
+    /// Over the options the call gives.
+    Refused(domain.Refusal),
+    /// The run asked for a worktree where there is nothing to make one from.
+    Worktree(CantBranch),
+    BadCwd { cwd: str, why: str },
+}
+
+/// A run where it stands, with everything there is to say about it.
+pub struct Standing {
+    pub run: domain.Run,
+    pub state: domain.RunState,
+    /// The run's directory, with the harness's logs.
+    pub logs: str,
+    /// What became of its worktree, once it ended.
+    pub worktree: Option<domain.WorktreeReport>,
+    /// Why `worktree` is missing, when what became of it can't be read.
+    pub warning: Option<Warning>,
+    /// What holds it back, while it waits.
+    pub hold: Option<Hold>,
+    /// For a run a limit on its model ended: whether its whole account is limited now too.
+    pub account_limited: bool,
+}
+
+/// The route a waiting run waits on, and what holds it there.
+@derive(std.Eq)
+pub struct Hold {
+    pub route: domain.RunRoute,
+    /// The model the run would use there.
+    pub model: str,
+    pub held: domain.Held,
+}
+
+/// Why a run's standing couldn't be read.
+@derive(std.Eq)
+pub enum StandingError {
+    Run(OpenError),
+    /// The state of an account holding a waiting run back.
+    Account(domain.UnreadableState),
+}
+
+/// A run as a listing shows it.
+pub struct Listed {
+    pub run: domain.Run,
+    pub state: domain.RunState,
+    /// The route it's counted and listed under: the one holding it while it waits, otherwise the one
+    /// it's on.
+    pub route: domain.RunRoute,
+}
+
 /// A run as it was planned, for starting it to add its id, its worktree and when it started. Only the
 /// backend's planning makes one.
 pub struct NewRun {
@@ -99,25 +196,6 @@ pub enum KeepError {
     Reap(str),
     /// It ended, and the event log may not say so yet.
     Log(LogError),
-}
-
-/// Why the event log couldn't be read or brought up to date.
-@derive(std.Eq)
-pub enum LogError {
-    /// The log is there and can't be read. Nothing is added to it then: its newest id isn't known, so
-    /// the next event could reuse one.
-    Unreadable(domain.FileError),
-    /// The log couldn't be locked or written, as the system said it.
-    Unwritten(str),
-}
-
-impl std.Show for LogError {
-    fn show(x: LogError, mut out: str) {
-        match x {
-            .Unreadable(e) => out.push("can't read the event log ${e.path}: ${e.error}")
-            .Unwritten(why) => out.push(why)
-        }
-    }
 }
 
 /// What went wrong on the way to something that was done all the same, or that failed for another

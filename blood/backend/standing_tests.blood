@@ -1,0 +1,242 @@
+namespace backend
+
+/// neon on `account`, which serves one run at a time.
+fn neon_on(account: str) -> domain.RunRoute {
+    let route = neon()
+    route.account = account_named(account)
+    route.max_runs = .Some(1)
+    route
+}
+
+/// What a run's worker does.
+enum Act {
+    TakeSlot { route: u64 },
+    GiveUpSlot,
+    End(domain.Outcome, domain.WorktreeReport),
+}
+
+fn Act.do_to(act: Act, dir: RunDir) needs { std.sys.Clock, std.sys.Fs } {
+    let run = dir.run() catch { _ => assert false }
+    let warnings: Vec<port.Warning> = []
+    let done = match act {
+        .TakeSlot { route } => {
+            run.current = route
+            try dir.take_slot(run)
+        }
+        .GiveUpSlot => try dir.give_up_slot(run, domain.LeftBehind.of(run.route(), .Full))
+        .End(outcome, report) => {
+            write_atomic(dir.file("worktree.json"), stored.write_worktree_report(report)) catch { _ => assert false }
+            try dir.write_outcome(outcome, mut warnings)
+        }
+    }
+    assert done is .Ok(_) && warnings.is_empty()
+}
+
+/// Has a run's worker do something while the run is read.
+shareable service Meanwhile {
+    /// Has the worker of the run in `dir` do `act` as the clock is read for the `nth` time from now, which is
+    /// partway through whatever reads it.
+    fn worker_does(dir: RunDir, act: Act, nth: u64);
+}
+
+/// What a run's worker is about to do, after `reads` more readings of the clock.
+struct Pending { dir: RunDir, act: Act, reads: u64 }
+
+/// Counts a reading of the clock, and gives what happens at it.
+fn due(mut pending: Option<Pending>) -> Option<Pending> {
+    let .Some(next) = pending.clone() else { return .None }
+    if next.reads == 1 {
+        pending = .None
+        return .Some(next)
+    }
+    next.reads -= 1
+    pending = .Some(next)
+    .None
+}
+
+layer Interrupted: std.sys.Clock, Meanwhile needs { std.sys.Clock, std.sys.Fs } {
+    let pending: std.sync.Shared<std.sync.Mutex<Option<Pending>>> = std.sync.Shared.new_mutex<Option<Pending>>(.None)
+    fn wall() -> std.time.Timestamp {
+        if pending.with_mutex({ mut each => due(mut each) }) is .Some(now) { now.act.do_to(now.dir) }
+        std.sys.Clock.wall()
+    }
+    fn worker_does(dir: RunDir, act: Act, nth: u64) {
+        pending.with_mutex({ mut each => each = .Some(Pending { dir: dir.clone(), act: act.clone(), reads: nth }) })
+    }
+    fn now() -> u64 { std.sys.Clock.now() }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { std.sys.Clock.zone_offset(t)? }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.sleep(d) }
+}
+
+/// Hits a limit on `account` until `until`.
+fn hit_limit(
+    settings: Settings, account: str, scope: domain.Scope, until: u64,
+) -> domain.Limited needs { std.sys.Clock, std.sys.Fs } fails { port.ChangeError } {
+    let at = now()
+    let hit: Option<domain.LimitInEffect> = .None
+    change_account(settings, account, { mut state =>
+        hit = .Some(state.record_limit(scope, "out of credits", .Some(until), at))
+    })?
+    let .Some(limit) = hit else { assert false }
+    domain.Limited.by(limit, true)
+}
+
+fn damage(settings: Settings, account: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${settings.state_dir}/accounts")?
+    std.sys.write_text("${settings.state_dir}/accounts/$account.json", "{")?
+}
+
+/// The state of a run and what holds it.
+fn stands(standing: port.Standing) -> (domain.RunState, Option<domain.Held>) {
+    (standing.state.clone(), standing.hold.clone().map({ move hold => hold.held }))
+}
+
+test "a waiting run stands with the route holding it" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        set_clock(1_000)
+        with_state({ settings =>
+            let going = waiting_run_on(settings, [neon_on("full")])?.1
+            going.take_slot(going.run()?)?
+            let _ = hit_limit(settings, "limited", .Account, 2_000)?
+            let (id, run) = waiting_run_on(settings, [neon_on("limited"), neon_on("full")])?
+
+            let standing = standing_of(settings, run)?
+            assert stands(standing) == (domain.RunState.Waiting, .Some(domain.Held.Full { max_runs: 1 }))
+            let .Some(hold) = standing.hold else { assert false }
+            assert hold.route.account == account_named("full")
+            let listed = listed_runs(settings, .Some(.Waiting))?.map { each => (each.run.id.clone(), each.route.account.clone()) }
+            assert listed == [(id.clone(), account_named("full"))]
+        })?
+    }
+}
+
+test "a run that takes its slot meanwhile doesn't hold itself" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        provide { Interrupted } {
+            set_clock(1_000)
+            with_state({ settings =>
+                let read = waiting_run_on(settings, [neon_on("only")])?.1
+                Meanwhile.worker_does(read, .TakeSlot { route: 0 }, 1)
+                assert stands(standing_of(settings, read)?) == (domain.RunState.Running, .None)
+                let just_started = waiting_run_on(settings, [neon_on("other")])?.1
+                Meanwhile.worker_does(just_started, .TakeSlot { route: 0 }, 1)
+                let standing = standing_at_start(settings, just_started.run()?, just_started)
+                assert stands(standing) == (domain.RunState.Running, .None)
+            })?
+        }
+    }
+}
+
+test "a run that gives up its slot meanwhile doesn't hold itself" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        provide { Interrupted } {
+            set_clock(1_000)
+            with_state({ settings =>
+                let run = waiting_run_on(settings, [neon_on("own"), neon_on("limited")])?.1
+                run.take_slot(run.run()?)?
+                let _ = hit_limit(settings, "limited", .Account, 2_000)?
+                // Whatever looked at what holds it would by then have found its first account full, with the run
+                // itself.
+                Meanwhile.worker_does(run, .GiveUpSlot, 2)
+                assert standing_of(settings, run)?.hold is .None
+            })?
+        }
+    }
+}
+
+test "a run that takes another route meanwhile is shown on that one" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        provide { Interrupted } {
+            set_clock(1_000)
+            with_state({ settings =>
+                let run = waiting_run_on(settings, [neon_on("first"), neon_on("second")])?.1
+                Meanwhile.worker_does(run, .TakeSlot { route: 1 }, 1)
+                let standing = standing_of(settings, run)?
+                assert standing.state == .Running
+                assert standing.run.route().account == account_named("second")
+            })?
+        }
+    }
+}
+
+test "a run that ends meanwhile stands finished with what became of its worktree" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        provide { Interrupted } {
+            set_clock(1_000)
+            with_state({ settings =>
+                let run = waiting_run_on(settings, [neon_on("only")])?.1
+                let report = domain.WorktreeReport { worktree: .Removed, agent_branch: .None, checkout_changed: .None }
+                let outcome = domain.Outcome.Failed(.NeverStarted)
+                Meanwhile.worker_does(run, .End(outcome.clone(), report.clone()), 1)
+                let standing = standing_of(settings, run)?
+                assert standing.state == .Finished(outcome.clone())
+                assert standing.worktree == .Some(report.clone())
+            })?
+        }
+    }
+}
+
+test "a listed run that takes its slot meanwhile is listed as running on it" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        provide { Interrupted } {
+            set_clock(1_000)
+            for asked in [Option<domain.RunStatus>.None, .Some(.Waiting)] {
+                with_state({ settings =>
+                    let run = waiting_run_on(settings, [neon_on("first"), neon_on("second")])?.1
+                    Meanwhile.worker_does(run, .TakeSlot { route: 1 }, 1)
+                    let listed = listed_runs(settings, asked)?.map { each => (each.state.status(), each.route.account.clone()) }
+                    let running: Vec<(domain.RunStatus, domain.AccountName)> = [(.Running, account_named("second"))]
+                    assert listed == (if asked is .None { running } else { [] })
+                })?
+            }
+        }
+    }
+}
+
+test "an account that can't be read only matters to a run waiting on it" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        provide { Interrupted } {
+            set_clock(1_000)
+            with_state({ settings =>
+                let run = waiting_run_on(settings, [neon_on("damaged"), neon_on("other")])?.1
+                damage(settings, "damaged")?
+                let .Some(.Account(unreadable)) = (try standing_of(settings, run)).err() else { assert false }
+                assert unreadable.account == account_named("damaged")
+                let .Some(unlisted) = (try listed_runs(settings, .None)).err() else { assert false }
+                assert unlisted.account == account_named("damaged")
+
+                // It gets to run once its first route has been read, and before the second turns out to be
+                // damaged.
+                std.sys.Fs.remove("${settings.state_dir}/accounts/damaged.json")?
+                let _ = hit_limit(settings, "damaged", .Account, 2_000)?
+                damage(settings, "other")?
+                Meanwhile.worker_does(run, .TakeSlot { route: 0 }, 1)
+                assert standing_of(settings, run)?.state == .Running
+                assert listed_runs(settings, .None)?[0].state == .Running
+            })?
+        }
+    }
+}
+
+test "a run one model's limit ended says whether its whole account is limited too" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        set_clock(1_000)
+        with_state({ settings =>
+            let run = waiting_run_on(settings, [neon_on("only")])?.1
+            let warnings: Vec<port.Warning> = []
+            let on_model = hit_limit(settings, "only", .Model(neon().model), 9_000)?
+            run.write_outcome(.Limited(on_model), mut warnings)?
+            assert !standing_of(settings, run)?.account_limited
+
+            let on_account = hit_limit(settings, "only", .Account, 2_000)?
+            assert standing_of(settings, run)?.account_limited
+            set_clock(2_001)
+            assert !standing_of(settings, run)?.account_limited
+            set_clock(1_000)
+
+            // The limit it hit says so itself.
+            run.write_outcome(.Limited(on_account), mut warnings)?
+            assert !standing_of(settings, run)?.account_limited
+        })?
+    }
+}

@@ -14,7 +14,7 @@ pub fn Env.from_pairs(pairs: Vec<(str, str)>) -> Env {
 pub fn Env.get(e: Env, name: str) -> Option<str> { e.vars.get_cloned(name) }
 
 /// This one with each of `vars` set over it, for a program to start with.
-pub fn Env.with(e: Env, vars: Vec<(str, str)>) -> Env {
+pub fn Env.with(e: Env, vars: [(str, str)]) -> Env {
     let set = e.vars.clone()
     for (name, value) in vars { set.insert(name.clone(), value.clone()) }
     Env { vars: set }

@@ -22,7 +22,7 @@ priv fn pid_file_gone(file: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.
 }
 
 test "Claude's usage text is read" {
-    provide { std.sys.Host, Calendar } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), Calendar } {
         let text = inv_fixture("claude/usage.stdout")?
         let .Some(now) = local_epoch(2026, 10, 27, 22, 0) else { assert false }
         let quotas = claude_quotas(text, .None, now)
@@ -38,7 +38,7 @@ test "Claude's usage text is read" {
 }
 
 test "agy's usage groups are read" {
-    provide { std.sys.Host, Calendar } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), Calendar } {
         let text = inv_fixture("agy/usage.stdout")?
         let quotas = agy_quotas(text)?
         assert quotas.len() == 2
@@ -52,7 +52,7 @@ test "agy's usage groups are read" {
 }
 
 test "a sliver of agy quota left isn't read as used up" {
-    provide { std.sys.Host, Calendar } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), Calendar } {
         let text = inv_fixture("agy/usage.stdout")?.replace(
             r#""remaining_fraction":0.58,"#,
             r#""remaining_fraction":0.00004,"#
@@ -64,7 +64,7 @@ test "a sliver of agy quota left isn't read as used up" {
 }
 
 test "a usage read that times out stops the harness's whole group" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         in_temp_dir({ dir =>
             let child = "$dir/child"
             let cmd = sh(r#"sleep 30 & echo $! > "$0"; wait"#)
@@ -78,7 +78,7 @@ test "a usage read that times out stops the harness's whole group" {
 }
 
 test "a usage read is over when the harness exits and leaves nothing running" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         let timeout = 5 * SECOND
         // The first child keeps the harness's stdout open; the second doesn't.
         for left in ["sleep 30", "sleep 30 > /dev/null 2>&1"] {
@@ -97,7 +97,7 @@ test "a usage read is over when the harness exits and leaves nothing running" {
 }
 
 test "a Codex server that gives no rate limits says why" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         let cases: Vec<(str, u64, str)> = [
             ("echo starting >&2; echo 'not logged in' >&2; exit 1", READ_TIMEOUT, "`codex` failed: not logged in")
             ("exit 1", READ_TIMEOUT, "the Codex app server didn't report rate limits")
@@ -117,7 +117,7 @@ test "a Codex server that gives no rate limits says why" {
 }
 
 test "an agy group with no models to read is an error" {
-    provide { std.sys.Host, Calendar } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), Calendar } {
         let text = inv_fixture("agy/usage.stdout")?
         let listed = "Models within this group: Claude Opus 5.5"
         for unreadable in ["", "Models within this group: ", "Models within this group - Claude Opus 5.5"] {
@@ -129,7 +129,7 @@ test "an agy group with no models to read is an error" {
 }
 
 test "reading Codex's rate limits stops everything the app server started" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         in_temp_dir({ dir =>
             let child = "$dir/child"
             let server = sh(r#"sleep 30 & echo $! > "$0"; head -n 3 > /dev/null; echo '{"id":2,"result":{}}'; wait"#)
@@ -142,7 +142,7 @@ test "reading Codex's rate limits stops everything the app server started" {
 }
 
 test "a models URL that answers with an error status says so" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         in_temp_dir({ dir =>
             let port_file = "$dir/port"
             let py = std.sys.command("python3")
@@ -166,7 +166,7 @@ test "a models URL that answers with an error status says so" {
 }
 
 test "Codex windows are stored in minutes" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         let text = inv_fixture("codex/usage.stdout")?
         let lines = domain.lines_of(text)
         let reply = wire.parse_json(lines[lines.len() - 1])?
@@ -184,7 +184,7 @@ test "Codex windows are stored in minutes" {
 }
 
 test "Codex refusing ordinary usage uses up the account whatever its windows say" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         let text = inv_fixture("codex/blocked-usage.stdout")?
         let lines = domain.lines_of(text)
         let reply = wire.parse_json(lines[lines.len() - 1])?
@@ -206,7 +206,7 @@ test "Codex allowing ordinary usage or not saying adds no quota" {
 }
 
 test "a usage read gives up at its timeout" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         let started = std.sys.Clock.now()
         let cmd = std.sys.command("sleep")
         cmd.args = ["60"]
@@ -216,7 +216,7 @@ test "a usage read gives up at its timeout" {
 }
 
 test "an agy window that resets at the epoch has no reset time" {
-    provide { std.sys.Host, Calendar } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), Calendar } {
         let text = inv_fixture("agy/used-up-usage.stdout")?.replace("2030-03-17T17:46:40Z", "1970-01-01T00:00:00Z")
         let quotas = agy_quotas(text)?
         assert !quotas.is_empty()

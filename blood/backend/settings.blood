@@ -1,25 +1,6 @@
 // What brigade reads from its environment, in one place.
 namespace backend
 
-/// Runs started by a brigade worker are one level deeper than their parent. Past this depth brigade
-/// refuses, so a team can't fan out without bound.
-pub const MAX_DEPTH: u32 = 2
-
-pub const DEPTH_VAR: str = "BRIGADE_DEPTH"
-pub const LEASE_VAR: str = "BRIGADE_LEASE_SECS"
-
-/// The variables `Settings` reads beyond HOME, apart from CODEX_SANDBOX, which Codex sets only for
-/// the commands it sandboxes. A host that starts MCP servers with few variables, as Codex does, is
-/// asked to pass these; without the depth, a server inside a run would start runs that nest without
-/// bound.
-pub const PASSED_VARS: [str; 6] = [
-    "XDG_CONFIG_HOME", "XDG_STATE_HOME", DEPTH_VAR, LEASE_VAR, "CLAUDE_CONFIG_DIR", "CODEX_HOME"
-]
-
-/// How long a run survives with nobody waiting on it. Forwarders wait again within seconds of a wait
-/// slice ending, so only a stopped waiter lets it lapse.
-pub const DEFAULT_LEASE_SECS: u64 = 90
-
 pub struct Settings {
     pub env: domain.Env,
     /// The machine's zone, which brigade reads local times in. A harness's reset time that names
@@ -44,6 +25,11 @@ pub struct Settings {
 pub struct BadSetting {
     pub why: str,
 }
+
+/// The variables this process was started with, which a program it starts gets too.
+pub shareable service Environment { fn variables() -> domain.Env }
+
+pub layer EnvironmentOf(env: domain.Env): Environment { fn variables() -> domain.Env { env.clone() } }
 
 /// The process's environment variables. One that isn't UTF-8 is left out.
 pub fn environment() -> domain.Env needs { std.sys.Env } {
@@ -100,17 +86,17 @@ fn set(env: domain.Env, name: str) -> Option<str> {
 }
 
 fn depth_in(env: domain.Env) -> u32 fails { BadSetting } {
-    let Some(value) = set(env, DEPTH_VAR) else { return 0 }
+    let Some(value) = set(env, port.DEPTH_VAR) else { return 0 }
     let depth = std.num.parse_u64(value) ?? std.u64.MAX
-    if depth > std.u32.MAX.to_u64() { fail BadSetting { why: "$DEPTH_VAR is `$value`, not a number" } }
+    if depth > std.u32.MAX.to_u64() { fail BadSetting { why: "${port.DEPTH_VAR} is `$value`, not a number" } }
     depth.to_u32()
 }
 
 /// A lease of 0 lapses at the first second boundary, however often it's renewed.
 fn lease_in(env: domain.Env) -> u64 fails { BadSetting } {
-    let Some(value) = set(env, LEASE_VAR) else { return DEFAULT_LEASE_SECS }
+    let Some(value) = set(env, port.LEASE_VAR) else { return port.DEFAULT_LEASE_SECS }
     let secs = std.num.parse_u64(value) ?? 0
-    if secs == 0 { fail BadSetting { why: "$LEASE_VAR is `$value`, not a whole number of seconds above 0" } }
+    if secs == 0 { fail BadSetting { why: "${port.LEASE_VAR} is `$value`, not a whole number of seconds above 0" } }
     secs
 }
 

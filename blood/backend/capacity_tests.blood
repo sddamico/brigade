@@ -1,0 +1,124 @@
+namespace backend
+
+fn roster_in(text: str) -> domain.Roster {
+    stored.read_roster(text, .None) catch { _ => assert false }
+}
+
+const TWO_ACCOUNTS: str = """
+[[catalog]]
+name = "reader"
+description = "A test agent"
+models = { claude = "example-model-30b", codex = "example-model-70b" }
+
+[[account]]
+name = "work"
+harness = "claude"
+max_runs = 1
+agents = ["reader"]
+
+[[account]]
+name = "home"
+harness = "codex"
+agents = ["reader"]
+[[account.agent]]
+name = "writer"
+model = "example-model-9b"
+description = "A test agent"
+"""
+
+/// A run on the first route of `agent`.
+fn run_of(
+    settings: Settings, roster: domain.Roster, agent: str,
+) -> RunDir needs { std.sys.Clock, std.sys.Fs } fails { FileFault, domain.NoAgent } {
+    let route = roster.find_agent(agent)?.routes.first
+    let .Some(account) = roster.account(route.account) else { assert false }
+    let planned = domain.PlannedRoute { model: route.model.clone(), route: route.clone() }
+    waiting_run_on(settings, [domain.RunRoute.of(planned, account)])?.1.clone()
+}
+
+test "an account's capacity counts the runs on it and the runs waiting for it" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        set_clock(1_000)
+        with_state({ settings =>
+            let roster = roster_in(TWO_ACCOUNTS)
+            let going = run_of(settings, roster, "reader")?
+            going.take_slot(going.run()?)?
+            let _ = run_of(settings, roster, "reader")?
+
+            let accounts = accounts_capacity(settings, roster)?
+            assert accounts.map({ each => "${each.account}" }) == ["work", "home"]
+            assert (accounts[0].running, accounts[0].waiting) == (1, 1)
+            assert (accounts[1].running, accounts[1].waiting) == (0, 0)
+            assert accounts[0].state == .Full && accounts[1].state == .Free
+            assert accounts[1].agents.map({ each => "${each.name}" }) == ["reader", "writer"]
+        })?
+    }
+}
+
+test "agents come in roster order, each with its account's state as stored" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        set_clock(1_000)
+        with_state({ settings =>
+            let roster = roster_in(TWO_ACCOUNTS)
+            let _ = hit_limit(settings, "home", .Account, 2_000)?
+            let agents = listed_agents(settings, roster)?
+            assert agents.map({ each => ("${each.name}", each.free) }) == [("reader", true), ("writer", false)]
+            let accounts = agents[0].routes.all().map({ route => "${route.account.name}" })
+            assert accounts == ["work", "home"]
+            assert agents[0].routes.rest[0].state is .Limited(_)
+
+            set_clock(2_000)
+            assert listed_agents(settings, roster)?.all { each => each.free }
+            damage(settings, "work")?
+            assert (try listed_agents(settings, roster)) is .Err(_)
+            assert (try accounts_capacity(settings, roster)) is .Err(_)
+        })?
+    }
+}
+
+/// What a clear of `account` is refused with, when the built-in roster doesn't have it.
+fn no_such(account: str) -> port.ClearError {
+    let known: Vec<domain.AccountName> = [account_named("claude"), account_named("codex"), account_named("agy")]
+    .NoAccount(.Unknown { name: account.clone(), known })
+}
+
+test "clear takes only an account of the roster" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        set_clock(1_000)
+        with_state({ settings =>
+            let roster = built_in_roster()
+            assert (try clear_named(settings, roster, "../elsewhere")).err() == .Some(no_such("../elsewhere"))
+            // A name that isn't an account's names no file.
+            assert !std.sys.Fs.exists("${settings.state_dir}/accounts")?
+
+            // An account the roster no longer has, with state from when it did.
+            let _ = hit_limit(settings, "retired", .Account, 9_000)?
+            assert (try clear_named(settings, roster, "retired")).err() == .Some(no_such("retired"))
+
+            let _ = hit_limit(settings, "agy", .Account, 9_000)?
+            let forgot = domain.Forgot { limits: 1, quotas: 0, used_up_window: false }
+            assert clear_named(settings, roster, "agy")? == .Forgot(forgot)
+        })?
+    }
+}
+
+test "a refresh records what it reads, and forgets what a server served before one that failed" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        set_clock(1_000)
+        with_state({ settings =>
+            let lab = account_named("lab")
+            let serving: Fresh = .Served(.Ok(["example-model-30b"]))
+            record_fresh(settings, lab, serving, now())?
+            assert load_account(settings, lab)?.serving == ["example-model-30b"]
+
+            let unread: port.ReadError = .NoModels { url: "http://localhost/v1/models" }
+            let failed = (try record_fresh(settings, lab, .Served(.Err(unread.clone())), now())).err()
+            assert failed == .Some(.Unread(unread.clone()))
+            assert load_account(settings, lab)?.serving.is_empty()
+
+            damage(settings, "lab")?
+            assert (try record_fresh(settings, lab, serving, now())).err() is .Some(.Unrecorded(_))
+            assert (try record_fresh(settings, lab, .Quotas(.Ok([])), now())).err() is .Some(.Unrecorded(_))
+        })?
+    }
+}

@@ -21,18 +21,12 @@ pub struct Tree {
     starts: std.BTreeMap<i32, str>,
 }
 
-/// Why the machine's processes can't be listed.
-@derive(std.Eq)
-pub struct Unlisted {
-    pub why: str,
-}
-
 pub fn Tree.empty() -> Tree {
     Tree { pids: std.BTreeSet.new<i32>(), groups: std.BTreeSet.new<i32>(), starts: std.BTreeMap.new<i32, str>() }
 }
 
 /// `root` and its descendants as `ps` sees them now.
-pub fn Tree.of(root: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+pub fn Tree.of(root: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     Tree.empty().relisted(root)?
 }
 
@@ -46,7 +40,7 @@ fn Tree.group(root: i32) -> Tree {
 
 /// `root`, the processes of this tree that are still running, and the descendants of each, as `ps`
 /// sees them now. A process whose parent has exited is found only through this tree.
-pub fn Tree.relisted(tree: Tree, root: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+pub fn Tree.relisted(tree: Tree, root: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     let table = process_table()?
     let children = std.BTreeMap.new<i32, Vec<i32>>()
     let row_of = std.BTreeMap.new<i32, Row>()
@@ -92,7 +86,7 @@ pub fn Tree.saved(tree: Tree) -> Vec<(i32, str)> { tree.starts.entries_cloned() 
 /// how many processes it stopped.
 pub fn kill_left(
     saved: Vec<(i32, str)>, harness: i32, recorded: Option<std.time.Timestamp>,
-) -> u64 needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { Unlisted } {
+) -> u64 needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.Unlisted } {
     kill_listed(process_table()?, saved, harness, recorded)
 }
 
@@ -134,13 +128,13 @@ pub struct Stopped {
     /// It exited on SIGTERM, before it had to be killed.
     pub on_sigterm: bool,
     /// Why its processes couldn't be listed, which left only its process group to stop.
-    pub unlisted: Option<Unlisted>,
+    pub unlisted: Option<port.Unlisted>,
 }
 
 /// SIGTERM to everything the harness `root` started, then SIGKILL to whatever is left after `grace`
 /// nanoseconds. `root` is this process's child, which is reaped.
 pub fn stop(root: i32, grace: u64) -> Stopped needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } {
-    let unlisted: Option<Unlisted> = .None
+    let unlisted: Option<port.Unlisted> = .None
     let tree = Tree.of(root) catch {
         why => {
             unlisted = .Some(why)
@@ -329,42 +323,25 @@ pub fn is_alive(pid: i32) -> bool needs { std.sys.ProcSys } {
     }
 }
 
-/// The signals this process was sent instead of being ended by them.
-pub linear struct SignalTrap {
-    priv watcher: std.sys.SignalWatcher,
-    priv last: Option<std.sys.Signal>,
-}
-
 /// Traps `signals` until it's released. Set it before starting a thread, which would otherwise still
 /// end the process on one.
-pub fn SignalTrap.set(
-    signals: Vec<std.sys.Signal>,
-) -> SignalTrap needs { std.sys.Signals } fails { std.sys.IoError } {
-    SignalTrap { watcher: std.sys.Signals.open(signals)?, last: .None }
+fn trap(signals: Vec<std.sys.Signal>) -> port.SignalTrap needs { std.sys.Signals } fails { std.sys.IoError } {
+    port.SignalTrap.of(std.sys.Signals.open(signals)?)
 }
 
 /// The latest signal trapped so far.
-pub fn SignalTrap.signal(mut trap: SignalTrap) -> Option<std.sys.Signal> needs { std.sys.Signals } {
+fn trapped(mut trap: port.SignalTrap) -> Option<std.sys.Signal> needs { std.sys.Signals } {
     while (try std.sys.Signals.try_recv(trap.watcher)).ok() is .Some(.Some(signal)) { trap.last = .Some(signal) }
     trap.last
 }
 
-pub fn SignalTrap.release(move trap: SignalTrap) needs { std.sys.Signals } {
-    let SignalTrap { watcher, last: _ } = move trap
-    let _ = (try std.sys.Signals.close(move watcher)).is_ok()
-}
-
-/// Whoever started this process, and whoever started them, as (pid, parent) links. A waiter compares
-/// it against the live table: when a link breaks, the caller is gone even if the shell in between
-/// survived. Claude Code runs Bash through a process of its own, so a killed host can leave the shell
-/// alive and reparented while the waiter's own parent never changes.
-pub struct Lineage {
-    links: Vec<(i32, i32)>,
+fn release_trap(move trap: port.SignalTrap) needs { std.sys.Signals } {
+    let _ = (try std.sys.Signals.close(port.SignalTrap.into_watcher(move trap))).is_ok()
 }
 
 const LINEAGE_DEPTH: u64 = 3
 
-pub fn Lineage.of_self() -> Lineage needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+fn lineage_of_self() -> port.Lineage needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     let parents = parents()?
     let links: Vec<(i32, i32)> = []
     let pid = std.sys.Process.pid().to_i32()
@@ -374,15 +351,15 @@ pub fn Lineage.of_self() -> Lineage needs { std.sys.Clock, std.sys.Process } fai
         links.push((pid, ppid))
         pid = ppid
     }
-    Lineage { links }
+    port.Lineage { links }
 }
 
-pub fn Lineage.is_broken(lineage: Lineage) -> bool needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+fn is_broken(lineage: port.Lineage) -> bool needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     let parents = parents()?
     lineage.links.any { link => parents.get_cloned(link.0) != .Some(link.1) }
 }
 
-fn parents() -> std.BTreeMap<i32, i32> needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+fn parents() -> std.BTreeMap<i32, i32> needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     let parents = std.BTreeMap.new<i32, i32>()
     for row in process_table()? { parents.insert(row.pid, row.ppid) }
     parents
@@ -406,11 +383,11 @@ fn Row.started_by_then(row: Row, since: Option<u64>) -> bool {
     false
 }
 
-fn process_table() -> Vec<Row> needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+fn process_table() -> Vec<Row> needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     listed_by(std.sys.command("ps"))?
 }
 
-fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Process } fails { Unlisted } {
+fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     let command = ps.clone()
     for arg in ["-A", "-o", "pid=,ppid=,pgid=,etime=,lstart="] { command.args.push(arg.clone()) }
     let started = std.sys.Clock.now()
@@ -420,11 +397,11 @@ fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Pro
         stderr: .Capture
         own_group: false
         reset_sigpipe: true
-    }) catch { e => fail Unlisted { why: "can't run ps: ${in_words(e)}" } }
+    }) catch { e => fail port.Unlisted { why: "can't run ps: ${in_words(e)}" } }
     let ps_pid = child.pid().to_i32()
-    let output = std.sys.IoChild.close(move child) catch { e => fail Unlisted { why: "can't run ps: ${in_words(e)}" } }
+    let output = std.sys.IoChild.close(move child) catch { e => fail port.Unlisted { why: "can't run ps: ${in_words(e)}" } }
     let took = std.sys.Clock.now() - started
-    if !(output.status is .Code { code: 0 }) { fail Unlisted { why: "ps failed: ${output.stderr.trim()}" } }
+    if !(output.status is .Code { code: 0 }) { fail port.Unlisted { why: "ps failed: ${output.stderr.trim()}" } }
     let table: Vec<Row> = []
     for line in output.stdout.lines() { if row_in(line) is .Some(row) { table.push(row.clone()) } }
     // On a busy machine `ps` can be done long after it read the ages. The age it gives itself says

@@ -1,0 +1,133 @@
+// What each account and agent can take right now, from the files brigade keeps, and the two ways to bring
+// that up to date: reading the accounts' quotas and clearing an account's limits. The rules for what an
+// account can take are the domain's, in capacity.blood.
+namespace backend
+
+/// What every account of the roster can take. State brigade holds for an account the roster no longer has
+/// is left alone.
+fn accounts_capacity(
+    settings: Settings, roster: domain.Roster,
+) -> Vec<domain.AccountCapacity> needs {
+    std.sys.Clock, std.sys.Fs, std.sys.ProcSys
+} fails { domain.UnreadableState } {
+    let running = running(settings)
+    let waiting = waiting_on(settings)?
+    let at = now()
+    let capacity: Vec<domain.AccountCapacity> = []
+    for account in roster.listed_accounts(running, waiting) {
+        let state = load_account(settings, account.name)?
+        capacity.push(account.capacity(roster, settings.env, state, at, { id => is_run_going(settings, id) }))
+    }
+    capacity
+}
+
+/// How many runs wait on each account, each on the route holding it.
+fn waiting_on(
+    settings: Settings,
+) -> std.BTreeMap<domain.AccountName, u64> needs {
+    std.sys.Clock, std.sys.Fs, std.sys.ProcSys
+} fails { domain.UnreadableState } {
+    let waiting = std.BTreeMap.new<domain.AccountName, u64>()
+    for each in listed_runs(settings, .Some(.Waiting))? {
+        let others = waiting.get_cloned(each.route.account) ?? 0
+        waiting.insert(each.route.account.clone(), others + 1)
+    }
+    waiting
+}
+
+fn listed_agents(
+    settings: Settings, roster: domain.Roster,
+) -> Vec<domain.ListedAgent> needs {
+    std.sys.Clock, std.sys.Fs, std.sys.ProcSys
+} fails { domain.UnreadableState } {
+    let running = running(settings)
+    let at = now()
+    let offers: Vec<domain.Offer> = []
+    for account in roster.accounts() {
+        let state = load_account(settings, account.name)?
+        let going = running.get_cloned(account.name) ?? 0
+        let offered = roster.offers(settings.env, account, state, going, at, { id => is_run_going(settings, id) })
+        offers.append_cloned(offered)
+    }
+    roster.listed_agents(settings.env, offers)
+}
+
+/// What a refresh read from an account.
+enum Fresh {
+    /// Nothing, since there's nothing to ask it.
+    Nothing,
+    Served(Result<Vec<str>, port.ReadError>),
+    Quotas(Result<Vec<domain.Quota>, port.ReadError>),
+}
+
+/// Reads every account's quotas from its harness, and the models each model server lists, all at once
+/// since each read takes a few seconds, and records them. Returns what it couldn't read or record.
+fn refresh_accounts(
+    settings: Settings, roster: domain.Roster,
+) -> Vec<port.RefreshFailure> needs { Calendar, Machine, std.tasks.Tasks } {
+    let at = now()
+    let reads: Vec<(domain.Account, port.Refreshed)> = []
+    for account in roster.accounts() { reads.push((account.clone(), .ServedModels)) }
+    for account in roster.accounts() { reads.push((account.clone(), .Usage)) }
+    let read = std.tasks.par_map(reads, { read => read_afresh(settings, roster, read.0, read.1, at) })
+    let failures: Vec<port.RefreshFailure> = []
+    for i in 0..reads.len() {
+        let account = reads[i].0.name.clone()
+        let what = reads[i].1
+        if (try record_fresh(settings, account, read[i], at)).err() is .Some(error) {
+            failures.push(port.RefreshFailure { account, what, error })
+        }
+    }
+    failures
+}
+
+fn read_afresh(
+    settings: Settings, roster: domain.Roster, account: domain.Account, what: port.Refreshed, at: u64,
+) -> Fresh needs { Calendar, Machine } {
+    match what {
+        .ServedModels => match account.models_url {
+            .Some(url) => .Served(try served_models(account.name, url, settings.env))
+            .None => .Nothing
+        }
+        .Usage => match read_usage(settings, roster, account, at) {
+            .Some(quotas) => .Quotas(quotas)
+            .None => .Nothing
+        }
+    }
+}
+
+fn record_fresh(
+    settings: Settings, account: domain.AccountName, fresh: Fresh, at: u64,
+) needs { std.sys.Fs } fails { port.RefreshError } {
+    match fresh {
+        .Nothing => {}
+        .Served(read) => {
+            // What a server served before a failed read may not be what it serves now.
+            let models: Vec<str> = read.clone().ok() ?? []
+            let recorded = try Update.saved(update_account(settings, account, { mut state =>
+                state.serving = models.clone()
+            }))
+            if read is .Err(e) { fail port.RefreshError.Unread(e.clone()) }
+            if recorded is .Err(e) { fail port.RefreshError.Unrecorded(e.clone()) }
+        }
+        .Quotas(.Err(e)) => fail port.RefreshError.Unread(e.clone())
+        .Quotas(.Ok(quotas)) => {
+            Update.saved(update_account(settings, account, { mut state => state.record_quotas(quotas, at) })) catch {
+                e => fail port.RefreshError.Unrecorded(e)
+            }
+        }
+    }
+}
+
+/// Forgets every limit and used-up quota on the account a caller names. State that can't be read is
+/// replaced.
+fn clear_named(
+    settings: Settings, roster: domain.Roster, named: str,
+) -> port.Cleared needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.ClearError } {
+    // The name becomes a file name, so it has to be an account's.
+    let account = roster.find_account(named) catch { e => fail port.ClearError.NoAccount(e) }
+    clear_account(settings, account.name, now(), { id => is_run_going(settings, id) }) catch {
+        port.ChangeError.File(why) => fail port.ClearError.State(why)
+        port.ChangeError.Unreadable(unreadable) => fail port.ClearError.State("$unreadable")
+    }
+}

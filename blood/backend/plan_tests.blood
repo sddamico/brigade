@@ -1,0 +1,108 @@
+namespace backend
+
+fn write_run_of(agent: str, cwd: str) -> port.RunRequest {
+    port.RunRequest {
+        options: domain.Request {
+            agent: agent.clone()
+            model: .None
+            effort: .None
+            access: .Write
+            worktree: false
+            resume: .None
+            account: .None
+            fallback: .None
+        }
+        cwd: cwd.clone()
+        wait: false
+    }
+}
+
+fn refusal_of(
+    settings: Settings, request: port.RunRequest,
+) -> Option<port.PlanError> needs { Environment, std.sys.Fs, std.sys.Process } {
+    (try plan_run(settings, built_in_roster(), request)).err()
+}
+
+test "a worker at the depth limit can't start a run" {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
+        with_state({ settings =>
+            let deep = settings.clone()
+            deep.depth = port.MAX_DEPTH - 1
+            assert refusal_of(deep, write_run_of("neon", deep.home)) is .None
+            deep.depth = port.MAX_DEPTH
+            assert refusal_of(deep, write_run_of("neon", deep.home)) == .Some(.TooDeep { depth: port.MAX_DEPTH })
+        })?
+    }
+}
+
+test "a run needs a directory to run in" {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
+        with_state({ settings =>
+            let here = std.sys.Fs.resolve(settings.home)?
+            assert plan_run(settings, built_in_roster(), write_run_of("neon", "${settings.home}/."))?.cwd == here
+
+            std.sys.write_text("$here/notes.txt", "")?
+            // It's named by the path it resolves to.
+            let a_file: port.PlanError = .BadCwd { cwd: "$here/notes.txt", why: "it isn't a directory" }
+            assert refusal_of(settings, write_run_of("neon", "${settings.home}/./notes.txt")) == .Some(a_file)
+
+            let gone = "${settings.home}/gone"
+            let not_there: port.PlanError = .BadCwd { cwd: gone.clone(), why: "No such file or directory (os error 2)" }
+            assert refusal_of(settings, write_run_of("neon", gone)) == .Some(not_there)
+        })?
+    }
+}
+
+/// Why a run can't have a worktree when it starts in `cwd`, if it can't.
+fn worktree_refusal(
+    settings: Settings, cwd: str,
+) -> Option<port.PlanError> needs { Environment, std.sys.Fs, std.sys.Process } {
+    let request = write_run_of("neon", cwd)
+    request.options.worktree = true
+    refusal_of(settings, request)
+}
+
+test "a worktree needs a repo with a commit that has the directory it runs in" {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
+        with_state({ settings =>
+            let repo = "${std.sys.Fs.resolve(settings.home)?}/repo"
+            std.sys.Fs.make_dir_all(repo)?
+            assert worktree_refusal(settings, repo) == .Some(.Worktree(.NotInARepo { cwd: repo.clone() }))
+            init_repo(repo, "main")?
+            assert worktree_refusal(settings, repo) == .Some(.Worktree(.NoCommit { repo: repo.clone() }))
+            let _ = git(repo, ["commit", "-q", "--allow-empty", "-m", "start"])
+            assert worktree_refusal(settings, repo) is .None
+
+            // The worktree wouldn't have a directory HEAD doesn't have.
+            let deep = "$repo/sub/deep"
+            std.sys.Fs.make_dir_all(deep)?
+            assert worktree_refusal(settings, deep) == .Some(.Worktree(.NotInHead { cwd: deep.clone() }))
+            std.sys.write_text("$deep/file.txt", "x")?
+            let _ = git(repo, ["add", "-A"])
+            let _ = git(repo, ["commit", "-q", "-m", "add deep"])
+            assert worktree_refusal(settings, deep) is .None
+        })?
+    }
+}
+
+test "a call with several things wrong is refused for the first of them" {
+    provide { std.sys.Host, EnvironmentOf(clean_env()) } {
+        with_state({ settings =>
+            let sandboxed = settings.clone()
+            sandboxed.in_codex_sandbox = true
+            sandboxed.depth = port.MAX_DEPTH
+            let wrong = write_run_of("nope", "/no/such/dir")
+            wrong.options.worktree = true
+
+            assert refusal_of(sandboxed, wrong) == .Some(.InCodexSandbox)
+            sandboxed.in_codex_sandbox = false
+            assert refusal_of(sandboxed, wrong) is .Some(.TooDeep { .. })
+            sandboxed.depth = 0
+            assert refusal_of(sandboxed, wrong) is .Some(.Refused(.NoAgent(_)))
+            wrong.options.agent = "neon"
+            assert refusal_of(sandboxed, wrong) is .Some(.BadCwd { .. })
+            wrong.cwd = settings.home.clone()
+            assert refusal_of(sandboxed, wrong) is .Some(.Worktree(_))
+        })?
+    }
+}

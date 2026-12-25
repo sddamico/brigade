@@ -1,0 +1,23 @@
+// What brigade reads from its environment that its text names.
+namespace port
+
+/// The version of brigade this is.
+pub const VERSION: str = "0.22.1"
+
+/// Runs started by a brigade worker are one level deeper than their parent. Past this depth brigade
+/// refuses, so a team can't fan out without bound.
+pub const MAX_DEPTH: u32 = 2
+
+pub const DEPTH_VAR: str = "BRIGADE_DEPTH"
+pub const LEASE_VAR: str = "BRIGADE_LEASE_SECS"
+
+/// The variables brigade reads beyond HOME, apart from CODEX_SANDBOX, which Codex sets only for the
+/// commands it sandboxes. A host that starts MCP servers with few variables, as Codex does, is asked to
+/// pass these; without the depth, a server inside a run would start runs that nest without bound.
+pub const PASSED_VARS: [str; 6] = [
+    "XDG_CONFIG_HOME", "XDG_STATE_HOME", DEPTH_VAR, LEASE_VAR, "CLAUDE_CONFIG_DIR", "CODEX_HOME"
+]
+
+/// How long a run survives with nobody waiting on it. Forwarders wait again within seconds of a wait
+/// slice ending, so only a stopped waiter lets it lapse.
+pub const DEFAULT_LEASE_SECS: u64 = 90

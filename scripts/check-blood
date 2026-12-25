@@ -36,13 +36,14 @@ allow wire
 allow domain
 allow stored
 allow port
-allow frontend port.Backend std.sys.Stdio
+allow frontend port.Accounts port.Caller port.Clock port.Events port.Installer port.Launcher port.Runs \
+  port.Worker std.sys.Stdio
 # A map that came back empty would pass everything above.
 [ -n "$(needs frontend)" ] || { echo "found nothing that the frontends ask for" >&2; failed=1; }
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
-grep -qF "VERSION: str = \"$version\"" port/backend.blood ||
-  { echo "port/backend.blood's VERSION isn't Cargo.toml's $version" >&2; failed=1; }
+grep -qF "VERSION: str = \"$version\"" port/settings.blood ||
+  { echo "port/settings.blood's VERSION isn't Cargo.toml's $version" >&2; failed=1; }
 ../scripts/blood-roster | cmp - stored/built_in_roster.blood ||
   { echo "stored/built_in_roster.blood isn't roster.toml: run scripts/generate" >&2; failed=1; }
 exit "$failed"

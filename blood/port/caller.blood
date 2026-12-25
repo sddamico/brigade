@@ -1,0 +1,61 @@
+// The machine brigade runs on and whoever started this process.
+namespace port
+
+pub shareable service Clock {
+    /// Seconds since the epoch.
+    fn now() -> u64;
+    /// `at` as a person reads it, in the machine's zone.
+    fn local_time(at: u64) -> str;
+    /// `at` in UTC, as RFC 3339 has it.
+    fn utc_timestamp(at: u64) -> str;
+}
+
+pub service Caller {
+    /// The directory it was started in, or why there's none.
+    fn cwd() -> str fails { NoCwd };
+    /// Has the signals a caller stops a process with noted instead of ending this one.
+    fn trap_signals() -> SignalTrap fails { std.sys.IoError };
+    /// The latest of them that came, if any did.
+    fn signal(mut trap: SignalTrap) -> Option<i32>;
+    fn release(move trap: SignalTrap);
+    /// Who started this process, for `is_gone` to look for.
+    fn lineage() -> Lineage fails { Unlisted };
+    /// Whether whoever started this process is gone, even if a shell in between survived.
+    fn is_gone(lineage: Lineage) -> bool fails { Unlisted };
+}
+
+pub service Launcher {
+    /// Becomes the program at `path`, run as `argv`, for a worker to start a harness with. When it can't,
+    /// it also leaves the number of the system's error in the file `fault`.
+    fn launch(fault: str, path: str, argv: Vec<str>) fails { std.os.Errno };
+}
+
+/// Why the current directory can't be read, as the system said it.
+pub struct NoCwd { pub why: str }
+
+/// The signals this process was sent instead of being ended by them.
+pub linear struct SignalTrap {
+    pub watcher: std.sys.SignalWatcher,
+    pub last: Option<std.sys.Signal>,
+}
+
+pub fn SignalTrap.of(move watcher: std.sys.SignalWatcher) -> SignalTrap { SignalTrap { watcher, last: .None } }
+
+pub fn SignalTrap.into_watcher(move trap: SignalTrap) -> std.sys.SignalWatcher {
+    let SignalTrap { watcher, last: _ } = move trap
+    watcher
+}
+
+/// Whoever started this process, and whoever started them, as (pid, parent) links. A waiter compares
+/// it against the live table: when a link breaks, the caller is gone even if the shell in between
+/// survived. Claude Code runs Bash through a process of its own, so a killed host can leave the shell
+/// alive and reparented while the waiter's own parent never changes.
+pub struct Lineage {
+    pub links: Vec<(i32, i32)>,
+}
+
+/// Why the system's processes couldn't be listed.
+@derive(std.Eq)
+pub struct Unlisted {
+    pub why: str,
+}

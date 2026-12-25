@@ -1,0 +1,73 @@
+namespace backend
+
+test "a worker gets a session of its own and keeps its run's lock until it exits" {
+    provide { std.sys.Host, EnvironmentOf(clean_env().with([("GREETING", "hello")])), std.sys.ProcSys } {
+        in_temp_dir({ dir =>
+            std.sys.write_text("$dir/log", "from an earlier worker")?
+            // It ends once the test has looked, or by itself if the test fails first.
+            let script = """
+            echo dropped
+            echo "$$0 $$GREETING $$(ps -o sid= -p $$$$)" >&2
+            for _ in $$(seq 600); do [ -e $dir/seen ] && exit; sleep 0.1; done
+            """
+            let worker = start_worker("/bin/sh", ["brigade", "-c", script, "worker"], lock("$dir/lock")?, "$dir/log")?
+            let told = ""
+            while !told.ends_with("\n") { told = std.sys.Fs.read_text("$dir/log")? }
+            let words = told.split(" ")
+            assert words[0..2] == ["worker", "hello"]
+            assert domain.trimmed(told).ends_with(" $worker")
+            assert is_held("$dir/lock") == .Some(true)
+
+            std.sys.write_text("$dir/seen", "")?
+            assert wait_for(worker)? is .Code { code: 0 }
+            assert is_held("$dir/lock") == .Some(false)
+        })?
+    }
+}
+
+/// `program`, to run in `cwd` with `path` as its $PATH.
+fn in_background(program: str, cwd: str, path: str) -> Background {
+    Background {
+        program: program.clone()
+        args: []
+        env: ["PATH=$path"]
+        cwd: cwd.clone()
+        has_input: false
+        stdout: "$cwd/stdout"
+        stderr: "$cwd/stderr"
+        fault: "$cwd/fault"
+    }
+}
+
+test "a program is looked for on its own path, from where it runs" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            std.sys.Fs.make_dir_all("$dir/bin")?
+            std.sys.Fs.make_dir_all("$dir/later")?
+            std.sys.write_text("$dir/bin/cli", "")?
+            assert (try in_background("cli", dir, "/none:bin").program_path()).err() is .Some(.Refused(_))
+
+            // One that can't be run is passed over for a later one that can.
+            std.sys.write_text("$dir/later/cli", "")?
+            chmod("$dir/later/cli", 0o700)?
+            assert in_background("cli", dir, "bin:$dir/later").program_path()? == "$dir/later/cli"
+            assert in_background("./cli", dir, "bin").program_path()? == "./cli"
+
+            assert (try in_background("cli", dir, "/none").program_path()).err() == .Some(.NotOnPath)
+            assert (try in_background("cli", "$dir/gone", "/none").program_path()).err() == .Some(.NoCwd)
+        })?
+    }
+}
+
+test "a harness that couldn't be started says why through its launcher" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let cli = in_background("cli", dir, "/none")
+            assert cli.launch_fault() is .None
+            std.sys.write_text("$dir/fault", "${std.os.ENOENT}")?
+            assert cli.launch_fault() == .Some(.NotOnPath)
+            std.sys.write_text("$dir/fault", "${std.os.EACCES}")?
+            assert cli.launch_fault() == .Some(.Refused(FileFault { why: "Permission denied (os error 13)" }))
+        })?
+    }
+}

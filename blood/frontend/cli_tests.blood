@@ -1,7 +1,7 @@
 namespace frontend
 
 /// A backend that can't start anything.
-layer Nowhere: port.Backend {
+layer Nowhere: port.Launcher {
     fn launch(fault: str, path: str, argv: Vec<str>) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ENOENT } }
 }
 

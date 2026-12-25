@@ -58,7 +58,7 @@ fn both_look_at_the_last_slot(
 }
 
 test "runs looking at an account's last slot at once take it once" {
-    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys, std.tasks.PoolTasks } {
         for _ in 0..300 {
             let took = with_state({ settings => both_look_at_the_last_slot(settings)? })?
             assert took == 1

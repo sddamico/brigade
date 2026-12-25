@@ -1,0 +1,43 @@
+// Planning a run: from what a caller asks for to the run `start_run` starts. Every reason to refuse one
+// before anything starts comes out of here, the domain's among them.
+namespace backend
+
+/// The run `request` asks for, checked against the roster, with each route's model's variables expanded.
+fn plan_run(
+    settings: Settings, roster: domain.Roster, request: port.RunRequest,
+) -> port.NewRun needs { Environment, std.sys.Fs, std.sys.Process } fails { port.PlanError } {
+    if settings.in_codex_sandbox { fail port.PlanError.InCodexSandbox }
+    if settings.depth >= port.MAX_DEPTH { fail port.PlanError.TooDeep { depth: settings.depth } }
+    let options = request.options
+    let plan = roster.plan(settings.env, options) catch { refusal => fail port.PlanError.Refused(refusal) }
+    let cwd = directory(request.cwd)?
+    if options.worktree { let _ = branchable(cwd) catch { cant => fail port.PlanError.Worktree(cant) } }
+    let routes: Vec<domain.RunRoute> = []
+    for planned in plan.routes {
+        // Only its model's variables are expanded, so a credential its env or args take from one is never
+        // written to run.json.
+        if roster.account(planned.route.account) is .Some(account) { routes.push(domain.RunRoute.of(planned, account)) }
+    }
+    port.NewRun {
+        agent: plan.agent.name.clone()
+        routes
+        asked_model: options.model.clone()
+        asked_effort: options.effort
+        access: options.access
+        cwd
+        worktree: options.worktree
+        resume: options.resume.clone()
+        wait: request.wait
+    }
+}
+
+/// The directory `path` leads to, without symlinks.
+fn directory(path: str) -> str needs { std.sys.Fs } fails { port.PlanError } {
+    // What isn't there is refused here: `resolve` takes a path whose end isn't.
+    let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        e => fail port.PlanError.BadCwd { cwd: path.clone(), why: in_words(e) }
+    }
+    let real = std.sys.Fs.resolve(path) catch { e => fail port.PlanError.BadCwd { cwd: path.clone(), why: in_words(e) } }
+    if found.kind != .Dir { fail port.PlanError.BadCwd { cwd: real, why: "it isn't a directory" } }
+    real
+}

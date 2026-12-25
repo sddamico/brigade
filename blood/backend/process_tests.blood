@@ -62,7 +62,7 @@ test "a harness its worker never saved in a tree is stopped unless its pid was r
 /// the pid, when `script` runs `ps`.
 fn stopped_by(
     script: str, late: i64,
-) -> u64 needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError, Unlisted } {
+) -> u64 needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError, port.Unlisted } {
     let recorded = earlier(std.sys.Clock.wall(), late)
     let pid = start(sh("exec sleep 30"))?
     let table = try listed_by(sh_ps(script))
@@ -91,9 +91,9 @@ fn sh_ps(script: str) -> std.sys.Command {
 test "a ps that fails or isn't there says why nothing is listed" {
     provide { std.sys.Host } {
         let failed = (try listed_by(sh_ps("echo no such option >&2; exit 1"))).err()
-        assert failed == .Some(Unlisted { why: "ps failed: no such option" })
+        assert failed == .Some(port.Unlisted { why: "ps failed: no such option" })
         let missing = (try listed_by(std.sys.command("no-such-ps"))).err()
-        assert missing == .Some(Unlisted { why: "can't run ps: No such file or directory (os error 2)" })
+        assert missing == .Some(port.Unlisted { why: "can't run ps: No such file or directory (os error 2)" })
     }
 }
 
@@ -225,23 +225,23 @@ test "a program is stopped with what it started in a session of its own" {
 
 test "a lineage is broken once a link of it isn't there" {
     provide { std.sys.Host } {
-        let lineage = Lineage.of_self()?
-        assert !lineage.is_broken()?
+        let lineage = lineage_of_self()?
+        assert !is_broken(lineage)?
         assert !lineage.links.is_empty()
-        let moved = Lineage { links: [(std.sys.Process.pid().to_i32(), std.i32.MAX)] }
-        assert moved.is_broken()?
+        let moved = port.Lineage { links: [(std.sys.Process.pid().to_i32(), std.i32.MAX)] }
+        assert is_broken(moved)?
     }
 }
 
 test "a trap tells the latest signal that arrived, again and again" {
     provide { std.sys.Signals.Test } {
-        let trap = SignalTrap.set([.Int, .Term])?
-        assert trap.signal() == .None
+        let trap = trap([.Int, .Term])?
+        assert trapped(mut trap) == .None
         std.sys.Signals.TestControl.inject(.Int)
         std.sys.Signals.TestControl.inject(.Term)
-        for _ in 0..2 { assert trap.signal() == .Some(.Term) }
+        for _ in 0..2 { assert trapped(mut trap) == .Some(.Term) }
         std.sys.Signals.TestControl.inject(.Int)
-        assert trap.signal() == .Some(.Int)
-        SignalTrap.release(move trap)
+        assert trapped(mut trap) == .Some(.Int)
+        release_trap(move trap)
     }
 }

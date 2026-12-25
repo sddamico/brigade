@@ -21,15 +21,6 @@ enum Slot {
     Ended(domain.Outcome),
 }
 
-/// The route a waiting run waits on, and what holds it there.
-@derive(std.Eq)
-pub struct Hold {
-    pub route: domain.RunRoute,
-    /// The model the run would use there.
-    pub model: str,
-    pub held: domain.Held,
-}
-
 /// What the roster has turned off of each of the run's routes. A run keeps the routes it was planned
 /// with, so one the user turns off while the run waits stops being one it can take; a route that only
 /// changed is still taken as planned. A roster that doesn't load, as while the user is editing it,
@@ -47,22 +38,22 @@ fn turned_off(
 /// takes a free route, or ends the run because every route is limited and it won't wait them out.
 fn waiting_for(
     settings: Settings, run: domain.Run,
-) -> Option<Hold> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
+) -> Option<port.Hold> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
     let .Some(holding) = holding_now(settings, run)? else { return .None }
     let is_held = match holding {
         .Slot { .. } | .TurnedOff(_) => true
         .Limits(_) => run.wait
     }
-    if is_held { .Some(Hold.of(run, holding)) } else { .None }
+    if is_held { .Some(hold_of(run, holding)) } else { .None }
 }
 
 /// What a run that hasn't taken a slot yet will wait on: None when a route is free, and also when
 /// every route is limited and the run won't wait them out, since its worker then ends it as limited.
 fn will_wait_for(
     settings: Settings, run: domain.Run,
-) -> Option<Hold> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
+) -> Option<port.Hold> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
     let .Some(holding) = holding_now(settings, run)? else { return .None }
-    if holding.waits(run.wait) { .Some(Hold.of(run, holding)) } else { .None }
+    if holding.waits(run.wait) { .Some(hold_of(run, holding)) } else { .None }
 }
 
 fn holding_now(
@@ -80,9 +71,9 @@ fn holding_now(
     }
 }
 
-fn Hold.of(run: domain.Run, holding: domain.Holding) -> Hold {
+fn hold_of(run: domain.Run, holding: domain.Holding) -> port.Hold {
     let on = holding.waits_on()
-    Hold { route: run.routes[on.route].clone(), model: run.model_on(on.route), held: on.held.clone() }
+    port.Hold { route: run.routes[on.route].clone(), model: run.model_on(on.route), held: on.held.clone() }
 }
 
 /// Takes a slot on the first route that has capacity, looking at the run's routes afresh each time.

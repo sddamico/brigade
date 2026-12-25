@@ -9,7 +9,7 @@
 namespace backend
 
 /// What it takes of the machine to run a run.
-pub bundle Machine = { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process }
+pub bundle Machine = { std.sys.Clock, Environment, std.sys.Fs, std.sys.ProcSys, std.sys.Process }
 
 /// How often whoever watches a run looks at it.
 const POLL: std.time.Duration = std.time.Duration { ns: 500_000_000 }
@@ -222,7 +222,7 @@ pub fn RunDir.outcome(dir: RunDir) -> Option<domain.Outcome> needs { std.sys.Fs 
 /// Commits or tidies the run's worktree, if it owns one, and records what became of it.
 fn RunDir.finish_worktree(
     dir: RunDir, run: domain.Run, finish: Finish, mut warnings: Vec<port.Warning>,
-) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+) needs { Environment, std.sys.Fs, std.sys.Process } {
     let .Some(worktree) = run.owned_worktree() else { return }
     let report = stored.write_worktree_report(finish_worktree(worktree, finish))
     write_atomic(dir.file("worktree.json"), report) catch {
@@ -500,7 +500,7 @@ fn start_with(
 /// for one, or else its cwd.
 fn place_run(
     settings: Settings, new: port.NewRun, id: domain.RunId,
-) -> domain.Run needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { port.StartError } {
+) -> domain.Run needs { std.sys.Clock, Environment, std.sys.Process } fails { port.StartError } {
     let cwd = new.cwd.clone()
     let worktree: Option<domain.Worktree> = .None
     if new.worktree {
@@ -569,7 +569,7 @@ fn kill_child(pid: i32) needs { std.sys.ProcSys } fails { std.os.Errno } {
 /// `held` is its lock, which it keeps for as long as it lives.
 fn spawn_worker(
     run: domain.Run, dir: RunDir, move held: FileLock,
-) -> Result<i32, FileFault> needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process } {
+) -> Result<i32, FileFault> needs { Environment, std.sys.Fs, std.sys.ProcSys, std.sys.Process } {
     let own = own_program() catch {
         e => {
             FileLock.release(move held)
@@ -614,6 +614,18 @@ struct FoundRun {
     run: domain.Run,
     dir: RunDir,
     state: domain.RunState,
+}
+
+/// `RunDir.keep_alive` for a process that holds runs nobody waits on: whether it has to go on. It does
+/// until the worker, which may be its child, has exited and been reaped.
+fn keep_run(dir: RunDir, mut warnings: Vec<port.Warning>) -> bool needs { Machine } fails { port.KeepError } {
+    let state = dir.state()
+    let kept = dir.keep_alive(state, mut warnings)
+    if kept.error is .Some(e) { fail e }
+    if is_going_in(state) { return true }
+    // It's no child of a process that didn't start the run, or that has reaped it.
+    let .Ok(.Some(pid)) = try dir.pid("pid") else { return false }
+    reaped(pid) is .Ok(.None)
 }
 
 /// Every run brigade can read, oldest first.

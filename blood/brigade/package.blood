@@ -1,7 +1,7 @@
 Package {
     name: "brigade"
     entry: "brigade.main"
-    deps: [Dep { name: "backend", caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }, Dep { name: "frontend", caps: [.Stdio] }]
-    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "backend", caps: [.Clock, .Env, .Fs, .Process, .Scheduler], allow_ffi: true }, Dep { name: "frontend", caps: [.Stdio] }]
+    caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
     ffi: Ffi {}
 }

@@ -1,0 +1,80 @@
+// Forwarders for the user's own agents, in each harness's user-level agents directory. The published
+// plugin can't have them: it doesn't know the user's roster.
+namespace port
+
+pub service Installer {
+    /// Writes each host's forwarders into its agents directory, rewrites the ones that changed and
+    /// removes the ones it's no longer given.
+    fn install(forwarders: Vec<HostFiles>) -> Installed fails { InstallFailed };
+}
+
+/// Marks a forwarder `brigade install-agents` wrote, so it only ever rewrites or removes its own files
+/// among the user's other agents.
+pub const INSTALLED_MARK: str =
+    "Written by `brigade install-agents` from your brigade roster, which rewrites or removes it."
+
+/// The forwarders a host is given.
+pub struct HostFiles {
+    pub host: domain.Host,
+    pub files: Vec<InstalledFile>,
+}
+
+/// One forwarder in a host's agents directory.
+pub struct InstalledFile {
+    pub file: str,
+    pub contents: str,
+}
+
+@derive(std.Eq)
+pub enum InstallChange {
+    Wrote(str),
+    /// A forwarder for an agent that's no longer in the roster.
+    Removed(str),
+    /// A file with a forwarder's name that brigade didn't write, left alone.
+    NotOurs(str),
+}
+
+@derive(std.Eq)
+pub enum Installed {
+    Changed(Vec<InstallChange>),
+    /// Every host has the forwarders the roster gives it.
+    UpToDate,
+    /// No host is given a forwarder, and none was left to remove.
+    NoneToInstall,
+}
+
+/// An install that stopped part-way: what it changed before the error.
+@derive(std.Eq)
+pub struct InstallFailed {
+    pub done: Vec<InstallChange>,
+    pub error: InstallError,
+}
+
+@derive(std.Eq)
+pub enum InstallError {
+    /// A host's directory needs a variable that isn't set.
+    Unset(domain.UnsetVar),
+    /// What couldn't be done to a host's directory, or to a file in it, as the system said it.
+    File { path: str, doing: Doing, error: str },
+}
+
+/// What an install was doing to a file or directory when it failed.
+@derive(Copy, std.Eq)
+pub enum Doing { Reading, Creating, Writing, Removing }
+
+impl std.Show for InstallError {
+    fn show(x: InstallError, mut out: str) {
+        match x {
+            .Unset(unset) => out.push("$unset")
+            .File { path, doing, error } => {
+                let verb = match doing {
+                    .Reading => "read"
+                    .Creating => "create"
+                    .Writing => "write"
+                    .Removing => "remove"
+                }
+                out.push("can't $verb $path: $error")
+            }
+        }
+    }
+}

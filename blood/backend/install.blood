@@ -1,0 +1,100 @@
+// Puts forwarders for the user's own agents into each harness's user-level agents directory.
+namespace backend
+
+/// Every host's directory is found before anything is written, so a host whose directory can't be named
+/// changes nothing.
+fn install_forwarders(
+    settings: Settings, forwarders: Vec<port.HostFiles>,
+) -> port.Installed needs { std.sys.Fs } fails { port.InstallFailed } {
+    let dirs: Vec<str> = []
+    for each in forwarders {
+        dirs.push(settings.agents_dir(each.host) catch {
+            unset => fail port.InstallFailed { done: [], error: .Unset(unset) }
+        })
+    }
+    let changes: Vec<port.InstallChange> = []
+    for i in 0..dirs.len() {
+        sync(dirs[i], forwarders[i].files, mut changes) catch {
+            error => fail port.InstallFailed { done: changes, error }
+        }
+    }
+    if !changes.is_empty() { return .Changed(changes) }
+    if forwarders.any({ each => !each.files.is_empty() }) { .UpToDate } else { .NoneToInstall }
+}
+
+/// Brings one host's directory in line with its forwarders, adding what it changed to `changes` as it
+/// goes.
+fn sync(
+    dir: str, forwarders: Vec<port.InstalledFile>, mut changes: Vec<port.InstallChange>,
+) needs { std.sys.Fs } fails { port.InstallError } {
+    let wanted = std.BTreeMap.new<str, str>()
+    for each in forwarders { wanted.insert(each.file.clone(), each.contents.clone()) }
+    for file in installed_in(dir)? {
+        if wanted.contains(file) { continue }
+        let path = std.path.join(dir, file)
+        std.sys.Fs.remove(path) catch { e => fail cant(.Removing, path, e) }
+        changes.push(.Removed(path))
+    }
+    for (file, contents) in wanted.entries_cloned() {
+        let path = std.path.join(dir, file)
+        match contents_of(path)? {
+            .Some(existing) if existing == std.bytes.of_str(contents) => {}
+            .Some(existing) if !is_ours(existing) => changes.push(.NotOurs(path))
+            _ => {
+                std.sys.Fs.make_dir_all(dir) catch { e => fail cant(.Creating, dir, e) }
+                overwrite_in_place(path, contents) catch { e => fail cant(.Writing, path, e) }
+                changes.push(.Wrote(path))
+            }
+        }
+    }
+}
+
+/// Writes `path` without a rename, which would replace a symlink the user keeps the file behind.
+fn overwrite_in_place(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o666)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+}
+
+/// The names of the forwarders brigade wrote in `dir` earlier.
+fn installed_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { port.InstallError } {
+    let entries = std.sys.Fs.list(dir) catch {
+        e => {
+            if e.kind == .NotFound { return [] }
+            fail cant(.Reading, dir, e)
+        }
+    }
+    let ours: Vec<str> = []
+    for entry in entries {
+        let path = std.path.join(dir, entry.name)
+        let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+            e => {
+                if e.kind == .NotFound { continue }
+                fail cant(.Reading, path, e)
+            }
+        }
+        if found.kind != .File { continue }
+        if contents_of(path)? is .Some(contents) && is_ours(contents) { ours.push(entry.name.clone()) }
+    }
+    // A directory lists its files in no set order.
+    ours.sort()
+    ours
+}
+
+/// What the file `path` holds, or None when there's none.
+fn contents_of(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { port.InstallError } {
+    match try std.sys.Fs.read(path) {
+        .Ok(contents) => .Some(contents)
+        .Err(e) => {
+            if e.kind != .NotFound { fail cant(.Reading, path, e) }
+            .None
+        }
+    }
+}
+
+/// Whether brigade wrote a file. The user's own needn't be UTF-8.
+fn is_ours(contents: Vec<u8>) -> bool { std.text.from_utf8_lossy(contents).contains(port.INSTALLED_MARK) }
+
+fn cant(doing: port.Doing, path: str, e: std.sys.IoError) -> port.InstallError {
+    .File { path: path.clone(), doing, error: in_words(e) }
+}

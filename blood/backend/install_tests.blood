@@ -1,0 +1,78 @@
+namespace backend
+
+/// What stops a host's directory taking a forwarder for `lab`, and what changed before it did.
+fn stopped(dir: str) -> (str, Vec<port.InstallChange>) needs { std.sys.Fs } {
+    let forwarder = port.InstalledFile { file: "lab.md", contents: "# ${port.INSTALLED_MARK}\n" }
+    let changes: Vec<port.InstallChange> = []
+    let .Some(error) = (try sync(dir, [forwarder], mut changes)).err() else { assert false }
+    ("$error", changes)
+}
+
+test "a directory that can't be listed stops the install" {
+    provide { std.sys.Host } {
+        in_temp_dir({ root =>
+            std.sys.write_text("$root/agents", "")?
+            let (error, changes) = stopped("$root/agents")
+            assert error == "can't read $root/agents: Not a directory (os error 20)" && changes.is_empty()
+        })?
+    }
+}
+
+test "a file with a forwarder's name that can't be read stops the install" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            std.sys.Fs.make_dir_all("$dir/lab.md")?
+            let (error, changes) = stopped(dir)
+            assert error == "can't read $dir/lab.md: Is a directory (os error 21)" && changes.is_empty()
+        })?
+    }
+}
+
+test "a file that might be an old forwarder but can't be read stops the install" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            std.sys.Fs.symlink("$dir/old.md", "$dir/old.md")?
+            let (error, changes) = stopped(dir)
+            assert error.starts_with("can't read $dir/old.md: ") && changes.is_empty()
+        })?
+    }
+}
+
+/// Claude Code's own agents directory, which is given `files`.
+fn given(files: Vec<(str, str)>) -> Vec<port.HostFiles> {
+    let installed = files.map { file => port.InstalledFile { file: file.0.clone(), contents: file.1.clone() } }
+    [port.HostFiles { host: .BuiltIn(.Claude), files: installed }]
+}
+
+test "an install writes what changed, removes what it's no longer given and leaves the user's own files" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let dir = settings.agents_dir(.BuiltIn(.Claude))?
+            let lab = "# ${port.INSTALLED_MARK}\nlab"
+            assert install_forwarders(settings, given([]))? == .NoneToInstall
+            assert install_forwarders(settings, given([("lab.md", lab.clone())]))? == .Changed([.Wrote("$dir/lab.md")])
+            assert install_forwarders(settings, given([("lab.md", lab.clone())]))? == .UpToDate
+
+            std.sys.write_text("$dir/mine.md", "my own")?
+            let changes: Vec<port.InstallChange> = [.Removed("$dir/lab.md"), .NotOurs("$dir/mine.md")]
+            assert install_forwarders(settings, given([("mine.md", lab.clone())]))? == .Changed(changes)
+            assert std.sys.Fs.read_text("$dir/mine.md")? == "my own"
+        })?
+    }
+}
+
+test "a forwarder the user keeps behind a symlink is written through it" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let dir = settings.agents_dir(.BuiltIn(.Claude))?
+            let kept = "${settings.home}/kept.md"
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text(kept, "${port.INSTALLED_MARK} old")?
+            std.sys.Fs.symlink(kept, "$dir/lab.md")?
+            let new = "${port.INSTALLED_MARK} new"
+            assert install_forwarders(settings, given([("lab.md", new.clone())]))? == .Changed([.Wrote("$dir/lab.md")])
+            assert std.sys.Fs.read_text(kept)? == new
+            assert std.sys.Fs.stat("$dir/lab.md")?.kind == .Symlink
+        })?
+    }
+}

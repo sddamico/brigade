@@ -1,5 +1,98 @@
+// What does the port's services on this machine, with the settings `main` read.
 namespace backend
 
-pub layer Live: port.Backend needs { Native, std.sys.Env, std.sys.Fs, std.sys.ProcSys } {
+pub layer SystemClock: port.Clock needs { Calendar, std.sys.Clock } {
+    fn now() -> u64 { now() }
+    fn local_time(at: u64) -> str { local_time(at) }
+    fn utc_timestamp(at: u64) -> str { utc_timestamp(at) }
+}
+
+pub layer RunsOnDisk(settings: Settings): port.Runs needs { Calendar, Machine } {
+    fn plan(roster: domain.Roster, request: port.RunRequest) -> port.NewRun fails { port.PlanError } {
+        plan_run(settings, roster, request)?
+    }
+    fn start(
+        new: port.NewRun, task: port.Task, mut warnings: Vec<port.Warning>,
+    ) -> port.Standing fails { port.StartError } {
+        let started = start_run(settings, new, task, mut warnings)?
+        standing_at_start(settings, started.run, started.dir)
+    }
+    fn wait(
+        id: domain.RunId, secs: Option<u64>, stopped: || -> bool, mut warnings: Vec<port.Warning>,
+    ) -> domain.RunState fails { port.OpenError } {
+        open_run(settings, id)?.1.wait(secs, stopped, mut warnings)
+    }
+    fn keep(id: domain.RunId, mut warnings: Vec<port.Warning>) -> bool fails { port.OpenError, port.KeepError } {
+        keep_run(open_run(settings, id)?.1, mut warnings)?
+    }
+    fn cancel(
+        id: domain.RunId, reason: domain.CancelReason, mut warnings: Vec<port.Warning>,
+    ) -> port.CancelOutcome fails { port.OpenError, port.CancelError } {
+        open_run(settings, id)?.1.cancel(reason, port.CANCEL_GRACE_SECS, mut warnings)?
+    }
+    fn standing(id: domain.RunId) -> port.Standing fails { port.StandingError } {
+        let opened = open_run(settings, id) catch { e => fail port.StandingError.Run(e) }
+        standing_of(settings, opened.1)?
+    }
+    fn listed(status: Option<domain.RunStatus>) -> Vec<port.Listed> fails { domain.UnreadableState } {
+        listed_runs(settings, status)?
+    }
+    fn lease_secs() -> u64 { settings.lease_secs }
+    fn prune(mut warnings: Vec<port.Warning>) -> u64 { prune_runs(settings, 0, .None, mut warnings) }
+}
+
+pub layer WorkerOfRun(settings: Settings): port.Worker needs { Calendar, Machine, port.Wording, std.sys.Signals } {
+    fn execute(id: domain.RunId) fails { port.OpenError, std.sys.IoError } {
+        let (run, dir) = open_run(settings, id)?
+        if dir.state() is .Finished(_) { return }
+        execute_run(settings, run, dir)?
+    }
+}
+
+pub layer AccountsOnDisk(settings: Settings): port.Accounts needs { Calendar, Machine, std.tasks.Tasks } {
+    fn roster() -> domain.Roster fails { port.LoadError } { load_roster(settings)? }
+    fn built_in_roster() -> domain.Roster { built_in_roster() }
+    fn capacity(roster: domain.Roster) -> Vec<domain.AccountCapacity> fails { domain.UnreadableState } {
+        accounts_capacity(settings, roster)?
+    }
+    fn agents(roster: domain.Roster) -> Vec<domain.ListedAgent> fails { domain.UnreadableState } {
+        listed_agents(settings, roster)?
+    }
+    fn refresh(roster: domain.Roster) -> Vec<port.RefreshFailure> { refresh_accounts(settings, roster) }
+    fn clear(roster: domain.Roster, account: str) -> port.Cleared fails { port.ClearError } {
+        clear_named(settings, roster, account)?
+    }
+}
+
+pub layer EventsOnDisk(settings: Settings): port.Events needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    fn reconcile(roster: domain.Roster) -> Vec<domain.UnreadableState> fails { port.LogError } {
+        reconcile(settings, roster, now(), { id => is_run_going(settings, id) })?
+    }
+    fn latest() -> u64 fails { port.LogError } { latest_event(settings)? }
+    fn after(
+        cursor: u64, named: Option<domain.EventName>, max: u64, max_age_secs: Option<u64>,
+    ) -> domain.EventPage fails { port.LogError } {
+        events_after(settings, cursor, named, max, max_age_secs)?
+    }
+}
+
+pub layer InstallerOnDisk(settings: Settings): port.Installer needs { std.sys.Fs } {
+    fn install(forwarders: Vec<port.HostFiles>) -> port.Installed fails { port.InstallFailed } {
+        install_forwarders(settings, forwarders)?
+    }
+}
+
+pub layer CallerOfProcess: port.Caller needs { Machine, std.sys.Signals } {
+    fn cwd() -> str fails { port.NoCwd } {
+        std.sys.Fs.resolve(".") catch { e => fail port.NoCwd { why: in_words(e) } }
+    }
+    fn trap_signals() -> port.SignalTrap fails { std.sys.IoError } { trap([.Int, .Term, .Hup])? }
+    fn signal(mut trap: port.SignalTrap) -> Option<i32> { trapped(mut trap).map({ move signal => signal.number() }) }
+    fn release(move trap: port.SignalTrap) { release_trap(move trap) }
+    fn lineage() -> port.Lineage fails { port.Unlisted } { lineage_of_self()? }
+    fn is_gone(lineage: port.Lineage) -> bool fails { port.Unlisted } { is_broken(lineage)? }
+}
+
+pub layer LauncherOfHarness: port.Launcher needs { Environment, Native, std.sys.Fs, std.sys.ProcSys } {
     fn launch(fault: str, path: str, argv: Vec<str>) fails { std.os.Errno } { launch(fault, path, argv)? }
 }

@@ -18,7 +18,7 @@ const MAX_ARG_BYTES: u64 = 128 * 1024
 linear struct Worker {
     settings: Settings,
     dir: RunDir,
-    signals: SignalTrap,
+    signals: port.SignalTrap,
     /// Whether the log says that the harness's processes can't be listed.
     said_unlisted: bool,
 }
@@ -38,12 +38,12 @@ pub fn execute_run(
     let worker = Worker {
         settings: settings.clone()
         dir: dir.clone()
-        signals: SignalTrap.set([.Term, .Hup])?
+        signals: trap([.Term, .Hup])?
         said_unlisted: false
     }
     provide { WorkerLog.InFile(dir.file("worker.log")) } { worker.execute(run) }
     let Worker { signals, .. } = move worker
-    SignalTrap.release(move signals)
+    release_trap(move signals)
 }
 
 fn Worker.execute(mut w: Worker, run: domain.Run) needs { Calendar, Machine, std.sys.Signals, WorkerLog } {
@@ -118,7 +118,7 @@ fn Worker.save(w: Worker, run: domain.Run) needs { std.sys.Fs, WorkerLog } {
 fn Worker.stop_reason(
     mut w: Worker,
 ) -> Option<domain.CancelReason> needs { std.sys.Clock, std.sys.Fs, std.sys.Signals, WorkerLog } {
-    if w.signals.signal() is .Some(signal) { return .Some(.WorkerSignal { signal: signal.number() }) }
+    if trapped(mut w.signals) is .Some(signal) { return .Some(.WorkerSignal { signal: signal.number() }) }
     let warnings: Vec<port.Warning> = []
     let asked = w.dir.cancel_reason(mut warnings)
     note_all(warnings)
@@ -229,7 +229,7 @@ fn invocation_of(
 /// The agent's git commands are for the run's directory. A route's own env, which is set after that,
 /// can still name a repo.
 fn harness_env(env: domain.Env, run: domain.Run, invocation: Invocation) -> domain.Env {
-    without_repo_vars(env).with(invocation.env).with([(DEPTH_VAR.clone(), "${run.depth}")])
+    without_repo_vars(env).with(invocation.env).with([(port.DEPTH_VAR.clone(), "${run.depth}")])
 }
 
 fn not_started(e: CantStart, invocation: Invocation) -> domain.RunError {
@@ -319,7 +319,7 @@ fn Worker.stop_harness(mut w: Worker, pid: i32, reason: domain.CancelReason) nee
 }
 
 /// Says in the worker's log, the first time, that the harness's processes can't be listed.
-fn Worker.note_unlisted(mut w: Worker, unlisted: Unlisted) needs { WorkerLog } {
+fn Worker.note_unlisted(mut w: Worker, unlisted: port.Unlisted) needs { WorkerLog } {
     if w.said_unlisted { return }
     w.said_unlisted = true
     WorkerLog.note("can't list the harness's processes, so only its process group is stopped: ${unlisted.why}")
