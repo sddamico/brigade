@@ -96,7 +96,7 @@ Three crates, with dependencies pointing inward: `brigade` (frontends) depends o
 - **Two open compiler bugs give wrong results**, so review for them: never read and change one value in the arguments of one call (`f(v, g(mut v))`, anomalyco/blood#917), and bind `v[i]` with `let` before an expression whose other side can fail (anomalyco/blood#3996)
 - **The compiler is pinned**, in `blood/workspace.blood` and `mise.toml` together. Blood breaks things between releases, so moving the pin is a change of its own
 - `scripts/build-blood <target> <output>` builds it for a release target. `.github/workflows/blood-build.yml` does that on each platform and runs the result
-- `brigade __launch <program> <args>` becomes the program after asking Linux to kill it when its parent dies, which Blood can't ask for while starting a process
+- `brigade __launch <fault> <path> <name> <args>` becomes the program at `<path>`, run as `<name>`, after asking Linux to kill it when its parent dies, which Blood can't ask for while starting a process. When it can't, it leaves the number of the system's error in the file `<fault>`
 
 ## Decisions
 

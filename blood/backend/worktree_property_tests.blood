@@ -1,0 +1,333 @@
+// What becomes of an agent's work when brigade puts its worktree away: each case makes a real repo
+// and worktree, does to it what an agent might, and checks that ending the run, follow-ups and
+// pruning lose none of it.
+namespace backend
+
+/// `tracked` and `sub/tracked` are in the commit the run starts from.
+priv const PROP_FILES: [str; 4] = ["tracked", "sub/tracked", "new", "sub/new"]
+priv const PROP_BRANCHES: [str; 2] = ["feature", "other"]
+
+/// Something an agent does in its worktree. Git refuses some of them where they don't apply, as it
+/// would the agent.
+priv enum PropAct {
+    Write(str, u8)
+    Delete(str)
+    /// Everything, along with a new version of a file.
+    Commit(str, u8)
+    /// To a branch of its own, made if it isn't there.
+    Switch(str)
+    SwitchBack
+    Detach
+    /// To the commit before HEAD, detached.
+    StepBack
+    RenameBranch
+    /// The run's, which leaves HEAD detached.
+    DeleteBranch
+    Merge(str)
+    Rebase(str)
+    Stash
+}
+
+priv struct PropRun {
+    acts: Vec<PropAct>
+    done: bool
+}
+
+priv fn draw_prop_file(mut t: std.Tape) -> str { PROP_FILES[t.pick(4)].clone() }
+
+priv fn draw_prop_branch(mut t: std.Tape) -> str { PROP_BRANCHES[t.pick(2)].clone() }
+
+priv fn draw_prop_act(mut t: std.Tape) -> PropAct {
+    let pick = t.pick(33)
+    if pick < 6 {
+        .Write(draw_prop_file(mut t), t.pick(4).to_u8())
+    } else if pick < 8 {
+        .Delete(draw_prop_file(mut t))
+    } else if pick < 16 {
+        .Commit(draw_prop_file(mut t), t.pick(4).to_u8())
+    } else if pick < 20 {
+        .Switch(draw_prop_branch(mut t))
+    } else if pick < 22 {
+        .SwitchBack
+    } else if pick < 24 {
+        .Detach
+    } else if pick < 28 {
+        .StepBack
+    } else if pick == 28 {
+        .RenameBranch
+    } else if pick == 29 {
+        .DeleteBranch
+    } else if pick == 30 {
+        .Merge(draw_prop_branch(mut t))
+    } else if pick == 31 {
+        .Rebase(draw_prop_branch(mut t))
+    } else {
+        .Stash
+    }
+}
+
+priv fn draw_prop_run(mut t: std.Tape) -> PropRun {
+    let acts: Vec<PropAct> = []
+    for _ in 0..t.pick(8) { acts.push(draw_prop_act(mut t)) }
+    PropRun { acts, done: t.bool() }
+}
+
+/// By the user, or by read-only runs, which put nothing away. The run's branch is as likely to be
+/// gone after it as not.
+priv fn draw_between_runs(mut t: std.Tape) -> Vec<PropAct> {
+    let acts: Vec<PropAct> = []
+    for _ in 0..t.pick(3) { acts.push(draw_prop_act(mut t)) }
+    match t.pick(4) {
+        2 => acts.push(.RenameBranch)
+        3 => acts.push(.DeleteBranch)
+        _ => {}
+    }
+    acts
+}
+
+/// A repo with a commit, whose git config keeps new files out of `git status` when `untracked` says so.
+priv fn prop_repo(
+    dir: str, untracked: Option<str>,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let repo = "$dir/repo"
+    init_repo(repo, "main")?
+    if untracked is .Some(mode) { let _ = git(repo, ["config", "status.showUntrackedFiles", mode.clone()]) }
+    std.sys.Fs.make_dir_all("$repo/sub")?
+    std.sys.write_text("$repo/tracked", "start")?
+    std.sys.write_text("$repo/sub/tracked", "start")?
+    let _ = git(repo, ["add", "--all"])
+    let _ = git(repo, ["commit", "--quiet", "-m", "start"])
+    repo
+}
+
+priv fn prop_write(worktree: str, file: str, text: u8) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(std.path.join(worktree, "sub"))?
+    std.sys.write_text(std.path.join(worktree, file), "text $text")?
+}
+
+priv fn prop_take(
+    worktree: domain.Worktree, act: PropAct,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = worktree.path
+    match act {
+        .Write(file, text) => prop_write(path, file, text)?
+        .Delete(file) => {
+            // It may not be there.
+            let _ = (try std.sys.Fs.remove(std.path.join(path, file))).is_ok()
+        }
+        .Commit(file, text) => {
+            prop_write(path, file, text)?
+            let _ = git(path, ["add", "--all"])
+            let _ = try_git(path, ["commit", "--quiet", "-m", "the agent's"])
+        }
+        .Switch(branch) => {
+            if try_git(path, ["checkout", "--quiet", branch.clone()]).is_err() {
+                let _ = try_git(path, ["checkout", "--quiet", "-b", branch.clone()])
+            }
+        }
+        .SwitchBack => { let _ = try_git(path, ["checkout", "--quiet", worktree.branch.clone()]) }
+        .Detach => { let _ = try_git(path, ["checkout", "--quiet", "--detach"]) }
+        .StepBack => { let _ = try_git(path, ["checkout", "--quiet", "--detach", "HEAD~1"]) }
+        .RenameBranch => { let _ = try_git(path, ["branch", "-m", "renamed"]) }
+        .DeleteBranch => {
+            if try_git(path, ["checkout", "--quiet", "--detach"]).is_ok() {
+                let _ = try_git(path, ["branch", "--quiet", "-D", worktree.branch.clone()])
+            }
+        }
+        .Merge(branch) => { let _ = try_git(path, ["merge", "--quiet", "--no-edit", branch.clone()]) }
+        .Rebase(branch) => { let _ = try_git(path, ["rebase", "--quiet", branch.clone()]) }
+        .Stash => { let _ = try_git(path, ["stash", "--quiet", "--include-untracked"]) }
+    }
+}
+
+/// Every commit something still points at: a branch, a stash, or the HEAD of a worktree.
+priv fn prop_commits(repo: str) -> std.BTreeSet<str> needs { std.sys.Env, std.sys.Process } {
+    let args: Vec<str> = ["rev-list", "--all"]
+    for line in git(repo, ["worktree", "list", "--porcelain"]).lines() {
+        if (try std.text.strip_prefix(line, "HEAD ")).ok() is .Some(sha) { args.push(sha) }
+    }
+    let found = std.BTreeSet.new<str>()
+    for sha in git(repo, args).lines() { let _ = found.insert(sha.clone()) }
+    found
+}
+
+/// The files whose changes aren't in HEAD, and what each now holds; None for one that was deleted.
+priv fn prop_uncommitted(
+    path: str,
+) -> std.BTreeMap<str, Option<str>> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let status = git(path, ["status", "--porcelain", "--untracked-files=all", "--no-renames", "-z"])
+    let files = std.BTreeMap.new<str, Option<str>>()
+    for entry in status.split("\0") {
+        if entry.len() <= 3 { continue }
+        let file = entry[3..entry.len()].clone()
+        let content = (try std.sys.Fs.read_text(std.path.join(path, file))).ok()
+        files.insert(file, content)
+    }
+    files
+}
+
+priv fn prop_tip(repo: str, branch: str) -> Option<str> needs { std.sys.Env, std.sys.Process } {
+    try_git(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/$branch"]).ok()
+}
+
+/// Every branch but the run's, and the commit it's at.
+priv fn prop_other_branches(worktree: domain.Worktree) -> std.BTreeSet<str> needs { std.sys.Env, std.sys.Process } {
+    let branches = git(worktree.repo, ["for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads"])
+    let found = std.BTreeSet.new<str>()
+    let prefix = "${worktree.branch} "
+    for line in branches.lines() {
+        if !line.starts_with(prefix) { let _ = found.insert(line.clone()) }
+    }
+    found
+}
+
+/// What an agent left, before brigade puts its worktree away.
+priv struct PropLeft {
+    commits: std.BTreeSet<str>
+    uncommitted: std.BTreeMap<str, Option<str>>
+    tip: Option<str>
+    on_the_runs_branch: bool
+    other_branches: std.BTreeSet<str>
+}
+
+priv fn prop_left_by(
+    worktree: domain.Worktree,
+) -> PropLeft needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    PropLeft {
+        commits: prop_commits(worktree.repo)
+        uncommitted: prop_uncommitted(worktree.path)
+        tip: prop_tip(worktree.repo, worktree.branch)
+        on_the_runs_branch: git(worktree.path, ["branch", "--show-current"]) == worktree.branch
+        other_branches: prop_other_branches(worktree)
+    }
+}
+
+/// Checks that everything is still there: each commit on something, and each change where it was,
+/// committed since or not.
+priv fn check_prop_kept(
+    left: PropLeft, worktree: domain.Worktree,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let now = prop_commits(worktree.repo)
+    for sha in left.commits.to_vec_cloned() { assert now.contains(sha) }
+    for (file, text) in left.uncommitted.entries_cloned() {
+        // Checking a branch out brings back a file deleted off it, when the branch has another
+        // version of the file.
+        if text is .None && !left.on_the_runs_branch { continue }
+        let after = (try std.sys.Fs.read_text(std.path.join(worktree.path, file))).ok()
+        assert after == text
+    }
+    if left.tip is .Some(before) {
+        if prop_tip(worktree.repo, worktree.branch) is .Some(after) {
+            assert try_git(worktree.repo, ["merge-base", "--is-ancestor", before.clone(), after]).is_ok()
+        }
+    }
+    assert prop_other_branches(worktree) == left.other_branches
+}
+
+/// Checks that what brigade says of the worktree is so.
+priv fn check_prop_true(
+    state: domain.WorktreeState, worktree: domain.Worktree,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let path = worktree.path
+    let tip = prop_tip(worktree.repo, worktree.branch)
+    if state == .Removed {
+        assert !path_exists(path)
+        assert tip is .None
+        return
+    }
+    assert path_exists(path)
+    let head = git(path, ["rev-parse", "HEAD"])
+    let on = git(path, ["branch", "--show-current"])
+    match state {
+        .Committed { commit } => {
+            assert head.starts_with(commit)
+            assert on == worktree.branch
+            assert prop_uncommitted(path).is_empty()
+        }
+        .Unchanged => {
+            assert head == worktree.base
+            assert on == worktree.branch
+            assert prop_uncommitted(path).is_empty()
+        }
+        .OffBranch(off) => {
+            assert head.starts_with(off.commit)
+            assert on == (off.on_branch ?? "")
+        }
+        .Kept => assert on == worktree.branch
+        .Uncommitted { .. } => assert false
+        .Removed => {}
+    }
+}
+
+priv fn run_prop_history(
+    mut t: std.Tape,
+) needs { Files, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, CreateError, GitError } {
+    let untracked: Option<str> = if t.bool() { .None } else { .Some("no") }
+    let first = draw_prop_run(mut t)
+    let stages: Vec<(Vec<PropAct>, PropRun)> = [([], first)]
+    for _ in 0..t.pick(3) { stages.push((draw_between_runs(mut t), draw_prop_run(mut t))) }
+    let since = draw_between_runs(mut t)
+
+    in_temp_dir({ home =>
+        let settings = settings_in(home)
+        let repo = prop_repo(home, untracked)?
+        let checkout_head = git(repo, ["rev-parse", "HEAD"])
+        let checkout_dirty = prop_uncommitted(repo)
+        let id = run_named("example-0a1b2c")
+        let (worktree, cwd) = create_worktree(settings, repo, id)?
+
+        for stage in stages {
+            for act in stage.0 { prop_take(worktree, act)? }
+            let .Some(found) = existing_worktree(settings, cwd)? else { assert false }
+            worktree = domain.Worktree { reused: worktree.reused, ..found }
+            for act in stage.1.acts { prop_take(worktree, act)? }
+            let left = prop_left_by(worktree)
+            let fin: Finish = if stage.1.done { .Commit { message: "the run's" } } else { .Tidy }
+            let report = finish_worktree(worktree, fin)
+            check_prop_kept(left, worktree)
+            check_prop_true(report.worktree, worktree)
+            assert report.checkout_changed == .None
+            if !path_exists(worktree.path) { break }
+            worktree.reused = true
+        }
+        if path_exists(worktree.path) {
+            for act in since { prop_take(worktree, act)? }
+            let left = prop_left_by(worktree)
+            let state = tidy_abandoned(worktree)
+            check_prop_kept(left, worktree)
+            assert (state == .Removed) == !path_exists(worktree.path)
+        }
+        assert git(repo, ["rev-parse", "HEAD"]) == checkout_head
+        assert prop_uncommitted(repo) == checkout_dirty
+    })?
+}
+
+test "putting a worktree away loses none of the agent's work" (seed: u64) {
+    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+        let tape = std.tape.fresh(seed)
+        run_prop_history(mut tape)?
+    }
+}
+
+test "property runs leave the repo a git hook runs them from alone" {
+    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ home =>
+            let hooked = prop_repo(home, .None)?
+            let refs_before = git(hooked, ["for-each-ref"])
+            let config_before = git(hooked, ["config", "--local", "--list"])
+            let dirty_before = prop_uncommitted(hooked)
+
+            let from_a_hook = env_patch([("GIT_DIR", "$hooked/.git"), ("GIT_INDEX_FILE", "$hooked/.git/index")])
+            provide { std.sys.Env.Overlay(from_a_hook) } {
+                for seed in 1..9 {
+                    let tape = std.tape.fresh(seed)
+                    run_prop_history(mut tape)?
+                }
+            }
+
+            assert git(hooked, ["for-each-ref"]) == refs_before
+            assert git(hooked, ["config", "--local", "--list"]) == config_before
+            assert prop_uncommitted(hooked) == dirty_before
+        })?
+    }
+}

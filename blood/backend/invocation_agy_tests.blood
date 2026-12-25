@@ -1,0 +1,24 @@
+namespace backend
+
+test "agy takes the prompt in the print flag and denies writes when read-only" {
+    let inv = inv_build(inv_route(.BuiltIn(.Agy), "example-model"), .ReadOnly, .Some("c-1"))
+    assert inv.args[0] == "--print=${READ_ONLY_NOTE}do it"
+    assert inv_has_pair(inv.args, "--settings", AGY_READ_ONLY_SETTINGS)
+    assert inv_has_pair(inv.args, "--conversation", "c-1")
+    assert inv_has_pair(inv.args, "--effort", "high")
+    assert inv.stdin == .None
+
+    let write = inv_build(inv_route(.BuiltIn(.Agy), "example-model"), .Write, .None)
+    assert !write.args.contains("--settings")
+}
+
+test "agy success and error results are read" {
+    provide { std.sys.Host, Calendar } {
+        let ok = inv_parsed(.BuiltIn(.Agy), inv_fixture("agy/reply.stdout")?)
+        assert ok.result == .Ok(Reply { message: "agy reply" })
+        assert ok.session == .Some("agy-conversation")
+
+        let err = inv_fixture("agy/error.stdout")?
+        assert inv_parsed(.BuiltIn(.Agy), err).result == .Err(.Reported("model not available"))
+    }
+}

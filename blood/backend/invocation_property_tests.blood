@@ -1,0 +1,705 @@
+// What brigade makes of a harness's output, and what a roster's templates turn into. A wrong
+// reading loses a finished run's reply, takes a failure for a reply, or sends a run a different
+// credential, model or task than the roster and the caller gave.
+namespace backend
+
+/// Before every reset time the generated limits give.
+priv const PROP_NOW: u64 = 1_800_000_000
+
+priv fn prop_custom(output: domain.OutputSpec) -> domain.Harness {
+    let h = domain.CustomHarness {
+        name: "example"
+        product: .None
+        program: "example"
+        args: ["{model}", "{prompt}"]
+        efforts: []
+        effort_args: []
+        read_only_args: []
+        write_args: []
+        resume_args: []
+        output: output.clone()
+        host: .None
+    }
+    h.check() catch { _ => assert false }
+    .Custom(h)
+}
+
+priv fn prop_custom_text() -> domain.Harness { prop_custom(.Text { limit_signs: ["usage limit"] }) }
+
+priv fn prop_custom_json(is_jsonl: bool) -> domain.Harness {
+    let p = domain.Pointers {
+        reply: "/result"
+        session: .Some("/session_id")
+        error: .Some("/error")
+        limit_signs: ["usage limit"]
+    }
+    prop_custom(if is_jsonl { .Jsonl(p) } else { .Json(p) })
+}
+
+priv fn prop_harnesses() -> Vec<domain.Harness> {
+    [
+        .BuiltIn(.Claude)
+        .BuiltIn(.Codex)
+        .BuiltIn(.Agy)
+        prop_custom_text()
+        prop_custom_json(false)
+        prop_custom_json(true)
+    ]
+}
+
+priv fn prop_read(h: domain.Harness, stdout: str) -> Parsed needs { Calendar } {
+    parse(h, inv_output(stdout), PROP_NOW, .Some("America/New_York"))
+}
+
+priv fn prop_lines(events: Vec<wire.Node>) -> str {
+    let out = ""
+    for event in events {
+        out.push(json_compact_sorted(event))
+        out.push("\n")
+    }
+    out
+}
+
+/// What an agent may say, its own talk of limits and errors included, which is a reply like any
+/// other.
+priv fn draw_said(mut t: std.Tape) -> str {
+    let tricky: [str; 6] = [
+        "You've hit your usage limit. try again at 1:26 AM."
+        "429 Too Many Requests"
+        "RESOURCE_EXHAUSTED"
+        r#"AGY_ERROR: {"status":"RESOURCE_EXHAUSTED"}"#
+        r#"{"type":"result","subtype":"error"}"#
+        ""
+    ]
+    match t.pick(5) {
+        0 | 1 | 2 => t.utf8(24)
+        3 => {
+            let s = ""
+            for _ in 0..t.pick(12) {
+                if t.pick(6) == 0 { s.push("\n") } else { s.push(t.ascii(4)) }
+            }
+            s
+        }
+        _ => tricky[t.pick(6)].clone()
+    }
+}
+
+priv fn draw_digits(mut t: std.Tape, lo: u64, hi: u64) -> str {
+    let n = t.uint_span(lo, hi)
+    let out = ""
+    for _ in 0..n {
+        let d = t.pick(10)
+        out.push("$d")
+    }
+    out
+}
+
+/// A message about a limit, with whatever a harness may put where its reset time goes.
+priv fn draw_limit_message(mut t: std.Tape) -> str {
+    let leads: [str; 2] = [
+        "You've hit your session limit · resets "
+        "You’ve hit your usage limit. Visit https://example.com or try again at "
+    ]
+    let lead = leads[t.pick(2)].clone()
+    let when = match t.pick(3) {
+        0 => t.utf8(16)
+        1 => {
+            let months: [str; 4] = ["Jan", "Feb", "Nov", "Dec"]
+            let s = "${months[t.pick(4)]} ${draw_digits(mut t, 1, 3)}"
+            match t.pick(3) {
+                0 => s.push("st")
+                1 => s.push("th")
+                _ => {}
+            }
+            if t.bool() { s.push(",") }
+            if t.bool() { s.push(" ") }
+            s.push(draw_digits(mut t, 0, 5))
+            if t.bool() { s.push(",") }
+            if t.bool() { s.push(" ") }
+            s.push(draw_digits(mut t, 1, 4))
+            if t.bool() { s.push(":${draw_digits(mut t, 1, 4)}") }
+            if t.bool() { s.push(" ") }
+            let meridiems: [str; 5] = ["am", "pm", "AM.", "PM.", ""]
+            s.push(meridiems[t.pick(5)])
+            if t.bool() {
+                s.push(" (${t.ascii(8)}")
+                if t.bool() { s.push(")") }
+            }
+            s
+        }
+        _ => {
+            let s = draw_digits(mut t, 1, 4)
+            if t.bool() { s.push(":${draw_digits(mut t, 1, 4)}") }
+            if t.bool() { s.push(" ") }
+            let tails: [str; 5] = ["am", "pm", "AM.", "PM.", t.utf8(3)]
+            s.push(tails[t.pick(5)])
+            s
+        }
+    }
+    "$lead$when"
+}
+
+/// The keys the harnesses' readers look for, so generated JSON gets past the first of them.
+priv const JSON_KEYS: [str; 20] = [
+    "type", "result", "subtype", "is_error", "api_error", "errors", "error", "message", "session_id"
+    "rate_limit_info", "status", "resetsAt", "rateLimitType", "unifiedWindows", "utilization", "item"
+    "text", "thread_id", "conversation_id", "response"
+]
+
+priv fn draw_json(mut t: std.Tape, depth: u64) -> wire.Node {
+    if depth == 0 || t.pick(3) != 0 {
+        return match t.pick(7) {
+            0 => wire.Node.of(.Null)
+            1 => wire.Node.flag(t.bool())
+            2 => wire.Node.signed(t.int_span(-1000, 1000))
+            3 => wire.Node.whole(t.pick_any())
+            4 => wire.Node.real(t.int_span(-1000, 1000).to_f64() / 100.0)
+            5 => wire.Node.text(draw_limit_message(mut t))
+            _ => wire.Node.text(t.utf8(12))
+        }
+    }
+    if t.bool() {
+        let items: Vec<wire.Node> = []
+        for _ in 0..t.pick(4) { items.push(draw_json(mut t, depth - 1)) }
+        wire.Node.of(.List { items })
+    } else {
+        let rec = wire.Record.new()
+        for _ in 0..t.pick(4) { rec.put(JSON_KEYS[t.pick(20)].clone(), draw_json(mut t, depth - 1)) }
+        rec.node()
+    }
+}
+
+priv fn draw_event(mut t: std.Tape) -> wire.Node {
+    let kinds: [str; 9] = [
+        "result", "rate_limit_event", "thread.started", "turn.started", "turn.completed"
+        "turn.failed", "error", "item.completed", "system"
+    ]
+    let words: [str; 8] = [
+        "success", "SUCCESS", "ERROR", "rejected", "allowed", "five_hour", "usage_limit_reached", "agent_message"
+    ]
+    let rec = wire.Record.new()
+    for _ in 0..t.pick(8) {
+        let k = JSON_KEYS[t.pick(20)].clone()
+        let v = if t.bool() { draw_json(mut t, 2) } else { wire.Node.text(words[t.pick(8)].clone()) }
+        rec.put(k, move v)
+    }
+    rec.put("type", wire.Node.text(kinds[t.pick(9)].clone()))
+    rec.node()
+}
+
+priv fn draw_stdout(mut t: std.Tape) -> str {
+    let lines: Vec<str> = []
+    for _ in 0..t.pick(6) {
+        if t.pick(5) == 0 {
+            lines.push(t.utf8(20))
+        } else {
+            lines.push(json_compact_sorted(draw_event(mut t)))
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Lines around a harness's events that say nothing about the run: chatter that isn't JSON, and
+/// events brigade doesn't know.
+priv fn draw_noise(mut t: std.Tape) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..t.pick(4) {
+        let line = match t.pick(4) {
+            0 => {
+                let raw = t.ascii(16)
+                let clean = ""
+                for i in 0..raw.len() {
+                    let b = raw.byte(i)
+                    let skip = b == '\n' || b == '{' || b == '[' || b == '"' ||
+                        (b >= '0' && b <= '9') || b == 't' || b == 'f' || b == 'n'
+                    if !skip { clean.push(raw[i..i + 1]) }
+                }
+                clean
+            }
+            1 => r#"{"type":"something.new","message":"hit your usage limit","result":"no"}"#
+            2 => r#"{"type":"assistant","message":{"content":"thinking"}}"#
+            _ => r#"{"type":"result","subtype":"succ"#
+        }
+        out.push(line)
+    }
+    out
+}
+
+priv fn claude_result_node(reply: str) -> wire.Node {
+    let rec = wire.Record.new()
+    rec.put("type", wire.Node.text("result"))
+    rec.put("subtype", wire.Node.text("success"))
+    rec.put("is_error", wire.Node.flag(false))
+    rec.put("result", wire.Node.text(reply))
+    rec.put("session_id", wire.Node.text("s-1"))
+    rec.node()
+}
+
+priv fn prop_replied(reply: str) -> Vec<(domain.BuiltIn, Vec<wire.Node>, str)> {
+    let sys = wire.Record.new()
+    sys.put("type", wire.Node.text("system"))
+    sys.put("subtype", wire.Node.text("init"))
+    sys.put("session_id", wire.Node.text("s-1"))
+
+    let rl_info = wire.Record.new()
+    rl_info.put("status", wire.Node.text("allowed"))
+    rl_info.put("rateLimitType", wire.Node.text("five_hour"))
+    let rl = wire.Record.new()
+    rl.put("type", wire.Node.text("rate_limit_event"))
+    rl.put("rate_limit_info", rl_info.node())
+
+    let th = wire.Record.new()
+    th.put("type", wire.Node.text("thread.started"))
+    th.put("thread_id", wire.Node.text("s-1"))
+    let ts = wire.Record.new()
+    ts.put("type", wire.Node.text("turn.started"))
+    let item = wire.Record.new()
+    item.put("type", wire.Node.text("agent_message"))
+    item.put("text", wire.Node.text(reply))
+    let ic = wire.Record.new()
+    ic.put("type", wire.Node.text("item.completed"))
+    ic.put("item", item.node())
+    let tc = wire.Record.new()
+    tc.put("type", wire.Node.text("turn.completed"))
+
+    let agy_node = wire.Record.new()
+    agy_node.put("conversation_id", wire.Node.text("s-1"))
+    agy_node.put("status", wire.Node.text("SUCCESS"))
+    agy_node.put("response", wire.Node.text(reply))
+
+    [
+        (.Claude, [sys.node(), rl.node(), claude_result_node(reply)], reply.clone())
+        (.Codex, [th.node(), ts.node(), ic.node(), tc.node()], domain.trimmed_end(reply))
+        (.Agy, [agy_node.node()], domain.trimmed_end(reply))
+    ]
+}
+
+priv fn prop_limited(message: str) -> Vec<(domain.BuiltIn, Output)> {
+    let c = wire.Record.new()
+    c.put("type", wire.Node.text("result"))
+    c.put("subtype", wire.Node.text("success"))
+    c.put("is_error", wire.Node.flag(true))
+    c.put("api_error", wire.Node.text("usage_limit_reached"))
+    c.put("result", wire.Node.text(message))
+    c.put("session_id", wire.Node.text("s-1"))
+
+    let th = wire.Record.new()
+    th.put("type", wire.Node.text("thread.started"))
+    th.put("thread_id", wire.Node.text("s-1"))
+    let ts = wire.Record.new()
+    ts.put("type", wire.Node.text("turn.started"))
+    let err = wire.Record.new()
+    err.put("message", wire.Node.text("hit your usage limit: $message"))
+    let tf = wire.Record.new()
+    tf.put("type", wire.Node.text("turn.failed"))
+    tf.put("error", err.node())
+
+    let a = wire.Record.new()
+    a.put("conversation_id", wire.Node.text("s-1"))
+    a.put("status", wire.Node.text("ERROR"))
+    a.put("error", wire.Node.text(message))
+
+    [
+        (.Claude, inv_output(prop_lines([c.node()])))
+        (.Codex, inv_output(prop_lines([th.node(), ts.node(), tf.node()])))
+        (.Agy, Output {
+            stderr: "AGY_ERROR: {\"status\":\"RESOURCE_EXHAUSTED\"}\n"
+            ..inv_output(json_compact_sorted(a.node()))
+        })
+    ]
+}
+
+test "no output stops brigade reading it" (seed: u64) {
+    provide { Calendar } {
+        let t = std.tape.fresh_biased(seed)
+        let stdout = draw_stdout(mut t)
+        let stderr = match t.pick(3) {
+            0 => t.utf8(20)
+            1 => r#"AGY_ERROR: {"status":"#
+            _ => draw_limit_message(mut t)
+        }
+        let last_message: Option<str> = if t.bool() { .Some(t.utf8(16)) } else { .None }
+        let succeeded = t.bool()
+        let now = if t.bool() { t.uint_span(0, 4_000_000_000) } else { t.pick_any() }
+        let zone: Option<str> = if t.bool() { .Some("America/New_York") } else { .None }
+        let out = Output { stdout, stderr, last_message, succeeded }
+        for h in prop_harnesses() {
+            let p = parse(h, out, now, zone)
+            if p.result is .Err(.Limited(limit)) {
+                if limit.resets_at is .Some(at) { assert at > now }
+            }
+            assert p.session != .Some("")
+        }
+    }
+}
+
+test "a reply comes back as the agent wrote it" (seed: u64) {
+    provide { Calendar } {
+        let t = std.tape.fresh_biased(seed)
+        let reply = draw_said(mut t)
+        for (h, events, expected) in prop_replied(reply) {
+            // Codex writes a turn with nothing to say the same as one with no message.
+            if h == .Codex && reply.is_empty() { continue }
+            let p = prop_read(.BuiltIn(h), prop_lines(events))
+            assert p.result == .Ok(Reply { message: expected.clone() })
+            assert p.session == .Some("s-1")
+        }
+        let rec = wire.Record.new()
+        rec.put("result", wire.Node.text(reply))
+        rec.put("session_id", wire.Node.text("s-1"))
+        let encoded = json_compact_sorted(rec.node())
+        for is_jsonl in [false, true] {
+            let p = prop_read(prop_custom_json(is_jsonl), encoded)
+            assert p.result == .Ok(Reply { message: domain.trimmed_end(reply) })
+            assert p.session == .Some("s-1")
+        }
+        let text = prop_read(prop_custom_text(), reply)
+        assert text.result == .Ok(Reply { message: domain.trimmed_end(reply) })
+    }
+}
+
+test "lines that say nothing about the run change nothing" (seed: u64) {
+    provide { Calendar } {
+        let t = std.tape.fresh_biased(seed)
+        let reply = draw_said(mut t)
+        let noise: Vec<Vec<str>> = []
+        for _ in 0..5 { noise.push(draw_noise(mut t)) }
+        for (h, events, _) in prop_replied(reply) {
+            if h != .Claude && h != .Codex { continue }
+            let noisy = ""
+            for i in 0..noise.len() {
+                for line in noise[i] {
+                    noisy.push(line)
+                    noisy.push("\n")
+                }
+                if i < events.len() {
+                    noisy.push(json_compact_sorted(events[i]))
+                    noisy.push("\n")
+                }
+            }
+            assert prop_read(.BuiltIn(h), noisy) == prop_read(.BuiltIn(h), prop_lines(events))
+        }
+    }
+}
+
+test "output cut short is never taken for the reply" (seed: u64) {
+    provide { Calendar } {
+        let t = std.tape.fresh_biased(seed)
+        let reply = draw_said(mut t)
+        for (h, events, _) in prop_replied(reply) {
+            let whole = prop_lines(events)
+            let raw = std.bytes.of_str(whole)
+            // The last line break isn't part of the last event.
+            let end = t.pick(raw.len() - 1)
+            let cut = std.text.from_utf8_lossy(raw.view_of()[0..end])
+            let p = prop_read(.BuiltIn(h), cut)
+            assert p.result.is_err()
+        }
+    }
+}
+
+test "a usage limit is told from every other ending" (seed: u64) {
+    provide { Calendar } {
+        let t = std.tape.fresh_biased(seed)
+        let message = draw_limit_message(mut t)
+        for (h, out) in prop_limited(message) {
+            let p = parse(.BuiltIn(h), out, PROP_NOW, .Some("America/New_York"))
+            assert p.session == .Some("s-1")
+            let .Err(.Limited(limit)) = p.result else { assert false }
+            assert limit.message.ends_with(message)
+        }
+    }
+}
+
+test "a failure is reported in the harness's own words" (seed: u64) {
+    provide { Calendar } {
+        let t = std.tape.fresh_biased(seed)
+        let words: Vec<str> = []
+        for _ in 0..t.uint_span(1, 4) {
+            let w = ""
+            for _ in 0..t.uint_span(1, 10) {
+                let b: u8 = 'a' + t.pick(26).to_u8()
+                let buf = std.bytes.Bytes.new()
+                buf.push_byte(b)
+                w.push(buf.to_str() ?? "a")
+            }
+            words.push(w)
+        }
+        let error = std.text.join(words, " ")
+
+        let c = wire.Record.new()
+        c.put("type", wire.Node.text("result"))
+        c.put("subtype", wire.Node.text("error"))
+        c.put("is_error", wire.Node.flag(true))
+        c.put("result", wire.Node.text(error))
+
+        let err = wire.Record.new()
+        err.put("message", wire.Node.text(error))
+        let x = wire.Record.new()
+        x.put("type", wire.Node.text("turn.failed"))
+        x.put("error", err.node())
+
+        let a = wire.Record.new()
+        a.put("status", wire.Node.text("ERROR"))
+        a.put("error", wire.Node.text(error))
+
+        let cases: Vec<(domain.BuiltIn, wire.Node)> = [(.Claude, c.node()), (.Codex, x.node()), (.Agy, a.node())]
+        for (h, event) in cases {
+            let p = prop_read(.BuiltIn(h), json_compact_sorted(event))
+            assert p.result == .Err(.Reported(error.clone()))
+        }
+    }
+}
+
+test "a Claude limit covers the window it names until that resets" (seed: u64) {
+    provide { Calendar } {
+        let t = std.tape.fresh_biased(seed)
+        let window = match t.pick(3) {
+            0 => "five_hour"
+            1 => "seven_day"
+            _ => {
+                let s = ""
+                let alphabet = "abcdefghijklmnopqrstuvwxyz_"
+                for _ in 0..t.uint_span(1, 12) {
+                    let i = t.pick(alphabet.len())
+                    s.push(alphabet[i..i + 1])
+                }
+                s
+            }
+        }
+        let resets_at = t.uint_span(PROP_NOW - 1_000, PROP_NOW + 999)
+
+        let info = wire.Record.new()
+        info.put("status", wire.Node.text("rejected"))
+        info.put("rateLimitType", wire.Node.text(window))
+        info.put("resetsAt", wire.Node.whole(resets_at))
+        let rl = wire.Record.new()
+        rl.put("type", wire.Node.text("rate_limit_event"))
+        rl.put("rate_limit_info", info.node())
+
+        let res = wire.Record.new()
+        res.put("type", wire.Node.text("result"))
+        res.put("is_error", wire.Node.flag(true))
+        res.put("api_error", wire.Node.text("usage_limit_reached"))
+        res.put("result", wire.Node.text("limited"))
+
+        let p = prop_read(.BuiltIn(.Claude), prop_lines([rl.node(), res.node()]))
+        let is_account = window == "five_hour" || window == "seven_day"
+        assert p.result == .Err(.Limited(HarnessLimit {
+            message: "limited"
+            scope: if is_account { .Account } else { .Model }
+            resets_at: if resets_at > PROP_NOW { .Some(resets_at) } else { .None }
+        }))
+    }
+}
+
+// Template properties from tests/properties/templates.rs.
+
+priv const TPL_VARS: [str; 4] = ["A", "AB", "_b1", "TOKEN"]
+
+priv fn draw_tpl_value(mut t: std.Tape) -> str {
+    let syntax: [str; 9] = [r"$A", r"${B}", r"pa$$word", r"$", r"{cwd}", r"{model}", r"{{prompt}}", r"{", r"}"]
+    let blanks: [str; 5] = ["", " ", "\t", "\u{a0}", " \u{a0}"]
+    match t.pick(3) {
+        0 => t.utf8(12)
+        1 => blanks[t.pick(5)].clone()
+        _ => syntax[t.pick(9)].clone()
+    }
+}
+
+priv enum TplPart {
+    Text(str),
+    Var { name: str, braced: bool },
+}
+
+priv fn draw_tpl_parts(mut t: std.Tape) -> Vec<TplPart> {
+    let parts: Vec<TplPart> = []
+    for _ in 0..t.pick(6) {
+        if t.bool() {
+            parts.push(.Var { name: TPL_VARS[t.pick(4)].clone(), braced: t.bool() })
+        } else {
+            parts.push(.Text(draw_tpl_value(mut t)))
+        }
+    }
+    parts
+}
+
+priv fn is_tpl_var_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+}
+
+priv fn tpl_written(parts: Vec<TplPart>) -> str {
+    let template = ""
+    for i in 0..parts.len() {
+        let before = match parts[parts.len() - 1 - i] {
+            .Text(text) => text.replace(r"$", r"$$")
+            .Var { name, braced } => {
+                let runs_on = !template.is_empty() && is_tpl_var_byte(template.byte(0))
+                if braced || runs_on { "$${$name}" } else { "$$$name" }
+            }
+        }
+        template = "$before$template"
+    }
+    template
+}
+
+priv fn draw_tpl_vars(mut t: std.Tape) -> std.BTreeMap<str, str> {
+    let vars = std.BTreeMap.new<str, str>()
+    for name in TPL_VARS { if t.bool() { vars.insert(name.clone(), draw_tpl_value(mut t)) } }
+    vars
+}
+
+priv enum TplStretch {
+    Text(str),
+    Placeholder(str),
+}
+
+priv fn draw_tpl_literal(mut t: std.Tape) -> str {
+    let braced: [str; 8] = [r#"{"deny":["edit"]}"#, r"{}", r"{ ", r"{ model }", r"{Model}", "{\u{e9}", r"}", r"}}"]
+    if t.bool() { return braced[t.pick(8)].clone() }
+    t.utf8(12).replace(r"{", "").replace(r"}", "")
+}
+
+priv fn draw_tpl_stretches(mut t: std.Tape, names: Vec<str>) -> Vec<TplStretch> {
+    let out: Vec<TplStretch> = []
+    for _ in 0..t.pick(6) {
+        if t.bool() {
+            out.push(.Placeholder(names[t.pick(names.len())].clone()))
+        } else {
+            out.push(.Text(draw_tpl_literal(mut t)))
+        }
+    }
+    out
+}
+
+priv fn tpl_filled(stretches: Vec<TplStretch>, value: str -> str) -> str {
+    let out = ""
+    for stretch in stretches {
+        match stretch {
+            .Text(text) => out.push(text)
+            .Placeholder(name) => out.push(value(name))
+        }
+    }
+    out
+}
+
+priv fn tpl_argument(stretches: Vec<TplStretch>) -> str { tpl_filled(stretches, { name => "{$name}" }) }
+
+priv fn tpl_names(stretches: Vec<TplStretch>) -> Vec<str> {
+    let names: Vec<str> = []
+    for stretch in stretches { if stretch is .Placeholder(name) { names.push(name.clone()) } }
+    names
+}
+
+test "a template expands to what its author wrote with each variable's value" (seed: u64, mut t: std.Tape) {
+    let parts = draw_tpl_parts(mut t)
+    let vars = draw_tpl_vars(mut t)
+    let template = tpl_written(parts)
+    let expected = ""
+    let unset: Option<str> = .None
+    for part in parts {
+        match part {
+            .Text(text) => expected.push(text)
+            .Var { name, .. } => match vars.get_cloned(name) {
+                .Some(value) => expected.push(value)
+                .None => if unset is .None { unset = .Some(name.clone()) }
+            }
+        }
+    }
+    let account = domain.AccountName.parse("lab") catch { _ => assert false }
+    let needed_by: domain.NeededBy = .Account(account)
+    let read = try needed_by.expand(template, domain.Env.from_pairs(vars.entries_cloned()))
+    match unset {
+        .Some(name) => assert read.err() == .Some(domain.UnsetVar { name: name.clone(), needed_by, gap: .Unset })
+        .None => assert read.ok() == .Some(expected)
+    }
+}
+
+test "a route's model is never blank" (seed: u64, mut t: std.Tape) {
+    let template = if t.bool() { draw_tpl_value(mut t) } else { tpl_written(draw_tpl_parts(mut t)) }
+    t.assume(!domain.is_blank(template))
+    let vars = draw_tpl_vars(mut t)
+    let agent = domain.AgentName.parse("reader") catch { _ => assert false }
+    let account = domain.AccountName.parse("lab") catch { _ => assert false }
+    let route: domain.NeededBy = .Route { agent, account }
+    match try route.expand_model(template, domain.Env.from_pairs(vars.entries_cloned())) {
+        .Ok(model) => assert !domain.is_blank(model)
+        .Err(unset) => {
+            assert template.contains(unset.name)
+            assert (unset.gap == .Unset) == !vars.contains(unset.name)
+        }
+    }
+}
+
+test "a placeholder gives way to its value and everything else stays" (seed: u64, mut t: std.Tape) {
+    let stretches = draw_tpl_stretches(mut t, ["model", "prompt", "cwd"])
+    let model = draw_tpl_value(mut t)
+    let prompt = draw_tpl_value(mut t)
+    let cwd = draw_tpl_value(mut t)
+    let template = tpl_argument(stretches)
+    let expected = tpl_filled(stretches, { name =>
+        if name == "model" { model.clone() } else if name == "prompt" { prompt.clone() } else { cwd.clone() }
+    })
+    assert domain.fill(template, [("model", model), ("prompt", prompt), ("cwd", cwd)]) == expected
+    assert domain.placeholders(template) == tpl_names(stretches)
+}
+
+test "a harness the roster takes gets every value it asks for" (seed: u64, mut t: std.Tape) {
+    let args_stretches: Vec<Vec<TplStretch>> = []
+    let raw_args: Vec<str> = []
+    let asks: Vec<str> = []
+    for _ in 0..t.uint_span(1, 3) {
+        let stretches = draw_tpl_stretches(mut t, ["model", "prompt", "cwd", "session", "modle"])
+        raw_args.push(tpl_argument(stretches))
+        asks.append_cloned(tpl_names(stretches))
+        args_stretches.push(stretches)
+    }
+    let task = draw_tpl_value(mut t)
+    let session: Option<str> = if t.bool() {
+        let s = ""
+        let alphabet = "abcdefghijklmnopqrstuvwxyz0123456789-"
+        for _ in 0..t.uint_span(1, 12) {
+            let i = t.pick(alphabet.len())
+            s.push(alphabet[i..i + 1])
+        }
+        .Some(s)
+    } else {
+        .None
+    }
+    let h = domain.CustomHarness {
+        name: "example"
+        product: .None
+        program: "example"
+        args: raw_args
+        efforts: []
+        effort_args: []
+        read_only_args: []
+        write_args: []
+        resume_args: ["--resume={session}"]
+        output: .Text { limit_signs: [] }
+        host: .None
+    }
+    let works = asks.contains("model") && !asks.contains("session") && !asks.contains("modle")
+    assert (try h.check()).is_ok() == works
+    if !works { return }
+    let inv = build(Request {
+        harness: .Custom(h)
+        resolved: domain.Resolved { model: "example-model", env: [], args: [] }
+        effort: .None
+        access: .Write
+        cwd: "/repo"
+        resume: session.clone()
+        task: task.clone()
+        worktree: .None
+    }, "/run")
+    let expected: Vec<str> = []
+    for stretches in args_stretches {
+        expected.push(tpl_filled(stretches, { name =>
+            if name == "model" { "example-model" } else if name == "cwd" { "/repo" } else { task.clone() }
+        }))
+    }
+    if session is .Some(s) { expected.push("--resume=$s") }
+    assert inv.args == expected
+    let expected_stdin: Option<str> = if asks.contains("prompt") { .None } else { .Some(task) }
+    assert inv.stdin == expected_stdin
+}

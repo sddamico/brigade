@@ -19,14 +19,7 @@ fn start(command: std.sys.Command) -> i32 needs { std.sys.Process } fails { std.
         reset_sigpipe: true
     })?
     let pid = child.pid().to_i32()
-    match std.sys.IoChild.detach(move child) {
-        .Ok(_) => {}
-        .Err(e) => {
-            let std.sys.IoDetachError { child: kept, error } = move e
-            std.sys.IoChild.abort(move kept)
-            fail error
-        }
-    }
+    let_go(move child)
     pid
 }
 

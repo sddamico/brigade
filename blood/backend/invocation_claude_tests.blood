@@ -1,0 +1,98 @@
+namespace backend
+
+test "Claude read-only removes the edit tools alongside agent args" {
+    let a = inv_route(.BuiltIn(.Claude), "example-model")
+    a.args = ["--disallowedTools", "WebSearch"]
+    let inv = inv_build(a, .ReadOnly, .Some("s-1"))
+    assert inv_has_pair(inv.args, "--disallowedTools", CLAUDE_EDIT_TOOLS)
+    assert inv_has_pair(inv.args, "--disallowedTools", "WebSearch")
+    assert inv_has_pair(inv.args, "--resume", "s-1")
+    let .Some(stdin) = inv.stdin else { assert false }
+    assert stdin.ends_with("do it")
+    assert inv.last_message == .None
+}
+
+test "Claude write keeps the edit tools" {
+    let inv = inv_build(inv_route(.BuiltIn(.Claude), "example-model"), .Write, .None)
+    assert !inv.args.contains("--disallowedTools")
+}
+
+test "a Claude reply keeps the answer of each turn background work started" {
+    provide { std.sys.Host, Calendar } {
+        let both = inv_parsed(.BuiltIn(.Claude), inv_fixture("claude/background-turn.stdout")?)
+        assert both.result == .Ok(Reply { message: "FIRST\n\nSECOND" })
+    }
+}
+
+test "Claude success and error streams are read" {
+    provide { std.sys.Host, Calendar } {
+        let ok = inv_parsed(.BuiltIn(.Claude), inv_fixture("claude/reply.stdout")?)
+        assert ok.result == .Ok(Reply { message: "claude reply" })
+        assert ok.session == .Some("claude-session")
+
+        let err = inv_fixture("claude/error.stdout")?
+        assert inv_parsed(.BuiltIn(.Claude), err).result ==
+            .Err(.Reported("Claude Code ended with error_max_turns"))
+    }
+}
+
+test "a Claude failure with no result text reports its errors" {
+    provide { std.sys.Host, Calendar } {
+        let failed = inv_parsed(.BuiltIn(.Claude), inv_fixture("claude/error-during-execution.stdout")?)
+        assert failed.result == .Err(.Reported("No conversation found with session ID: claude-session"))
+    }
+}
+
+test "Claude reports its usage window by name" {
+    provide { std.sys.Host, Calendar } {
+        let ok = inv_parsed(.BuiltIn(.Claude), inv_fixture("claude/reply.stdout")?)
+        assert ok.usage == .Some(RunUsage {
+            status: .AllowedWarning
+            window: .Some(.SevenDay)
+            utilization: .Some(0.82)
+            resets_at: .Some(1_900_000_000)
+        })
+    }
+}
+
+test "Claude's five-hour and seven-day windows span the account and its other windows don't" {
+    provide { std.sys.Host, Calendar } {
+        let cases: Vec<(str, LimitScope)> = [
+            (inv_fixture("claude/limited.stdout")?, .Account)
+            (inv_fixture("claude/weekly-limited.stdout")?, .Account)
+            (inv_fixture("claude/model-limited.stdout")?, .Model)
+            (inv_fixture("claude/message-limited.stdout")?, .Model)
+        ]
+        for (stdout, scope) in cases {
+            assert inv_limit(.BuiltIn(.Claude), stdout).scope == scope
+        }
+    }
+}
+
+test "Claude's reset times are read" {
+    provide { Calendar } {
+        let .Some(now) = local_epoch(2026, 10, 27, 22, 0) else { assert false }
+        let .Some(dec2) = claude_reset("Dec 2, 2am", now, .None) else { assert false }
+        assert local_time(dec2)[0..16] == "2026-12-02 02:00"
+        let .Some(pm) = claude_reset("3:30pm", now, .None) else { assert false }
+        assert local_time(pm)[0..16] == "2026-11-28 15:30"
+        let .Some(jan4) = claude_reset("Jan 4, 9am", now, .None) else { assert false }
+        assert local_time(jan4)[0..16] == "2027-01-04 09:00"
+        // An hour ago, not next year.
+        let .Some(nov27) = claude_reset("Nov 27, 9pm", now, .None) else { assert false }
+        assert local_time(nov27)[0..16] == "2026-11-27 21:00"
+        let .Some(new_year) = local_epoch(2027, 0, 1, 0, 5) else { assert false }
+        let .Some(dec31) = claude_reset("Dec 31, 11pm", new_year, .None) else { assert false }
+        assert local_time(dec31)[0..16] == "2026-12-31 23:00"
+        assert claude_reset("soon…", now, .None) == .None
+    }
+}
+
+test "a Claude reset in another zone isn't read as this one's" {
+    provide { Calendar } {
+        let .Some(now) = local_epoch(2026, 10, 27, 22, 0) else { assert false }
+        let zone: Option<str> = .Some("America/New_York")
+        assert claude_reset("1am (America/New_York)", now, zone).is_some()
+        assert claude_reset("1am (Mars/Olympus_Mons)", now, zone) == .None
+    }
+}

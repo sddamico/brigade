@@ -18,7 +18,7 @@ fn keep(settings: Settings, text: str) needs { std.sys.Fs } fails { std.sys.IoEr
 
 /// Stores a limit on the agy account, then breaks the file: a limit without the reset this version's
 /// limits have. Returns what the file now holds.
-fn break_state(settings: Settings) -> str needs { std.sys.Fs } fails { ChangeError, std.sys.IoError, std.Malformed } {
+fn break_state(settings: Settings) -> str needs { std.sys.Fs } fails { port.ChangeError, std.sys.IoError, std.Malformed } {
     Update.saved(update_account(settings, agy(), { mut state =>
         state.record_limit(.Account, "try again later", .Some(9_000), 1_000)
     }))?

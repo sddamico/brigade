@@ -9,13 +9,19 @@ pub struct FileFault {
 
 /// That `what`, which names the file, failed with `error`: "can't open /state/x: Permission denied
 /// (os error 13)".
-pub fn FileFault.of(what: str, error: std.sys.IoError) -> FileFault { FileFault { why: "$what: ${in_words(error)}" } }
+pub fn FileFault.of(what: str, error: std.sys.IoError) -> FileFault { FileFault { why: failed(what, error) } }
+
+/// The sentence `FileFault.of` has.
+fn failed(what: str, error: std.sys.IoError) -> str { "$what: ${in_words(error)}" }
 
 /// The system's words for an error, with its number, and without the path that `IoError` adds.
 pub fn in_words(error: std.sys.IoError) -> str {
     let .Some(code) = code_of(error.kind) else { return error.kind.message() }
-    "${(std.os.Errno { code }).message()} (os error $code)"
+    numbered(std.os.Errno { code })
 }
+
+/// As `in_words`, for an error the system gave by its number alone.
+pub fn numbered(error: std.os.Errno) -> str { "${error.message()} (os error ${error.code})" }
 
 /// None for a failure that `std` found by itself.
 fn code_of(kind: std.sys.IoKind) -> Option<i32> {

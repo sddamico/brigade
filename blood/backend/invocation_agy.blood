@@ -1,0 +1,85 @@
+// How agy runs, and how its JSON result is read.
+namespace backend
+
+priv const AGY_READ_ONLY_SETTINGS: str = r#"{"permissions":{"deny":["write_file(*)","edit_file(*)"]}}"#
+
+/// How agy's error message says a usage limit was hit when no AGY_ERROR line came with it.
+priv const AGY_LIMIT_SIGNS: [str; 3] = [
+    "RESOURCE_EXHAUSTED", "Resource has been exhausted", "exhausted your quota"
+]
+
+/// The command line for a run, with the prompt in it: agy has no stdin prompt, and a bare
+/// `-p <prompt>` is rejected when the prompt starts with a dash.
+priv fn agy_args(req: Request, prompt: str) -> Vec<str> {
+    let args: Vec<str> = ["--print=$prompt", "--model", req.resolved.model.clone()]
+    if req.effort is .Some(effort) {
+        args.push("--effort")
+        args.push(effort.name())
+    }
+    for flag in ["--output-format", "json", "--dangerously-skip-permissions"] {
+        args.push(flag.clone())
+    }
+    if req.access == .ReadOnly {
+        args.push("--settings")
+        args.push(AGY_READ_ONLY_SETTINGS.clone())
+    }
+    if req.resume is .Some(session) {
+        args.push("--conversation")
+        args.push(session.clone())
+    }
+    args.append_cloned(req.resolved.args)
+    args
+}
+
+/// agy's JSON result. It doesn't say what a limit covers, so one is taken to be the model's.
+priv fn agy_reply(output: Output) -> (Result<Reply, ParseFailure>, Option<str>) {
+    let .Some(v) = (try wire.parse_json(domain.trimmed(output.stdout))).ok() else {
+        return (.Err(.NoResult("Antigravity didn't print a JSON result")), .None)
+    }
+    let session = session_id(json_field(v, "conversation_id"))
+    let status = json_str(json_field(v, "status")) ?? "no status"
+    if status != "SUCCESS" {
+        // agy's error JSON is only a message ("Your AI credits balance is too low to continue."),
+        // so the AGY_ERROR line on stderr carries the status; a transport error names it in the
+        // message instead.
+        let error_node = json_str(json_field(v, "error"))
+        let error_text = error_node.clone() ?? ""
+        let is_limit = match agy_error(output.stderr) {
+            .Some(e) => json_is_str(json_field(e, "status"), "RESOURCE_EXHAUSTED")
+            .None => false
+        }
+        if !is_limit {
+            for sign in AGY_LIMIT_SIGNS {
+                if error_text.contains(sign) { is_limit = true }
+            }
+        }
+        let failure: ParseFailure = match error_node {
+            .Some(error) if is_limit => .Limited(HarnessLimit {
+                message: error.clone()
+                scope: .Model
+                resets_at: .None
+            })
+            .Some(error) => .Reported(error.clone())
+            .None => .NoResult("Antigravity ended with $status")
+        }
+        return (.Err(failure), session)
+    }
+    let result: Result<Reply, ParseFailure> = match json_str(json_field(v, "response")) {
+        .Some(response) => .Ok(Reply { message: domain.trimmed_end(response) })
+        .None => .Err(.NoResult("Antigravity's result had no response"))
+    }
+    (result, session)
+}
+
+/// The structured `AGY_ERROR: {...}` line agy prints on stderr when a turn fails.
+priv fn agy_error(stderr: str) -> Option<wire.Node> {
+    let lines = domain.lines_of(stderr)
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        if (try std.text.strip_prefix(lines[i], "AGY_ERROR: ")).ok() is .Some(rest) {
+            return (try wire.parse_json(rest)).ok()
+        }
+    }
+    .None
+}

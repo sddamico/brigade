@@ -1,0 +1,27 @@
+// The harness a run's worker started, as the run's files have it, for whoever stops it if the worker
+// dies.
+namespace stored
+
+pub fn read_pid(text: [u8]) -> i32 fails { wire.Unreadable } {
+    let node = wire.parse_json(text)?
+    wire.read_i32(node) catch { misfit => fail misfit.in_json(text) }
+}
+
+/// The harness's processes, each with when it started as `ps` gave it.
+pub fn read_tree(text: [u8]) -> Vec<(i32, str)> fails { wire.Unreadable } {
+    let node = wire.parse_json(text)?
+    node.items(read_process) catch { misfit => fail misfit.in_json(text) }
+}
+
+fn read_process(node: wire.Node) -> (i32, str) fails { wire.Misfit } {
+    let parts = node.items({ part => part.clone() })?
+    if parts.len() != 2 { fail node.refuse("invalid length ${parts.len()}, expected a tuple of size 2") }
+    (wire.read_i32(parts[0])?, wire.read_text(parts[1])?)
+}
+
+pub fn write_tree(tree: Vec<(i32, str)>) -> str { wire.Node.list(tree, write_process).compact() }
+
+fn write_process(process: (i32, str)) -> wire.Node {
+    let parts: Vec<wire.Node> = [wire.Node.signed(process.0.to_i64()), wire.Node.text(process.1)]
+    wire.Node.list(parts, { part => part.clone() })
+}

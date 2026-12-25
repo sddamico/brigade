@@ -1,0 +1,115 @@
+namespace backend
+
+test "Codex read-only runs in the read-only sandbox" {
+    let inv = inv_build(inv_route(.BuiltIn(.Codex), "example-model"), .ReadOnly, .None)
+    assert inv_has_pair(inv.args, "-s", "read-only")
+    let has_bypass = inv.args.any { a => a.contains("bypass") }
+    assert !has_bypass
+    assert inv_has_pair(inv.args, "-c", "model_reasoning_effort=high")
+    let .Some(stdin) = inv.stdin else { assert false }
+    assert stdin.starts_with(READ_ONLY_NOTE)
+}
+
+test "Codex write bypasses the sandbox and sends the task unchanged" {
+    let inv = inv_build(inv_route(.BuiltIn(.Codex), "example-model"), .Write, .None)
+    assert inv.args.contains("--dangerously-bypass-approvals-and-sandbox")
+    assert !inv.args.contains("-s")
+    assert inv.stdin == .Some("do it")
+}
+
+test "Codex writes its final message to a file in the run dir" {
+    let inv = inv_build(inv_route(.BuiltIn(.Codex), "example-model"), .Write, .None)
+    let file = "/runs/r/last-message.txt"
+    assert inv_has_pair(inv.args, "-o", file)
+    assert inv.last_message == .Some(file)
+}
+
+test "Codex resume comes after exec flags and before the stdin prompt" {
+    let inv = inv_build(inv_route(.BuiltIn(.Codex), "example-model"), .Write, .Some("thread-1"))
+    let n = inv.args.len()
+    assert inv.args.slice(n - 3, n) == ["resume", "thread-1", "-"]
+    let resume_at = n - 3
+    for flag in ["-m", "-C", "-o", "--json", "--dangerously-bypass-approvals-and-sandbox"] {
+        let at = inv.args.find_index { a => a == flag }
+        let .Some(pos) = at else { assert false }
+        assert pos < resume_at
+    }
+}
+
+test "Codex output is read and item errors are ignored" {
+    provide { std.sys.Host, Calendar } {
+        let stdout = inv_fixture("codex/reply.stdout")?
+        let from_file = Output { last_message: .Some("from file\n"), ..inv_output(stdout) }
+        let read_file = parse(.BuiltIn(.Codex), from_file, INV_NOW, .None)
+        assert read_file.result == .Ok(Reply { message: "from file" })
+        assert read_file.session == .Some("codex-thread")
+        assert inv_parsed(.BuiltIn(.Codex), stdout).result == .Ok(Reply { message: "from stream" })
+    }
+}
+
+test "Codex without a completed turn is a failure" {
+    provide { std.sys.Host, Calendar } {
+        let out = inv_fixture("codex/error.stdout")?
+        assert inv_parsed(.BuiltIn(.Codex), out).result == .Err(.Reported("model not found"))
+    }
+}
+
+// The stream is what codex 0.179.0 printed when a goal's second turn hit a usage limit.
+test "a Codex goal ends as its last turn did" {
+    provide { std.sys.Host, Calendar } {
+        let limited = inv_fixture("codex/goal-limited.stdout")?
+        assert inv_limit(.BuiltIn(.Codex), limited).message.contains("hit your usage limit")
+
+        let .Some(halves) = (try std.text.rsplit_once(limited, r#"{"type":"error""#)).ok() else { assert false }
+        let first_turn = halves.before
+        assert inv_parsed(.BuiltIn(.Codex), first_turn).result ==
+            .Err(.NoResult("Codex stopped before finishing the turn"))
+
+        let finished = "$first_turn"
+        finished.push(r#"{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"finished"}}"#)
+        finished.push("\n")
+        finished.push(r#"{"type":"turn.completed","usage":{}}"#)
+        finished.push("\n")
+        assert inv_parsed(.BuiltIn(.Codex), finished).result == .Ok(Reply { message: "finished" })
+    }
+}
+
+test "a Codex plan limit spans the account and a per-model limit doesn't" {
+    provide { std.sys.Host, Calendar } {
+        let plan = inv_fixture("codex/limited.stdout")?
+        assert inv_limit(.BuiltIn(.Codex), plan).scope == .Account
+        let one_model = inv_fixture("codex/model-limited.stdout")?
+        assert inv_limit(.BuiltIn(.Codex), one_model).scope == .Model
+    }
+}
+
+test "Codex's reset time is read as local time" {
+    provide { Calendar } {
+        let message = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 27th, 2026 12:09 AM."
+        let .Some(now) = local_epoch(2026, 10, 26, 23, 0) else { assert false }
+        let .Some(at) = codex_reset_in(message, now) else { assert false }
+        assert local_time(at)[0..16] == "2026-11-27 00:09"
+        let .Some(pm) = codex_reset_in("try again at Mar 3rd, 2027 1:05 PM.", now) else { assert false }
+        assert local_time(pm)[0..16] == "2027-03-03 13:05"
+        assert codex_reset_in("You've hit your session limit · resets 1am", now) == .None
+        // Later the same day, Codex leaves the date out.
+        let .Some(later) = codex_reset_in("purchase more credits or try again at 11:40 PM.", now) else { assert false }
+        assert local_time(later)[0..16] == "2026-11-26 23:40"
+        let .Some(tomorrow) = codex_reset_in("or try again at 1:26 AM.", now) else { assert false }
+        assert local_time(tomorrow)[0..16] == "2026-11-27 01:26"
+    }
+}
+
+test "a Codex limit only an error event names is a limit" {
+    provide { Calendar } {
+        let stdout = "{\"type\":\"turn.started\"}\n{\"type\":\"error\",\"message\":\"You've hit your usage limit.\"}"
+        assert inv_parsed(.BuiltIn(.Codex), stdout).result is .Err(.Limited(_))
+    }
+}
+
+test "only a Codex agent's message is its reply" {
+    provide { Calendar } {
+        let stdout = "{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"the reply\"}}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"reasoning\",\"text\":\"a thought\"}}\n{\"type\":\"turn.completed\"}"
+        assert inv_parsed(.BuiltIn(.Codex), stdout).result == .Ok(Reply { message: "the reply" })
+    }
+}

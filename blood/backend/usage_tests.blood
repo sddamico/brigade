@@ -1,0 +1,225 @@
+namespace backend
+
+priv fn covers_models(names: Vec<str>) -> domain.Covers { .Models(names.clone()) }
+
+priv fn abs_diff_f64(a: f64, b: f64) -> f64 {
+    let d = a - b
+    if d < 0.0 { -d } else { d }
+}
+
+/// Whether the process whose pid is in `file` is gone, waiting a little for its new parent to reap
+/// it.
+priv fn pid_file_gone(file: str) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    let .Some(text) = (try std.sys.Fs.read_text(file)).ok() else { return false }
+    let .Some(parsed) = (try std.num.parse_i64(text.trim())).ok() else { return false }
+    let pid = parsed.to_i32()
+    let started = std.sys.Clock.now()
+    while is_alive(pid) {
+        if std.sys.Clock.now() - started > 5 * SECOND { return false }
+        pause(50)
+    }
+    true
+}
+
+test "Claude's usage text is read" {
+    provide { std.sys.Host, Calendar } {
+        let text = inv_fixture("claude/usage.stdout")?
+        let .Some(now) = local_epoch(2026, 10, 27, 22, 0) else { assert false }
+        let quotas = claude_quotas(text, .None, now)
+        assert quotas.len() == 2
+        assert quotas[0].name == "Current week (all models)"
+        assert quotas[0].window == .Unnamed
+        assert quotas[0].covers == .All
+        assert abs_diff_f64(quotas[0].used, 0.37) < 0.000000001
+        let .Some(resets) = quotas[0].resets_at else { assert false }
+        assert local_time(resets)[0..16] == "2026-12-02 02:00"
+        assert quotas[1].covers == covers_models(["fable"])
+    }
+}
+
+test "agy's usage groups are read" {
+    provide { std.sys.Host, Calendar } {
+        let text = inv_fixture("agy/usage.stdout")?
+        let quotas = agy_quotas(text)?
+        assert quotas.len() == 2
+        assert quotas[0].name == "Gemini Models"
+        assert quotas[0].window == .Named("weekly")
+        assert abs_diff_f64(quotas[0].used, 0.42) < 0.000000001
+        assert quotas[0].resets_at == .Some(1_900_000_000)
+        assert quotas[0].covers == covers_models(["gemini-neon", "gemini-helium", "gemini-carbon"])
+        assert quotas[1].covers == covers_models(["claude-opus-5.5"])
+    }
+}
+
+test "a sliver of agy quota left isn't read as used up" {
+    provide { std.sys.Host, Calendar } {
+        let text = inv_fixture("agy/usage.stdout")?.replace(
+            r#""remaining_fraction":0.58,"#,
+            r#""remaining_fraction":0.00004,"#
+        )
+        let quotas = agy_quotas(text)?
+        assert quotas[0].used < 1.0
+        assert abs_diff_f64(quotas[1].used, 0.07) < 0.000000001
+    }
+}
+
+test "a usage read that times out stops the harness's whole group" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        in_temp_dir({ dir =>
+            let child = "$dir/child"
+            let cmd = sh(r#"sleep 30 & echo $! > "$0"; wait"#)
+            cmd.args.push(child.clone())
+            let read = try usage_output(cmd, .Harness("sh"), SECOND)
+            let .Err(err) = read else { assert false }
+            assert "$err" == "`sh` didn't report usage within 1s"
+            assert pid_file_gone(child)
+        })?
+    }
+}
+
+test "a usage read is over when the harness exits and leaves nothing running" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let timeout = 5 * SECOND
+        // The first child keeps the harness's stdout open; the second doesn't.
+        for left in ["sleep 30", "sleep 30 > /dev/null 2>&1"] {
+            in_temp_dir({ dir =>
+                let child = "$dir/child"
+                let cmd = sh("echo usage; $left & echo $$! > \"$$0\"")
+                cmd.args.push(child.clone())
+                let started = std.sys.Clock.now()
+                let read = usage_output(cmd, .Harness("sh"), timeout)?
+                assert read == "usage\n"
+                assert std.sys.Clock.now() - started < timeout
+                assert pid_file_gone(child)
+            })?
+        }
+    }
+}
+
+test "a Codex server that gives no rate limits says why" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let cases: Vec<(str, u64, str)> = [
+            ("echo starting >&2; echo 'not logged in' >&2; exit 1", READ_TIMEOUT, "`codex` failed: not logged in")
+            ("exit 1", READ_TIMEOUT, "the Codex app server didn't report rate limits")
+            ("exec sleep 30", SECOND, "`codex` didn't report usage within 1s")
+            (
+                r#"echo '{"id":2,"error":{"message":"signed out"}}'; exec sleep 30"#,
+                READ_TIMEOUT,
+                r#"the Codex app server said: {"message":"signed out"}"#
+            )
+        ]
+        for (server, timeout, why) in cases {
+            let read = try codex_rate_limits(sh(server), timeout)
+            let .Err(err) = read else { assert false }
+            assert "$err" == why
+        }
+    }
+}
+
+test "an agy group with no models to read is an error" {
+    provide { std.sys.Host, Calendar } {
+        let text = inv_fixture("agy/usage.stdout")?
+        let listed = "Models within this group: Claude Opus 5.5"
+        for unreadable in ["", "Models within this group: ", "Models within this group - Claude Opus 5.5"] {
+            let read = try agy_quotas(text.replace(listed, unreadable))
+            let .Err(err) = read else { assert false }
+            assert "$err" == "agy's usage doesn't say which models its group `Claude and GPT models` covers"
+        }
+    }
+}
+
+test "reading Codex's rate limits stops everything the app server started" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        in_temp_dir({ dir =>
+            let child = "$dir/child"
+            let server = sh(r#"sleep 30 & echo $! > "$0"; head -n 3 > /dev/null; echo '{"id":2,"result":{}}'; wait"#)
+            server.args.push(child.clone())
+            let reply = codex_rate_limits(server, READ_TIMEOUT)?
+            assert json_compact_sorted(reply) == "{}"
+            assert pid_file_gone(child)
+        })?
+    }
+}
+
+test "a models URL that answers with an error status says so" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        in_temp_dir({ dir =>
+            let port_file = "$dir/port"
+            let py = std.sys.command("python3")
+            py.args = [
+                "-c"
+                "import socket, sys\ns = socket.socket()\ns.bind(('127.0.0.1', 0))\ns.listen(1)\nopen(sys.argv[1], 'w').write(str(s.getsockname()[1]))\nc, _ = s.accept()\nassert len(c.recv(4096)) > 0\nc.sendall(b'HTTP/1.1 404 Not Found\\r\\nContent-Length: 9\\r\\nConnection: close\\r\\n\\r\\nnot found')\nc.close()\ns.close()\n"
+                port_file.clone()
+            ]
+            let pid = start(py)?
+            while !std.sys.Fs.exists(port_file)? { pause(20) }
+            let port = std.sys.Fs.read_text(port_file)?.trim()
+            let url = "http://127.0.0.1:$port/v1/models"
+            let read = try listed_models(url)
+            finish(pid)
+            let .Err(err) = read else { assert false }
+            let said = "$err"
+            assert said.starts_with("`curl $url` failed: ")
+            assert said.contains("404")
+        })?
+    }
+}
+
+test "Codex windows are stored in minutes" {
+    provide { std.sys.Host } {
+        let text = inv_fixture("codex/usage.stdout")?
+        let lines = domain.lines_of(text)
+        let reply = wire.parse_json(lines[lines.len() - 1])?
+        let .Some(res) = json_field(reply, "result") else { assert false }
+        let quotas = codex_quotas(res)?
+        assert quotas.len() == 2
+        assert quotas[0].name == "codex"
+        assert quotas[0].window == .Minutes(300)
+        assert quotas[1].name == "codex"
+        assert quotas[1].window == .Minutes(10_080)
+        assert quotas[0].used == 1.0
+        assert quotas[0].resets_at == .Some(1_900_000_000)
+        assert quotas[1].covers == .All
+    }
+}
+
+test "Codex refusing ordinary usage uses up the account whatever its windows say" {
+    provide { std.sys.Host } {
+        let text = inv_fixture("codex/blocked-usage.stdout")?
+        let lines = domain.lines_of(text)
+        let reply = wire.parse_json(lines[lines.len() - 1])?
+        let .Some(res) = json_field(reply, "result") else { assert false }
+        let quotas = codex_quotas(res)?
+        assert quotas[0].name == "ordinary usage (workspace owner credits depleted)"
+        assert quotas[0].used == 1.0
+        assert quotas[0].resets_at == .None
+        assert quotas[0].covers == .All
+        for i in 1..quotas.len() { assert quotas[i].used < 1.0 }
+    }
+}
+
+test "Codex allowing ordinary usage or not saying adds no quota" {
+    for raw in [r#"{"ordinaryUsageAllowed":true,"rateLimitsByLimitId":{}}"#, r#"{"ordinaryUsageAllowed":null,"rateLimitsByLimitId":{}}"#] {
+        let result = wire.parse_json(raw)?
+        assert codex_quotas(result)? == []
+    }
+}
+
+test "a usage read gives up at its timeout" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        let started = std.sys.Clock.now()
+        let cmd = std.sys.command("sleep")
+        cmd.args = ["60"]
+        assert (try usage_output(cmd, .Harness("sleep"), SECOND)).is_err()
+        assert std.sys.Clock.now() - started < 30 * SECOND
+    }
+}
+
+test "an agy window that resets at the epoch has no reset time" {
+    provide { std.sys.Host, Calendar } {
+        let text = inv_fixture("agy/used-up-usage.stdout")?.replace("2030-03-17T17:46:40Z", "1970-01-01T00:00:00Z")
+        let quotas = agy_quotas(text)?
+        assert !quotas.is_empty()
+        for quota in quotas { assert quota.resets_at == .None }
+    }
+}

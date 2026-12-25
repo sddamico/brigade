@@ -1,0 +1,220 @@
+// How Claude Code runs, and how its stream-json is read.
+namespace backend
+
+priv const CLAUDE_EDIT_TOOLS: str = "Edit,Write,NotebookEdit"
+
+/// The `api_error` a Claude Code result gives a usage limit: older versions' name for it, and the
+/// one it has had since 2.1.339 or before.
+priv const CLAUDE_LIMIT_ERRORS: [str; 2] = ["rate_limit", "usage_limit_reached"]
+
+/// The command line for a run. The prompt goes on stdin.
+priv fn claude_args(req: Request) -> Vec<str> {
+    let args: Vec<str> = ["-p", "--model", req.resolved.model.clone()]
+    if req.effort is .Some(effort) {
+        args.push("--effort")
+        args.push(effort.name())
+    }
+    for flag in ["--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"] {
+        args.push(flag.clone())
+    }
+    if req.access == .ReadOnly {
+        args.push("--disallowedTools")
+        args.push(CLAUDE_EDIT_TOOLS.clone())
+    }
+    if req.resume is .Some(session) {
+        args.push("--resume")
+        args.push(session.clone())
+    }
+    args.append_cloned(req.resolved.args)
+    args
+}
+
+/// Claude Code's stream-json, read for its final `result` event, which carries what
+/// `--output-format json` would have printed.
+priv fn claude_reply(
+    stdout: str, usage: Option<RunUsage>, now: u64, zone: Option<str>,
+) -> (Result<Reply, ParseFailure>, Option<str>) needs { Calendar } {
+    let events = json_events(stdout)
+    let result: Option<wire.Node> = .None
+    let i = events.len()
+    while i > 0 {
+        i -= 1
+        if json_is_str(json_field(events[i], "type"), "result") {
+            result = .Some(events[i].clone())
+            break
+        }
+    }
+    // A run cut short before its result named its session in earlier events.
+    let session: Option<str> = match result {
+        .Some(v) => session_id(json_field(v, "session_id"))
+        .None => .None
+    }
+    if session is .None {
+        for event in events {
+            if session_id(json_field(event, "session_id")) is .Some(id) {
+                session = .Some(id)
+                break
+            }
+        }
+    }
+    let .Some(v) = result else {
+        return (.Err(.NoResult("Claude Code didn't print a result")), session)
+    }
+    let reply = json_str(json_field(v, "result"))
+    let subtype = json_str(json_field(v, "subtype")) ?? "no result"
+    if json_bool(json_field(v, "is_error")) == .Some(true) || subtype != "success" {
+        // A run that fails before the model answers, such as one resuming a session that doesn't
+        // exist, says why only in `errors`.
+        let errors: Vec<str> = []
+        if json_array(json_field(v, "errors")) is .Some(items) {
+            for item in items {
+                if json_str(.Some(item.clone())) is .Some(text) { errors.push(text) }
+            }
+        }
+        let error = match reply {
+            .Some(text) if !text.is_empty() => text.clone()
+            _ => if !errors.is_empty() { std.text.join(errors, "; ") } else { "Claude Code ended with $subtype" }
+        }
+        let is_limit = false
+        for kind in CLAUDE_LIMIT_ERRORS {
+            if json_is_str(json_field(v, "api_error"), kind) { is_limit = true }
+        }
+        let failure: ParseFailure = if is_limit {
+            .Limited(claude_limit(error, usage, now, zone))
+        } else {
+            .Reported(error)
+        }
+        return (.Err(failure), session)
+    }
+    if reply is .None {
+        return (.Err(.NoResult("Claude Code's result had no reply")), session)
+    }
+    // Background work that finishes after a turn starts another, and each turn ends in a result of
+    // its own, so the reply is every turn's answer.
+    let answers: Vec<str> = []
+    for event in events {
+        let is_success = json_is_str(json_field(event, "type"), "result") &&
+            json_is_str(json_field(event, "subtype"), "success") &&
+            json_bool(json_field(event, "is_error")) != .Some(true)
+        if is_success {
+            if json_str(json_field(event, "result")) is .Some(answer) && !answer.is_empty() {
+                answers.push(answer)
+            }
+        }
+    }
+    (.Ok(Reply { message: std.text.join(answers, "\n\n") }), session)
+}
+
+/// The limit an error for one is. Claude Code names the window it hit: its five-hour and seven-day
+/// windows cover the whole account, and any other is taken to be the model's own. It resets at the
+/// rejected window's time, or else at the one its message names.
+priv fn claude_limit(
+    message: str, usage: Option<RunUsage>, now: u64, zone: Option<str>,
+) -> HarnessLimit needs { Calendar } {
+    let rejected: Option<RunUsage> = match usage {
+        .Some(u) if u.status == .Rejected => .Some(u.clone())
+        _ => .None
+    }
+    let scope: LimitScope = match rejected {
+        .Some(u) => match u.window {
+            .Some(.FiveHour) | .Some(.SevenDay) => .Account
+            .Some(.Other(_)) | .None => .Model
+        }
+        .None => .Model
+    }
+    let resets_at: Option<u64> = match rejected {
+        .Some(u) => u.resets_at
+        .None => .None
+    }
+    if resets_at is .None {
+        if (try std.text.rsplit_once(message, "resets ")).ok() is .Some(halves) {
+            resets_at = claude_reset(halves.after, now, zone)
+        }
+    }
+    HarnessLimit { message: message.clone(), scope, resets_at: to_come(resets_at, now) }
+}
+
+/// The last word on the account's usage in the stream.
+priv fn claude_usage(stdout: str) -> Option<RunUsage> {
+    let events = json_events(stdout)
+    let last_event: Option<wire.Node> = .None
+    for event in events {
+        if json_is_str(json_field(event, "type"), "rate_limit_event") { last_event = .Some(event.clone()) }
+    }
+    let info = json_field(last_event?, "rate_limit_info")?
+    let window_name = json_str(json_field(info, "rateLimitType"))
+    let utilization: Option<f64> = match window_name {
+        .Some(w) => json_f64(json_at(info, ["unifiedWindows", w.clone(), "utilization"]))
+        .None => .None
+    }
+    let status: domain.UsageStatus = match json_str(json_field(info, "status"))? {
+        "allowed" => .Allowed
+        "allowed_warning" => .AllowedWarning
+        "rejected" => .Rejected
+        other => .Other(other)
+    }
+    let window: Option<UsageWindow> = match window_name {
+        .Some("five_hour") => .Some(.FiveHour)
+        .Some("seven_day") => .Some(.SevenDay)
+        .Some(other) => .Some(.Other(other))
+        .None => .None
+    }
+    .Some(RunUsage { status, window, utilization, resets_at: json_u64(json_field(info, "resetsAt")) })
+}
+
+/// When a Claude Code limit or `/usage` window resets: "Dec 2, 2am (America/New_York)", or just
+/// "3:30pm (...)" for later today. The zone is the machine's own, which is the one Claude Code
+/// reports in; `local_zone` names it when known.
+pub fn claude_reset(when: str, now: u64, local_zone: Option<str>) -> Option<u64> needs { Calendar } {
+    let trimmed = ""
+    let zone: Option<str> = .None
+    match (try std.text.split_once(when, " (")).ok() {
+        .Some(halves) => {
+            trimmed = domain.trimmed(halves.before)
+            zone = .Some(halves.after.split(")")[0].clone())
+        }
+        .None => {
+            trimmed = domain.trimmed(when)
+        }
+    }
+    // brigade reads times in this machine's zone; one given in another zone would be off by the
+    // difference, so it isn't used.
+    if zone is .Some(z) && local_zone is .Some(local) && z != local { return .None }
+    let date: Option<str> = .None
+    let clock_raw = trimmed.clone()
+    if (try std.text.rsplit_once(trimmed, ", ")).ok() is .Some(halves) {
+        date = .Some(halves.before.clone())
+        clock_raw = halves.after.clone()
+    }
+    let clock = clock_raw.upper()
+    if clock.len() < 2 { return .None }
+    let split = clock.len() - 2
+    if !clock.is_char_boundary(split) { return .None }
+    let time = clock[0..split].clone()
+    let meridiem = clock[split..clock.len()].clone()
+    let (hour_text, minute_text) = match (try std.text.split_once(time, ":")).ok() {
+        .Some(halves) => (halves.before.clone(), halves.after.clone())
+        .None => (time.clone(), "0")
+    }
+    let (hour, minute) = clock_time(hour_text, minute_text, meridiem)?
+    let .Some(date_text) = date else { return next_local(hour, minute, now) }
+    let halves = (try std.text.split_once(date_text, " ")).ok()?
+    let month = month_index(halves.before)?
+    let day = whole(halves.after)?
+    // Without a year, it's the one that puts the date closest to now: a reset that has just passed
+    // isn't next year's.
+    let (year, _, _) = local_date(now)
+    if year == std.i32.MIN || year == std.i32.MAX { return .None }
+    let best: Option<u64> = .None
+    let best_diff: u64 = std.u64.MAX
+    for y in [year - 1, year, year + 1] {
+        if local_epoch(y, month, day, hour, minute) is .Some(at) {
+            let diff = if at >= now { at - now } else { now - at }
+            if best is .None || diff < best_diff {
+                best = .Some(at)
+                best_diff = diff
+            }
+        }
+    }
+    best
+}

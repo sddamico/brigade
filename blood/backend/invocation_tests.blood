@@ -1,0 +1,269 @@
+namespace backend
+
+/// Before every reset time the fixtures give.
+priv const INV_NOW: u64 = 1_800_000_000
+
+priv fn inv_pointers() -> domain.Pointers {
+    domain.Pointers {
+        reply: "/result"
+        session: .Some("/session_id")
+        error: .Some("/error")
+        limit_signs: ["usage limit"]
+    }
+}
+
+/// A custom harness that prints its reply as `output` says.
+priv fn inv_muse(output: domain.OutputSpec) -> domain.CustomHarness {
+    domain.CustomHarness {
+        name: "muse"
+        product: .Some("Muse Code")
+        program: "muse-code"
+        args: ["exec", "--model", "{model}"]
+        efforts: [.Low, .High]
+        effort_args: ["--effort={effort}"]
+        read_only_args: ["--read-only"]
+        write_args: ["--yolo"]
+        resume_args: ["--resume", "{session}"]
+        output: output.clone()
+        host: .None
+    }
+}
+
+priv struct TestRoute {
+    harness: domain.Harness,
+    model: str,
+    args: Vec<str>,
+}
+
+priv fn inv_route(harness: domain.Harness, model: str) -> TestRoute {
+    TestRoute { harness: harness.clone(), model: model.clone(), args: [] }
+}
+
+priv fn inv_base_request(route: TestRoute) -> Request {
+    Request {
+        harness: route.harness.clone()
+        resolved: domain.Resolved { model: route.model.clone(), env: [], args: route.args.clone() }
+        effort: .Some(.High)
+        access: .ReadOnly
+        cwd: "/repo"
+        resume: .None
+        task: "do it"
+        worktree: .None
+    }
+}
+
+priv fn inv_build(route: TestRoute, access: domain.Access, resume: Option<str>) -> Invocation {
+    let base = inv_base_request(route)
+    build(Request { access, resume: resume.clone(), ..base }, "/runs/r")
+}
+
+priv fn inv_has_pair(args: Vec<str>, flag: str, value: str) -> bool {
+    if args.len() < 2 { return false }
+    for i in 0..args.len() - 1 {
+        if args[i] == flag && args[i + 1] == value { return true }
+    }
+    false
+}
+
+priv fn inv_output(stdout: str) -> Output {
+    Output { stdout: stdout.clone(), stderr: "", last_message: .None, succeeded: true }
+}
+
+priv fn inv_fixture(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.read_text("../tests/fixtures/$path")?
+}
+
+priv fn inv_parsed(harness: domain.Harness, stdout: str) -> Parsed needs { Calendar } {
+    parse(harness, inv_output(stdout), INV_NOW, .None)
+}
+
+priv fn inv_limit_at(
+    harness: domain.Harness, stdout: str, now: u64, zone: Option<str>,
+) -> HarnessLimit needs { Calendar } {
+    match parse(harness, inv_output(stdout), now, zone).result {
+        .Err(.Limited(found)) => found
+        _ => assert false
+    }
+}
+
+priv fn inv_limit(harness: domain.Harness, stdout: str) -> HarnessLimit needs { Calendar } {
+    inv_limit_at(harness, stdout, INV_NOW, .None)
+}
+
+test "without an effort no harness gets an effort flag" {
+    let builtins: Vec<domain.Harness> = [.BuiltIn(.Claude), .BuiltIn(.Codex), .BuiltIn(.Agy)]
+    for h in builtins {
+        let a = inv_route(h, "override-model")
+        let base = inv_base_request(a)
+        let inv = build(Request { effort: .None, access: .Write, ..base }, "/runs/r")
+        let has_effort = inv.args.any { arg => arg == "--effort" || arg.starts_with("model_reasoning_effort") }
+        assert !has_effort
+        let flag = if h == .BuiltIn(.Codex) { "-m" } else { "--model" }
+        assert inv_has_pair(inv.args, flag, "override-model")
+    }
+}
+
+// The messages are the ones each CLI printed when it hit a real limit.
+test "usage limits are told apart from other failures" {
+    provide { std.sys.Host, Calendar } {
+        let claude = inv_fixture("claude/limited.stdout")?
+        assert inv_limit(.BuiltIn(.Claude), claude).message ==
+            "You've hit your session limit · resets 1am (America/New_York)"
+
+        let codex = inv_fixture("codex/limited.stdout")?
+        let codex_limit = "You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 14th, 2030 7:50 AM."
+        assert inv_limit(.BuiltIn(.Codex), codex).message == codex_limit
+
+        let agy_out = inv_fixture("agy/limited.stdout")?
+        let agy_stderr = inv_fixture("agy/limited.stderr")?
+        let with_status = Output { stderr: agy_stderr, ..inv_output(agy_out) }
+        assert parse(.BuiltIn(.Agy), with_status, INV_NOW, .None).result == .Err(.Limited(HarnessLimit {
+            message: "Your AI credits balance is too low to continue."
+            scope: .Model
+            resets_at: .None
+        }))
+        let without_status = Output {
+            stderr: "error: Your AI credits balance is too low to continue.\n"
+            ..inv_output(agy_out)
+        }
+        assert parse(.BuiltIn(.Agy), without_status, INV_NOW, .None).result ==
+            .Err(.Reported("Your AI credits balance is too low to continue."))
+    }
+}
+
+test "a reset named only in the message is used when no event carries one" {
+    provide { std.sys.Host, Calendar } {
+        let codex = inv_fixture("codex/limited.stdout")?
+        assert inv_limit(.BuiltIn(.Codex), codex).resets_at == local_epoch(2030, 10, 14, 7, 50)
+
+        let zone: Option<str> = .Some("America/New_York")
+        let event = inv_fixture("claude/limited.stdout")?
+        assert inv_limit_at(.BuiltIn(.Claude), event, INV_NOW, zone).resets_at == .Some(1_900_000_000)
+
+        let message_only = inv_fixture("claude/message-limited.stdout")?
+        assert inv_limit_at(.BuiltIn(.Claude), message_only, INV_NOW, zone).resets_at == next_local(1, 0, INV_NOW)
+    }
+}
+
+test "a reset time already past is no reset time" {
+    provide { std.sys.Host, Calendar } {
+        let claude = inv_fixture("claude/limited.stdout")?
+        assert inv_limit_at(.BuiltIn(.Claude), claude, 1_900_000_000, .Some("America/New_York")).resets_at == .None
+
+        let codex = inv_fixture("codex/limited.stdout")?
+        let .Some(after) = local_epoch(2030, 10, 14, 7, 51) else { assert false }
+        assert inv_limit_at(.BuiltIn(.Codex), codex, after, .None).resets_at == .None
+    }
+}
+
+test "a failed or limited run still reports its session" {
+    provide { std.sys.Host, Calendar } {
+        let muse: domain.Harness = .Custom(inv_muse(.Json(inv_pointers())))
+        let cases: Vec<(domain.Harness, str, str)> = [
+            (.BuiltIn(.Claude), inv_fixture("claude/error.stdout")?, "claude-session")
+            (.BuiltIn(.Claude), inv_fixture("claude/cut-short.stdout")?, "claude-session")
+            (.BuiltIn(.Codex), inv_fixture("codex/limited.stdout")?, "codex-thread")
+            (.BuiltIn(.Agy), inv_fixture("agy/error.stdout")?, "agy-conversation")
+            (muse, inv_fixture("muse-code/error.stdout")?, "muse-session")
+        ]
+        for (h, stdout, session) in cases {
+            let p = parse(h, Output { succeeded: false, ..inv_output(stdout) }, INV_NOW, .None)
+            assert p.result.is_err()
+            assert p.session == .Some(session.clone())
+        }
+    }
+}
+
+test "an empty session id is no session" {
+    provide { std.sys.Host, Calendar } {
+        let agy_out = inv_fixture("agy/unknown-model.stdout")?
+        let claude = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":""}"#
+        let codex = r#"{"type":"thread.started","thread_id":""}"#
+        let cases: Vec<(domain.Harness, str)> = [
+            (.BuiltIn(.Agy), agy_out)
+            (.BuiltIn(.Claude), claude)
+            (.BuiltIn(.Codex), codex)
+        ]
+        for (h, stdout) in cases {
+            let p = parse(h, Output { succeeded: false, ..inv_output(stdout) }, INV_NOW, .None)
+            assert p.result.is_err()
+            assert p.session == .None
+        }
+    }
+}
+
+test "a successful run without its reply field is no result" {
+    provide { std.sys.Host, Calendar } {
+        let muse: domain.Harness = .Custom(inv_muse(.Json(inv_pointers())))
+        let codex_no = Output { last_message: .Some(""), ..inv_output(inv_fixture("codex/no-reply.stdout")?) }
+        let cases: Vec<(domain.Harness, Output)> = [
+            (.BuiltIn(.Claude), inv_output(inv_fixture("claude/no-reply.stdout")?))
+            (.BuiltIn(.Codex), codex_no)
+            (.BuiltIn(.Agy), inv_output(inv_fixture("agy/no-reply.stdout")?))
+            (muse.clone(), inv_output(inv_fixture("muse-code/no-reply.stdout")?))
+        ]
+        for (h, out) in cases {
+            assert parse(h, out, INV_NOW, .None).result is .Err(.NoResult(_))
+        }
+
+        // An empty reply is still a reply.
+        let empty: Result<Reply, ParseFailure> = .Ok(Reply { message: "" })
+        assert inv_parsed(.BuiltIn(.Claude), inv_fixture("claude/empty-reply.stdout")?).result == empty
+        assert inv_parsed(.BuiltIn(.Agy), inv_fixture("agy/empty-reply.stdout")?).result == empty
+        let codex_empty = Output { last_message: .Some(""), ..inv_output(inv_fixture("codex/empty-reply.stdout")?) }
+        assert parse(.BuiltIn(.Codex), codex_empty, INV_NOW, .None).result == empty
+        assert inv_parsed(muse, inv_fixture("muse-code/empty-reply.stdout")?).result == empty
+    }
+}
+
+test "a write run in a worktree warns the agent off the checkout" {
+    let wt = domain.Worktree {
+        path: "/wt/r"
+        branch: "brigade/r"
+        repo: "/repo"
+        base: "abc"
+        left_out_uncommitted: false
+        reused: false
+        off_branch: false
+        started_on: .None
+        checkout: "/checkout"
+        checkout_head: .None
+        checkout_branch: .None
+    }
+    let on_branch = build(Request {
+        access: .Write
+        worktree: .Some(wt.clone())
+        ..inv_base_request(inv_route(.BuiltIn(.Claude), "m"))
+    }, "/runs/r")
+    let .Some(stdin_on) = on_branch.stdin else { assert false }
+    assert stdin_on.starts_with("You're working in a git worktree made for this task, at /wt/r on branch brigade/r. /checkout is the user's own checkout")
+    assert stdin_on.ends_with("\n\ndo it")
+
+    let off = build(Request {
+        access: .Write
+        worktree: .Some(domain.Worktree { off_branch: true, ..wt })
+        ..inv_base_request(inv_route(.BuiltIn(.Claude), "m"))
+    }, "/runs/r")
+    let .Some(stdin_off) = off.stdin else { assert false }
+    assert stdin_off.contains("at /wt/r but not checked out on its branch, brigade/r.")
+}
+
+test "output files with invalid UTF-8 bytes are read lossily" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let out_path = "$dir/stdout"
+            let err_path = "$dir/stderr"
+            let msg_path = "$dir/last-message.txt"
+            std.sys.Fs.write(out_path, [0x6f, 0x6b, 0xff, 0x21])?
+            std.sys.Fs.write(err_path, [0xfe, 0x65])?
+            std.sys.Fs.write(msg_path, [0x68, 0x69, 0x80])?
+            let inv = inv_build(inv_route(.BuiltIn(.Codex), "m"), .Write, .None)
+            let inv_in = Invocation { last_message: .Some(msg_path), ..inv }
+            let read = read_output(inv_in, out_path, err_path, true)
+            assert read.stdout == "ok\u{fffd}!"
+            assert read.stderr == "\u{fffd}e"
+            assert read.last_message == .Some("hi\u{fffd}")
+            assert read.succeeded
+        })?
+    }
+}

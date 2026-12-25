@@ -1,0 +1,385 @@
+// How a run becomes a command line for its harness's CLI, and how that CLI's output becomes a
+// reply. Each harness has a file for its quirks: its flags, where its output keeps the reply and
+// session, and what its limit messages say about the limit's scope and reset. What they share is
+// here.
+namespace backend
+
+/// Prepended to read-only tasks. Claude Code and agy keep their shell on a read-only run, so the
+/// agent is told as well as restricted.
+priv const READ_ONLY_NOTE: str =
+    "This is a read-only run: investigate and report back, but don't create, edit or delete files.\n\n"
+
+/// What a command line is made from: the route's harness, model, env and args, and the run's
+/// choices.
+pub struct Request {
+    pub harness: domain.Harness,
+    /// The run's model, and the route's env and args, with their variables expanded.
+    pub resolved: domain.Resolved<str>,
+    /// None leaves the effort to the harness's own default.
+    pub effort: Option<domain.Effort>,
+    pub access: domain.Access,
+    pub cwd: str,
+    pub resume: Option<str>,
+    pub task: str,
+    pub worktree: Option<domain.Worktree>,
+}
+
+@derive(std.Eq)
+pub struct Invocation {
+    pub program: str,
+    pub args: Vec<str>,
+    pub env: Vec<(str, str)>,
+    pub cwd: str,
+    /// The prompt, for a harness that reads it on stdin.
+    pub stdin: Option<str>,
+    /// The file the harness is asked to write its final message to.
+    pub last_message: Option<str>,
+}
+
+/// The command line for one attempt. Files the harness is asked to write go in `run_dir`.
+pub fn build(req: Request, run_dir: str) -> Invocation {
+    let prompt = match req.access {
+        .ReadOnly => "$READ_ONLY_NOTE${req.task}"
+        .Write => match req.worktree {
+            .Some(worktree) => "${worktree_note(worktree)}${req.task}"
+            .None => req.task.clone()
+        }
+    }
+    let args: Vec<str> = []
+    let stdin: Option<str> = .None
+    let last_message: Option<str> = .None
+    match req.harness {
+        .Custom(harness) => {
+            args = custom_args(harness, req, prompt)
+            if !custom_prompt_in_args(harness) { stdin = .Some(prompt) }
+        }
+        .BuiltIn(.Claude) => {
+            args = claude_args(req)
+            stdin = .Some(prompt)
+        }
+        .BuiltIn(.Codex) => {
+            let file = std.path.join(run_dir, "last-message.txt")
+            args = codex_args(req, file)
+            stdin = .Some(prompt)
+            last_message = .Some(file)
+        }
+        .BuiltIn(.Agy) => {
+            args = agy_args(req, prompt)
+        }
+    }
+    Invocation {
+        program: req.harness.program()
+        args
+        env: req.resolved.env.clone()
+        cwd: req.cwd.clone()
+        stdin
+        last_message
+    }
+}
+
+/// Briefs often give paths in the user's checkout, and an agent that follows them changes the
+/// checkout instead of its worktree.
+priv fn worktree_note(worktree: domain.Worktree) -> str {
+    let on = if worktree.off_branch { "but not checked out on its branch," } else { "on branch" }
+    "You're working in a git worktree made for this task, at ${worktree.path} $on ${worktree.branch}. ${worktree.checkout} is the user's own checkout of the same repo: don't run commands in it or change anything there, even where this task gives paths in it. Every file is at the same place relative to the repo root here, so use this worktree's copy.\n\n"
+}
+
+/// What one attempt of the harness left.
+@derive(std.Eq)
+pub struct Output {
+    pub stdout: str,
+    pub stderr: str,
+    /// The final message the harness wrote to the invocation's file, when it wrote one.
+    pub last_message: Option<str>,
+    pub succeeded: bool,
+}
+
+/// The attempt's output: its stdout and stderr, from their logs, and the files the invocation asked
+/// the harness to write.
+pub fn read_output(invocation: Invocation, stdout: str, stderr: str, succeeded: bool) -> Output needs { std.sys.Fs } {
+    let last_message: Option<str> = match invocation.last_message {
+        .Some(path) => read_lossy(path)
+        .None => .None
+    }
+    Output {
+        stdout: read_lossy(stdout) ?? ""
+        stderr: read_lossy(stderr) ?? ""
+        last_message
+        succeeded
+    }
+}
+
+/// What a harness wrote to `file`. A byte that isn't UTF-8 becomes a replacement character rather
+/// than costing the rest of the text.
+priv fn read_lossy(file: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read(file)).ok()?
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+/// Everything an attempt's output shows.
+@derive(std.Eq)
+pub struct Parsed {
+    pub result: Result<Reply, ParseFailure>,
+    /// The session the harness reported, whether or not the attempt succeeded, so a failed or
+    /// limited run's conversation can still be found.
+    pub session: Option<str>,
+    pub usage: Option<RunUsage>,
+}
+
+@derive(std.Eq)
+pub struct Reply {
+    pub message: str,
+}
+
+@derive(std.Eq)
+pub enum ParseFailure {
+    /// The account the harness runs on is out of usage.
+    Limited(HarnessLimit),
+    /// The harness reported its own error, which already says what went wrong.
+    Reported(str),
+    /// The harness left no usable result; its stderr may explain why.
+    NoResult(str),
+}
+
+/// A usage limit the harness hit, as its output tells it.
+@derive(std.Eq)
+pub struct HarnessLimit {
+    /// The harness's message, which says when the limit resets when the harness says.
+    pub message: str,
+    pub scope: LimitScope,
+    /// When the harness says the limit resets, if that's still to come.
+    pub resets_at: Option<u64>,
+}
+
+/// What a limit the harness hit holds back.
+@derive(Copy, std.Eq)
+pub enum LimitScope {
+    /// Every model on the account.
+    Account,
+    /// The model the run asked for.
+    Model,
+}
+
+/// The harness's latest word on its account's usage. Only Claude Code reports it with every run, in
+/// its stream's `rate_limit_event`.
+@derive(std.Eq)
+pub struct RunUsage {
+    pub status: domain.UsageStatus,
+    /// The window the status is for.
+    pub window: Option<UsageWindow>,
+    /// How much of the window is used, from 0 to 1.
+    pub utilization: Option<f64>,
+    pub resets_at: Option<u64>,
+}
+
+/// A Claude Code usage window.
+@derive(std.Eq)
+pub enum UsageWindow {
+    FiveHour,
+    SevenDay,
+    /// A window of its own, such as one model's weekly window.
+    Other(str),
+}
+
+/// Reads an attempt's output. Reset times are read against `now`, in `zone`, the machine's.
+pub fn parse(harness: domain.Harness, output: Output, now: u64, zone: Option<str>) -> Parsed needs { Calendar } {
+    match harness {
+        .Custom(custom) => {
+            let (result, session) = custom_reply(custom, output)
+            Parsed { result, session, usage: .None }
+        }
+        .BuiltIn(.Claude) => {
+            let usage = claude_usage(output.stdout)
+            let (result, session) = claude_reply(output.stdout, usage, now, zone)
+            Parsed { result, session, usage }
+        }
+        .BuiltIn(.Codex) => {
+            let (result, session) = codex_reply(output, now)
+            Parsed { result, session, usage: .None }
+        }
+        .BuiltIn(.Agy) => {
+            let (result, session) = agy_reply(output)
+            Parsed { result, session, usage: .None }
+        }
+    }
+}
+
+/// A reset still to come. One already past, as from a clock or time zone that differs from the
+/// harness's, is no reset time at all.
+priv fn to_come(at: Option<u64>, now: u64) -> Option<u64> {
+    match at {
+        .Some(t) if t > now => .Some(t)
+        _ => .None
+    }
+}
+
+/// A harness's session id. agy names an empty conversation for a run that failed before one
+/// started, such as one on a model it doesn't know, and there is nothing to resume.
+priv fn session_id(node: Option<wire.Node>) -> Option<str> {
+    let text = json_str(node)?
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+/// Every line of `stdout` that parses as JSON. Lines that aren't JSON are skipped.
+priv fn json_events(stdout: str) -> Vec<wire.Node> {
+    let parsed: Vec<wire.Node> = []
+    for line in domain.lines_of(stdout) {
+        if (try wire.parse_json(line)).ok() is .Some(node) { parsed.push(node) }
+    }
+    parsed
+}
+
+/// A 12-hour clock time, `meridiem` being "AM" or "PM", as a 24-hour (hour, minute).
+priv fn clock_time(hour_text: str, minute_text: str, meridiem: str) -> Option<(i32, i32)> {
+    let hour = whole(hour_text)?
+    let minute = whole(minute_text)?
+    match meridiem {
+        "AM" => .Some((hour % 12, minute))
+        "PM" => .Some(((hour % 12).saturating_add(12), minute))
+        _ => .None
+    }
+}
+
+priv const MONTH_NAMES: [str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+]
+
+priv fn month_index(name: str) -> Option<i32> {
+    for i in 0..MONTH_NAMES.len() {
+        if name.starts_with(MONTH_NAMES[i]) { return .Some(i.to_i32()) }
+    }
+    .None
+}
+
+/// The last value under `key` in a JSON object, matching map-backed JSON objects where duplicate
+/// keys keep the last entry.
+priv fn json_field(node: wire.Node, key: str) -> Option<wire.Node> {
+    let .Table { entries } = node.value else { return .None }
+    let i = entries.len()
+    while i > 0 {
+        i -= 1
+        if entries[i].key == key { return .Some(entries[i].node.clone()) }
+    }
+    .None
+}
+
+/// What `node` holds under `path`, one key per level, or None when any level lacks its key.
+priv fn json_at(node: wire.Node, path: [str]) -> Option<wire.Node> {
+    let current = node.clone()
+    for key in path {
+        let .Some(next) = json_field(current, key) else { return .None }
+        current = next
+    }
+    .Some(current)
+}
+
+priv fn json_str(node: Option<wire.Node>) -> Option<str> {
+    match node {
+        .Some(n) => match n.value {
+            .Text { text } => .Some(text.clone())
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+priv fn json_bool(node: Option<wire.Node>) -> Option<bool> {
+    match node {
+        .Some(n) => match n.value {
+            .Flag { is } => .Some(is)
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+priv fn json_u64(node: Option<wire.Node>) -> Option<u64> {
+    match node {
+        .Some(n) => match n.value {
+            .Whole { n: v } => .Some(v)
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+priv fn json_f64(node: Option<wire.Node>) -> Option<f64> {
+    match node {
+        .Some(n) => match n.value {
+            .Real { x } => .Some(x)
+            .Whole { n: v } => .Some(v.to_f64())
+            .Below { n: v } => .Some(v.to_f64())
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+priv fn json_array(node: Option<wire.Node>) -> Option<Vec<wire.Node>> {
+    match node {
+        .Some(n) => match n.value {
+            .List { items } => .Some(items.clone())
+            _ => .None
+        }
+        .None => .None
+    }
+}
+
+/// The entries of a JSON object in key order, with duplicate keys taking the last value.
+priv fn json_object(node: Option<wire.Node>) -> Option<std.BTreeMap<str, wire.Node>> {
+    let .Some(n) = node else { return .None }
+    let .Table { entries } = n.value else { return .None }
+    let map = std.BTreeMap.new<str, wire.Node>()
+    for entry in entries { map.insert(entry.key.clone(), entry.node.clone()) }
+    .Some(map)
+}
+
+priv fn json_is_str(node: Option<wire.Node>, expected: str) -> bool { json_str(node) == .Some(expected.clone()) }
+
+/// `node` as compact JSON with object keys deduplicated (last wins) and sorted, matching
+/// `serde_json::Value::to_string()`.
+priv fn json_compact_sorted(node: wire.Node) -> str {
+    let out = ""
+    write_compact_sorted(node, mut out)
+    out
+}
+
+priv fn write_compact_sorted(node: wire.Node, mut out: str) {
+    match node.value {
+        .Null => out.push("null")
+        .Flag { is } => out.push(if is { "true" } else { "false" })
+        .Whole { n } => out.push("$n")
+        .Below { n } => out.push("$n")
+        .Real { x } => out.push(std.json.encode(x))
+        .Text { text } => out.push(std.json.encode(text))
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                if i > 0 { out.push(",") }
+                write_compact_sorted(items[i], mut out)
+            }
+            out.push("]")
+        }
+        .Table { entries } => {
+            let map = std.BTreeMap.new<str, wire.Node>()
+            for entry in entries { map.insert(entry.key.clone(), entry.node.clone()) }
+            out.push("{")
+            let first = true
+            for (k, v) in map.entries_cloned() {
+                if !first { out.push(",") }
+                first = false
+                out.push(std.json.encode(k))
+                out.push(":")
+                write_compact_sorted(v, mut out)
+            }
+            out.push("}")
+        }
+    }
+}
+
+/// `text` without trailing occurrences of the ASCII byte `ch`.
+priv fn trim_end_byte(text: str, ch: u8) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == ch { end -= 1 }
+    text[0..end].clone()
+}

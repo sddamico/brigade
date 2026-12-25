@@ -68,6 +68,6 @@ jobs:
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           test "$(out/brigade --version)" = "brigade $version"
           status=0
-          said=$(GREETING="hello there" out/brigade __launch /bin/sh -c 'echo "$GREETING, $1"; exit 7' sh friend) || status=$?
+          said=$(GREETING="hello there" out/brigade __launch out/fault /bin/sh sh -c 'echo "$GREETING, $1"; exit 7' sh friend) || status=$?
           test "$said" = "hello there, friend"
           test "$status" = 7

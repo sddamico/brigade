@@ -17,10 +17,62 @@ pub fn is_blank(text: str) -> bool {
     true
 }
 
-priv fn is_space(c: u32) -> bool {
+/// `text` without the white space at either end, as Unicode has it.
+pub fn trimmed(text: str) -> str { trimmed_start(trimmed_end(text)) }
+
+pub fn trimmed_start(text: str) -> str {
+    for each in text.char_indices() { if !is_space(each.1) { return text[each.0..text.len()].clone() } }
+    ""
+}
+
+pub fn trimmed_end(text: str) -> str {
+    let end: u64 = 0
+    // Where a run of white space that may be the last one starts.
+    let in_space = true
+    for each in text.char_indices() {
+        if !in_space && is_space(each.1) { end = each.0 }
+        in_space = is_space(each.1)
+    }
+    if in_space { text[0..end].clone() } else { text.clone() }
+}
+
+pub fn is_space(c: u32) -> bool {
     match c {
         0x09 | 0x0a | 0x0b | 0x0c | 0x0d | 0x20 | 0x85 | 0xa0 | 0x1680 => true
         0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 => true
         _ => c >= 0x2000 && c <= 0x200a
     }
+}
+
+/// The words of `text`, which any white space separates.
+pub fn split_at_space(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let from: Option<u64> = .None
+    for (at, c) in text.char_indices() {
+        if !is_space(c) {
+            if from is .None { from = .Some(at) }
+        } else if from is .Some(start) {
+            words.push(text[start..at].clone())
+            from = .None
+        }
+    }
+    if from is .Some(start) { words.push(text[start..text.len()].clone()) }
+    words
+}
+
+/// The lines of `text`, each without the `\r` before its `\n`, and none after a final `\n`. A `\r` that
+/// ends the text stays, which `std.text.lines` drops.
+pub fn lines_of(text: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let n = text.len()
+    let start: u64 = 0
+    for i in 0..n {
+        if text.byte(i) == '\n' {
+            let end = if i > start && text.byte(i - 1) == '\r' { i - 1 } else { i }
+            lines.push(text[start..end].clone())
+            start = i + 1
+        }
+    }
+    if start < n { lines.push(text[start..n].clone()) }
+    lines
 }

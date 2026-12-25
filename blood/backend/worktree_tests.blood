@@ -1,0 +1,398 @@
+namespace backend
+
+priv const WT_BRANCH: str = "brigade/sol-0a1b2c"
+
+/// A repo on a run's branch with one commit, standing in for its worktree.
+priv fn on_runs_branch(
+    path: str,
+) -> domain.Worktree needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    init_repo(path, WT_BRANCH)?
+    let _ = git(path, ["commit", "-q", "--allow-empty", "-m", "start"])
+    let base = git(path, ["rev-parse", "HEAD"])
+    domain.Worktree {
+        path: path.clone()
+        branch: WT_BRANCH
+        repo: path.clone()
+        base: base.clone()
+        left_out_uncommitted: false
+        reused: false
+        off_branch: false
+        started_on: .None
+        checkout: path.clone()
+        checkout_head: .Some(base)
+        checkout_branch: .None
+    }
+}
+
+/// A worktree a run made, in a repo of its own.
+priv fn made_worktree(
+    home: str,
+) -> (Settings, domain.Worktree) needs { Files, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, CreateError } {
+    let settings = settings_in(home)
+    let (worktree, _) = create_worktree(settings, repo_in(home)?, run_named("sol-0a1b2c"))?
+    let _ = git(worktree.path, ["commit", "-q", "--allow-empty", "-m", "the run's"])
+    (settings, worktree)
+}
+
+test "work left in an unfinished rebase is committed on the run's branch" {
+    provide { std.sys.Host, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let worktree = on_runs_branch(dir)?
+            let _ = git(dir, ["-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "HEAD"])
+            let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "the agent's"])
+            let agents = git(dir, ["rev-parse", "HEAD"])
+            std.sys.write_text("$dir/left", "uncommitted")?
+
+            let report = finish_worktree(worktree, .Commit { message: "the run's" })
+
+            assert report.worktree is .Committed { .. }
+            assert git(dir, ["branch", "--show-current"]) == WT_BRANCH
+            assert git(dir, ["rev-parse", "HEAD~1"]) == agents
+            assert git(dir, ["show", "HEAD:left"]) == "uncommitted"
+        })?
+    }
+}
+
+test "a detached HEAD with commits off the run's branch is left where it is" {
+    provide { std.sys.Host, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let worktree = on_runs_branch(dir)?
+            let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "the run's own"])
+            let _ = git(dir, ["checkout", "-q", "--detach", "HEAD~1"])
+            let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "detached"])
+            let detached = git(dir, ["rev-parse", "HEAD"])
+            let short = short_sha(detached)
+            let reclaimed = try reclaim_branch(worktree)
+            assert reclaimed == .Err(.OffBranch(domain.OffBranch {
+                commit: short
+                on_branch: .None
+                reason: .DetachedCommits
+            }))
+            assert git(dir, ["rev-parse", "HEAD"]) == detached
+        })?
+    }
+}
+
+test "every variable git knows a repo by is kept from it" {
+    provide { std.sys.Host } {
+        let asked = std.sys.command("git")
+        asked.args = ["rev-parse", "--local-env-vars"]
+        let output = std.sys.Process.run_status(asked)?
+        assert output.status is .Code { code: 0 }
+        let vars = output.stdout.lines().map { name => (name.clone(), "set") }
+        assert vars.contains(("GIT_DIR", "set"))
+        for left in without_repo_vars(domain.Env.from_pairs(vars)).assignments() {
+            assert left == "GIT_CONFIG_COUNT=set" || left == "GIT_CONFIG_PARAMETERS=set"
+        }
+    }
+}
+
+test "a worktree whose branch is gone is still the run's and starts from its HEAD" {
+    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let (settings, worktree) = made_worktree(dir)?
+            let head = git(worktree.path, ["rev-parse", "HEAD"])
+
+            let _ = git(worktree.path, ["branch", "-m", "feature"])
+            let .Some(renamed) = existing_worktree(settings, worktree.path)? else { assert false }
+            assert renamed.branch == worktree.branch
+            assert renamed.base == head
+            assert renamed.off_branch
+            assert renamed.started_on == .Some("feature")
+
+            let _ = git(worktree.path, ["checkout", "-q", "--detach"])
+            let .Some(detached) = existing_worktree(settings, worktree.path)? else { assert false }
+            assert detached.branch == worktree.branch
+            assert detached.base == head
+            assert detached.off_branch
+            assert detached.started_on == .None
+        })?
+    }
+}
+
+test "a worktree git can't read is an error and not a directory like any other" {
+    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let (settings, worktree) = made_worktree(dir)?
+            let beside = std.path.join(settings.worktrees_dir(), "notes")
+            std.sys.Fs.make_dir_all(beside)?
+            assert existing_worktree(settings, beside)? == .None
+
+            std.sys.Fs.rename(worktree.repo, std.path.join(dir, "moved"))?
+            assert (try existing_worktree(settings, worktree.path)).is_err()
+            let cant = (try branchable(worktree.path)).err()
+            assert cant is .Some(.Git(_))
+        })?
+    }
+}
+
+test "a worktree can be continued in while its checkout is on a branch with no commit" {
+    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let (settings, worktree) = made_worktree(dir)?
+            let _ = git(worktree.repo, ["checkout", "-q", "--orphan", "pages"])
+            let .Some(again) = existing_worktree(settings, worktree.path)? else { assert false }
+            assert again.checkout_branch == .Some("pages")
+            assert again.checkout_head == .None
+            assert checkout_change(again) == .None
+        })?
+    }
+}
+
+test "a commit subject is the task's first line of words cut at a word" {
+    assert subject("\n\n  Fix the parser\nmore") == "Fix the parser"
+    assert subject("```\nfn main() {}\n```") == "fn main() {}"
+    assert subject("```diff\n- old\n+ new\n```\napply this") == "apply this"
+    assert subject("  ~~~rust\n  fn main() {}\n  ~~~\nAdd a main function") == "Add a main function"
+    assert subject("~~~\ncode only\n~~~") == "code only"
+    assert subject("~~~md\n```\ninside\n~~~\nProse after") == "Prose after"
+    assert subject("````\n```\nnested\n````\nAfter") == "After"
+    let xs66 = repeat_str("x", 66)
+    assert subject("$xs66 yyyy zzzz more") == "$xs66 yyyy…"
+    assert subject("$xs66 yyyyyy zzzz") == "$xs66…"
+    assert subject(repeat_str("x", 100)) == "${repeat_str("x", 71)}…"
+    assert subject(repeat_str("x", 72)) == repeat_str("x", 72)
+
+    let id = run_named("sol-0a1b2c")
+    let agent = agent_named("sol")
+    let account = account_named("codex")
+    assert commit_message("Fix bug\nmore", id, agent, account) ==
+        "Fix bug\n\nbrigade run sol-0a1b2c: sol on the codex account\n"
+}
+
+priv fn repeat_str(piece: str, times: u64) -> str {
+    let out = ""
+    for _ in 0..times { out.push(piece) }
+    out
+}
+
+test "branchable refuses missing directories, non-repos, empty repos and uncommitted subdirectories" {
+    provide { std.sys.Host, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let missing = std.path.join(dir, "missing")
+            let missing_err = (try branchable(missing)).err()
+            let .Some(.Git(why)) = missing_err else { assert false }
+            assert why.starts_with("git rev-parse failed: ")
+
+            assert (try branchable(dir)).err() == .Some(.NotInARepo { cwd: dir.clone() })
+
+            let repo = "$dir/repo"
+            init_repo(repo, "main")?
+            let resolved_repo = std.sys.Fs.resolve(repo)?
+            assert (try branchable(repo)).err() == .Some(.NoCommit { repo: resolved_repo })
+
+            std.sys.write_text(std.path.join(repo, "a"), "hi")?
+            let _ = git(repo, ["add", "--all"])
+            let _ = git(repo, ["commit", "-q", "-m", "start"])
+
+            let untracked = std.path.join(repo, "untracked")
+            std.sys.Fs.make_dir_all(untracked)?
+            assert (try branchable(untracked)).err() == .Some(.NotInHead { cwd: untracked })
+        })?
+    }
+}
+
+priv layer MissingGit: std.sys.Process needs { std.sys.Process } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        if cmd.program == "git" { fail std.sys.io(.NotFound, cmd.program) }
+        std.sys.Process.run_status(cmd)?
+    }
+    ..
+}
+
+test "a git that isn't installed says so" {
+    provide { std.sys.Host } {
+        let missing = (try output_of(std.sys.command("no-such-git"))).err()
+        assert missing == .Some(GitError { why: "can't run git: No such file or directory (os error 2)" })
+        provide { MissingGit } {
+            in_temp_dir({ dir =>
+                let err = (try branchable(dir)).err()
+                assert err == .Some(.Git("can't run git: No such file or directory (os error 2)"))
+            })?
+        }
+    }
+}
+
+test "checkout_change notices when the user's checkout moves branch or HEAD" {
+    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let (_, worktree) = made_worktree(dir)?
+            assert checkout_change(worktree) == .None
+
+            let before = git(worktree.checkout, ["rev-parse", "HEAD"])
+            let _ = git(worktree.checkout, ["commit", "-q", "--allow-empty", "-m", "moved"])
+            let after = git(worktree.checkout, ["rev-parse", "HEAD"])
+            assert checkout_change(worktree) == .Some(.Head { was: before, now: after })
+
+            let _ = git(worktree.checkout, ["checkout", "-q", "-b", "other"])
+            assert checkout_change(worktree) == .Some(.Branch { was: .Some("main"), now: .Some("other") })
+
+            let _ = git(worktree.checkout, ["checkout", "-q", "--detach"])
+            assert checkout_change(worktree) == .Some(.Branch { was: .Some("main"), now: .None })
+        })?
+    }
+}
+
+test "a failed worktree add cleans up a branch it created and leaves an existing one alone" {
+    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            let repo = repo_in(dir)?
+
+            // Put a file where the worktree directory would go so `worktree add` fails after making the branch.
+            let id_new = run_named("sol-111111")
+            let blocker = std.path.join(std.path.join(settings.worktrees_dir(), "repo"), "$id_new")
+            std.sys.Fs.make_dir_all(std.path.parent(blocker)?)?
+            std.sys.write_text(blocker, "in the way")?
+            let failed_new = (try create_worktree(settings, repo, id_new)).err()
+            let .Some(.Git(why)) = failed_new else { assert false }
+            assert why.starts_with("git worktree add failed: ")
+            assert try_git(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/brigade/sol-111111"]).is_err()
+
+            // When the branch already existed, `worktree add` fails without deleting it.
+            let id_old = run_named("sol-222222")
+            let _ = git(repo, ["branch", "brigade/sol-222222"])
+            let failed_old = (try create_worktree(settings, repo, id_old)).err()
+            assert failed_old is .Some(.Git(_))
+            assert try_git(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/brigade/sol-222222"]).is_ok()
+        })?
+    }
+}
+
+test "uncommitted changes on a detached HEAD with commits are committed there or reported with its commit" {
+    provide { std.sys.Host, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let worktree = on_runs_branch(dir)?
+            let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "the run's own"])
+            let _ = git(dir, ["checkout", "-q", "--detach", "HEAD~1"])
+            let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "detached"])
+            let before = git(dir, ["rev-parse", "HEAD"])
+            std.sys.write_text(std.path.join(dir, "extra"), "more")?
+
+            let report = finish_worktree(worktree, .Commit { message: "save detached" })
+            let now = git(dir, ["rev-parse", "HEAD"])
+            assert now != before
+            assert report.worktree == .OffBranch(domain.OffBranch {
+                commit: short_sha(now)
+                on_branch: .None
+                reason: .DetachedCommits
+            })
+            assert git(dir, ["show", "HEAD:extra"]) == "more"
+
+            // If committing on detached HEAD fails, the error names where HEAD is detached.
+            refuse_commits(dir, "nope")?
+            std.sys.write_text(std.path.join(dir, "extra"), "blocked")?
+            let blocked = finish_worktree(worktree, .Commit { message: "save again" })
+            let .Uncommitted { error } = blocked.worktree else { assert false }
+            assert error.ends_with("; its HEAD is detached at ${short_sha(now)}, with commits that aren't on the branch")
+        })?
+    }
+}
+
+test "uncommitted changes in the way of the run's branch leave the worktree off branch" {
+    provide { std.sys.Host, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let worktree = on_runs_branch(dir)?
+            std.sys.write_text(std.path.join(dir, "f"), "one")?
+            let _ = git(dir, ["add", "--all"])
+            let _ = git(dir, ["commit", "-q", "-m", "one"])
+            let _ = git(dir, ["checkout", "-q", "-b", "other", "HEAD~1"])
+            std.sys.write_text(std.path.join(dir, "f"), "conflict")?
+            let head = git(dir, ["rev-parse", "HEAD"])
+
+            let report = finish_worktree(worktree, .Commit { message: "the run's" })
+            assert report.worktree == .OffBranch(domain.OffBranch {
+                commit: short_sha(head)
+                on_branch: .Some("other")
+                reason: .UncommittedInTheWay
+            })
+            assert std.sys.Fs.read_text(std.path.join(dir, "f"))? == "conflict"
+        })?
+    }
+}
+
+test "paths work through symlinks, quoted git names and sibling directories" {
+    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let real_home = std.path.join(dir, "real-home")
+            let link_home = std.path.join(dir, "link-home")
+            std.sys.Fs.make_dir_all(real_home)?
+            std.sys.Fs.symlink(real_home, link_home)?
+            let settings = settings_in(link_home)
+
+            // A sibling directory sharing the string prefix of worktrees_dir isn't inside it.
+            let sibling = "${settings.worktrees_dir()}-other"
+            std.sys.Fs.make_dir_all(sibling)?
+            let _ = git(sibling, ["init", "-q", "-b", "main"])
+            assert existing_worktree(settings, sibling)? == .None
+
+            // Repo and subdirectory with non-ASCII characters and quotes that git quotes in status.
+            let repo = std.path.join(dir, "café \"repo\"")
+            let sub = std.path.join(repo, "sub café \"q\"")
+            std.sys.Fs.make_dir_all(sub)?
+            init_repo(repo, "main")?
+            std.sys.write_text(std.path.join(sub, "f"), "start")?
+            let _ = git(repo, ["add", "--all"])
+            let _ = git(repo, ["commit", "-q", "-m", "start"])
+
+            let link_sub = std.path.join(dir, "link-sub")
+            std.sys.Fs.symlink(sub, link_sub)?
+
+            let id = run_named("sol-123456")
+            let (worktree, run_cwd) = create_worktree(settings, link_sub, id)?
+            assert !run_cwd.ends_with("/")
+            assert run_cwd == std.path.join(worktree.path, "sub café \"q\"")
+            assert existing_worktree(settings, run_cwd)?.is_some()
+
+            // An untracked file with non-ASCII and quotes is detected and committed.
+            std.sys.write_text(std.path.join(run_cwd, "untracked café \"u\""), "hello")?
+            let report = finish_worktree(worktree, .Commit { message: "add quoted file" })
+            assert report.worktree is .Committed { .. }
+            assert git(worktree.path, ["show", "HEAD:sub café \"q\"/untracked café \"u\""]) == "hello"
+        })?
+    }
+}
+
+test "a failing pre-commit hook stops the commit and leaves changes uncommitted" {
+    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let (settings, worktree) = made_worktree(dir)?
+            refuse_commits(worktree.repo, "hook blocked")?
+
+            std.sys.write_text(std.path.join(worktree.path, "change"), "data")?
+            let report = finish_worktree(worktree, .Commit { message: "blocked" })
+            let .Uncommitted { error } = report.worktree else { assert false }
+            assert error.starts_with("git commit failed: ")
+            assert error.contains("hook blocked")
+            assert existing_worktree(settings, worktree.path)?.is_some()
+        })?
+    }
+}
+
+test "tidy_unrecorded removes clean unrecorded worktrees and keeps dirty or in-use ones" {
+    provide { std.sys.Host, Files, std.sys.Env.Overlay(own_git_config()) } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            let repo = repo_in(dir)?
+
+            let clean_id = run_named("sol-aaaaaa")
+            let (clean_wt, _) = create_worktree(settings, repo, clean_id)?
+            tidy_unrecorded(settings, clean_id, { _ => false })
+            assert path_exists(clean_wt.path)
+            tidy_unrecorded(settings, clean_id, { _ => true })
+            assert !path_exists(clean_wt.path)
+
+            let dirty_id = run_named("sol-bbbbbb")
+            let (dirty_wt, _) = create_worktree(settings, repo, dirty_id)?
+            std.sys.write_text(std.path.join(dirty_wt.path, "left"), "x")?
+            tidy_unrecorded(settings, dirty_id, { _ => true })
+            assert path_exists(dirty_wt.path)
+        })?
+    }
+}
+
+test "short_sha keeps short or non-ASCII boundary inputs intact" {
+    assert short_sha("0123456789abcdef") == "0123456"
+    assert short_sha("abc") == "abc"
+    assert short_sha("123456é") == "123456é"
+}

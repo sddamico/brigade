@@ -4,20 +4,20 @@ priv const NEON: str = "gemini-4-neon"
 
 priv const WEEK_SECS: u64 = 7 * DAY_SECS
 
-priv fn finished(run: str, state: domain.RunStatus) -> domain.EventKind {
+priv fn end_of(run: str, state: domain.RunStatus) -> domain.EventKind {
     .RunFinished { run: run_named(run), agent: agent_named("sol"), account: account_named("codex"), state }
 }
 
 /// Logs that `run` is done.
-priv fn finish_run(settings: Settings, run: str) needs { std.sys.Clock, std.sys.Fs } fails { LogError } {
-    runs_finished(settings, [finished(run, .Done)])?
+priv fn finish_run(settings: Settings, run: str) needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
+    runs_finished(settings, [end_of(run, .Done)])?
 }
 
-priv fn logged(settings: Settings) -> Vec<domain.Event> needs { std.sys.Fs } fails { LogError } {
+priv fn logged(settings: Settings) -> Vec<domain.Event> needs { std.sys.Fs } fails { port.LogError } {
     read_log(settings)?.log.events.clone()
 }
 
-priv fn logged_ids(settings: Settings) -> Vec<u64> needs { std.sys.Fs } fails { LogError } {
+priv fn logged_ids(settings: Settings) -> Vec<u64> needs { std.sys.Fs } fails { port.LogError } {
     logged(settings)?.map { event => event.id }
 }
 
@@ -36,7 +36,7 @@ priv fn old_backoff_hit(id: u64, at: u64) -> str {
 }
 
 /// The limits' events, as the account each is on and whether it hit.
-priv fn limits_logged(settings: Settings) -> Vec<str> needs { std.sys.Fs } fails { LogError } {
+priv fn limits_logged(settings: Settings) -> Vec<str> needs { std.sys.Fs } fails { port.LogError } {
     let told: Vec<str> = []
     for event in logged(settings)? {
         match event.kind {
@@ -56,7 +56,7 @@ priv fn on(scope: domain.Scope) -> str {
 }
 
 /// The data of each `limit_hit` in the log, oldest first, as the log has it.
-priv fn hits(settings: Settings) -> Vec<str> needs { std.sys.Fs } fails { LogError } {
+priv fn hits(settings: Settings) -> Vec<str> needs { std.sys.Fs } fails { port.LogError } {
     let data: Vec<str> = []
     for line in log_text(settings)?.lines() {
         if !line.contains(r#""name":"limit_hit""#) { continue }
@@ -67,7 +67,7 @@ priv fn hits(settings: Settings) -> Vec<str> needs { std.sys.Fs } fails { LogErr
 }
 
 /// Records a backoff limit on agy's gemini-4-neon at 1000, and gives when the backoff runs out.
-priv fn back_off(settings: Settings, at: u64) -> u64 needs { std.sys.Fs } fails { ChangeError } {
+priv fn back_off(settings: Settings, at: u64) -> u64 needs { std.sys.Fs } fails { port.ChangeError } {
     let limit = Update.saved(update_account(settings, agy(), { mut state =>
         state.record_limit(.Model(NEON), "credits too low", .None, at)
     }))?
@@ -78,7 +78,7 @@ priv fn back_off(settings: Settings, at: u64) -> u64 needs { std.sys.Fs } fails 
 }
 
 /// The same, which a run then probes.
-priv fn probe(settings: Settings) -> u64 needs { std.sys.Fs } fails { ChangeError } {
+priv fn probe(settings: Settings) -> u64 needs { std.sys.Fs } fails { port.ChangeError } {
     let ran_out = back_off(settings, 1_000)?
     change_account(settings, "agy", { mut state => state.claim_probe(NEON, run_named("neon-000001"), ran_out) })?
     ran_out
@@ -87,7 +87,7 @@ priv fn probe(settings: Settings) -> u64 needs { std.sys.Fs } fails { ChangeErro
 /// Brings the log up to date at `at` with the built-in roster, whose accounts can all be read.
 priv fn update_log(
     settings: Settings, at: u64, alive: domain.RunId -> bool,
-) needs { std.sys.Fs } fails { LogError } {
+) needs { std.sys.Fs } fails { port.LogError } {
     assert reconcile(settings, built_in_roster(), at, alive)?.is_empty()
 }
 
@@ -310,7 +310,7 @@ test "pruning keeps the newest event, so ids keep counting up" {
             set_clock(1_000 + 8 * 24 * 60 * 60)
             prune_events(settings, WEEK_SECS)?
             let kept = logged(settings)?.map { event => event.kind.clone() }
-            assert kept == [finished("sol-00000b", .Done)]
+            assert kept == [end_of("sol-00000b", .Done)]
             finish_run(settings, "sol-00000c")?
             assert latest_event(settings)? == 3
         })?
@@ -366,7 +366,7 @@ test "a line cut inside a character loses only its own event" {
             // The run already reported adds no line.
             for run in ["sol-00000b", "sol-00000c"] { finish_run(settings, run)? }
             let kinds = logged(settings)?.map { event => event.kind.clone() }
-            assert kinds == ["sol-00000a", "sol-00000b", "sol-00000c"].to_vec().map { run => finished(run, .Done) }
+            assert kinds == ["sol-00000a", "sol-00000b", "sol-00000c"].to_vec().map { run => end_of(run, .Done) }
             assert logged_ids(settings)? == [1, 2, 3]
 
             set_clock(1_000 + 7 * 24 * 60 * 60)
@@ -398,7 +398,7 @@ test "a log that can't be read gets no events" {
     }
 }
 
-priv fn why(e: Option<LogError>) -> str {
+priv fn why(e: Option<port.LogError>) -> str {
     let .Some(error) = e else { return "nothing went wrong" }
     "$error"
 }
@@ -416,8 +416,8 @@ test "a run is reported finished once" {
     provide { std.sys.Host } {
         with_state({ settings =>
             finish_run(settings, "sol-00000a")?
-            runs_finished(settings, [finished("sol-00000a", .Failed)])?
-            assert logged(settings)?.map({ event => event.kind.clone() }) == [finished("sol-00000a", .Done)]
+            runs_finished(settings, [end_of("sol-00000a", .Failed)])?
+            assert logged(settings)?.map({ event => event.kind.clone() }) == [end_of("sol-00000a", .Done)]
         })?
     }
 }

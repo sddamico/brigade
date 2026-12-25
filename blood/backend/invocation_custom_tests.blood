@@ -1,0 +1,77 @@
+namespace backend
+
+priv fn custom_req(effort: Option<domain.Effort>, access: domain.Access, resume: Option<str>) -> Request {
+    Request {
+        harness: .BuiltIn(.Agy)
+        resolved: domain.Resolved { model: "muse-2", env: [], args: [] }
+        effort
+        access
+        cwd: "/w"
+        resume: resume.clone()
+        task: "do it"
+        worktree: .None
+    }
+}
+
+priv fn custom_parsed(output: domain.OutputSpec, stdout: str, stderr: str, succeeded: bool) -> Parsed needs { Calendar } {
+    let out = Output { stdout: stdout.clone(), stderr: stderr.clone(), last_message: .None, succeeded }
+    parse(.Custom(inv_muse(output)), out, 0, .None)
+}
+
+priv fn custom_test_limited(message: str) -> Result<Reply, ParseFailure> {
+    .Err(.Limited(HarnessLimit { message: message.clone(), scope: .Model, resets_at: .None }))
+}
+
+priv fn custom_test_reply(message: str) -> Result<Reply, ParseFailure> { .Ok(Reply { message: message.clone() }) }
+
+test "a custom harness's command line is built from its templates" {
+    let h = inv_muse(.Json(inv_pointers()))
+    let req = custom_req(.Some(.High), .ReadOnly, .Some("s-1"))
+    assert custom_args(h, req, "do it") == ["exec", "--model", "muse-2", "--effort=high", "--read-only", "--resume", "s-1"]
+    assert !custom_prompt_in_args(h)
+
+    let by_arg = inv_muse(.Json(inv_pointers()))
+    by_arg.args.push("--prompt={prompt}")
+    let fresh = custom_req(.None, .Write, .None)
+    assert custom_args(by_arg, fresh, "do it") == ["exec", "--model", "muse-2", "--prompt=do it", "--yolo"]
+    assert custom_prompt_in_args(by_arg)
+}
+
+test "a prompt in an argument keeps braces that look like placeholders" {
+    let h = inv_muse(.Json(inv_pointers()))
+    h.args.push("--prompt={prompt}")
+    let req = custom_req(.None, .Write, .None)
+    let line = custom_args(h, req, r#"print f"{cwd} {session} {model}""#)
+    assert line[3] == r#"--prompt=print f"{cwd} {session} {model}""#
+}
+
+test "a custom harness's replies, errors and limits are read" {
+    provide { Calendar } {
+        let json: domain.OutputSpec = .Json(inv_pointers())
+        let done = custom_parsed(json, r#"{"result":"done\n","session_id":"s-1"}"#, "", true)
+        assert done.result == custom_test_reply("done")
+        assert done.session == .Some("s-1")
+        assert custom_parsed(json, r#"{"error":"you hit your usage limit"}"#, "", false).result ==
+            custom_test_limited("you hit your usage limit")
+        assert custom_parsed(json, r#"{"error":"bad model"}"#, "", false).result ==
+            .Err(.Reported("bad model"))
+        assert custom_parsed(json, "not json", "", false).result is .Err(.NoResult(_))
+
+        let jsonl: domain.OutputSpec = .Jsonl(inv_pointers())
+        let stream = "{\"session_id\":\"s-1\"}\n{\"result\":\"partial\"}\nnoise\n{\"result\":\"final\"}\n"
+        let done_jsonl = custom_parsed(jsonl, stream, "", true)
+        assert done_jsonl.result == custom_test_reply("final")
+        assert done_jsonl.session == .Some("s-1")
+
+        assert custom_parsed(json, "", "fatal: you hit your usage limit\n", false).result ==
+            custom_test_limited("fatal: you hit your usage limit")
+        assert custom_parsed(jsonl, "", "warming up\nyou hit your usage limit\n", false).result ==
+            custom_test_limited("you hit your usage limit")
+
+        let text: domain.OutputSpec = .Text { limit_signs: ["usage limit"] }
+        assert custom_parsed(text, "hello\n", "", true).result == custom_test_reply("hello")
+        assert custom_parsed(text, "", "warming up\nyou hit your usage limit\n", false).result ==
+            custom_test_limited("you hit your usage limit")
+        assert custom_parsed(text, "half", "boom", false).result is .Err(.NoResult(_))
+    }
+}

@@ -6,6 +6,9 @@ fn with_state<R>(check: Settings -> R fails E) -> R needs { std.sys.Env, std.sys
     in_temp_dir({ dir => check(settings_in(dir))? })?
 }
 
+/// The machine, on a clock the test sets.
+layer OnSetClock = { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test }
+
 /// Sets the clock to `secs` since the epoch.
 fn set_clock(secs: i64) needs { std.sys.Clock.TestControl } {
     std.sys.Clock.Test.reset()
@@ -27,7 +30,7 @@ fn has_ended(_run: domain.RunId) -> bool { false }
 /// Changes the state of `account`.
 fn change_account(
     settings: Settings, account: str, change: |mut domain.AccountState| -> (),
-) needs { std.sys.Fs } fails { ChangeError } {
+) needs { std.sys.Fs } fails { port.ChangeError } {
     Update.saved(update_account(settings, account_named(account), change))?
 }
 
@@ -35,4 +38,142 @@ fn chmod(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .WriteOnly)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.set_file_mode(fd, mode)?
+}
+
+/// The built-in roster's route for neon.
+fn neon() -> domain.RunRoute {
+    let roster = built_in_roster()
+    let agent = roster.find_agent("neon") catch { _ => assert false }
+    let route = agent.routes.first
+    let .Some(account) = roster.account(route.account) else { assert false }
+    domain.RunRoute.of(domain.PlannedRoute { model: route.model.clone(), route }, account)
+}
+
+/// A read-only run `id` on `routes`, that hasn't run yet.
+fn run_on(id: domain.RunId, routes: Vec<domain.RunRoute>) -> domain.Run {
+    domain.Run {
+        id: id.clone()
+        routes: routes.clone()
+        current: 0
+        asked_model: .None
+        asked_effort: .None
+        access: .ReadOnly
+        cwd: "/"
+        worktree: .None
+        resume: .None
+        depth: 1
+        started_at: 0
+        fell_back_from: []
+        waited: .None
+        harness_session: .None
+        wait: false
+    }
+}
+
+fn go() -> port.Task {
+    let .Some(task) = port.Task.of("go") else { assert false }
+    task
+}
+
+/// A run brigade accepted on `routes` now, waiting for a slot, with this test's process standing in as
+/// its worker.
+fn waiting_run_on(
+    settings: Settings, routes: Vec<domain.RunRoute>,
+) -> (domain.RunId, RunDir) needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
+    let allocated = allocate_run(settings, routes[0].agent)?
+    let run = run_on(allocated.0, routes)
+    run.started_at = now()
+    allocated.1.write_request(run, go())?
+    allocated.1.write_pid(std.os.current_pid().to_i32())?
+    allocated
+}
+
+/// The same, on neon's route.
+fn waiting_run(settings: Settings) -> RunDir needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
+    waiting_run_on(settings, [neon()])?.1.clone()
+}
+
+/// An environment that keeps this machine's own git config from a test's repos.
+fn own_git_config() -> std.sys.EnvPatch { env_patch([("GIT_CONFIG_NOSYSTEM", "1"), ("GIT_CONFIG_GLOBAL", "/dev/null")]) }
+
+fn env_patch(vars: Vec<(str, str)>) -> std.sys.EnvPatch {
+    let patch = std.sys.EnvPatch.new()
+    for (name, value) in vars { patch = patch.set(name, value) catch { _ => assert false } }
+    patch
+}
+
+/// What git prints for `args` in `dir`, trimmed, or what it says when it refuses.
+fn try_git(dir: str, args: Vec<str>) -> Result<str, str> needs { std.sys.Env, std.sys.Process } {
+    let command = git_command(dir, args)
+    command.env = .Some(without_repo_vars(environment()).with([
+        ("GIT_CONFIG_NOSYSTEM", "1")
+        ("GIT_CONFIG_GLOBAL", "/dev/null")
+    ]).assignments())
+    let output = std.sys.Process.run_status(command) catch { e => return .Err(in_words(e)) }
+    if output.status is .Code { code: 0 } {
+        .Ok(domain.trimmed_end(output.stdout))
+    } else {
+        .Err(domain.trimmed_end(output.stderr))
+    }
+}
+
+/// What git prints for `args` in `dir`, which it can't refuse.
+fn git(dir: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } {
+    match try_git(dir, args) {
+        .Ok(printed) => printed
+        .Err(refusal) => {
+            assert refusal == ""
+            ""
+        }
+    }
+}
+
+/// Makes the directory `path` a repo with no commit yet, on `branch`. brigade's own git commits in it
+/// too, as someone made up, with no hooks and nothing of the user's.
+fn init_repo(
+    path: str, branch: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    std.sys.Fs.make_dir_all(path)?
+    let _ = git(path, ["init", "--quiet", "-b", branch.clone()])
+    let file = "$path/.git/config"
+    let config = std.sys.Fs.read_text(file)?
+    std.sys.write_text(file, "$config$REPO_CONFIG")?
+}
+
+const REPO_CONFIG: str = """
+[user]
+    name = t
+    email = t@example.com
+[commit]
+    gpgsign = false
+[core]
+    hooksPath = /dev/null
+    excludesFile = /dev/null
+    editor = true
+    fsync = none
+[gc]
+    auto = 0
+"""
+
+/// A repo in `dir`, on main, with one commit, which has `file.txt` in it.
+fn repo_in(
+    dir: str,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let repo = "$dir/repo"
+    init_repo(repo, "main")?
+    std.sys.write_text("$repo/file.txt", "v1\n")?
+    let _ = git(repo, ["add", "--all"])
+    let _ = git(repo, ["commit", "--quiet", "-m", "start"])
+    std.sys.Fs.resolve(repo)?
+}
+
+/// Makes the hooks of the repo at `path` refuse every commit, saying `why`.
+fn refuse_commits(
+    path: str, why: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let hooks = "$path/.git/refusing"
+    std.sys.Fs.make_dir_all(hooks)?
+    std.sys.write_text("$hooks/pre-commit", "#!/bin/sh\necho '$why' >&2\nexit 1\n")?
+    chmod("$hooks/pre-commit", 0o755)?
+    let _ = git(path, ["config", "core.hooksPath", hooks])
 }

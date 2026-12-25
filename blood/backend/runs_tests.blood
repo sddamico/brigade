@@ -1,0 +1,473 @@
+namespace backend
+
+priv fn new_run(cwd: str) -> port.NewRun {
+    port.NewRun {
+        agent: agent_named("neon")
+        routes: [neon()]
+        asked_model: .None
+        asked_effort: .None
+        access: .Write
+        cwd: cwd.clone()
+        worktree: false
+        resume: .None
+        wait: false
+    }
+}
+
+/// The pid of a process that has come and gone.
+priv fn dead_pid() -> i32 needs { std.sys.Process, std.sys.ProcSys } fails { std.sys.IoError, std.os.Errno } {
+    let pid = start(std.sys.command("true"))?
+    let _ = wait_for(pid)?
+    pid
+}
+
+priv fn overwrite(run: RunDir, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(run.file(name), text)?
+}
+
+priv fn said(why: str) -> domain.Outcome { .Failed(.Said(why.clone())) }
+
+/// A write run in a worktree at `path` that isn't there, whose worker is gone.
+priv fn worktree_run(settings: Settings, path: str) -> RunDir needs {
+    std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.ProcSys
+} fails { FileFault, std.sys.IoError, std.os.Errno } {
+    let allocated = allocate_run(settings, agent_named("neon"))?
+    let run = run_on(allocated.0, [neon()])
+    run.access = .Write
+    run.worktree = .Some(domain.Worktree {
+        path: path.clone()
+        branch: "brigade/${run.id}"
+        repo: path.clone()
+        base: "0000000"
+        left_out_uncommitted: false
+        reused: false
+        off_branch: false
+        started_on: .None
+        checkout: path.clone()
+        checkout_head: .Some("0000000")
+        checkout_branch: .Some("main")
+    })
+    allocated.1.write_request(run, go())?
+    allocated.1.write_pid(dead_pid()?)?
+    allocated.1.clone()
+}
+
+test "a run whose worker can't start leaves no run and no worktree" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            let new = new_run(repo_in(dir)?)
+            new.worktree = true
+            let warnings: Vec<port.Warning> = []
+            let started = try start_with(settings, new, go(), { _run, _dir, move held =>
+                FileLock.release(move held)
+                .Err(FileFault { why: "can't start the worker: out of processes" })
+            }, mut warnings)
+            assert started.err() == .Some(.Worker("can't start the worker: out of processes"))
+            assert std.sys.Fs.list(settings.runs_dir())?.is_empty()
+            assert git(new.cwd, ["worktree", "list"]).lines().len() == 1
+            assert git(new.cwd, ["branch", "--list", "brigade/*"]) == ""
+        })?
+    }
+}
+
+test "a worker that can't be recorded is stopped" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        with_state({ settings =>
+            let warnings: Vec<port.Warning> = []
+            let worker: i32 = 0
+            let started = try start_with(settings, new_run(settings.home), go(), { _run, dir, move held =>
+                FileLock.release(move held)
+                worker = start(sh("exec sleep 30")) catch { _ => assert false }
+                // Its pid can't be written now.
+                std.sys.Fs.remove_tree(dir.path) catch { _ => assert false }
+                .Ok(worker)
+            }, mut warnings)
+            assert started.is_err()
+            assert !is_alive(worker)
+            assert warnings.is_empty()
+        })?
+    }
+}
+
+test "a run whose starter died before it got a worker is lost, and a cancel reaps it" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        with_state({ settings =>
+            set_clock(1_000)
+            let run = waiting_run(settings)?
+            std.sys.Fs.remove(run.file("pid"))?
+            // Its starter may still be recording its worker.
+            assert run.state() == .Waiting
+
+            set_clock(1_031)
+            assert run.state() == .Lost
+            let warnings: Vec<port.Warning> = []
+            assert run.cancel(.User, 1, mut warnings)? == .Stopped(.Failed(.NeverStarted))
+        })?
+    }
+}
+
+test "a second reaper leaves what the first one recorded" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        with_state({ settings =>
+            let run = worktree_run(settings, "${settings.home}/gone")?
+            // The first reaper removed the worktree, and recorded that and the outcome.
+            let removed = domain.WorktreeReport { worktree: .Removed, agent_branch: .None, checkout_changed: .None }
+            overwrite(run, "worktree.json", stored.write_worktree_report(removed))?
+            let warnings: Vec<port.Warning> = []
+            let failed = said("brigade's worker process died before the run finished")
+            run.write_outcome(failed, mut warnings)?
+
+            assert run.reap_lost(mut warnings)? == failed
+            assert run.worktree_report()? == .Some(removed)
+        })?
+    }
+}
+
+test "reaping a run keeps what its worker recorded of its worktree" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        with_state({ settings =>
+            let run = worktree_run(settings, "${settings.home}/gone")?
+            // Its worker committed the work, and died before it recorded an outcome.
+            let committed = domain.WorktreeReport {
+                worktree: .Committed { commit: "20ff84b" }, agent_branch: .None, checkout_changed: .None
+            }
+            overwrite(run, "worktree.json", stored.write_worktree_report(committed))?
+            let warnings: Vec<port.Warning> = []
+            assert run.reap_lost(mut warnings)? == .Failed(.WorkerDied(.Stopped(0)))
+            assert run.worktree_report()? == .Some(committed)
+        })?
+    }
+}
+
+test "an outcome that can't be read is reported as that, and left as it is" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        with_state({ settings =>
+            let run = waiting_run(settings)?
+            run.write_pid(dead_pid()?)?
+            let half = r#"{"status": "done", "mess"#
+            overwrite(run, "result.json", half)?
+
+            let warnings: Vec<port.Warning> = []
+            let state = run.wait(.None, { => false }, mut warnings)
+            let .Finished(.Failed(.UnreadableFile(error))) = state else { assert false }
+            assert error.path == run.file("result.json")
+            assert prune_runs(settings, port.KEEP_RUNS_SECS, .None, mut warnings) == 0
+            assert std.sys.Fs.read_text(run.file("result.json"))? == half
+        })?
+    }
+}
+
+test "a cancel whose reason can't be read still cancels" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let run = waiting_run(settings)?
+            let warnings: Vec<port.Warning> = []
+            assert run.cancel_reason(mut warnings) == .None
+            assert warnings.is_empty()
+            overwrite(run, "cancel", "")?
+            assert run.cancel_reason(mut warnings) == .Some(.User)
+            assert warnings.len() == 1
+        })?
+    }
+}
+
+test "a run whose worker's pid can't be read isn't taken for lost" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        with_state({ settings =>
+            set_clock(1_000)
+            let run = waiting_run(settings)?
+            overwrite(run, "pid", "")?
+            set_clock(1_031)
+            assert run.state() == .Waiting
+        })?
+    }
+}
+
+test "a reap that can't read the harness's pid says it may still be running" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        with_state({ settings =>
+            let run = waiting_run(settings)?
+            run.write_pid(dead_pid()?)?
+            overwrite(run, "harness.pid", "")?
+            let warnings: Vec<port.Warning> = []
+            let outcome = run.reap_lost(mut warnings)?
+            let .Failed(.WorkerDied(.CantStop { error })) = outcome else { assert false }
+            assert error.starts_with("can't read ${run.file("harness.pid")}: ")
+        })?
+    }
+}
+
+test "a reap stops what the harness left running, and says how many processes that was" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        with_state({ settings =>
+            let run = waiting_run(settings)?
+            run.write_pid(dead_pid()?)?
+            let harness = start(sh("exec sleep 30"))?
+            defer finish(harness)
+            run.save_harness(harness)?
+            run.save_tree(Tree.of(harness)?)?
+            let warnings: Vec<port.Warning> = []
+            assert run.reap_lost(mut warnings)? == .Failed(.WorkerDied(.Stopped(1)))
+            let ended = wait_for(harness)?
+            assert ended == .Signal { number: 9 }
+            assert warnings.is_empty()
+        })?
+    }
+}
+
+test "a cancel doesn't reap a worker that is still alive" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        with_state({ settings =>
+            // Its worker is alive but slow to stop, as when it's tidying a large worktree.
+            let run = waiting_run(settings)?
+            run.take_slot(run.run()?)?
+            assert run.state() == .Running
+            let warnings: Vec<port.Warning> = []
+            assert run.cancel(.User, 1, mut warnings)? == .StillStopping
+            // The worker records the outcome itself, and has the request.
+            assert run.outcome() == .None
+            assert run.cancel_reason(mut warnings) == .Some(.User)
+        })?
+    }
+}
+
+test "a run is listed on the route it took, and not the one before" {
+    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+        with_state({ settings =>
+            let routes: Vec<domain.RunRoute> = []
+            for account in ["claude", "claude-work"] {
+                let route = neon()
+                route.account = account_named(account)
+                routes.push(route)
+            }
+            for _ in 0..50 {
+                let dir = waiting_run_on(settings, routes)?.1.clone()
+                let took = dir.run()?
+                took.switch(1, [])
+                // One takes the slot while the other looks until it sees the run running.
+                let seen = std.tasks.par_map(["take", "look"].to_vec(), { part =>
+                    if part == "take" {
+                        return if (try dir.take_slot(took)).is_ok() { "took it" } else { "couldn't" }
+                    }
+                    for _ in 0..100_000 {
+                        for found in list_runs(settings) {
+                            if found.state == .Running { return "${found.run.route().account}" }
+                        }
+                    }
+                    "never ran"
+                })
+                assert seen == ["took it", "claude-work"].to_vec()
+                assert dir.delete()
+            }
+        })?
+    }
+}
+
+test "a record from another version is reported as that, not as missing" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let made = waiting_run_on(settings, [neon()])?
+            let id = made.0
+            let dir = made.1
+            assert open_run(settings, id)?.0.id == id
+
+            let text = std.sys.Fs.read_text(dir.file("run.json"))?
+            assert text.contains("\"version\": 2,")
+            overwrite(dir, "run.json", text.replace("\"version\": 2,", "\"version\": 3,"))?
+            assert (try open_run(settings, id)).err() == .Some(.OtherVersion { run: "$id" })
+            // Records from before the version field have none.
+            overwrite(dir, "run.json", text.replace("\"version\": 2,", ""))?
+            assert (try open_run(settings, id)).err() == .Some(.OtherVersion { run: "$id" })
+            let other = (try open_run(settings, run_named("neon-000000"))).err()
+            assert other == .Some(.NoSuchRun { run: "neon-000000" })
+        })?
+    }
+}
+
+test "a record that can't be read is unreadable, not missing" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        with_state({ settings =>
+            let made = waiting_run_on(settings, [neon()])?
+            let file = made.1.file("run.json")
+            std.sys.Fs.remove(file)?
+            std.sys.Fs.make_dir_all(file)?
+            let refused = (try open_run(settings, made.0)).err()
+            assert refused == .Some(.Unreadable { run: "${made.0}", error: "Is a directory (os error 21)" })
+            assert list_runs(settings).is_empty()
+        })?
+    }
+}
+
+test "a lease lapses once nobody renewed it for its length" {
+    provide { OnSetClock } {
+        with_state({ settings =>
+            set_clock(1_000)
+            let run = waiting_run(settings)?
+            set_clock(1_090)
+            assert !run.lease_lapsed(90)
+            set_clock(1_091)
+            assert run.lease_lapsed(90)
+            run.renew_lease()?
+            assert !run.lease_lapsed(90)
+        })?
+    }
+}
+
+test "a lease renewed after the clock stepped back counts as fresh" {
+    provide { OnSetClock } {
+        with_state({ settings =>
+            set_clock(10_000)
+            let run = waiting_run(settings)?
+            set_clock(6_400)
+            assert !run.lease_lapsed(90)
+            // Its length runs from the step, not from the renewal ahead of it.
+            set_clock(6_491)
+            assert run.lease_lapsed(90)
+        })?
+    }
+}
+
+test "a run is kept alive until it ends" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        with_state({ settings =>
+            set_clock(1_000)
+            let run = waiting_run(settings)?
+            let warnings: Vec<port.Warning> = []
+            for look: i64 in 1..=3 {
+                set_clock(1_000 + look * 90)
+                let kept = run.keep_alive(run.state(), mut warnings)
+                assert kept.state == .Waiting
+                assert kept.error == .None
+            }
+            set_clock(1_360)
+            // Each look renewed it.
+            assert !run.lease_lapsed(90)
+
+            run.write_pid(dead_pid()?)?
+            let kept = run.keep_alive(run.state(), mut warnings)
+            assert kept.state == .Finished(.Failed(.WorkerDied(.Stopped(0))))
+            assert kept.error == .None
+            assert warnings.is_empty()
+        })?
+    }
+}
+
+test "whoever holds a run logs the end its worker didn't, once" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        with_state({ settings =>
+            let run = waiting_run(settings)?
+            // Its worker recorded this and was killed before it logged it.
+            let done: domain.Outcome = .Done { session: .None, message: "all done" }
+            overwrite(run, "result.json", stored.write_outcome(done))?
+            let warnings: Vec<port.Warning> = []
+            for _ in 0..2 {
+                assert run.wait(.None, { => false }, mut warnings) == .Finished(done.clone())
+                assert read_log(settings)?.log.events.len() == 1
+            }
+        })?
+    }
+}
+
+test "a run that's still going is given back once the wait is over" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        with_state({ settings =>
+            let run = waiting_run(settings)?
+            let warnings: Vec<port.Warning> = []
+            let from = std.sys.Clock.now()
+            assert run.wait(.Some(10), { => false }, mut warnings) == .Waiting
+            assert (std.sys.Clock.now() - from) / SECOND == 10
+            assert run.wait(.None, { => true }, mut warnings) == .Waiting
+        })?
+    }
+}
+
+test "finished runs older than a week are pruned, and younger ones kept" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        with_state({ settings =>
+            let warnings: Vec<port.Warning> = []
+            set_clock(1_000_000)
+            let old = waiting_run(settings)?
+            old.write_outcome(said("no"), mut warnings)?
+            let going = waiting_run(settings)?
+            set_clock(1_000_000 + 24 * 60 * 60)
+            let young = waiting_run(settings)?
+            young.write_outcome(said("no"), mut warnings)?
+
+            set_clock(1_000_000 + 7 * 24 * 60 * 60)
+            assert prune_runs(settings, port.KEEP_RUNS_SECS, .None, mut warnings) == 1
+            assert !is_there(old.path)
+            assert is_there(young.path)
+            // A run still waiting is never pruned.
+            assert is_there(going.path)
+        })?
+    }
+}
+
+test "a run directory left without a record goes once a finished run would" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        with_state({ settings =>
+            let warnings: Vec<port.Warning> = []
+            let starting = allocate_run(settings, agent_named("neon"))?.1.clone()
+            let made = std.sys.Fs.stat(starting.path)?.modified.ns / 1_000_000_000
+            let week: i64 = 7 * 24 * 60 * 60
+            // Its starter may still be checking out a large worktree, whatever a prune was asked to keep.
+            set_clock(made + week)
+            assert prune_runs(settings, 0, .None, mut warnings) == 0
+            assert is_there(starting.path)
+            set_clock(made + week + 1)
+            assert prune_runs(settings, port.KEEP_RUNS_SECS, .None, mut warnings) == 1
+            assert !is_there(starting.path)
+        })?
+    }
+}
+
+test "a prune drops an unreadable run once its worker is gone" {
+    provide { std.sys.Host, std.sys.ProcSys } {
+        with_state({ settings =>
+            let gone = waiting_run(settings)?
+            gone.write_pid(dead_pid()?)?
+            let going = waiting_run(settings)?
+            for run in [gone.clone(), going.clone()] {
+                overwrite(run, "run.json", r#"{"id": "neon-1", "agent": {}}"#)?
+            }
+            let starting = allocate_run(settings, agent_named("neon"))?.1.clone()
+
+            let warnings: Vec<port.Warning> = []
+            assert prune_runs(settings, port.KEEP_RUNS_SECS, .None, mut warnings) == 1
+            assert !is_there(gone.path)
+            // One's worker is still running, and the other has no record yet.
+            assert is_there(going.path)
+            assert is_there(starting.path)
+        })?
+    }
+}
+
+test "a run directory that can't be made is an error, not an id to try again" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let name = ""
+            for _ in 0..300 { name.push("n") }
+            assert (try allocate_run(settings, agent_named(name))).is_err()
+        })?
+    }
+}
+
+test "an attempt's logs are kept, numbered, when another starts" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let run = waiting_run(settings)?
+            let warnings: Vec<port.Warning> = []
+            for attempt in ["first", "second"] {
+                let logs = run.fresh_harness_logs(mut warnings)
+                assert !is_there(logs.stdout)
+                std.sys.write_text(logs.stdout, attempt)?
+                std.sys.write_text(logs.stderr, attempt)?
+            }
+            let _ = run.fresh_harness_logs(mut warnings)
+            assert std.sys.Fs.read_text(run.file("stdout.1.log"))? == "first"
+            assert std.sys.Fs.read_text(run.file("stderr.2.log"))? == "second"
+            assert warnings.is_empty()
+        })?
+    }
+}

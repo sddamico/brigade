@@ -1,0 +1,33 @@
+// The log a run's worker keeps in the run's directory. Its stderr goes there too.
+namespace backend
+
+pub service WorkerLog {
+    /// Writes one line, after the local time it was written.
+    fn note(line: str);
+    /// Writes what brigade couldn't do, and then why an account's state couldn't be changed.
+    fn note_unchanged(what: str, error: port.ChangeError);
+}
+
+/// Keeps the log in the file `path`.
+layer WorkerLog.InFile(path: str): WorkerLog needs { Calendar, port.Wording, std.sys.Clock, std.sys.Fs } {
+    fn note(line: str) {
+        // There's nowhere left to say that the log can't be written, and a run mustn't end over it.
+        let _ = (try append(path, log_line(line, now()))).is_ok()
+    }
+    fn note_unchanged(what: str, error: port.ChangeError) {
+        let _ = (try append(path, log_line("$what: ${port.Wording.unchanged(error)}", now()))).is_ok()
+    }
+}
+
+fn log_line(line: str, at: u64) -> str needs { Calendar } { "${local_timestamp(at)} $line\n" }
+
+fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+/// Writes each of `warnings` in the log.
+fn note_all(warnings: Vec<port.Warning>) needs { WorkerLog } {
+    for warning in warnings { WorkerLog.note("$warning") }
+}

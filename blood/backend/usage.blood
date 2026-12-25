@@ -1,0 +1,397 @@
+// Reads an account's quotas from its harness without spending a run: Claude Code's `/usage`, `agy
+// usage` and the Codex app server's rate limits. They count every session on the account, not just
+// brigade's.
+namespace backend
+
+priv const READ_TIMEOUT: u64 = 60 * SECOND
+
+/// Who a read asks, by the program it runs for it.
+@derive(std.Eq)
+pub enum Asked {
+    /// A harness, for its account's usage.
+    Harness(str),
+    /// The model server at this URL, for the models it lists.
+    ModelServer(str),
+}
+
+impl std.Show for Asked {
+    fn show(x: Asked, mut out: str) {
+        match x {
+            .Harness(program) => out.push("`$program`")
+            .ModelServer(url) => out.push("`curl $url`")
+        }
+    }
+}
+
+/// Why an account's quotas or a server's models couldn't be read.
+@derive(std.Eq)
+pub enum ReadError {
+    /// The read was never tried.
+    Unset(domain.UnsetVar),
+    NotStarted { asked: Asked, error: str },
+    TimedOut { asked: Asked, after: u64 },
+    /// The program exited without what it was asked for.
+    Failed { asked: Asked, stderr: str },
+    /// Claude Code printed no usage windows, as it does for a login with no subscription, or none
+    /// at all.
+    NoWindows,
+    AgyNotJson,
+    NoAgyGroups,
+    /// This one of agy's model groups doesn't say which models it covers.
+    UnnamedAgyModels { group: str },
+    /// The Codex app server exited without a reply, and without saying why.
+    NoCodexReply,
+    /// The Codex app server replied with this error, formatted as JSON.
+    CodexRefused(str),
+    NoCodexLimits,
+    ModelsNotJson { url: str },
+    NoModels { url: str },
+}
+
+impl std.Show for ReadError {
+    fn show(x: ReadError, mut out: str) {
+        match x {
+            .Unset(unset) => out.push("$unset")
+            .NotStarted { asked, error } => out.push("can't run $asked: $error")
+            .TimedOut { asked, after } => {
+                let what = match asked {
+                    .Harness(_) => "report usage"
+                    .ModelServer(_) => "list models"
+                }
+                out.push("$asked didn't $what within ${after / SECOND}s")
+            }
+            .Failed { asked, stderr } => {
+                let said = last_nonempty_line(stderr) ?? "no output"
+                out.push("$asked failed: $said")
+            }
+            .NoWindows => out.push(
+                "Claude Code's /usage reported no usage windows; is the account logged in to a subscription?"
+            )
+            .AgyNotJson => out.push("agy didn't print its usage as JSON")
+            .NoAgyGroups => out.push("agy's usage has no model groups")
+            .UnnamedAgyModels { group } => out.push(
+                "agy's usage doesn't say which models its group `$group` covers"
+            )
+            .NoCodexReply => out.push("the Codex app server didn't report rate limits")
+            .CodexRefused(error) => out.push("the Codex app server said: $error")
+            .NoCodexLimits => out.push("the Codex app server's reply has no rate limits")
+            .ModelsNotJson { url } => out.push("$url didn't list models as JSON")
+            .NoModels { url } => out.push("$url listed no models")
+        }
+    }
+}
+
+priv fn last_nonempty_line(text: str) -> Option<str> {
+    let lines = domain.lines_of(text)
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let trimmed = domain.trimmed(lines[i])
+        if !trimmed.is_empty() { return .Some(trimmed) }
+    }
+    .None
+}
+
+/// The harness an account's quotas can be read from: its own, when that's a built-in one. A custom
+/// harness has no way to report usage.
+priv fn readable_harness(account: domain.Account) -> Option<domain.BuiltIn> {
+    match account.harness {
+        .Some(.BuiltIn(harness)) => .Some(harness)
+        .Some(.Custom(_)) | .None => .None
+    }
+}
+
+/// The account's quotas as its harness reports them now, or None for an account whose harness
+/// reports none. The models they cover are named as the roster's runs on the account name them,
+/// where one is the same model. Reset times are read in the machine's zone.
+pub fn read_usage(
+    settings: Settings, roster: domain.Roster, account: domain.Account, now: u64,
+) -> Option<Result<Vec<domain.Quota>, ReadError>> needs { Calendar, std.sys.Clock, std.sys.Env, std.sys.ProcSys, std.sys.Process } {
+    let harness = readable_harness(account)?
+    let resolved = match try account.resolve(settings.env) {
+        .Ok(r) => r
+        .Err(e) => return .Some(.Err(.Unset(e)))
+    }
+    let quotas = match try harness_quotas(harness, resolved.env, resolved.args, settings.local_zone, now) {
+        .Ok(qs) => qs
+        .Err(e) => return .Some(.Err(e))
+    }
+    let model_ids = roster.model_ids(account, settings.env)
+    let named: Vec<domain.Quota> = []
+    for quota in quotas { named.push(quota.naming_models_by(model_ids)) }
+    .Some(.Ok(named))
+}
+
+/// `program` with `extra` set over this process's environment.
+priv fn command_with_env(
+    program: str, args: Vec<str>, extra: Vec<(str, str)>,
+) -> std.sys.Command needs { std.sys.Env } {
+    let command = std.sys.command(program)
+    command.args = args.clone()
+    command.env = .Some(environment().with(extra).assignments())
+    command
+}
+
+priv fn harness_quotas(
+    harness: domain.BuiltIn, env: Vec<(str, str)>, args: Vec<str>, local_zone: Option<str>, now: u64,
+) -> Vec<domain.Quota> needs { Calendar, std.sys.Clock, std.sys.Env, std.sys.ProcSys, std.sys.Process } fails { ReadError } {
+    let program = harness.name()
+    let asked = Asked.Harness(program.clone())
+    match harness {
+        .Claude => {
+            let full_args: Vec<str> = ["-p", "/usage"]
+            full_args.append_cloned(args)
+            let command = command_with_env(program, full_args, env)
+            let quotas = claude_quotas(usage_output(command, asked, READ_TIMEOUT)?, local_zone, now)
+            if quotas.is_empty() { fail ReadError.NoWindows }
+            quotas
+        }
+        .Agy => {
+            let first_args: Vec<str> = ["usage", "--output-format", "json"]
+            first_args.append_cloned(args)
+            let first = command_with_env(program, first_args, env)
+            let out = match try usage_output(first, asked, READ_TIMEOUT) {
+                // agy before 1.5.22 has no usage subcommand, only the /usage command in print mode,
+                // which prints the same.
+                .Err(.Failed { stderr, .. }) if stderr.contains("unexpected argument \"usage\"") => {
+                    let fallback_args: Vec<str> = ["--print=/usage", "--output-format", "json"]
+                    fallback_args.append_cloned(args)
+                    let fallback = command_with_env(program, fallback_args, env)
+                    usage_output(fallback, asked, READ_TIMEOUT)?
+                }
+                .Err(e) => fail e
+                .Ok(text) => text
+            }
+            agy_quotas(out)?
+        }
+        .Codex => {
+            let full_args: Vec<str> = ["app-server"]
+            full_args.append_cloned(args)
+            let server = command_with_env(program, full_args, env)
+            codex_quotas(codex_rate_limits(server, READ_TIMEOUT)?)?
+        }
+    }
+}
+
+/// The models an OpenAI-compatible server lists at `url` (`/v1/models`), which for a local server
+/// is what it has loaded.
+pub fn served_models(
+    account: domain.AccountName, url: str, env: domain.Env,
+) -> Vec<str> needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { ReadError } {
+    let expanded = domain.NeededBy.ModelsUrl(account.clone()).expand(url, env) catch {
+        e => fail ReadError.Unset(e)
+    }
+    listed_models(expanded)?
+}
+
+priv fn listed_models(
+    url: str,
+) -> Vec<str> needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { ReadError } {
+    let command = std.sys.command("curl")
+    command.args = ["--silent", "--show-error", "--fail", "--max-time", "10", url.clone()]
+    let out = usage_output(command, .ModelServer(url.clone()), READ_TIMEOUT)?
+    let .Some(v) = (try wire.parse_json(domain.trimmed(out))).ok() else {
+        fail ReadError.ModelsNotJson { url: url.clone() }
+    }
+    let ids: Vec<str> = []
+    if json_array(json_field(v, "data")) is .Some(items) {
+        for item in items {
+            if json_str(json_field(item, "id")) is .Some(id) { ids.push(id) }
+        }
+    }
+    if ids.is_empty() { fail ReadError.NoModels { url: url.clone() } }
+    ids
+}
+
+/// What `command` printed by the time it exited. One that failed may still have printed what it was
+/// asked for.
+priv fn usage_output(
+    command: std.sys.Command, asked: Asked, timeout: u64,
+) -> str needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { ReadError } {
+    let ended = run_until<u8>(command, .None, { _ => .None }, timeout) catch {
+        e => fail ReadError.NotStarted { asked: asked.clone(), error: in_words(e) }
+    }
+    match ended {
+        .Answered(_) => ""
+        .Exited { success, stdout, stderr } => {
+            if success || !domain.trimmed(stdout).is_empty() {
+                stdout
+            } else {
+                fail ReadError.Failed { asked: asked.clone(), stderr }
+            }
+        }
+        .TimedOut => fail ReadError.TimedOut { asked: asked.clone(), after: timeout }
+    }
+}
+
+/// Claude Code's `/usage` text: "Current week (all models): 37% used · resets Dec 2, 2am
+/// (America/New_York)". A window named after a model covers that model alone.
+priv fn claude_quotas(text: str, local_zone: Option<str>, now: u64) -> Vec<domain.Quota> needs { Calendar } {
+    let quotas: Vec<domain.Quota> = []
+    for raw_line in domain.lines_of(text) {
+        if claude_quota_line(raw_line, local_zone, now) is .Some(quota) { quotas.push(quota) }
+    }
+    quotas
+}
+
+priv fn claude_quota_line(raw_line: str, local_zone: Option<str>, now: u64) -> Option<domain.Quota> needs { Calendar } {
+    let line = domain.trimmed(raw_line)
+    let halves = (try std.text.split_once(line, ": ")).ok()?
+    let name = halves.before
+    let rest = halves.after
+    if !name.starts_with("Current ") { return .None }
+    let used_and_resets = (try std.text.split_once(rest, "% used")).ok()?
+    let used = (try std.num.parse_f64(domain.trimmed(used_and_resets.before))).ok()?
+    let resets_at: Option<u64> = match (try std.text.split_once(used_and_resets.after, "resets ")).ok() {
+        .Some(parts) => claude_reset(parts.after, now, local_zone)
+        .None => .None
+    }
+    let covers: domain.Covers = match (try std.text.split_once(name, "(")).ok() {
+        .Some(parts) => {
+            let model = trim_end_byte(parts.after, ')').lower()
+            if model == "all models" { .All } else { .Models([model]) }
+        }
+        .None => .All
+    }
+    .Some(domain.Quota {
+        // The name says how long the window is.
+        name: name.clone()
+        window: .Unnamed
+        used: used / 100.0
+        resets_at
+        covers
+    })
+}
+
+/// agy's `/usage` JSON: model groups, each with weekly and five-hour buckets.
+priv fn agy_quotas(text: str) -> Vec<domain.Quota> needs { Calendar } fails { ReadError } {
+    let .Some(v) = (try wire.parse_json(domain.trimmed(text))).ok() else { fail ReadError.AgyNotJson }
+    let .Some(groups) = json_array(json_at(v, ["command", "data", "groups"])) else {
+        fail ReadError.NoAgyGroups
+    }
+    let quotas: Vec<domain.Quota> = []
+    for group in groups {
+        let name = json_str(json_field(group, "name")) ?? "models"
+        let models: Vec<str> = []
+        if json_str(json_field(group, "description")) is .Some(desc) {
+            if (try std.text.split_once(desc, ": ")).ok() is .Some(halves) {
+                for m in halves.after.split(", ") {
+                    if !m.contains("(") {
+                        let slug = domain.trimmed(m).lower().replace(" ", "-")
+                        if !slug.is_empty() { models.push(slug) }
+                    }
+                }
+            }
+        }
+        if models.is_empty() { fail ReadError.UnnamedAgyModels { group: name } }
+        if json_array(json_field(group, "buckets")) is .Some(buckets) {
+            for bucket in buckets {
+                if json_bool(json_field(bucket, "disabled")) == .Some(true) { continue }
+                let .Some(remaining) = json_f64(json_field(bucket, "remaining_fraction")) else { continue }
+                let window: domain.Window = match json_str(json_field(bucket, "window")) {
+                    .Some(w) => .Named(w)
+                    .None => .Unnamed
+                }
+                // A window with no reset comes with the epoch itself.
+                let resets_at: Option<u64> = match json_str(json_field(bucket, "reset_time")) {
+                    .Some(ts) => match utc_epoch(ts) {
+                        .Some(at) if at > 0 => .Some(at)
+                        _ => .None
+                    }
+                    .None => .None
+                }
+                quotas.push(domain.Quota {
+                    name: name.clone()
+                    window
+                    used: 1.0 - remaining
+                    resets_at
+                    covers: .Models(models.clone())
+                })
+            }
+        }
+    }
+    quotas
+}
+
+/// Asks the Codex app server `server` starts for the account's rate limits.
+priv fn codex_rate_limits(
+    server: std.sys.Command, timeout: u64,
+) -> wire.Node needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { ReadError } {
+    let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"brigade\",\"version\":\"${port.VERSION}\"}}}\n"
+    let initialized = "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}\n"
+    let read = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account/rateLimits/read\"}\n"
+    let input = "$init$initialized$read"
+    let asked = Asked.Harness(domain.BuiltIn.Codex.name())
+    let ended = run_until<wire.Node>(server, .Some(input), codex_rate_limit_reply, timeout) catch {
+        e => fail ReadError.NotStarted { asked: asked.clone(), error: in_words(e) }
+    }
+    match ended {
+        .Answered(reply) => match json_field(reply, "result") {
+            .Some(result) => result
+            .None => {
+                let err = json_field(reply, "error") ?? wire.Node.of(.Null)
+                fail ReadError.CodexRefused(json_compact_sorted(err))
+            }
+        }
+        .Exited { stderr, .. } => {
+            if domain.trimmed(stderr).is_empty() {
+                fail ReadError.NoCodexReply
+            } else {
+                fail ReadError.Failed { asked, stderr }
+            }
+        }
+        .TimedOut => fail ReadError.TimedOut { asked, after: timeout }
+    }
+}
+
+priv fn codex_rate_limit_reply(line: str) -> Option<wire.Node> {
+    let node = (try wire.parse_json(line)).ok()?
+    if json_u64(json_field(node, "id")) == .Some(2) { .Some(node) } else { .None }
+}
+
+/// The app server's limits: a five-hour and a weekly window per limit, for every model unless the
+/// limit names one. When the backend refuses ordinary usage, such as once a workspace's credits
+/// run out, the account is used up whatever the windows say. Codex gives no time that ends, and
+/// tells clients not to read one from the windows, so it holds runs for a backoff.
+priv fn codex_quotas(result: wire.Node) -> Vec<domain.Quota> fails { ReadError } {
+    let .Some(limits) = json_object(json_field(result, "rateLimitsByLimitId")) else {
+        fail ReadError.NoCodexLimits
+    }
+    let quotas: Vec<domain.Quota> = []
+    if json_bool(json_field(result, "ordinaryUsageAllowed")) == .Some(false) {
+        let reason: Option<str> = .None
+        for (_, limit) in limits.entries_cloned() {
+            if json_str(json_field(limit, "rateLimitReachedType")) is .Some(found) {
+                reason = .Some(found)
+                break
+            }
+        }
+        let name = match reason {
+            .Some(r) => "ordinary usage (${r.replace("_", " ")})"
+            .None => "ordinary usage"
+        }
+        quotas.push(domain.Quota { name, window: .Unnamed, used: 1.0, resets_at: .None, covers: .All })
+    }
+    for (id, limit) in limits.entries_cloned() {
+        let covers: domain.Covers = match json_str(json_field(limit, "normalModelSlug")) {
+            .Some(slug) => .Models([slug])
+            .None => .All
+        }
+        for key in ["primary", "secondary"] {
+            let .Some(window) = json_field(limit, key) else { continue }
+            let .Some(used) = json_f64(json_field(window, "usedPercent")) else { continue }
+            let win: domain.Window = match json_u64(json_field(window, "windowDurationMins")) {
+                .Some(mins) => .Minutes(mins)
+                .None => .Named(key.clone())
+            }
+            quotas.push(domain.Quota {
+                name: id.clone()
+                window: win
+                used: used / 100.0
+                resets_at: json_u64(json_field(window, "resetsAt"))
+                covers: covers.clone()
+            })
+        }
+    }
+    quotas
+}

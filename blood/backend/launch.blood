@@ -8,21 +8,23 @@ pub extern service Native {
 
 const PR_SET_PDEATHSIG: i32 = 1
 
-/// Becomes `argv`'s program, keeping this process's id. On Linux it's killed when the worker that
-/// started it dies, rather than running on unwatched. `posix_spawn` can't ask for that, so a
-/// worker starts a harness through brigade itself.
-pub fn launch(argv: Vec<str>) needs { Native, std.sys.Env, std.sys.ProcSys } fails { std.os.Errno } {
-    if std.os.target() is .Linux { Native.prctl(PR_SET_PDEATHSIG, std.sys.SIGKILL.to_u64())? }
-    let _ = std.sys.ProcSys.execve(argv[0], argv, exec_environment())?
-}
-
-/// This process's environment as `execve` takes it. A variable that isn't UTF-8 is left out.
-fn exec_environment() -> Vec<str> needs { std.sys.Env } {
-    let entries: Vec<str> = []
-    for entry in std.sys.Env.vars_bytes() {
-        if (try entry.key.to_str()).ok() is .Some(key) {
-            if (try entry.value.to_str()).ok() is .Some(value) { entries.push("$key=$value") }
+/// Becomes the program at `path`, run as `argv` and keeping this process's id. On Linux it's killed when
+/// the worker that started it dies, rather than running on unwatched. `posix_spawn` can't ask for that,
+/// so a worker starts a harness through brigade itself. When it can't, the number of the system's error
+/// goes in the file `fault` too, for the worker.
+pub fn launch(
+    fault: str, path: str, argv: Vec<str>,
+) needs { Native, std.sys.Env, std.sys.Fs, std.sys.ProcSys } fails { std.os.Errno } {
+    become(path, argv) catch {
+        std.os.Errno { code } => {
+            // Without it the worker still has the exit status, and what the frontend says of this.
+            let _ = (try write_atomic(fault, "$code")).is_ok()
+            fail std.os.Errno { code }
         }
     }
-    entries
+}
+
+fn become(path: str, argv: Vec<str>) needs { Native, std.sys.Env, std.sys.ProcSys } fails { std.os.Errno } {
+    if std.os.target() is .Linux { Native.prctl(PR_SET_PDEATHSIG, std.sys.SIGKILL.to_u64())? }
+    let _ = std.sys.ProcSys.execve(path, argv, environment().assignments())?
 }

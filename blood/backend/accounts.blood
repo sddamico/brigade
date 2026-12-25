@@ -2,27 +2,11 @@
 // domain's, in limits.blood.
 namespace backend
 
-/// What `clear_account` did to an account's stored state.
-@derive(std.Eq)
-pub enum Cleared {
-    Forgot(domain.Forgot),
-    /// The state couldn't be read, so a fresh one took its place.
-    Replaced(domain.UnreadableState),
-}
-
-/// Why an account's state couldn't be changed.
-@derive(std.Eq)
-pub enum ChangeError {
-    Unreadable(domain.UnreadableState),
-    /// Its file couldn't be locked or written.
-    File(FileFault),
-}
-
 /// What an `update_account` came to.
 @derive(std.Eq)
 pub enum Update<T> {
     /// The state couldn't be locked or read, so the change never ran.
-    NotRun(ChangeError),
+    NotRun(port.ChangeError),
     /// The change ran and what it changed, if anything, is in the file. With what the change
     /// returned.
     Saved(T),
@@ -31,11 +15,11 @@ pub enum Update<T> {
 }
 
 /// What the change returned, for a caller that can only go on once the file has it.
-pub fn Update.saved<T>(move update: Update<T>) -> T fails { ChangeError } {
+pub fn Update.saved<T>(move update: Update<T>) -> T fails { port.ChangeError } {
     match move update {
         .Saved(value) => value
         .NotRun(error) => fail error
-        .Unsaved { error, .. } => fail ChangeError.File(error)
+        .Unsaved { error, .. } => fail port.ChangeError.File(error.why)
     }
 }
 
@@ -74,7 +58,7 @@ fn save_account(
 pub fn update_account<T>(
     settings: Settings, account: domain.AccountName, change: |mut domain.AccountState| -> T,
 ) -> Update<T> needs { std.sys.Fs } {
-    let held = lock(settings.lock_file(account)) catch { e => return .NotRun(.File(e)) }
+    let held = lock(settings.lock_file(account)) catch { e => return .NotRun(.File(e.why)) }
     defer FileLock.release(move held)
     let state = load_account(settings, account) catch { e => return .NotRun(.Unreadable(e)) }
     changed(settings, account, state, change)
@@ -100,8 +84,8 @@ fn changed<T>(
 /// file can't be read, so that file is replaced with a fresh state rather than reported as an error.
 pub fn clear_account(
     settings: Settings, account: domain.AccountName, at: u64, alive: domain.RunId -> bool,
-) -> Cleared needs { std.sys.Fs } fails { ChangeError } {
-    let held = lock(settings.lock_file(account)) catch { e => fail ChangeError.File(e) }
+) -> port.Cleared needs { std.sys.Fs } fails { port.ChangeError } {
+    let held = lock(settings.lock_file(account)) catch { e => fail port.ChangeError.File(e.why) }
     defer FileLock.release(move held)
     match try load_account(settings, account) {
         .Ok(state) => {
@@ -109,7 +93,7 @@ pub fn clear_account(
             .Forgot(Update.saved(move update)?)
         }
         .Err(unreadable) => {
-            save_account(settings, account, domain.AccountState.new()) catch { e => fail ChangeError.File(e) }
+            save_account(settings, account, domain.AccountState.new()) catch { e => fail port.ChangeError.File(e.why) }
             .Replaced(unreadable)
         }
     }

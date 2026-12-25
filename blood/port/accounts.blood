@@ -1,0 +1,44 @@
+// The accounts' state as a frontend changes it, and the roster it reads.
+namespace port
+
+/// What clearing an account did to its stored state.
+@derive(std.Eq)
+pub enum Cleared {
+    Forgot(domain.Forgot),
+    /// The state couldn't be read, so a fresh one took its place.
+    Replaced(domain.UnreadableState),
+}
+
+/// Why an account's state couldn't be changed.
+@derive(std.Eq)
+pub enum ChangeError {
+    Unreadable(domain.UnreadableState),
+    /// Its file couldn't be locked or written, as the system said it.
+    File(str),
+}
+
+/// The frontends' words for what the backend writes where a user reads it.
+pub service Wording {
+    /// Why an account's state couldn't be changed, and what to do about it.
+    fn unchanged(error: ChangeError) -> str;
+}
+
+/// Why the roster didn't load.
+@derive(std.Eq)
+pub enum LoadError {
+    Read(domain.FileError),
+    /// The user's file isn't TOML, or not a roster's tables and keys, as this says.
+    Parse(str),
+    /// The file reads as a roster, and one thing in it can't work.
+    Invalid(domain.RosterError),
+}
+
+impl std.Show for LoadError {
+    fn show(x: LoadError, mut out: str) {
+        match x {
+            .Read(e) => out.push("$e")
+            .Parse(why) => out.push(why)
+            .Invalid(e) => out.push("$e")
+        }
+    }
+}

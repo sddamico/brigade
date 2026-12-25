@@ -10,25 +10,6 @@ fn Settings.event_log(settings: Settings) -> str { std.path.join(settings.state_
 
 fn Settings.event_lock(settings: Settings) -> str { std.path.join(settings.state_dir, "events.lock") }
 
-/// Why the event log couldn't be read or brought up to date.
-@derive(std.Eq)
-pub enum LogError {
-    /// The log is there and can't be read. Nothing is added to it then: its newest id isn't known, so
-    /// the next event could reuse one.
-    Unreadable(domain.FileError),
-    /// The log couldn't be locked or written.
-    Unwritten(FileFault),
-}
-
-impl std.Show for LogError {
-    fn show(x: LogError, mut out: str) {
-        match x {
-            .Unreadable(e) => out.push("can't read the event log ${e.path}: ${e.error}")
-            .Unwritten(fault) => out.push(fault.why)
-        }
-    }
-}
-
 /// The log's file, read.
 struct LogFile {
     log: domain.EventLog,
@@ -53,18 +34,18 @@ fn stamped(text: str) -> Vec<Stamped> {
 
 /// The log's text, empty before the first event. A line cut short inside a character isn't UTF-8, and
 /// mustn't cost the lines around it.
-fn log_text(settings: Settings) -> str needs { std.sys.Fs } fails { LogError } {
+fn log_text(settings: Settings) -> str needs { std.sys.Fs } fails { port.LogError } {
     let path = settings.event_log()
     match try std.sys.Fs.read(path) {
         .Ok(bytes) => std.text.from_utf8_lossy(bytes)
         .Err(e) => {
-            if e.kind != .NotFound { fail LogError.Unreadable(domain.FileError { path, error: in_words(e) }) }
+            if e.kind != .NotFound { fail port.LogError.Unreadable(domain.FileError { path, error: in_words(e) }) }
             ""
         }
     }
 }
 
-fn read_log(settings: Settings) -> LogFile needs { std.sys.Fs } fails { LogError } {
+fn read_log(settings: Settings) -> LogFile needs { std.sys.Fs } fails { port.LogError } {
     let text = log_text(settings)?
     let newest: u64 = 0
     let events: Vec<domain.Event> = []
@@ -81,28 +62,28 @@ fn read_log(settings: Settings) -> LogFile needs { std.sys.Fs } fails { LogError
 /// Does `change` while no other process reads or changes the log.
 fn with_log_locked<T>(
     settings: Settings, change: || -> T fails E,
-) -> T needs { std.sys.Fs } fails { LogError, E } {
-    let held = lock(settings.event_lock()) catch { fault => fail LogError.Unwritten(fault) }
+) -> T needs { std.sys.Fs } fails { port.LogError, E } {
+    let held = lock(settings.event_lock()) catch { fault => fail port.LogError.Unwritten(fault.why) }
     defer FileLock.release(move held)
     change()?
 }
 
 /// The newest event's id, or 0 before the first.
-pub fn latest_event(settings: Settings) -> u64 needs { std.sys.Fs } fails { LogError } {
+pub fn latest_event(settings: Settings) -> u64 needs { std.sys.Fs } fails { port.LogError } {
     read_log(settings)?.log.newest
 }
 
 /// The log's `page` of events after `cursor`.
 pub fn events_after(
     settings: Settings, cursor: u64, filter: Option<domain.EventName>, max: u64, max_age_secs: Option<u64>,
-) -> domain.EventPage needs { std.sys.Clock, std.sys.Fs } fails { LogError } {
+) -> domain.EventPage needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
     read_log(settings)?.log.page(cursor, filter, max, max_age_secs, now())
 }
 
 /// Appends events for what happened, leaving out a run already reported.
 fn append_events(
     settings: Settings, file: LogFile, kinds: Vec<domain.EventKind>, at: u64,
-) needs { std.sys.Fs } fails { LogError } {
+) needs { std.sys.Fs } fails { port.LogError } {
     let reported = std.BTreeSet.new<str>()
     for event in file.log.events {
         if event.kind is .RunFinished { run, .. } { let _ = reported.insert("$run") }
@@ -118,16 +99,16 @@ fn append_events(
     if file.cut_short { lines = "\n$lines" }
     let path = settings.event_log()
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 0o600) catch {
-        e => fail LogError.Unwritten(FileFault.of("can't open $path", e))
+        e => fail port.LogError.Unwritten(failed("can't open $path", e))
     }
     defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.write_all(fd, lines) catch { e => fail LogError.Unwritten(FileFault.of("can't write $path", e)) }
+    std.sys.Fs.write_all(fd, lines) catch { e => fail port.LogError.Unwritten(failed("can't write $path", e)) }
 }
 
 /// Appends a `run_finished` for each of `runs` that the log doesn't have yet.
 pub fn runs_finished(
     settings: Settings, runs: Vec<domain.EventKind>,
-) needs { std.sys.Clock, std.sys.Fs } fails { LogError } {
+) needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
     with_log_locked(settings, { => append_events(settings, read_log(settings)?, runs, now())? })?
 }
 
@@ -136,7 +117,7 @@ pub fn runs_finished(
 /// run is probing is in effect. Returns the accounts whose state it can't read, which get no events.
 pub fn reconcile(
     settings: Settings, roster: domain.Roster, at: u64, alive: domain.RunId -> bool,
-) -> Vec<domain.UnreadableState> needs { std.sys.Fs } fails { LogError } {
+) -> Vec<domain.UnreadableState> needs { std.sys.Fs } fails { port.LogError } {
     with_log_locked(settings, { =>
         let file = read_log(settings)?
         let found = limits_in_effect(settings, roster, at, alive)
@@ -183,7 +164,7 @@ fn limits_in_effect(
 /// Drops lines older than `keep_secs`, but never the newest, so ids keep counting up from it.
 pub fn prune_events(
     settings: Settings, keep_secs: u64,
-) needs { std.sys.Clock, std.sys.Fs } fails { LogError } {
+) needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
     with_log_locked(settings, { =>
         let text = log_text(settings)?
         let cutoff = now().saturating_sub(keep_secs)
@@ -198,6 +179,6 @@ pub fn prune_events(
             count += 1
         }
         if count == text.lines().len() { return }
-        write_atomic(settings.event_log(), kept) catch { fault => fail LogError.Unwritten(fault) }
+        write_atomic(settings.event_log(), kept) catch { fault => fail port.LogError.Unwritten(fault.why) }
     })?
 }

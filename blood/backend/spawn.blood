@@ -1,0 +1,134 @@
+// How brigade starts the processes that outlive a call: a run's worker, and the worker's harness.
+namespace backend
+
+/// Starts `argv` as the program `path` in a session of its own, so it outlives whatever started it,
+/// with the process's environment. `held` is a lock it keeps as its stdin for as long as it lives;
+/// its stdout is dropped, and its stderr replaces what `log` holds. Gives its pid.
+fn start_worker(
+    path: str, argv: Vec<str>, move held: FileLock, log: str,
+) -> i32 needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } fails { FileFault } {
+    let FileLock { fd: lock_fd } = move held
+    defer std.sys.Fs.close_quiet(move lock_fd)
+    let null = std.sys.Fs.open("/dev/null", .ReadWrite) catch {
+        e => fail FileFault.of("can't open /dev/null", e)
+    }
+    defer std.sys.Fs.close_quiet(move null)
+    let err = std.sys.Fs.open(log, .Truncate) catch { e => fail FileFault.of("can't create the worker log", e) }
+    defer std.sys.Fs.close_quiet(move err)
+    let streams = [lock_fd.borrow().raw_fd(), null.borrow().raw_fd(), err.borrow().raw_fd()]
+    start_session(path, argv, streams) catch {
+        std.os.Errno { code } => fail FileFault.of("can't start the worker", std.sys.io_of(code, path))
+    }
+}
+
+/// Starts `argv` as the program `path` in a session of its own, with `streams` as its first three
+/// descriptors and none of this process's others.
+fn start_session(
+    path: str, argv: Vec<str>, streams: [i32; 3],
+) -> i32 needs { std.sys.Env, std.sys.ProcSys } fails { std.os.Errno } {
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    let _ = std.sys.ProcSys.actions_init(mut actions)
+    defer std.sys.ProcSys.actions_destroy(mut actions)
+    for i in 0..streams.len() { let _ = std.sys.ProcSys.actions_dup(mut actions, streams[i], i.to_i32()) }
+
+    // It starts with every signal deliverable and none ignored, whatever this process does with them.
+    let every = std.sys.SigSet { words: [0; 16] }
+    every.words[0] = std.u64.MAX
+    let none = std.sys.SigSet { words: [0; 16] }
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let _ = std.sys.ProcSys.attrs_init(mut attrs)
+    defer std.sys.ProcSys.attrs_destroy(mut attrs)
+    let flags = std.sys.SPAWN_SETSID | std.sys.SPAWN_SETSIGMASK | std.sys.SPAWN_SETSIGDEF
+    let _ = std.sys.ProcSys.attrs_flags(mut attrs, flags)
+    let _ = std.sys.ProcSys.attrs_sigmask(mut attrs, mut none)
+    let _ = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut every)
+
+    let pid = std.sys.SpawnPid { value: 0 }
+    let code = std.sys.ProcSys.spawn_attrs(mut pid, path, .Some(actions), .Some(attrs), argv, environment().assignments())?
+    if code != 0 { fail std.os.Errno { code } }
+    pid.value
+}
+
+/// This program's file, to start again. On Linux it's the one that runs now even once an update has
+/// replaced it, as in a long session of the MCP server.
+fn own_program() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let path = std.sys.Process.self_path()?
+    if std.os.target() is .Linux && !std.sys.Fs.exists(path)? { "/proc/self/exe" } else { path }
+}
+
+/// Why a program couldn't be started.
+@derive(std.Eq)
+pub enum CantStart {
+    /// The directory it was to run in is gone.
+    NoCwd,
+    NotOnPath,
+    Refused(FileFault),
+}
+
+/// A program to start in the background, in a process group of its own.
+struct Background {
+    program: str,
+    args: Vec<str>,
+    /// All of its environment, as `NAME=value`.
+    env: Vec<str>,
+    cwd: str,
+    /// Whether it reads something on its stdin, which is empty otherwise.
+    has_input: bool,
+    stdout: str,
+    stderr: str,
+    /// Where `launch` leaves why it couldn't become the program.
+    fault: str,
+}
+
+/// Starts it. On Linux it goes through `launch`, so it dies when this process does; `launch_fault` tells
+/// whether that worked, once it has exited.
+fn Background.start(b: Background) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { CantStart } {
+    let path = b.program_path()?
+    let command = std.sys.command(path)
+    command.args = b.args.clone()
+    if std.os.target() is .Linux {
+        let own = own_program() catch { e => fail b.cant_start(e) }
+        command.program = own
+        command.args = ["__launch", b.fault.clone(), path.clone(), b.program.clone()].to_vec()
+        command.args.append_cloned(b.args)
+    }
+    command.cwd = b.cwd.clone()
+    command.env = .Some(b.env.clone())
+    std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: if b.has_input { .Pipe } else { .Null }
+        stdout: .File { path: b.stdout.clone(), append: false }
+        stderr: .File { path: b.stderr.clone(), append: false }
+        own_group: true
+        reset_sigpipe: true
+    }) catch { e => fail b.cant_start(e) }
+}
+
+/// Why it isn't running after all, once its process has exited; None when the program started.
+fn Background.launch_fault(b: Background) -> Option<CantStart> needs { std.sys.Fs } {
+    let told = ((try text_in(b.fault)).ok()?)?
+    let code = (try std.num.parse_i64(told.trim())).ok()?
+    .Some(b.cant_start(std.sys.io_of(code.to_i32(), b.program)))
+}
+
+fn Background.cant_start(b: Background, e: std.sys.IoError) -> CantStart needs { std.sys.Fs } {
+    if e.kind != .NotFound { return .Refused(FileFault { why: in_words(e) }) }
+    if is_dir(b.cwd) { .NotOnPath } else { .NoCwd }
+}
+
+/// The file that runs when its program is asked for: one named by a path as it is, and any other the
+/// first on its own $PATH that may be run.
+fn Background.program_path(b: Background) -> str needs { std.sys.Fs } fails { CantStart } {
+    if b.program.contains("/") { return b.program.clone() }
+    let path = "/usr/local/bin:/bin:/usr/bin"
+    for entry in b.env { if entry.starts_with("PATH=") { path = entry[5..entry.len()].clone() } }
+    let refused = false
+    for dir in path.split(":") {
+        // A relative directory, or a blank one, is looked for from where the program runs.
+        let file = std.path.join(std.path.join(b.cwd, dir), b.program)
+        let .Some(stat) = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))).ok() else { continue }
+        if stat.kind == .File && stat.mode & 0o111 != 0 { return file }
+        refused = true
+    }
+    if refused { fail b.cant_start(std.sys.io_of(std.os.EACCES, b.program)) }
+    fail b.cant_start(std.sys.io_of(std.os.ENOENT, b.program))
+}

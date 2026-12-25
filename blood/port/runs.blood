@@ -1,0 +1,160 @@
+// Runs as a frontend starts, waits for and cancels them, and what can go wrong with each.
+namespace port
+
+/// Finished runs older than this are deleted when a new run starts.
+pub const KEEP_RUNS_SECS: u64 = 7 * 24 * 60 * 60
+
+/// How long a cancel waits for the worker to stop the harness and tidy up before it reports the run
+/// as still stopping.
+pub const CANCEL_GRACE_SECS: u64 = 15
+
+/// A run as it was planned, for starting it to add its id, its worktree and when it started. Only the
+/// backend's planning makes one.
+pub struct NewRun {
+    pub agent: domain.AgentName,
+    /// Every route the run may take, in the order it tries them.
+    pub routes: Vec<domain.RunRoute>,
+    pub asked_model: Option<str>,
+    pub asked_effort: Option<domain.Effort>,
+    pub access: domain.Access,
+    pub cwd: str,
+    /// Make the run a worktree of its own, from the HEAD of `cwd`'s repo.
+    pub worktree: bool,
+    pub resume: Option<str>,
+    pub wait: bool,
+}
+
+/// What a run's agent is asked to do: the caller's words, trimmed, and never empty.
+@derive(std.Eq)
+pub struct Task {
+    priv text: str,
+}
+
+pub fn Task.of(text: str) -> Option<Task> {
+    let task = domain.trimmed(text)
+    if task.is_empty() { .None } else { .Some(Task { text: task }) }
+}
+
+pub fn Task.text(task: Task) -> str { task.text.clone() }
+
+/// Why a planned run didn't start. Each holds what went wrong, as the system said it.
+@derive(std.Eq)
+pub enum StartError {
+    /// Its directory or its request couldn't be written.
+    RunDir(str),
+    /// Its cwd stopped being somewhere to branch from after it was planned.
+    CantBranch(CantBranch),
+    /// git couldn't make its worktree, or read the one it was to continue in.
+    Worktree(str),
+    /// Its worker couldn't be started, or couldn't be recorded once it was.
+    Worker(str),
+}
+
+/// Why a directory has nothing to make a worktree from.
+@derive(std.Eq)
+pub enum CantBranch {
+    NotInARepo { cwd: str },
+    NoCommit { repo: str },
+    NotInHead { cwd: str },
+    /// git couldn't say, with why.
+    Git(str),
+}
+
+/// Why a run's record can't be read.
+@derive(std.Eq)
+pub enum OpenError {
+    NoSuchRun { run: str },
+    /// Another brigade version wrote its run.json.
+    OtherVersion { run: str },
+    Unreadable { run: str, error: str },
+}
+
+/// What a cancel came to.
+@derive(std.Eq)
+pub enum CancelOutcome {
+    /// The run stopped; usually cancelled, though it may have finished first.
+    Stopped(domain.Outcome),
+    /// It had ended before the cancel, as it says.
+    AlreadyFinished(domain.Outcome),
+    /// Its worker is alive but hasn't stopped within the grace period, as when it's still tidying a
+    /// large worktree. It stops on its own.
+    StillStopping,
+}
+
+/// Why a run couldn't be cancelled. Each holds what went wrong, as the system said it.
+@derive(std.Eq)
+pub enum CancelError {
+    /// The request its worker looks for couldn't be written.
+    Request(str),
+    /// Its worker is gone, and the run couldn't be reaped.
+    Reap(str),
+}
+
+/// What keeping a run alive couldn't do for it.
+@derive(std.Eq)
+pub enum KeepError {
+    /// Its lease wasn't renewed. The next renewal is due long before it lapses.
+    Lease(str),
+    /// Its worker is gone, and the run couldn't be reaped.
+    Reap(str),
+    /// It ended, and the event log may not say so yet.
+    Log(LogError),
+}
+
+/// Why the event log couldn't be read or brought up to date.
+@derive(std.Eq)
+pub enum LogError {
+    /// The log is there and can't be read. Nothing is added to it then: its newest id isn't known, so
+    /// the next event could reuse one.
+    Unreadable(domain.FileError),
+    /// The log couldn't be locked or written, as the system said it.
+    Unwritten(str),
+}
+
+impl std.Show for LogError {
+    fn show(x: LogError, mut out: str) {
+        match x {
+            .Unreadable(e) => out.push("can't read the event log ${e.path}: ${e.error}")
+            .Unwritten(why) => out.push(why)
+        }
+    }
+}
+
+/// What went wrong on the way to something that was done all the same, or that failed for another
+/// reason. Whoever asked for it says these.
+@derive(std.Eq)
+pub enum Warning {
+    /// Pruning couldn't log the ends of runs whose workers hadn't.
+    RunsUnlogged(LogError),
+    EventsUnpruned(LogError),
+    /// The run ended, and the event log may not say so.
+    OutcomeUnlogged(LogError),
+    /// What became of the run's worktree couldn't be written down.
+    WorktreeUnrecorded(str),
+    /// What became of the run's worktree is written down and can't be read.
+    WorktreeUnknown(domain.FileError),
+    /// Some of what a dead worker's harness started may still be running.
+    TreeUnknown(domain.FileError),
+    /// The run was asked to stop, and why can't be read.
+    CancelReasonUnknown(domain.FileError),
+    /// An earlier attempt's `stream` is lost to the next one's.
+    AttemptUnkept { stream: str, error: str },
+    /// The worker of a run that didn't start may still be running.
+    WorkerLeft(str),
+}
+
+impl std.Show for Warning {
+    fn show(x: Warning, mut out: str) {
+        match x {
+            .RunsUnlogged(error) => out.push("couldn't log the runs that finished: $error")
+            .EventsUnpruned(error) => out.push("couldn't prune the event log: $error")
+            .OutcomeUnlogged(error) => out.push("couldn't log the run's outcome as an event: $error")
+            .WorktreeUnrecorded(error) => out.push("couldn't record what became of the run's worktree: $error")
+            .WorktreeUnknown(error) => out.push("can't tell what became of the run's worktree: $error")
+            .TreeUnknown(error) => out.push("can't tell all the harness had started: $error")
+            .CancelReasonUnknown(error) => out.push("can't tell why the run was cancelled: $error")
+            .AttemptUnkept { stream, error } => out.push("couldn't keep an earlier attempt's $stream: $error")
+            .WorkerLeft(error) => out.push("couldn't stop the worker: $error")
+        }
+    }
+}

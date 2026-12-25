@@ -1,0 +1,189 @@
+// How a custom harness runs: its command line filled from the roster's templates, and its output
+// read by the roster's output spec.
+namespace backend
+
+/// The harness's command line for a run.
+priv fn custom_args(harness: domain.CustomHarness, req: Request, prompt: str) -> Vec<str> {
+    let effort = match req.effort {
+        .Some(e) => e.name()
+        .None => ""
+    }
+    let values: Vec<(str, str)> = [
+        ("model", req.resolved.model.clone())
+        ("prompt", prompt.clone())
+        ("cwd", req.cwd.clone())
+        ("effort", effort)
+        ("session", req.resume.clone() ?? "")
+    ]
+    let out: Vec<str> = []
+    for arg in harness.args { out.push(domain.fill(arg, values)) }
+    if req.effort is .Some(_) {
+        for arg in harness.effort_args { out.push(domain.fill(arg, values)) }
+    }
+    let access_args = match req.access {
+        .ReadOnly => harness.read_only_args
+        .Write => harness.write_args
+    }
+    out.append_cloned(access_args)
+    if req.resume is .Some(_) {
+        for arg in harness.resume_args { out.push(domain.fill(arg, values)) }
+    }
+    out.append_cloned(req.resolved.args)
+    out
+}
+
+/// Whether `{prompt}` puts the task in the command line, so none goes on stdin.
+priv fn custom_prompt_in_args(harness: domain.CustomHarness) -> bool {
+    for arg in harness.args {
+        if domain.placeholders(arg).contains("prompt") { return true }
+    }
+    false
+}
+
+/// The reply or failure the harness's output spec finds, and the session at its `session` pointer,
+/// whether or not the run succeeded.
+priv fn custom_reply(harness: domain.CustomHarness, output: Output) -> (Result<Reply, ParseFailure>, Option<str>) {
+    let program = harness.program
+    let signs = harness.output.limit_signs()
+    let stderr = output.stderr
+    let pointers: Option<domain.Pointers> = .None
+    let events: Vec<wire.Node> = []
+    match harness.output {
+        .Text { .. } => {
+            if output.succeeded { return (.Ok(Reply { message: domain.trimmed_end(output.stdout) }), .None) }
+            return (.Err(custom_no_result(stderr, signs, "`$program` failed")), .None)
+        }
+        .Json(p) => {
+            let .Some(node) = (try wire.parse_json(domain.trimmed(output.stdout))).ok() else {
+                return (.Err(custom_no_result(stderr, signs, "`$program` didn't print a JSON result")), .None)
+            }
+            pointers = .Some(p.clone())
+            events = [node]
+        }
+        .Jsonl(p) => {
+            pointers = .Some(p.clone())
+            events = json_events(output.stdout)
+        }
+    }
+    let .Some(p) = pointers else { return (.Err(.NoResult("`$program` failed")), .None) }
+    let error: Option<str> = match p.error {
+        .Some(pointer) => custom_last(events, pointer, custom_said)
+        .None => .None
+    }
+    let result: Result<Reply, ParseFailure> = match error {
+        .Some(err) => {
+            let is_limit = false
+            for s in signs {
+                if err.contains(s) || stderr.contains(s) { is_limit = true }
+            }
+            if is_limit { .Err(custom_limited(err)) } else { .Err(.Reported(err)) }
+        }
+        .None => match custom_last(events, p.reply, custom_text) {
+            .Some(message) => .Ok(Reply { message: domain.trimmed_end(message) })
+            .None => .Err(custom_no_result(stderr, signs, "`$program` printed no reply at ${p.reply}"))
+        }
+    }
+    let session: Option<str> = match p.session {
+        .Some(pointer) => custom_first(events, pointer, custom_said)
+        .None => .None
+    }
+    (result, session)
+}
+
+/// A CLI that dies on a limit often says so only on stderr, in any format.
+priv fn custom_no_result(stderr: str, signs: Vec<str>, problem: str) -> ParseFailure {
+    for s in signs {
+        if stderr.contains(s) { return custom_limited(custom_stderr_line(stderr, signs)) }
+    }
+    .NoResult(problem.clone())
+}
+
+/// The spec has nothing on what a limit covers or when it resets, so one is taken to be the
+/// model's.
+priv fn custom_limited(message: str) -> ParseFailure {
+    .Limited(HarnessLimit { message: message.clone(), scope: .Model, resets_at: .None })
+}
+
+priv fn custom_last(events: Vec<wire.Node>, pointer: str, read: wire.Node -> Option<str>) -> Option<str> {
+    let i = events.len()
+    while i > 0 {
+        i -= 1
+        if json_pointer(events[i], pointer) is .Some(found) {
+            if read(found) is .Some(text) { return .Some(text) }
+        }
+    }
+    .None
+}
+
+priv fn custom_first(events: Vec<wire.Node>, pointer: str, read: wire.Node -> Option<str>) -> Option<str> {
+    for event in events {
+        if json_pointer(event, pointer) is .Some(found) {
+            if read(found) is .Some(text) { return .Some(text) }
+        }
+    }
+    .None
+}
+
+/// RFC 6901 JSON Pointer lookup, matching `serde_json::Value::pointer`.
+priv fn json_pointer(node: wire.Node, pointer: str) -> Option<wire.Node> {
+    if pointer.is_empty() { return .Some(node.clone()) }
+    if !pointer.starts_with("/") { return .None }
+    let current = node.clone()
+    let rest = pointer[1..pointer.len()].clone()
+    for raw in rest.split("/") {
+        let token = raw.replace("~1", "/").replace("~0", "~")
+        match current.value {
+            .Table { .. } => {
+                let .Some(next) = json_field(current, token) else { return .None }
+                current = next
+            }
+            .List { items } => {
+                let index = pointer_index(token)?
+                if index >= items.len() { return .None }
+                current = items[index].clone()
+            }
+            _ => return .None
+        }
+    }
+    .Some(current)
+}
+
+/// Array index as `serde_json::Value::pointer` parses it: no `+` sign and no leading zeros.
+priv fn pointer_index(token: str) -> Option<u64> {
+    if token.is_empty() || token.starts_with("+") { return .None }
+    if token.len() > 1 && token.starts_with("0") { return .None }
+    (try std.num.parse_u64(token)).ok()
+}
+
+/// A JSON value as text; null and booleans say nothing. An empty string is a reply, as a built-in
+/// harness's empty reply is.
+priv fn custom_text(node: wire.Node) -> Option<str> {
+    match node.value {
+        .Text { text } => .Some(text.clone())
+        .Whole { n } => .Some("$n")
+        .Below { n } => .Some("$n")
+        .Real { x } => .Some(std.json.encode(x))
+        .List { .. } | .Table { .. } => .Some(json_compact_sorted(node))
+        .Null | .Flag { .. } => .None
+    }
+}
+
+/// A JSON value as text, where an empty string says nothing: no error, no session.
+priv fn custom_said(node: wire.Node) -> Option<str> {
+    let text = custom_text(node)?
+    if text.is_empty() { .None } else { .Some(text) }
+}
+
+/// The last stderr line with a limit sign in it, which says what the limit was.
+priv fn custom_stderr_line(stderr: str, signs: Vec<str>) -> str {
+    let lines = domain.lines_of(stderr)
+    let i = lines.len()
+    while i > 0 {
+        i -= 1
+        let line = lines[i].clone()
+        for s in signs {
+            if line.contains(s) { return domain.trimmed(line) }
+        }
+    }
+    ""
+}

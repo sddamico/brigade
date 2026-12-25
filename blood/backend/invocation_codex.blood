@@ -1,0 +1,130 @@
+// How Codex runs, and how its JSON events are read.
+namespace backend
+
+/// The command line for a run, which writes its final message to `last_message`. The prompt goes on
+/// stdin.
+priv fn codex_args(req: Request, last_message: str) -> Vec<str> {
+    let args: Vec<str> = ["exec", "-m", req.resolved.model.clone()]
+    if req.effort is .Some(effort) {
+        args.push("-c")
+        args.push("model_reasoning_effort=${effort.name()}")
+    }
+    for item in ["-C", req.cwd.clone(), "--skip-git-repo-check", "--json", "-o", last_message.clone()] {
+        args.push(item.clone())
+    }
+    if req.access == .ReadOnly {
+        args.push("-s")
+        args.push("read-only")
+    } else {
+        args.push("--dangerously-bypass-approvals-and-sandbox")
+    }
+    args.append_cloned(req.resolved.args)
+    // exec's own flags only apply when they come before `resume`.
+    if req.resume is .Some(session) {
+        args.push("resume")
+        args.push(session.clone())
+    }
+    args.push("-")
+    args
+}
+
+/// Codex's JSON events. A run with an active goal goes on for a turn after each one that leaves the
+/// goal unfinished, so the last turn decides how the run ended and holds its reply.
+priv fn codex_reply(output: Output, now: u64) -> (Result<Reply, ParseFailure>, Option<str>) needs { Calendar } {
+    let session: Option<str> = .None
+    let completed = false
+    let failure: Option<str> = .None
+    let last_agent_message: Option<str> = .None
+    for v in json_events(output.stdout) {
+        match json_str(json_field(v, "type")) {
+            .Some("thread.started") => { session = session_id(json_field(v, "thread_id")) }
+            .Some("turn.started") => {
+                completed = false
+                failure = .None
+                last_agent_message = .None
+            }
+            .Some("turn.completed") => { completed = true }
+            .Some("turn.failed") => {
+                failure = .Some(json_str(json_at(v, ["error", "message"])) ?? "the turn failed")
+            }
+            .Some("error") => { failure = json_str(json_field(v, "message")) }
+            // Item-level errors (a plugin's hook config failing to parse, say) are warnings; the
+            // turn carries on.
+            .Some("item.completed") => {
+                if json_is_str(json_at(v, ["item", "type"]), "agent_message") {
+                    last_agent_message = json_str(json_at(v, ["item", "text"]))
+                }
+            }
+            _ => {}
+        }
+    }
+    if !completed {
+        let failed: ParseFailure = match failure {
+            .Some(message) => codex_failed(message, now)
+            .None => .NoResult("Codex stopped before finishing the turn")
+        }
+        return (.Err(failed), session)
+    }
+    // Codex writes the file blank when the turn left no agent message, so the stream decides
+    // whether there was a reply at all.
+    let message: Option<str> = match output.last_message {
+        .Some(m) if !domain.trimmed(m).is_empty() => .Some(m.clone())
+        _ => last_agent_message
+    }
+    let result: Result<Reply, ParseFailure> = match message {
+        .Some(text) => .Ok(Reply { message: domain.trimmed_end(text) })
+        .None => .Err(.NoResult("Codex finished the turn without a final message"))
+    }
+    (result, session)
+}
+
+/// What a failed turn's message says went wrong. Codex's JSON events carry only the message, not the
+/// error's kind. A ChatGPT plan's usage limit covers every model on it, unless Codex says which
+/// model it's for.
+priv fn codex_failed(message: str, now: u64) -> ParseFailure needs { Calendar } {
+    if !message.contains("hit your usage limit") && !message.contains("429 Too Many Requests") {
+        return .Reported(message.clone())
+    }
+    let scope: LimitScope = if message.contains("usage limit for") { .Model } else { .Account }
+    .Limited(HarnessLimit {
+        scope
+        resets_at: to_come(codex_reset_in(message, now), now)
+        message: message.clone()
+    })
+}
+
+/// Codex's "try again at Nov 28th, 2026 1:26 AM.", in local time. A reset later the same day comes
+/// without the date ("try again at 1:26 AM."), which is the next time that clock time comes round,
+/// at `now` or after.
+priv fn codex_reset_in(message: str, now: u64) -> Option<u64> needs { Calendar } {
+    let parts = message.split("try again at ")
+    if parts.len() < 2 { return .None }
+    let words = domain.split_at_space(parts[1])
+    if words.len() >= 2 {
+        if codex_twelve_hour(words[0], words[1]) is .Some((hour, minute)) {
+            return next_local(hour, minute, now)
+        }
+    }
+    if words.len() < 5 { return .None }
+    let month = month_index(words[0])?
+    let day = whole(trim_end_ascii_letters(trim_end_byte(words[1], ',')))?
+    let year = whole(words[2])?
+    let (hour, minute) = codex_twelve_hour(words[3], words[4])?
+    local_epoch(year, month, day, hour, minute)
+}
+
+/// "1:26" and "AM." as a 24-hour (hour, minute).
+priv fn codex_twelve_hour(clock: str, meridiem: str) -> Option<(i32, i32)> {
+    let halves = (try std.text.split_once(clock, ":")).ok()?
+    clock_time(halves.before, halves.after, trim_end_byte(meridiem, '.'))
+}
+
+priv fn trim_end_ascii_letters(text: str) -> str {
+    let end = text.len()
+    while end > 0 {
+        let b = text.byte(end - 1)
+        if !((b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')) { break }
+        end -= 1
+    }
+    text[0..end].clone()
+}

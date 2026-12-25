@@ -1,0 +1,194 @@
+// Reset times as the harnesses word them, read in one time zone after another. All zone changes
+// stay inside one test and restore TZ via defer before returning, while every other local-time test
+// in backend is zone-independent.
+namespace backend
+
+/// Test-only access to the C library's time zone setting so reset times can be checked across zones
+/// without leaving TZ changed afterwards.
+priv extern service TimeZone {
+    fn setenv(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv";
+    fn unsetenv(name: std.ffi.CStr) -> i32 = "unsetenv";
+    fn tzset() = "tzset";
+}
+
+/// Switches the process's zone to `zone` and returns the previous TZ for `restore_zone`.
+priv fn set_zone(zone: str) -> Option<str> needs { TimeZone, std.sys.Env } fails { std.Malformed } {
+    let saved = std.sys.Env.var("TZ")
+    provide { std.mem.Arena } {
+        let z = std.ffi.CStr.from_str(zone)?
+        let _ = TimeZone.setenv(c"TZ", z, 1)
+    }
+    TimeZone.tzset()
+    saved
+}
+
+priv fn restore_zone(saved: Option<str>) needs { TimeZone } {
+    match saved {
+        .Some(prev) => {
+            provide { std.mem.Arena } {
+                if (try std.ffi.CStr.from_str(prev)).ok() is .Some(z) {
+                    let _ = TimeZone.setenv(c"TZ", z, 1)
+                }
+            }
+        }
+        .None => {
+            let _ = TimeZone.unsetenv(c"TZ")
+        }
+    }
+    TimeZone.tzset()
+}
+
+/// With and without clock changes, ahead of UTC and behind it, on the half hour, and changing by
+/// half an hour.
+priv const TEST_ZONES: [str; 6] = [
+    "America/New_York", "Europe/London", "Asia/Kolkata", "Australia/Lord_Howe", "Pacific/Auckland", "UTC"
+]
+
+priv const MINUTE_SECS: u64 = 60
+priv const HOUR_SECS: u64 = 60 * MINUTE_SECS
+
+/// A minute as the clock and calendar show it.
+priv struct ShownTime {
+    year: str,
+    month: str,
+    day: u64,
+    /// "3:05"
+    clock: str,
+    pm: bool,
+}
+
+priv fn shown_time(at: u64) -> ShownTime needs { Calendar } {
+    let text = local_time(at)
+    let month = std.num.parse_u64(text[5..7]) catch { _ => assert false }
+    let day = std.num.parse_u64(text[8..10]) catch { _ => assert false }
+    let hour = std.num.parse_u64(text[11..13]) catch { _ => assert false }
+    let hour12 = (hour + 11) % 12 + 1
+    let minute = text[14..16].clone()
+    ShownTime {
+        year: text[0..4].clone()
+        month: MONTH_NAMES[month - 1].clone()
+        day
+        clock: "$hour12:$minute"
+        pm: hour >= 12
+    }
+}
+
+priv fn claude_clock_of(s: ShownTime) -> str {
+    let meridiem = if s.pm { "pm" } else { "am" }
+    let base = (try std.text.strip_suffix(s.clock, ":00")).ok() ?? s.clock.clone()
+    "$base$meridiem"
+}
+
+priv fn codex_clock_of(s: ShownTime) -> str {
+    let meridiem = if s.pm { "PM" } else { "AM" }
+    "${s.clock} $meridiem."
+}
+
+priv fn codex_date_of(s: ShownTime) -> str {
+    let suffix = match s.day {
+        1 | 21 | 31 => "st"
+        2 | 22 => "nd"
+        3 | 23 => "rd"
+        _ => "th"
+    }
+    "${s.month} ${s.day}$suffix, ${s.year}"
+}
+
+/// When a Codex limit resets that says to try again at `when`, if that's still to come.
+priv fn codex_parsed_reset(when: str, now: u64) -> Option<u64> needs { Calendar } {
+    let message = "You’ve hit your usage limit. Visit https://example.com or try again at $when"
+    let err = wire.Record.new()
+    err.put("message", wire.Node.text(message))
+    let event = wire.Record.new()
+    event.put("type", wire.Node.text("turn.failed"))
+    event.put("error", err.node())
+    let out = Output { stdout: json_compact_sorted(event.node()), stderr: "", last_message: .None, succeeded: false }
+    match parse(.BuiltIn(.Codex), out, now, .None).result {
+        .Err(.Limited(limit)) => limit.resets_at
+        _ => assert false
+    }
+}
+
+/// Whether the clock shows `at`'s time twice, before and after it's put back. The wording doesn't say
+/// which is meant, and in that hour brigade can read the wrong one, or the next day's.
+priv fn comes_twice(at: u64) -> bool needs { Calendar } {
+    let shown = local_time(at)[0..16].clone()
+    for gap in [HOUR_SECS / 2, HOUR_SECS] {
+        if local_time(at - gap)[0..16] == shown || local_time(at + gap)[0..16] == shown { return true }
+    }
+    false
+}
+
+/// 2026 to 2037.
+priv fn draw_reset_now(mut t: std.Tape) -> u64 { t.uint_span(1_767_225_600, 2_145_916_799) }
+
+priv fn pad2(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+test "reset times with dates, clock times, UTC and DST changes hold across time zones" (seed: u64) {
+    provide { std.sys.Host, Calendar, TimeZone } {
+        let t = std.tape.fresh_biased(seed)
+        let now_dated = draw_reset_now(mut t)
+        let ahead = t.uint_span(0, 8 * DAY_SECS - 1)
+        let now_clock = draw_reset_now(mut t)
+        let minutes = t.uint_span(1, 23 * 60 - 1)
+        let utc_at = draw_reset_now(mut t)
+        let fraction: Option<str> = if t.bool() { .Some(draw_digits(mut t, 1, 9)) } else { .None }
+        let offset: Option<(str, u64, u64)> = if t.bool() {
+            let sign = if t.bool() { "+" } else { "-" }
+            .Some((sign, t.pick(24), t.pick(60)))
+        } else {
+            .None
+        }
+
+        let saved = std.sys.Env.var("TZ")
+        defer restore_zone(saved)
+        for zone in TEST_ZONES {
+            let _ = set_zone(zone)?
+            // A reset worded with its date is read as that time (from an hour before now).
+            let at_dated = (now_dated - HOUR_SECS + ahead) / MINUTE_SECS * MINUTE_SECS
+            if !comes_twice(at_dated) {
+                let s = shown_time(at_dated)
+                let claude = "${s.month} ${s.day}, ${claude_clock_of(s)} ($zone)"
+                assert claude_reset(claude, now_dated, .Some(zone.clone())) == .Some(at_dated)
+                let codex = "${codex_date_of(s)} ${codex_clock_of(s)}"
+                let expected: Option<u64> = if at_dated > now_dated { .Some(at_dated) } else { .None }
+                assert codex_parsed_reset(codex, now_dated) == expected
+            }
+
+            // A reset worded as a clock time is the next time the clock shows it.
+            let at_clock = now_clock / MINUTE_SECS * MINUTE_SECS + minutes * MINUTE_SECS
+            if !comes_twice(at_clock) {
+                let s = shown_time(at_clock)
+                let claude = "${claude_clock_of(s)} ($zone)"
+                assert claude_reset(claude, now_clock, .Some(zone.clone())) == .Some(at_clock)
+                assert codex_parsed_reset(codex_clock_of(s), now_clock) == .Some(at_clock)
+            }
+
+            // A UTC time is read as that time whatever the machine's zone.
+            let whole = utc_timestamp(utc_at)
+            let text = trim_end_byte(whole, 'Z')
+            if fraction is .Some(digits) { text.push(".$digits") }
+            match offset {
+                .None => assert utc_epoch("${text}Z") == .Some(utc_at)
+                .Some((sign, hours, mins)) => {
+                    let with_offset = "$text$sign${pad2(hours)}:${pad2(mins)}"
+                    assert utc_epoch(with_offset) == .None
+                }
+            }
+        }
+
+        // A clock time already past is the same clock time on the next day across a DST change.
+        let _ = set_zone("America/New_York")?
+        let cases: Vec<(str, str)> = [
+            ("2026-03-07T15:00:00Z", "2026-03-08T13:00:00Z")
+            ("2026-10-31T14:00:00Z", "2026-11-01T14:00:00Z")
+        ]
+        for (now_utc, tomorrow_utc) in cases {
+            let .Some(now) = utc_epoch(now_utc) else { assert false }
+            let .Some(tomorrow) = utc_epoch(tomorrow_utc) else { assert false }
+            assert next_local(9, 0, now) == .Some(tomorrow)
+            assert claude_reset("9am", now, .None) == .Some(tomorrow)
+            assert codex_parsed_reset("9:00 AM.", now) == .Some(tomorrow)
+        }
+    }
+}

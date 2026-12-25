@@ -220,7 +220,7 @@ pub fn Run.runs_at(run: Run) -> Option<Effort> {
 }
 
 /// Notes a route the run left behind, unless it has already.
-priv fn Run.leave(mut run: Run, left: LeftBehind) {
+pub fn Run.leave(mut run: Run, left: LeftBehind) {
     if !run.fell_back_from.any({ earlier => earlier.is_on(left.agent, left.account) }) {
         run.fell_back_from.push(left.clone())
     }

@@ -186,6 +186,18 @@ pub fn wait_for(pid: i32) -> std.sys.Exit needs { std.sys.ProcSys } fails { std.
     std.sys.wait_exit(status.value)
 }
 
+/// Leaves `child` running with nothing of it held here, for its pid to be all there is to follow it by.
+fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(e) => {
+            // Only Windows can refuse.
+            let std.sys.IoDetachError { child: kept, error: _ } = move e
+            std.sys.IoChild.abort(move kept)
+        }
+    }
+}
+
 /// How often `run_until` looks whether its program has exited, and `stop` whether its harness has.
 const EXIT_POLL: std.time.Duration = std.time.Duration { ns: 100_000_000 }
 

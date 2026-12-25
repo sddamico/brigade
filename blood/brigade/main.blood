@@ -1,5 +1,5 @@
 namespace brigade
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
-    provide { backend.Native, std.sys.ProcSys, backend.Live } { frontend.run(std.os.args())? }
+    provide { backend.Native, std.sys.ProcSys, std.sys.SystemFs, backend.Live } { frontend.run(std.os.args())? }
 }

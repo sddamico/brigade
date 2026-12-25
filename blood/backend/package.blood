@@ -8,5 +8,5 @@ Package {
     ]
     caps: [.Clock, .Env, .Fs, .Process]
     test_caps: [.Scheduler]
-    ffi: Ffi { symbols: ["gmtime_r", "localtime_r", "mktime", "prctl", "readlink", "strftime", "timegm"] }
+    ffi: Ffi { symbols: ["gmtime_r", "localtime_r", "mktime", "prctl", "readlink", "setenv", "strftime", "timegm", "tzset", "unsetenv"] }
 }
