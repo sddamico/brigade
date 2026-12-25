@@ -1,0 +1,38 @@
+// Where a roster comes from: the one brigade ships, and the user's file laid over it.
+namespace backend
+
+/// Why the roster didn't load.
+@derive(std.Eq)
+pub enum LoadError {
+    Read(domain.FileError),
+    /// The file isn't TOML, or not a roster's tables and keys.
+    Parse(stored.NotARoster),
+    /// The file reads as a roster, and one thing in it can't work.
+    Invalid(domain.RosterError),
+}
+
+impl std.Show for LoadError {
+    fn show(x: LoadError, mut out: str) {
+        match x {
+            .Read(e) => out.push("$e")
+            .Parse(e) => out.push("$e")
+            .Invalid(e) => out.push("$e")
+        }
+    }
+}
+
+/// The built-in roster with the user's laid over it. A missing user roster is not an error.
+pub fn load_roster(settings: Settings) -> domain.Roster needs { std.sys.Fs } fails { LoadError } {
+    let text = text_in(settings.roster_file) catch { e => fail LoadError.Read(e) }
+    let user = text.map { move text => stored.UserRoster { path: settings.roster_file.clone(), text } }
+    roster_of(user)?
+}
+
+fn roster_of(user: Option<stored.UserRoster>) -> domain.Roster fails { LoadError } {
+    stored.read_roster(stored.BUILT_IN_ROSTER, user) catch {
+        stored.NotARoster { origin, why } => fail LoadError.Parse(stored.NotARoster { origin, why })
+        domain.RosterError { origin, subject, problem } => {
+            fail LoadError.Invalid(domain.RosterError { origin, subject, problem })
+        }
+    }
+}

@@ -1,0 +1,439 @@
+namespace backend
+
+priv const NEON: str = "gemini-4-neon"
+
+priv const WEEK_SECS: u64 = 7 * DAY_SECS
+
+priv fn finished(run: str, state: domain.RunStatus) -> domain.EventKind {
+    .RunFinished { run: run_named(run), agent: agent_named("sol"), account: account_named("codex"), state }
+}
+
+/// Logs that `run` is done.
+priv fn finish_run(settings: Settings, run: str) needs { std.sys.Clock, std.sys.Fs } fails { LogError } {
+    runs_finished(settings, [finished(run, .Done)])?
+}
+
+priv fn logged(settings: Settings) -> Vec<domain.Event> needs { std.sys.Fs } fails { LogError } {
+    read_log(settings)?.log.events.clone()
+}
+
+priv fn logged_ids(settings: Settings) -> Vec<u64> needs { std.sys.Fs } fails { LogError } {
+    logged(settings)?.map { event => event.id }
+}
+
+/// Adds `text` to the log as something else than this brigade wrote it.
+priv fn write_to_log(settings: Settings, text: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(settings.event_log(), .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+/// A `limit_hit` as brigade 0.13.0 logged a backoff limit, with none of `until`, `retry_at` and
+/// `probe`, which this brigade can't read.
+priv fn old_backoff_hit(id: u64, at: u64) -> str {
+    let data = r#"{"account":"agy","model":"gemini-4-neon","message":"credits too low"}"#
+    "{\"id\":$id,\"at\":$at,\"name\":\"limit_hit\",\"data\":$data}\n"
+}
+
+/// The limits' events, as the account each is on and whether it hit.
+priv fn limits_logged(settings: Settings) -> Vec<str> needs { std.sys.Fs } fails { LogError } {
+    let told: Vec<str> = []
+    for event in logged(settings)? {
+        match event.kind {
+            .RunFinished { .. } => {}
+            .LimitHit { account, scope, .. } => told.push("$account${on(scope)} hit")
+            .LimitLifted { account, scope } => told.push("$account${on(scope)} lifted")
+        }
+    }
+    told
+}
+
+priv fn on(scope: domain.Scope) -> str {
+    match scope {
+        .Account => ""
+        .Model(name) => "/$name"
+    }
+}
+
+/// The data of each `limit_hit` in the log, oldest first, as the log has it.
+priv fn hits(settings: Settings) -> Vec<str> needs { std.sys.Fs } fails { LogError } {
+    let data: Vec<str> = []
+    for line in log_text(settings)?.lines() {
+        if !line.contains(r#""name":"limit_hit""#) { continue }
+        let .Some(halves) = (try std.text.split_once(line, r#""data":"#)).ok() else { assert false }
+        data.push(halves.after[0..halves.after.len() - 1].clone())
+    }
+    data
+}
+
+/// Records a backoff limit on agy's gemini-4-neon at 1000, and gives when the backoff runs out.
+priv fn back_off(settings: Settings, at: u64) -> u64 needs { std.sys.Fs } fails { ChangeError } {
+    let limit = Update.saved(update_account(settings, agy(), { mut state =>
+        state.record_limit(.Model(NEON), "credits too low", .None, at)
+    }))?
+    match limit.lifts {
+        .RetryAt(ran_out) => ran_out
+        _ => assert false
+    }
+}
+
+/// The same, which a run then probes.
+priv fn probe(settings: Settings) -> u64 needs { std.sys.Fs } fails { ChangeError } {
+    let ran_out = back_off(settings, 1_000)?
+    change_account(settings, "agy", { mut state => state.claim_probe(NEON, run_named("neon-000001"), ran_out) })?
+    ran_out
+}
+
+/// Brings the log up to date at `at` with the built-in roster, whose accounts can all be read.
+priv fn update_log(
+    settings: Settings, at: u64, alive: domain.RunId -> bool,
+) needs { std.sys.Fs } fails { LogError } {
+    assert reconcile(settings, built_in_roster(), at, alive)?.is_empty()
+}
+
+test "a limit isn't lifted while a run probes it" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let ran_out = back_off(settings, 1_000)?
+            update_log(settings, 1_000, is_going)?
+            // Once the backoff runs out, one run may try the limit.
+            update_log(settings, ran_out, is_going)?
+            assert limits_logged(settings)? == ["agy/$NEON hit", "agy/$NEON lifted"]
+
+            // The probe holds other runs, so the limit is in effect until it ends.
+            change_account(settings, "agy", { mut state =>
+                state.claim_probe(NEON, run_named("neon-000001"), ran_out)
+            })?
+            update_log(settings, ran_out + 60, is_going)?
+            update_log(settings, ran_out + 600, is_going)?
+            assert limits_logged(settings)? == ["agy/$NEON hit", "agy/$NEON lifted", "agy/$NEON hit"]
+        })?
+    }
+}
+
+test "a limit that changes while in effect is logged again" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            change_account(settings, "agy", { mut state =>
+                let _ = state.record_limit(.Account, "session limit", .Some(5_000), 1_000)
+            })?
+            update_log(settings, 1_000, is_going)?
+            update_log(settings, 1_100, is_going)?
+            // A run that started before the session limit hits the weekly one.
+            change_account(settings, "agy", { mut state =>
+                let _ = state.record_limit(.Account, "weekly limit", .Some(90_000), 1_200)
+            })?
+            update_log(settings, 1_300, is_going)?
+            update_log(settings, 1_400, is_going)?
+            assert hits(settings)? == [
+                r#"{"account":"agy","until":5000,"message":"session limit"}"#
+                r#"{"account":"agy","until":90000,"message":"weekly limit"}"#
+            ]
+            assert limits_logged(settings)? == ["agy hit", "agy hit"]
+        })?
+    }
+}
+
+test "an account under two used-up quotas is logged with the one that lifts last" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            // A later read finds the weekly quota's reset has moved.
+            let reads: Vec<(u64, u64)> = [(1_000, 90_000), (1_100, 95_000)]
+            for read in reads {
+                let resets: Vec<(str, u64)> = [("five-hour", 5_000), ("weekly", read.1)]
+                let quotas = resets.map { each =>
+                    domain.Quota {
+                        name: each.0.clone()
+                        window: .Unnamed
+                        used: 1.0
+                        resets_at: .Some(each.1)
+                        covers: .All
+                    }
+                }
+                change_account(settings, "agy", { mut state => state.record_quotas(quotas, read.0) })?
+                update_log(settings, read.0, is_going)?
+            }
+            assert hits(settings)? == [
+                r#"{"account":"agy","until":90000,"quota":{"name":"weekly"}}"#
+                r#"{"account":"agy","until":95000,"quota":{"name":"weekly"}}"#
+            ]
+        })?
+    }
+}
+
+test "an account that left the roster logs nothing for its limits" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let text = "[[account]]\nname = \"a-second-agy\"\nharness = \"agy\"\nagents = [\"neon\"]\n"
+            let with_it = roster_of(.Some(stored.UserRoster { path: "roster.toml", text }))?
+            change_account(settings, "a-second-agy", { mut state =>
+                let _ = state.record_limit(.Account, "credits too low", .Some(90_000), 1_000)
+            })?
+            assert reconcile(settings, with_it, 1_000, is_going)?.is_empty()
+            assert limits_logged(settings)? == ["a-second-agy hit"]
+
+            // Its limit never lifted.
+            update_log(settings, 1_100, is_going)?
+            assert limits_logged(settings)? == ["a-second-agy hit"]
+        })?
+    }
+}
+
+test "a backoff limit's event says when one run may try it, and then which run does" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let ran_out = back_off(settings, 1_000)?
+            update_log(settings, 1_000, is_going)?
+            change_account(settings, "agy", { mut state =>
+                state.claim_probe(NEON, run_named("neon-000001"), ran_out)
+            })?
+            // One probe is one event.
+            update_log(settings, ran_out + 60, is_going)?
+            update_log(settings, ran_out + 600, is_going)?
+            assert hits(settings)? == [
+                "{\"account\":\"agy\",\"model\":\"$NEON\",\"retry_at\":$ran_out,\"message\":\"credits too low\"}"
+                "{\"account\":\"agy\",\"model\":\"$NEON\",\"probe\":\"neon-000001\",\"message\":\"credits too low\"}"
+            ]
+        })?
+    }
+}
+
+test "a probe limited again logs the doubled backoff" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let ran_out = probe(settings)?
+            update_log(settings, ran_out + 60, is_going)?
+            let retry_at = back_off(settings, ran_out + 120)?
+            assert retry_at - (ran_out + 120) == 2 * (ran_out - 1_000)
+            update_log(settings, ran_out + 180, has_ended)?
+            assert hits(settings)?[1].contains("\"retry_at\":$retry_at,")
+            assert limits_logged(settings)? == ["agy/$NEON hit", "agy/$NEON hit"]
+        })?
+    }
+}
+
+test "a model's limit isn't lifted when an account limit hits" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let ran_out = probe(settings)?
+            update_log(settings, ran_out + 60, is_going)?
+            change_account(settings, "agy", { mut state =>
+                let _ = state.record_limit(.Account, "try again later", .Some(ran_out + 5_000), ran_out + 100)
+            })?
+            update_log(settings, ran_out + 120, is_going)?
+            // The model's probe is still going.
+            assert limits_logged(settings)? == ["agy/$NEON hit", "agy hit"]
+        })?
+    }
+}
+
+test "a probe that died lifts the limit" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let ran_out = probe(settings)?
+            update_log(settings, ran_out + 60, is_going)?
+            assert limits_logged(settings)? == ["agy/$NEON hit"]
+            update_log(settings, ran_out + 120, has_ended)?
+            assert limits_logged(settings)? == ["agy/$NEON hit", "agy/$NEON lifted"]
+        })?
+    }
+}
+
+test "a used-up quota on a model no route uses is reconciled" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let quota = domain.Quota {
+                name: "Claude and GPT models"
+                window: .Named("5h")
+                used: 1.0
+                resets_at: .Some(5_000)
+                covers: .Models(["claude-opus-5-5"])
+            }
+            change_account(settings, "agy", { mut state => state.record_quotas([quota.clone()], 1_000) })?
+            update_log(settings, 1_000, is_going)?
+            let limit = r#"{"name":"Claude and GPT models","window":{"named":"5h"}}"#
+            assert hits(settings)? == [
+                "{\"account\":\"agy\",\"model\":\"claude-opus-5-5\",\"until\":5000,\"quota\":$limit}"
+            ]
+            update_log(settings, 5_000, is_going)?
+            assert limits_logged(settings)? == ["agy/claude-opus-5-5 hit", "agy/claude-opus-5-5 lifted"]
+        })?
+    }
+}
+
+test "an unreadable account is returned without stopping others or lifting its limits" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            change_account(settings, "claude", { mut state =>
+                let _ = state.record_limit(.Account, "weekly limit", .Some(9_000), 1_000)
+            })?
+            update_log(settings, 1_000, is_going)?
+            std.sys.write_text(settings.state_file(account_named("claude")), "{broken")?
+            change_account(settings, "codex", { mut state =>
+                let _ = state.record_limit(.Account, "out of usage", .Some(9_000), 1_100)
+            })?
+
+            let unreadable = reconcile(settings, built_in_roster(), 1_100, is_going)?
+            let accounts = unreadable.map { state => "${state.account}" }
+            assert accounts == ["claude"]
+            // Whether claude's limit lifted isn't known.
+            assert limits_logged(settings)? == ["claude hit", "codex hit"]
+
+            let _ = clear_account(settings, account_named("claude"), 1_200, is_going)?
+            update_log(settings, 1_200, is_going)?
+            assert limits_logged(settings)? == ["claude hit", "codex hit", "claude lifted"]
+        })?
+    }
+}
+
+test "pruning drops only events older than it keeps" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
+        with_state({ settings =>
+            let ends: Vec<(i64, str)> = [(1_000, "sol-00000a"), (5_000, "sol-00000b"), (6_000, "sol-00000c")]
+            for each in ends {
+                set_clock(each.0)
+                finish_run(settings, each.1)?
+            }
+            set_clock(7_000)
+            prune_events(settings, 3_000)?
+            assert logged_ids(settings)? == [2, 3]
+        })?
+    }
+}
+
+test "pruning keeps the newest event, so ids keep counting up" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
+        with_state({ settings =>
+            set_clock(1_000)
+            finish_run(settings, "sol-00000a")?
+            finish_run(settings, "sol-00000b")?
+            set_clock(1_000 + 8 * 24 * 60 * 60)
+            prune_events(settings, WEEK_SECS)?
+            let kept = logged(settings)?.map { event => event.kind.clone() }
+            assert kept == [finished("sol-00000b", .Done)]
+            finish_run(settings, "sol-00000c")?
+            assert latest_event(settings)? == 3
+        })?
+    }
+}
+
+test "pruning keeps the newest line, even one brigade can't read" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
+        with_state({ settings =>
+            set_clock(1_000)
+            finish_run(settings, "sol-00000a")?
+            write_to_log(settings, old_backoff_hit(2, 2_000))?
+            set_clock(2_000 + 8 * 24 * 60 * 60)
+            prune_events(settings, WEEK_SECS)?
+            finish_run(settings, "sol-00000b")?
+            assert latest_event(settings)? == 3
+            assert logged_ids(settings)? == [3]
+        })?
+    }
+}
+
+test "an event after a line brigade can't read takes the next id" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
+        with_state({ settings =>
+            set_clock(1_000)
+            finish_run(settings, "sol-00000a")?
+            write_to_log(settings, old_backoff_hit(2, 1_000))?
+            // A cursor for now passes the line.
+            assert latest_event(settings)? == 2
+
+            finish_run(settings, "sol-00000b")?
+            assert logged_ids(settings)? == [1, 3]
+            // A client holding the line's id hears of the next event.
+            let page = events_after(settings, 2, .None, 10, .None)?
+            let ids = page.events.map { event => event.id }
+            assert ids == [3]
+        })?
+    }
+}
+
+test "a line cut inside a character loses only its own event" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
+        with_state({ settings =>
+            set_clock(1_000)
+            finish_run(settings, "sol-00000a")?
+            set_clock(2_000)
+            finish_run(settings, "sol-00000b")?
+            let cut = std.bytes.Bytes.new()
+            cut.push_str(r#"{"id":3,"at":2000,"name":"limit_hit","data":{"message":"You"#)
+            for byte in [0xe2u8, 0x80] { cut.push_byte(byte) }
+            write_to_log(settings, cut)?
+
+            // The run already reported adds no line.
+            for run in ["sol-00000b", "sol-00000c"] { finish_run(settings, run)? }
+            let kinds = logged(settings)?.map { event => event.kind.clone() }
+            assert kinds == ["sol-00000a", "sol-00000b", "sol-00000c"].to_vec().map { run => finished(run, .Done) }
+            assert logged_ids(settings)? == [1, 2, 3]
+
+            set_clock(1_000 + 7 * 24 * 60 * 60)
+            prune_events(settings, WEEK_SECS)?
+            assert log_text(settings)?.lines().len() == 2
+            assert logged_ids(settings)? == [2, 3]
+        })?
+    }
+}
+
+test "a log that can't be read gets no events" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            finish_run(settings, "sol-00000a")?
+            let before = log_text(settings)?
+            let _ = back_off(settings, 1_000)?
+            chmod(settings.event_log(), 0o200)?
+            let told = "can't read the event log ${settings.event_log()}: Permission denied (os error 13)"
+            let finished_b = try finish_run(settings, "sol-00000b")
+            let reconciled = try reconcile(settings, built_in_roster(), 1_000, is_going)
+            // A cursor of 0 would replay every event.
+            let cursor = try latest_event(settings)
+            chmod(settings.event_log(), 0o600)?
+            assert why(finished_b.err()) == told
+            assert why(reconciled.err()) == told
+            assert why(cursor.err()) == told
+            assert log_text(settings)? == before
+        })?
+    }
+}
+
+priv fn why(e: Option<LogError>) -> str {
+    let .Some(error) = e else { return "nothing went wrong" }
+    "$error"
+}
+
+test "nobody else can read the log" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            finish_run(settings, "sol-00000a")?
+            assert std.sys.Fs.stat(settings.event_log())?.mode & 0o777 == 0o600
+        })?
+    }
+}
+
+test "a run is reported finished once" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            finish_run(settings, "sol-00000a")?
+            runs_finished(settings, [finished("sol-00000a", .Failed)])?
+            assert logged(settings)?.map({ event => event.kind.clone() }) == [finished("sol-00000a", .Done)]
+        })?
+    }
+}
+
+test "a finished run's line with an id or state brigade doesn't know is skipped" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let lines = ""
+            let runs = [("neon-000001", "done"), ("../neon", "done"), ("neon-000003", "Done"), ("neon-000004", "lost")]
+            for i in 0..runs.len() {
+                let data = "\"run\":\"${runs[i].0}\",\"agent\":\"neon\",\"account\":\"agy\",\"state\":\"${runs[i].1}\""
+                lines.push("{\"id\":${i + 1},\"at\":1000,\"name\":\"run_finished\",\"data\":{$data}}\n")
+            }
+            std.sys.Fs.make_dir_all(settings.state_dir)?
+            std.sys.write_text(settings.event_log(), lines)?
+            assert logged_ids(settings)? == [1, 4]
+        })?
+    }
+}

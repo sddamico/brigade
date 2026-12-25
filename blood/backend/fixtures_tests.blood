@@ -1,0 +1,38 @@
+// What the backend's tests share: a state directory of their own and a clock they set.
+namespace backend
+
+/// Does `check` with settings whose state is in a directory of its own.
+fn with_state<R>(check: Settings -> R fails E) -> R needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
+    in_temp_dir({ dir => check(settings_in(dir))? })?
+}
+
+/// Sets the clock to `secs` since the epoch.
+fn set_clock(secs: i64) needs { std.sys.Clock.TestControl } {
+    std.sys.Clock.Test.reset()
+    std.sys.Clock.Test.advance(std.time.Duration { ns: secs * 1_000_000_000 })
+}
+
+fn account_named(name: str) -> domain.AccountName { domain.AccountName.parse(name) catch { _ => assert false } }
+
+fn agent_named(name: str) -> domain.AgentName { domain.AgentName.parse(name) catch { _ => assert false } }
+
+fn run_named(id: str) -> domain.RunId { domain.RunId.parse(id) catch { _ => assert false } }
+
+fn built_in_roster() -> domain.Roster { roster_of(.None) catch { _ => assert false } }
+
+fn is_going(_run: domain.RunId) -> bool { true }
+
+fn has_ended(_run: domain.RunId) -> bool { false }
+
+/// Changes the state of `account`.
+fn change_account(
+    settings: Settings, account: str, change: |mut domain.AccountState| -> (),
+) needs { std.sys.Fs } fails { ChangeError } {
+    Update.saved(update_account(settings, account_named(account), change))?
+}
+
+fn chmod(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .WriteOnly)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, mode)?
+}

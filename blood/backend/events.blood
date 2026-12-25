@@ -1,0 +1,203 @@
+// The event log: what happened to runs and usage limits, in order, so an orchestrator can wait for
+// the next thing instead of polling, and catch up on what it missed after reconnecting. A run appends
+// `run_finished` when it records its outcome. Limits change in many places, and lift by themselves
+// when their reset time passes, so `reconcile` appends `limit_hit` and `limit_lifted` by comparing the
+// accounts' state with what the log last said. The file is kept here; the rules for what is in it are
+// the domain's, in events.blood.
+namespace backend
+
+fn Settings.event_log(settings: Settings) -> str { std.path.join(settings.state_dir, "events.jsonl") }
+
+fn Settings.event_lock(settings: Settings) -> str { std.path.join(settings.state_dir, "events.lock") }
+
+/// Why the event log couldn't be read or brought up to date.
+@derive(std.Eq)
+pub enum LogError {
+    /// The log is there and can't be read. Nothing is added to it then: its newest id isn't known, so
+    /// the next event could reuse one.
+    Unreadable(domain.FileError),
+    /// The log couldn't be locked or written.
+    Unwritten(FileFault),
+}
+
+impl std.Show for LogError {
+    fn show(x: LogError, mut out: str) {
+        match x {
+            .Unreadable(e) => out.push("can't read the event log ${e.path}: ${e.error}")
+            .Unwritten(fault) => out.push(fault.why)
+        }
+    }
+}
+
+/// The log's file, read.
+struct LogFile {
+    log: domain.EventLog,
+    /// The last line was cut short, as by a disk that filled up, so the next event has to start a
+    /// line of its own.
+    cut_short: bool,
+}
+
+/// A line of the log with what every line has. One without that is left out.
+struct Stamped {
+    line: str,
+    stamp: stored.Stamp,
+}
+
+fn stamped(text: str) -> Vec<Stamped> {
+    let lines: Vec<Stamped> = []
+    for line in text.lines() {
+        if stored.read_stamp(line) is .Some(stamp) { lines.push(Stamped { line: line.clone(), stamp }) }
+    }
+    lines
+}
+
+/// The log's text, empty before the first event. A line cut short inside a character isn't UTF-8, and
+/// mustn't cost the lines around it.
+fn log_text(settings: Settings) -> str needs { std.sys.Fs } fails { LogError } {
+    let path = settings.event_log()
+    match try std.sys.Fs.read(path) {
+        .Ok(bytes) => std.text.from_utf8_lossy(bytes)
+        .Err(e) => {
+            if e.kind != .NotFound { fail LogError.Unreadable(domain.FileError { path, error: in_words(e) }) }
+            ""
+        }
+    }
+}
+
+fn read_log(settings: Settings) -> LogFile needs { std.sys.Fs } fails { LogError } {
+    let text = log_text(settings)?
+    let newest: u64 = 0
+    let events: Vec<domain.Event> = []
+    for each in stamped(text) {
+        newest = std.num.max(newest, each.stamp.id)
+        if stored.read_event(each.line) is .Some(event) { events.push(event.clone()) }
+    }
+    LogFile {
+        log: domain.EventLog { events, newest }
+        cut_short: !text.is_empty() && !text.ends_with("\n")
+    }
+}
+
+/// Does `change` while no other process reads or changes the log.
+fn with_log_locked<T>(
+    settings: Settings, change: || -> T fails E,
+) -> T needs { std.sys.Fs } fails { LogError, E } {
+    let held = lock(settings.event_lock()) catch { fault => fail LogError.Unwritten(fault) }
+    defer FileLock.release(move held)
+    change()?
+}
+
+/// The newest event's id, or 0 before the first.
+pub fn latest_event(settings: Settings) -> u64 needs { std.sys.Fs } fails { LogError } {
+    read_log(settings)?.log.newest
+}
+
+/// The log's `page` of events after `cursor`.
+pub fn events_after(
+    settings: Settings, cursor: u64, filter: Option<domain.EventName>, max: u64, max_age_secs: Option<u64>,
+) -> domain.EventPage needs { std.sys.Clock, std.sys.Fs } fails { LogError } {
+    read_log(settings)?.log.page(cursor, filter, max, max_age_secs, now())
+}
+
+/// Appends events for what happened, leaving out a run already reported.
+fn append_events(
+    settings: Settings, file: LogFile, kinds: Vec<domain.EventKind>, at: u64,
+) needs { std.sys.Fs } fails { LogError } {
+    let reported = std.BTreeSet.new<str>()
+    for event in file.log.events {
+        if event.kind is .RunFinished { run, .. } { let _ = reported.insert("$run") }
+    }
+    let next = file.log.newest.saturating_add(1)
+    let lines = ""
+    for kind in kinds {
+        if kind is .RunFinished { run, .. } && reported.contains("$run") { continue }
+        lines.push("${stored.write_event(domain.Event { id: next, at, kind: kind.clone() })}\n")
+        next = next.saturating_add(1)
+    }
+    if lines.is_empty() { return }
+    if file.cut_short { lines = "\n$lines" }
+    let path = settings.event_log()
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 0o600) catch {
+        e => fail LogError.Unwritten(FileFault.of("can't open $path", e))
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, lines) catch { e => fail LogError.Unwritten(FileFault.of("can't write $path", e)) }
+}
+
+/// Appends a `run_finished` for each of `runs` that the log doesn't have yet.
+pub fn runs_finished(
+    settings: Settings, runs: Vec<domain.EventKind>,
+) needs { std.sys.Clock, std.sys.Fs } fails { LogError } {
+    with_log_locked(settings, { => append_events(settings, read_log(settings)?, runs, now())? })?
+}
+
+/// Appends a `limit_hit` for each limit in effect that the log doesn't have as it is now, and a
+/// `limit_lifted` for each the log has that's no longer in effect, on the roster's accounts. A limit a
+/// run is probing is in effect. Returns the accounts whose state it can't read, which get no events.
+pub fn reconcile(
+    settings: Settings, roster: domain.Roster, at: u64, alive: domain.RunId -> bool,
+) -> Vec<domain.UnreadableState> needs { std.sys.Fs } fails { LogError } {
+    with_log_locked(settings, { =>
+        let file = read_log(settings)?
+        let found = limits_in_effect(settings, roster, at, alive)
+        // brigade no longer reads an account that left the roster, or one whose state it couldn't read,
+        // so it can't tell whether its limit lifted, and says nothing.
+        let kinds = domain.limit_changes(file.log.events, found.limits, { account =>
+            roster.account(account).is_some() && !found.unreadable.any({ state => state.account == account })
+        })
+        append_events(settings, file, kinds, at)?
+        found.unreadable.clone()
+    })?
+}
+
+/// What holds runs back now on each scope of the roster's accounts, one limit a scope, and the
+/// accounts whose state can't be read.
+struct LimitsFound {
+    limits: std.BTreeMap<domain.LimitKey, domain.LimitInEffect>,
+    unreadable: Vec<domain.UnreadableState>,
+}
+
+fn limits_in_effect(
+    settings: Settings, roster: domain.Roster, at: u64, alive: domain.RunId -> bool,
+) -> LimitsFound needs { std.sys.Fs } {
+    let limits = std.BTreeMap.new<domain.LimitKey, domain.LimitInEffect>()
+    let unreadable: Vec<domain.UnreadableState> = []
+    for account in roster.accounts() {
+        let state = load_account(settings, account.name) catch {
+            e => {
+                unreadable.push(e)
+                continue
+            }
+        }
+        let routed: Vec<str> = []
+        for route in roster.routes_on(account.name) {
+            if (try route.limit_model(settings.env)).ok() is .Some(model) { routed.push(model) }
+        }
+        for limit in state.in_effect(routed, at, alive) {
+            limits.insert(domain.LimitKey { account: account.name.clone(), scope: limit.scope.clone() }, limit.clone())
+        }
+    }
+    LimitsFound { limits, unreadable }
+}
+
+/// Drops lines older than `keep_secs`, but never the newest, so ids keep counting up from it.
+pub fn prune_events(
+    settings: Settings, keep_secs: u64,
+) needs { std.sys.Clock, std.sys.Fs } fails { LogError } {
+    with_log_locked(settings, { =>
+        let text = log_text(settings)?
+        let cutoff = now().saturating_sub(keep_secs)
+        let lines = stamped(text)
+        let newest: u64 = 0
+        for each in lines { newest = std.num.max(newest, each.stamp.id) }
+        let kept = ""
+        let count: u64 = 0
+        for each in lines {
+            if each.stamp.at <= cutoff && each.stamp.id != newest { continue }
+            kept.push("${each.line}\n")
+            count += 1
+        }
+        if count == text.lines().len() { return }
+        write_atomic(settings.event_log(), kept) catch { fault => fail LogError.Unwritten(fault) }
+    })?
+}
