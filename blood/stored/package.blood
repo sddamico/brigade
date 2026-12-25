@@ -1,0 +1,6 @@
+Package {
+    name: "stored"
+    deps: [Dep { name: "domain", caps: [] }, Dep { name: "wire", caps: [] }]
+    caps: []
+    test_caps: [.Fs]
+}

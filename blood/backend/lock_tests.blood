@@ -1,0 +1,105 @@
+namespace backend
+
+/// Does `check` in a directory of its own, which is gone afterwards.
+fn in_temp_dir<R>(check: str -> R fails E) -> R needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("brigade")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    check(dir.path().clone())?
+}
+
+/// Whether nobody holds the lock on the file `path`, which this takes for a moment.
+fn can_lock(path: str) -> bool needs { std.sys.Fs } {
+    match try try_lock(path) {
+        .Ok(.Some(held)) => {
+            assert is_held(path) == .Some(true)
+            FileLock.release(move held)
+            true
+        }
+        .Ok(.None) => false
+        .Err(_) => assert false
+    }
+}
+
+test "one holder at a time has a file's lock, until it's released" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let path = "$dir/accounts/agy.lock"
+            assert is_held(path) == .None
+            let held = lock(path)?
+            assert is_held(path) == .Some(true)
+            assert !can_lock(path)
+            FileLock.release(move held)
+            assert is_held(path) == .Some(false)
+            assert can_lock(path)
+        })?
+    }
+}
+
+test "a lock is released however the change under it ends" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let path = "$dir/events.lock"
+            assert locked(path, { => is_held(path) })? == .Some(true)
+            assert is_held(path) == .Some(false)
+            let failed = try locked(path, { => fail FileFault { why: "no room" } })
+            assert failed.err() == .Some(FileFault { why: "no room" })
+            assert is_held(path) == .Some(false)
+        })?
+    }
+}
+
+test "a directory is locked without a file in it" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let held = lock_dir(dir)?
+            assert is_held(dir) == .Some(true)
+            FileLock.release(move held)
+            assert is_held(dir) == .Some(false)
+            assert std.sys.Fs.list(dir)?.is_empty()
+        })?
+    }
+}
+
+test "what can't be done to a file is said with the system's words and number" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            std.sys.write_text("$dir/file", "")?
+            let not_dir = std.os.ENOTDIR
+            assert (try write_atomic("$dir/file/x", "x")).err() ==
+                .Some(FileFault { why: "can't write $dir/file/x: Not a directory (os error $not_dir)" })
+            let no_dir = match try lock_dir("$dir/none") {
+                .Ok(held) => {
+                    FileLock.release(move held)
+                    ""
+                }
+                .Err(e) => e.why.clone()
+            }
+            assert no_dir == "can't open $dir/none: No such file or directory (os error 2)"
+        })?
+    }
+}
+
+test "concurrent writers never leave the file empty or fail" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        in_temp_dir({ dir =>
+            let path = "$dir/lease"
+            write_atomic(path, "1000000000")?
+            // The first of them reads and the rest write.
+            let each: Vec<u64> = [0, 1, 2, 3, 4]
+            let went_wrong = std.tasks.par_map(each, { who =>
+                let bad: u64 = 0
+                for _ in 0..500 {
+                    let fine = if who == 0 {
+                        (std.sys.Fs.read_text(path) ?? "unread") == "1000000000"
+                    } else {
+                        (try write_atomic(path, "1000000000")).is_ok()
+                    }
+                    if !fine { bad += 1 }
+                }
+                bad
+            })
+            assert went_wrong == [0, 0, 0, 0, 0]
+            assert std.sys.Fs.list(dir)?.len() == 1
+        })?
+    }
+}

@@ -1,0 +1,164 @@
+// What a JSON or TOML text holds, whichever it was, and where in the text each value stands.
+namespace wire
+
+/// A stretch of a text, in bytes. An empty one is a place between two characters.
+@derive(Copy, std.Eq)
+pub struct Span {
+    pub start: u64,
+    pub end: u64,
+}
+
+pub fn Span.point(at: u64) -> Span { Span { start: at, end: at } }
+
+/// Where a mistake about a value is said to be. The two formats point at different places, so what
+/// reads a text says where, and what reads its values doesn't need to know which format it was.
+@derive(Copy, std.Eq)
+pub struct Marks {
+    /// It's of the wrong type, or names something that doesn't exist.
+    pub wrong: Span,
+    /// It lacks something, or what's inside it doesn't go together.
+    pub inside: Span,
+    /// It's of the right type and isn't a value that works, such as text that isn't a run id.
+    pub refused: Span,
+    /// It isn't a name, and one of a fixed set of names was wanted.
+    pub unnamed: Unnamed,
+}
+
+/// The two formats have words of their own for a value that isn't a name.
+@derive(Copy, std.Eq)
+pub enum Unnamed {
+    InJson { at: u64 },
+    /// Where a value of the wrong type is.
+    InToml,
+}
+
+/// Every mark of a value of a TOML file, or of one that is in no text yet.
+fn Marks.all(at: Span) -> Marks { Marks { wrong: at, inside: at, refused: at, unnamed: .InToml } }
+
+/// The marks of a value read from a copy that has lost its places.
+fn Marks.at(marks: Marks, at: Span) -> Marks {
+    let unnamed: Unnamed = if marks.unnamed is .InJson { .. } { .InJson { at: at.start } } else { .InToml }
+    Marks { wrong: at, inside: at, refused: at, unnamed }
+}
+
+pub enum Value {
+    Null,
+    Flag { is: bool },
+    /// A whole number, 0 or more.
+    Whole { n: u64 },
+    /// A whole number below 0.
+    Below { n: i64 },
+    Real { x: f64 },
+    Text { text: str },
+    List { items: Vec<Node> },
+    /// In the text's order.
+    Table { entries: Vec<Entry> },
+}
+
+pub struct Node {
+    pub value: Value,
+    pub marks: Marks,
+}
+
+pub struct Entry {
+    pub key: str,
+    /// Where a mistake about the key is said to be.
+    pub at: Span,
+    pub node: Node,
+}
+
+/// What a value isn't, and where. `in_json` and `in_toml` make the sentence a user gets.
+pub struct Misfit {
+    pub problem: str,
+    pub at: Span,
+}
+
+/// A text that can't be read, as a user is told why.
+@derive(std.Eq)
+pub struct Unreadable {
+    pub why: str,
+}
+
+/// A value to write, which is in no text yet.
+pub fn Node.of(move value: Value) -> Node { Node { value: move value, marks: Marks.all(Span.point(0)) } }
+
+pub fn Node.text(text: str) -> Node { Node.of(.Text { text: text.clone() }) }
+
+pub fn Node.whole(n: u64) -> Node { Node.of(.Whole { n }) }
+
+pub fn Node.signed(n: i64) -> Node { Node.of(if n < 0 { .Below { n } } else { .Whole { n: n.to_u64() } }) }
+
+pub fn Node.real(x: f64) -> Node { Node.of(.Real { x }) }
+
+pub fn Node.flag(is: bool) -> Node { Node.of(.Flag { is }) }
+
+pub fn Node.texts(texts: Vec<str>) -> Node { Node.list(texts, Node.text) }
+
+/// Each of `values` as `write` has it.
+pub fn Node.list<T>(values: Vec<T>, write: T -> Node) -> Node {
+    let items: Vec<Node> = []
+    for value in values { items.push(write(value)) }
+    Node.of(.List { items })
+}
+
+/// Each value under its key, in the keys' order.
+pub fn Node.map<T: std.Clone>(values: std.BTreeMap<str, T>, write: T -> Node) -> Node {
+    let record = Record.new()
+    for (key, value) in values.entries_cloned() { record.put(key, write(value)) }
+    record.node()
+}
+
+/// One key and its value, as an enum's variant is written.
+pub fn Node.under(key: str, move node: Node) -> Node {
+    let record = Record.new()
+    record.put(key, move node)
+    record.node()
+}
+
+/// A table to write, a key at a time.
+pub struct Record {
+    priv entries: Vec<Entry>,
+}
+
+pub fn Record.new() -> Record { Record { entries: [] } }
+
+pub fn Record.put(mut record: Record, key: str, move node: Node) {
+    record.entries.push(Entry { key: key.clone(), at: Span.point(0), node: move node })
+}
+
+/// The key, unless there's no value for it.
+pub fn Record.put_some<T>(mut record: Record, key: str, maybe: Option<T>, write: T -> Node) {
+    if maybe is .Some(value) { record.put(key, write(value)) }
+}
+
+pub fn Record.node(record: Record) -> Node { Node.of(.Table { entries: record.entries.clone() }) }
+
+/// The value under `key`, if this is a table that has it.
+pub fn Node.get(node: Node, key: str) -> Option<Node> {
+    let .Table { entries } = node.value else { return .None }
+    for entry in entries { if entry.key == key { return .Some(entry.node.clone()) } }
+    .None
+}
+
+/// The same value with every mark at its own `inside`. serde reads what's flattened into a record
+/// from a copy that has lost its places, and says a mistake in it is where the record ends.
+pub fn Node.blurred(node: Node) -> Node { node.marked(node.marks.at(node.marks.inside)) }
+
+fn Node.marked(node: Node, marks: Marks) -> Node {
+    let value = match node.value {
+        .List { items } => {
+            let marked: Vec<Node> = []
+            for item in items { marked.push(item.marked(marks)) }
+            Value.List { items: marked }
+        }
+        .Table { entries } => {
+            let marked: Vec<Entry> = []
+            for entry in entries {
+                marked.push(Entry { key: entry.key.clone(), at: marks.wrong, node: entry.node.marked(marks) })
+            }
+            Value.Table { entries: marked }
+        }
+        other => other.clone()
+    }
+    Node { value: move value, marks }
+}

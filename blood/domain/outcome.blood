@@ -1,0 +1,205 @@
+// How a run ended, and why where it wasn't done.
+namespace domain
+
+@derive(Eq)
+pub enum Outcome {
+    Done {
+        /// None for a harness that reports no session, such as a custom harness with text output.
+        session: Option<str>
+        message: str
+    }
+    Failed(RunError)
+    /// The harness's account ran out of usage, so retrying now would fail too.
+    Limited(Limited)
+    Cancelled(CancelReason)
+}
+
+pub fn Outcome.status(o: Outcome) -> RunStatus {
+    match o {
+        .Done { .. } => .Done
+        .Failed(_) => .Failed
+        .Limited(_) => .Limited
+        .Cancelled(_) => .Cancelled
+    }
+}
+
+/// How a run that a usage limit ended is told about it.
+@derive(Eq)
+pub struct Limited {
+    /// False when brigade knew the account was limited and didn't start the harness at all.
+    pub ran: bool
+    /// What the harness said, or the used-up quota that held the run.
+    pub cause: Cause
+    pub scope: Scope
+    pub lifts: Lifts
+}
+
+/// What a run is told that `limit` ended.
+pub fn Limited.by(limit: LimitInEffect, ran: bool) -> Limited {
+    Limited { ran, cause: limit.cause.clone(), scope: limit.scope.clone(), lifts: limit.lifts.clone() }
+}
+
+/// Why a run was cancelled.
+@derive(Eq)
+pub enum CancelReason {
+    /// Someone asked for it.
+    User
+    /// Whatever started the run and waited for it got this signal.
+    Interrupted { signal: i32 }
+    /// Nobody renewed the lease for this long.
+    LeaseLapsed { secs: u64 }
+    /// The worker itself got this signal.
+    WorkerSignal { signal: i32 }
+    /// While the run waited, the roster turned off every route it could take, as each says.
+    TurnedOff(Vec<TurnedOffRoute>)
+}
+
+/// A route of a run's agent the roster turned off, and what turned it off.
+@derive(Eq)
+pub struct TurnedOffRoute { pub agent: AgentName, pub by: TurnOff }
+
+/// Why a run failed.
+@derive(Eq)
+pub enum RunError {
+    /// What the harness said, or whatever a stored failure with no cause says.
+    Said(str)
+    /// The state of an account the run could take can't be read.
+    State(UnreadableState)
+    /// A `State` from a brigade that kept its advice for the command line in the sentence, `said`.
+    AdvisedState { said: str, unreadable: UnreadableState }
+    /// A state file or one of the run's own couldn't be locked or written.
+    File { error: str }
+    /// One of the run's files couldn't be read.
+    UnreadableFile(FileError)
+    UnreadableTask { error: str }
+    UnsetVar(UnsetVar)
+    /// The harness takes the task as an argument, which would be `bytes` long, where the system
+    /// takes fewer than `max`.
+    TaskTooLong { program: str, bytes: u64, max: u64 }
+    /// The files for the harness's output couldn't be created.
+    Logs { error: str }
+    /// The run's directory was gone by the time the harness was to start.
+    CwdGone { cwd: str }
+    NotOnPath { program: str }
+    CantStart { program: str, error: str }
+    /// The harness started, and then brigade couldn't tell whether it was still running.
+    LostTrack { program: str, error: str }
+    /// Asked to continue one session, the harness started another.
+    OtherSession { product: str, asked: str, started: str }
+    /// The harness ended without a result. `problem` is what its output lacked, and `stderr` the
+    /// end of what it wrote there.
+    NoResult { program: str, problem: str, ended: HarnessEnd, stderr: str }
+    /// The worker died before it recorded an outcome.
+    WorkerDied(LeftRunning)
+    /// Whatever started the run stopped before the run got a worker.
+    NeverStarted
+}
+
+impl Show for RunError {
+    fn show(x: RunError, mut out: str) {
+        match x {
+            .Said(said) => out.push(said)
+            .AdvisedState { said, .. } => out.push(said)
+            .State(unreadable) => out.push("$unreadable")
+            .File { error } => out.push(error)
+            .UnreadableFile(error) => out.push("$error")
+            .UnreadableTask { error } => out.push("can't read the run's task: $error")
+            .UnsetVar(unset) => out.push("$unset")
+            .TaskTooLong { program, bytes, max } => out.push(
+                "`$program` takes the task as a command-line argument, and this one is $bytes bytes, where the system takes fewer than $max"
+            )
+            .Logs { error } => out.push("can't create the run's logs: $error")
+            .CwdGone { cwd } => out.push("can't run in $cwd: it no longer exists")
+            .NotOnPath { program } => out.push("`$program` isn't on PATH")
+            .CantStart { program, error } => out.push("can't start `$program`: $error")
+            .LostTrack { program, error } => out.push("lost track of `$program`: $error")
+            .OtherSession { product, asked, started } => out.push(
+                "$product didn't continue session $asked; it started session $started instead, so the earlier conversation isn't in it"
+            )
+            .NoResult { program, problem, ended, stderr } => {
+                // A harness that ended well has nothing more to say about it.
+                if ended == .Code(0) {
+                    out.push(problem)
+                } else {
+                    out.push("`$program` $ended: $problem")
+                    if !stderr.is_empty() { out.push("\n$stderr") }
+                }
+            }
+            .WorkerDied(left) => {
+                out.push("brigade's worker process died before the run finished")
+                match left {
+                    .Stopped(0) => out.push("; nothing it had started was still running")
+                    .Stopped(1) => out.push("; brigade stopped the 1 process the harness had left running")
+                    .Stopped(n) => out.push("; brigade stopped the $n processes the harness had left running")
+                    .CantStop { error } => out.push(", and brigade couldn't stop what the harness left running: $error")
+                }
+            }
+            .NeverStarted => out.push("brigade never started the run's worker: whatever started the run stopped first")
+        }
+    }
+}
+
+/// An account's state file that can't be used as it is.
+@derive(Eq)
+pub struct UnreadableState { pub account: AccountName, pub file: str, pub error: str }
+
+impl Show for UnreadableState {
+    fn show(x: UnreadableState, mut out: str) {
+        out.push("can't read the ${x.account} account's state in ${x.file}: ${x.error}")
+    }
+}
+
+/// Why one of a run's files that is there can't be read.
+@derive(Eq)
+pub struct FileError { pub path: str, pub error: str }
+
+impl Show for FileError {
+    fn show(x: FileError, mut out: str) { out.push("can't read ${x.path}: ${x.error}") }
+}
+
+/// How a harness that brigade didn't stop ended.
+@derive(Eq)
+pub enum HarnessEnd {
+    Code(i32)
+    Signal(i32)
+    /// Neither, as the system words it.
+    Other(str)
+}
+
+/// To follow the harness's name: "exited with code 1", "was killed by SIGKILL".
+impl Show for HarnessEnd {
+    fn show(x: HarnessEnd, mut out: str) {
+        match x {
+            .Code(code) => out.push("exited with code $code")
+            .Signal(signal) => out.push("was killed by ${signal_name(signal)}")
+            .Other(status) => out.push("ended with $status")
+        }
+    }
+}
+
+/// What became of the processes a dead worker's harness had left running.
+@derive(Eq)
+pub enum LeftRunning {
+    /// brigade stopped this many.
+    Stopped(u64)
+    CantStop { error: str }
+}
+
+pub fn signal_name(signal: i32) -> str {
+    match signal {
+        1 => "SIGHUP"
+        2 => "SIGINT"
+        3 => "SIGQUIT"
+        4 => "SIGILL"
+        6 => "SIGABRT"
+        8 => "SIGFPE"
+        9 => "SIGKILL"
+        11 => "SIGSEGV"
+        13 => "SIGPIPE"
+        15 => "SIGTERM"
+        _ => {
+            let bus: i32 = if std.os.target() is .Linux { 7 } else { 10 }
+            if signal == bus { "SIGBUS" } else { "signal $signal" }
+        }
+    }
+}

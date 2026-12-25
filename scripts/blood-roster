@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Prints roster.toml as the Blood port has it. Blood can't read a file as it
+# builds, so the built-in roster is a literal, which scripts/generate writes and
+# scripts/check-blood compares.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+echo '// The built-in roster, roster.toml. scripts/generate writes this file.'
+echo 'namespace stored'
+echo
+printf 'pub const BUILT_IN_ROSTER: str = r##"'
+cat roster.toml
+echo '"##'

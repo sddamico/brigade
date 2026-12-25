@@ -1,0 +1,6 @@
+Package {
+    name: "wire"
+    deps: [Dep { name: "toml", source: .Blood }]
+    caps: []
+    test_caps: [.Fs]
+}

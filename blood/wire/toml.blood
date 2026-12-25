@@ -1,0 +1,147 @@
+// TOML, read by Blood's own package, with each value's place in the text, which that package keeps
+// only for its syntax tree.
+namespace wire
+
+/// What `text` holds.
+pub fn parse_toml(text: str) -> Node fails { Unreadable } {
+    let tree = toml.parse_cst_bytes_with(text, .V1_1) catch { error => fail syntax_error(text, error).in_toml(text) }
+    let root: Vec<Entry> = []
+    for section in tree.sections {
+        let entries: Vec<Entry> = []
+        for item in section.items {
+            if item is .Entry { entry } { set(mut entries, keys(entry.keys), value_of(text, entry.value, entry.value_span), false) }
+        }
+        if section.kind is .Root {
+            root = entries
+        } else {
+            let header = trimmed(text, section.header_line_span, section.header_inline_comment)
+            let table = Node { value: .Table { entries }, marks: Marks.all(header) }
+            set(mut root, keys(section.header_keys), table, section.kind is .ArrayTable)
+        }
+    }
+    Node { value: .Table { entries: root }, marks: Marks.all(Span.point(0)) }
+}
+
+struct Key {
+    name: str,
+    at: Span,
+}
+
+fn keys(segments: Vec<toml.KeySegment>) -> Vec<Key> {
+    let keys: Vec<Key> = []
+    for segment in segments { keys.push(Key { name: segment.name.clone(), at: span(segment.span) }) }
+    keys
+}
+
+fn span(at: toml.Span) -> Span { Span { start: at.start, end: at.end } }
+
+/// A header's line without the space around it or what follows it.
+fn trimmed(text: str, line: toml.Span, comment: Option<toml.Span>) -> Span {
+    let start = line.start
+    let end = if comment is .Some(after) { after.start } else { line.end }
+    while start < end && is_space(text.byte(start)) { start += 1 }
+    while end > start && is_space(text.byte(end - 1)) { end -= 1 }
+    Span { start, end }
+}
+
+fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+
+/// Puts `node` where `path` leads to from `table`, making the tables on the way. With `another`
+/// it's one more of the list there. The package has checked that nothing is in the way.
+fn set(mut table: Vec<Entry>, path: Vec<Key>, node: Node, another: bool) {
+    let key = path[0].clone()
+    let found = table.find_index({ entry => entry.key == key.name })
+    let there: Option<Node> = if found is .Some(i) { .Some(table[i].node.clone()) } else { .None }
+    let next = if path.len() > 1 {
+        let below = there ?? Node { value: .Table { entries: [] }, marks: Marks.all(key.at) }
+        let entries = opened(below)
+        set(mut entries, path.slice(1, path.len()), node, another)
+        closed(below, entries)
+    } else if another {
+        let items: Vec<Node> = []
+        let marks = node.marks
+        if there is .Some(there) && there.value is .List { items: earlier } {
+            items = earlier.clone()
+            marks = there.marks
+        }
+        items.push(node.clone())
+        Node { value: .List { items }, marks }
+    } else {
+        // A table under this one can come before its own header.
+        let entries: Vec<Entry> = if there is .Some(there) { opened(there) } else { [] }
+        if entries.is_empty() {
+            node.clone()
+        } else {
+            entries.append_cloned(opened(node))
+            Node { value: .Table { entries }, marks: node.marks }
+        }
+    }
+    if found is .Some(i) {
+        table[i].node = next
+    } else {
+        table.push(Entry { key: key.name.clone(), at: key.at, node: next })
+    }
+}
+
+/// The entries of a table, or of the last of a list of them, which is the one a header adds to.
+fn opened(node: Node) -> Vec<Entry> {
+    match node.value {
+        .Table { entries } => entries.clone()
+        .List { items } if items.len() > 0 => opened(items[items.len() - 1])
+        _ => []
+    }
+}
+
+/// `node` with `entries` for those `opened` gave.
+fn closed(node: Node, entries: Vec<Entry>) -> Node {
+    if node.value is .List { items } {
+        let kept = items.clone()
+        let last = kept.len() - 1
+        let changed = closed(items[last], entries)
+        kept[last] = changed
+        return Node { value: .List { items: kept }, marks: node.marks }
+    }
+    Node { value: .Table { entries: entries.clone() }, marks: node.marks }
+}
+
+fn value_of(text: str, written: toml.CstValue, at: toml.Span) -> Node {
+    let marks = Marks.all(span(at))
+    let value = match written {
+        .Scalar { span: scalar } => {
+            let source = text[scalar.start..scalar.end].clone()
+            scalar_value(source, marks)
+        }
+        .Array { arr } => {
+            let items: Vec<Node> = []
+            for item in arr.items { items.push(value_of(text, item.value, item.value_span)) }
+            Value.List { items }
+        }
+        .InlineTable { table } => {
+            let entries: Vec<Entry> = []
+            for entry in table.entries { set(mut entries, keys(entry.keys), value_of(text, entry.value, entry.value_span), false) }
+            Value.Table { entries }
+        }
+    }
+    Node { value, marks }
+}
+
+/// serde takes a date for a table with this key, so brigade refuses one in the words for that.
+const DATE_KEY: str = "$$__toml_private_datetime"
+
+/// The value `source` writes. The package reads one only as part of a document.
+fn scalar_value(source: str, marks: Marks) -> Value {
+    let read = (try toml.parse("value = $source")).ok()
+    let .Some(document) = read else { return .Null }
+    match document.get("value") {
+        .Some(.Str { v }) => .Text { text: v.clone() }
+        .Some(.Int { v }) => if v < 0 { .Below { n: v } } else { .Whole { n: v.to_u64() } }
+        .Some(.Float { v }) => .Real { x: v }
+        .Some(.Bool { v }) => .Flag { is: v }
+        // A date, which nothing brigade reads has.
+        _ => .Table { entries: [Entry {
+            key: DATE_KEY
+            at: marks.wrong
+            node: Node { value: .Text { text: source.clone() }, marks }
+        }] }
+    }
+}

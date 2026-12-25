@@ -1,0 +1,269 @@
+// A run: the routes it may take, the one it's on, and what it did on the way to its outcome.
+namespace domain
+
+/// A run as brigade keeps it from its start to its end.
+@derive(Eq)
+pub struct Run {
+    pub id: RunId
+    /// Every route the run may take, in order: the agent's routes, then its fallback's. Each look
+    /// for a slot starts from the first again, so a route the run passed over is taken later if it
+    /// frees up first.
+    pub routes: Vec<RunRoute>
+    /// The index in `routes` of the route the run took last, or of the first before it has taken
+    /// one.
+    pub current: u64
+    /// The model the call chose over the first route's.
+    pub asked_model: Option<str>
+    /// The effort the call asked for, which carries over to a route that takes it.
+    pub asked_effort: Option<Effort>
+    pub access: Access
+    pub cwd: str
+    pub worktree: Option<Worktree>
+    pub resume: Option<str>
+    /// The depth the worker runs at, one more than whoever started it.
+    pub depth: u32
+    pub started_at: u64
+    /// Each route the run left behind, the first time it did, and why.
+    pub fell_back_from: Vec<LeftBehind>
+    /// How long the run waited for capacity before it ran, and what for.
+    pub waited: Option<Waited>
+    /// The session the harness started on the run's last attempt that failed or hit a limit, so it
+    /// can be found and resumed or deleted.
+    pub harness_session: Option<HarnessSession>
+    /// Wait for a limited account to free up instead of ending as limited.
+    pub wait: bool
+}
+
+/// A route as a run keeps it: what the worker needs to start the harness and to take a slot on the
+/// account.
+@derive(Eq)
+pub struct RunRoute {
+    pub agent: AgentName
+    pub account: AccountName
+    /// How many runs the account serves at once; no cap when unset.
+    pub max_runs: Option<u32>
+    pub harness: Harness
+    /// With its variables expanded when the run started.
+    pub model: str
+    /// The roster's effort for the route; None leaves it to the harness.
+    pub effort: Option<Effort>
+    /// The efforts the route takes: its model's in its harness.
+    pub efforts: Vec<Effort>
+    /// As the roster writes them; the worker expands their variables.
+    pub env: std.BTreeMap<str, str>
+    pub args: Vec<str>
+}
+
+/// The route a run may take as it keeps it. Only its model's variables are expanded, so a
+/// credential its env or args take from one is never written down.
+pub fn RunRoute.of(planned: PlannedRoute, account: Account) -> RunRoute {
+    let route = planned.route
+    RunRoute {
+        agent: route.agent.clone()
+        account: account.name.clone()
+        max_runs: account.max_runs
+        harness: route.harness.clone()
+        model: planned.model.clone()
+        effort: route.effort
+        efforts: route.efforts.clone()
+        env: route.env.clone()
+        args: route.args.clone()
+    }
+}
+
+/// The effort a run asking for `asked` gets on this route: that one if the route takes it,
+/// otherwise the route's own.
+priv fn RunRoute.effort_for(r: RunRoute, asked: Option<Effort>) -> Option<Effort> {
+    if asked is .Some(effort) && r.efforts.contains(effort) { asked } else { r.effort }
+}
+
+/// A route the run didn't take, or left after hitting a limit there.
+@derive(Eq)
+pub struct LeftBehind { pub agent: AgentName, pub account: AccountName, pub harness: Harness, pub why: Why }
+
+@derive(Eq)
+pub enum Why {
+    /// A usage limit or used-up quota.
+    Limited(Cause)
+    /// The account was running as many runs as it takes.
+    Full
+    /// The roster turned the agent off on the account after the run started.
+    TurnedOff { by: Switch, origin: Origin }
+}
+
+pub fn LeftBehind.of(route: RunRoute, why: Why) -> LeftBehind {
+    LeftBehind {
+        agent: route.agent.clone()
+        account: route.account.clone()
+        harness: route.harness.clone()
+        why: why.clone()
+    }
+}
+
+priv fn LeftBehind.is_on(l: LeftBehind, agent: AgentName, account: AccountName) -> bool {
+    l.agent == agent && l.account == account
+}
+
+/// A session a harness started, on the route whose harness has it.
+@derive(Eq)
+pub struct HarnessSession {
+    /// The index in the run's `routes` of the route the attempt ran on.
+    pub route: u64
+    pub id: str
+}
+
+@derive(Eq)
+pub struct Waited { pub secs: u64, pub on: WaitedOn }
+
+/// What a run waited for before it took a slot.
+@derive(Eq)
+pub enum WaitedOn {
+    /// A free slot on a full account.
+    Slot
+    /// A usage limit to reset.
+    LimitReset
+    /// The run trying a limit whose backoff ran out, which holds the rest.
+    Probe(RunId)
+}
+
+/// What a run has to ask for to continue an earlier run's session as that run left it.
+@derive(Eq)
+pub struct FollowUp {
+    /// The route that has the session.
+    pub agent: AgentName
+    pub account: AccountName
+    pub session: str
+    pub cwd: str
+    /// The model and effort, where the run's weren't its route's own.
+    pub model: Option<str>
+    pub effort: Option<Effort>
+    pub access: Access
+}
+
+/// How to continue the run's session, once it's done and if its harness reported one.
+pub fn Run.follow_up(run: Run, state: RunState) -> Option<FollowUp> {
+    let .Finished(.Done { session: .Some(session), .. }) = state else { return .None }
+    let route = run.route()
+    let model = run.model()
+    let effort = run.effort()
+    .Some(FollowUp {
+        agent: route.agent.clone()
+        account: route.account.clone()
+        session: session.clone()
+        cwd: run.cwd.clone()
+        model: if model == route.model { .None } else { .Some(model) }
+        effort: if effort == route.effort { .None } else { effort }
+        access: run.access
+    })
+}
+
+/// The run's model on its route, expanded when the run started, with the route's env and args
+/// expanded now.
+pub fn Run.resolve(run: Run, env: Env) -> Resolved<str> fails { UnsetVar } {
+    let route = run.route()
+    let needed_by = NeededBy.Route { agent: route.agent.clone(), account: route.account.clone() }
+    needed_by.resolve(run.model(), route.env, route.args, env)?
+}
+
+/// The worktree the run commits to or tidies when it ends: a write run's. A read-only run in a
+/// worktree, such as a review of a team member's work, leaves whatever is in it alone.
+pub fn Run.owned_worktree(run: Run) -> Option<Worktree> {
+    if run.access is .Write { run.worktree.clone() } else { .None }
+}
+
+/// The route the run is on.
+pub fn Run.route(run: Run) -> RunRoute { run.routes[run.current].clone() }
+
+/// Whether every route the run points at is one it has, which reading a stored one checks.
+pub fn Run.names_its_routes(run: Run) -> bool {
+    let count = run.routes.len()
+    if run.harness_session is .Some(session) && session.route >= count { return false }
+    run.current < count
+}
+
+/// The model the run uses on its route.
+pub fn Run.model(run: Run) -> str { run.model_on(run.current) }
+
+/// The model the run uses on `routes[route]`. A model chosen on the call belongs to the first
+/// route's harness.
+pub fn Run.model_on(run: Run, route: u64) -> str {
+    if route == 0 && run.asked_model is .Some(model) { return model.clone() }
+    run.routes[route].model.clone()
+}
+
+/// The model `model_on(route)` names, which its account keeps the model's limits and usage by.
+pub fn Run.model_meant_on(run: Run, route: u64) -> str {
+    ModelId.parse(run.routes[route].harness, run.model_on(route)).model
+}
+
+/// How many of the run's routes, from the first, are its own agent's. The ones after them are its
+/// fallback's.
+pub fn Run.own_routes(run: Run) -> u64 {
+    let agent = run.routes[0].agent
+    let own: u64 = 0
+    for route in run.routes {
+        if route.agent != agent { return own }
+        own += 1
+    }
+    own
+}
+
+/// None leaves the effort to the harness's own default.
+pub fn Run.effort(run: Run) -> Option<Effort> { run.route().effort_for(run.asked_effort) }
+
+/// The effort the run runs at: the one brigade passes, or else the one its model id picks. None is
+/// the harness's own default.
+pub fn Run.runs_at(run: Run) -> Option<Effort> {
+    let passed = run.effort()
+    if passed is .Some(_) { return passed }
+    ModelId.parse(run.route().harness, run.model()).effort
+}
+
+/// Notes a route the run left behind, unless it has already.
+priv fn Run.leave(mut run: Run, left: LeftBehind) {
+    if !run.fell_back_from.any({ earlier => earlier.is_on(left.agent, left.account) }) {
+        run.fell_back_from.push(left.clone())
+    }
+}
+
+/// Moves the run to `routes[route]`, noting the routes it left behind on the way.
+pub fn Run.switch(mut run: Run, route: u64, left: Vec<LeftBehind>) {
+    for each in left { run.leave(each) }
+    run.current = route
+}
+
+/// Ends the run on `routes[route]`, noting the routes in `left` but that one, which it didn't leave
+/// behind.
+pub fn Run.end_on(mut run: Run, route: u64, left: Vec<LeftBehind>) {
+    let on = run.routes[route].clone()
+    run.switch(route, left.filter({ each => !each.is_on(on.agent, on.account) }))
+}
+
+/// Adds a wait to the time the run has waited so far.
+pub fn Run.add_wait(mut run: Run, waited: Waited) {
+    let before = match run.waited {
+        .Some(earlier) => earlier.secs
+        .None => 0
+    }
+    run.waited = .Some(Waited { secs: before.saturating_add(waited.secs), on: waited.on.clone() })
+}
+
+/// Where a run stands.
+@derive(Eq)
+pub enum RunState {
+    Finished(Outcome)
+    /// Accepted, but held until its account has capacity.
+    Waiting
+    Running
+    /// The worker process is gone and never wrote an outcome, or the run never got one.
+    Lost
+}
+
+pub fn RunState.status(s: RunState) -> RunStatus {
+    match s {
+        .Finished(outcome) => outcome.status()
+        .Waiting => .Waiting
+        .Running => .Running
+        .Lost => .Lost
+    }
+}

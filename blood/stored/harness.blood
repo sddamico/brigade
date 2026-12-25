@@ -1,0 +1,120 @@
+// Harnesses as brigade's files have them: a `[[harness]]` entry of the roster, and the harness of a
+// run's route.
+namespace stored
+
+/// A built-in harness by its name and a custom one in full, since the worker runs it from the
+/// record.
+fn write_harness(harness: domain.Harness) -> wire.Node {
+    match harness {
+        .BuiltIn(built_in) => wire.Node.text(built_in.name())
+        .Custom(custom) => write_custom(custom)
+    }
+}
+
+fn read_harness(node: wire.Node) -> domain.Harness fails { wire.Misfit } {
+    if node.value is .Text { text } && domain.BuiltIn.parse(text) is .Some(built_in) { return .BuiltIn(built_in) }
+    if (try read_custom(node)).ok() is .Some(custom) { return .Custom(custom.clone()) }
+    fail node.refuse("data did not match any variant of untagged enum Harness")
+}
+
+fn read_custom(node: wire.Node) -> domain.CustomHarness fails { wire.Misfit } {
+    node.only_fields("struct CustomHarness", [
+        "name", "product", "program", "args", "efforts", "effort_args", "read_only_args", "write_args", "resume_args"
+        "output", "host"
+    ])?
+    domain.CustomHarness {
+        name: node.need("name", wire.read_text)?
+        product: node.maybe("product", wire.read_text)?
+        program: node.need("program", wire.read_text)?
+        args: node.need("args", wire.read_texts)?
+        efforts: node.list_of("efforts", read_effort)?
+        effort_args: node.list_of("effort_args", wire.read_text)?
+        read_only_args: node.list_of("read_only_args", wire.read_text)?
+        write_args: node.list_of("write_args", wire.read_text)?
+        resume_args: node.list_of("resume_args", wire.read_text)?
+        output: node.need("output", read_output)?
+        host: node.maybe("host", read_host)?
+    }
+}
+
+fn write_custom(harness: domain.CustomHarness) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("name", wire.Node.text(harness.name))
+    record.put_some("product", harness.product, wire.Node.text)
+    record.put("program", wire.Node.text(harness.program))
+    record.put("args", wire.Node.texts(harness.args))
+    if !harness.efforts.is_empty() { record.put("efforts", write_efforts(harness.efforts)) }
+    put_texts(mut record, "effort_args", harness.effort_args)
+    put_texts(mut record, "read_only_args", harness.read_only_args)
+    put_texts(mut record, "write_args", harness.write_args)
+    put_texts(mut record, "resume_args", harness.resume_args)
+    record.put("output", write_output(harness.output))
+    record.put_some("host", harness.host, write_host)
+    record.node()
+}
+
+/// The texts, unless there are none.
+fn put_texts(mut record: wire.Record, key: str, texts: Vec<str>) {
+    if !texts.is_empty() { record.put(key, wire.Node.texts(texts)) }
+}
+
+fn read_output(node: wire.Node) -> domain.OutputSpec fails { wire.Misfit } {
+    let output = node.tag("OutputSpec", "format", ["text", "json", "jsonl"])?
+    if output.name == "text" {
+        output.node.only_fields("struct variant OutputSpec::Text", ["limit_signs"])?
+        return .Text(output.node.list_of("limit_signs", wire.read_text)?)
+    }
+    output.node.only_fields("struct Pointers", ["reply", "session", "error", "limit_signs"])?
+    let pointers = domain.Pointers {
+        reply: output.node.need("reply", wire.read_text)?
+        session: output.node.maybe("session", wire.read_text)?
+        error: output.node.maybe("error", wire.read_text)?
+        limit_signs: output.node.list_of("limit_signs", wire.read_text)?
+    }
+    if output.name == "json" { .Json(pointers) } else { .Jsonl(pointers) }
+}
+
+fn write_output(output: domain.OutputSpec) -> wire.Node {
+    let record = wire.Record.new()
+    match output {
+        .Text(limit_signs) => {
+            record.put("format", wire.Node.text("text"))
+            put_texts(mut record, "limit_signs", limit_signs)
+        }
+        .Json(pointers) => {
+            record.put("format", wire.Node.text("json"))
+            put_pointers(mut record, pointers)
+        }
+        .Jsonl(pointers) => {
+            record.put("format", wire.Node.text("jsonl"))
+            put_pointers(mut record, pointers)
+        }
+    }
+    record.node()
+}
+
+fn put_pointers(mut record: wire.Record, pointers: domain.Pointers) {
+    record.put("reply", wire.Node.text(pointers.reply))
+    record.put_some("session", pointers.session, wire.Node.text)
+    record.put_some("error", pointers.error, wire.Node.text)
+    put_texts(mut record, "limit_signs", pointers.limit_signs)
+}
+
+fn read_host(node: wire.Node) -> domain.HostSpec fails { wire.Misfit } {
+    node.only_fields("struct HostSpec", ["agents_dir", "file", "template", "shell_tool"])?
+    domain.HostSpec {
+        agents_dir: node.need("agents_dir", wire.read_text)?
+        file: node.need("file", wire.read_text)?
+        template: node.need("template", wire.read_text)?
+        shell_tool: node.or("shell_tool", "shell", wire.read_text)?
+    }
+}
+
+fn write_host(host: domain.HostSpec) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("agents_dir", wire.Node.text(host.agents_dir))
+    record.put("file", wire.Node.text(host.file))
+    record.put("template", wire.Node.text(host.template))
+    record.put("shell_tool", wire.Node.text(host.shell_tool))
+    record.node()
+}

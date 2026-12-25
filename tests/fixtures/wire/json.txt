@@ -1,0 +1,158 @@
+
+=>
+EOF while parsing a value at line 1 column 0
+%%
+nope
+=>
+expected ident at line 1 column 2
+%%
+{"a": 1
+=>
+EOF while parsing an object at line 1 column 7
+%%
+{"a" 1}
+=>
+expected `:` at line 1 column 6
+%%
+{"a": 1,}
+=>
+trailing comma at line 1 column 9
+%%
+[1, 2
+=>
+EOF while parsing a list at line 1 column 5
+%%
+[1 2]
+=>
+expected `,` or `]` at line 1 column 4
+%%
+[1,]
+=>
+trailing comma at line 1 column 4
+%%
+{a: 1}
+=>
+key must be a string at line 1 column 2
+%%
+{"a": tru}
+=>
+expected ident at line 1 column 10
+%%
+{"a": "x
+=>
+EOF while parsing a string at line 1 column 8
+%%
+{"a": "\q"}
+=>
+invalid escape at line 1 column 9
+%%
+{"a": "\u12"}
+=>
+invalid escape at line 1 column 13
+%%
+{"a": "\ud800"}
+=>
+unexpected end of hex escape at line 1 column 14
+%%
+{"a": "\ud800\n"}
+=>
+unexpected end of hex escape at line 1 column 15
+%%
+{"a": "\ud83d\ude00"}
+=>
+ok {"a":"😀"}
+%%
+{"a": 01}
+=>
+invalid number at line 1 column 8
+%%
+{"a": 1.}
+=>
+invalid number at line 1 column 9
+%%
+{"a": 1.
+=>
+EOF while parsing a value at line 1 column 8
+%%
+{"a": -}
+=>
+invalid number at line 1 column 8
+%%
+{"a": 1e}
+=>
+invalid number at line 1 column 9
+%%
+{"a": 1e999}
+=>
+number out of range at line 1 column 11
+%%
+{"a": -0}
+=>
+ok {"a":-0.0}
+%%
+{"a": 99999999999999999999}
+=>
+ok {"a":1e+20}
+%%
+{"a": 1.5e3}
+=>
+ok {"a":1500.0}
+%%
+{"a": 1} x
+=>
+trailing characters at line 1 column 10
+%%
+{
+  "a": 1,
+  "b" 2
+}
+=>
+expected `:` at line 3 column 7
+%%
+{"a": nul
+=>
+EOF while parsing a value at line 1 column 9
+%%
+{"a":
+=>
+EOF while parsing a value at line 1 column 5
+%%
+{"a"
+=>
+EOF while parsing an object at line 1 column 4
+%%
+{"
+=>
+EOF while parsing a string at line 1 column 2
+%%
+{
+=>
+EOF while parsing an object at line 1 column 1
+%%
+[
+=>
+EOF while parsing a list at line 1 column 1
+%%
+[[[1],{"b":null}],true,false,-5,"é\t\u001f"]
+=>
+ok [[[1],{"b":null}],true,false,-5,"é\t\u001f"]
+%%
+{"a": "tab	in"}
+=>
+control character (\u0000-\u001F) found while parsing a string at line 1 column 11
+%%
+{"a": [1, {"b": }]}
+=>
+expected value at line 1 column 17
+%%
+'x'
+=>
+expected value at line 1 column 1
+%%
+{"a": 1, "a" : 2 , 3}
+=>
+key must be a string at line 1 column 20
+%%
+1e5
+=>
+ok 100000.0

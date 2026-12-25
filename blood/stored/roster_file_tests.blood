@@ -1,0 +1,223 @@
+namespace stored
+
+/// Checks that a roster of `before` and then `line` is refused with `problem`, at `at` in the line.
+fn is_unreadable(before: str, line: str, at: str, problem: str) needs { std.test.Asserts } fails { NotFound } {
+    let text = "$before$line\n"
+    let number = "${text.lines().len()}"
+    let gutter = std.text.repeat(" ", number.len())
+    let marked = line.find(at)?
+    let marks = "${std.text.repeat(" ", marked)}${std.text.repeat("^", at.len())}"
+    let expected = "built-in roster: TOML parse error at line $number, column ${marked + 1}\n$gutter |\n$number | $line\n$gutter | $marks\n$problem\n"
+    std.test.assert_eq_str(line, refusal(text), expected)
+}
+
+/// Why the roster `text` writes doesn't load.
+fn refusal(text: str) -> str {
+    let _ = read_roster(text, .None) catch {
+        NotARoster { origin, why } => return "${NotARoster { origin, why }}"
+        domain.RosterError { problem, .. } => return problem
+    }
+    "it loads"
+}
+
+fn no_such_effort(name: str) -> str {
+    "unknown variant `$name`, expected one of `low`, `medium`, `high`, `xhigh`, `max`, `ultra`"
+}
+
+const CATALOG: str = "[[catalog]]\nname = \"n\"\ndescription = \"d\"\n"
+const ACCOUNT: str = "[[account]]\nname = \"x\"\n"
+
+test "an effort brigade doesn't know is refused by its place in the file" {
+    let catalog = "${CATALOG}models = { claude = \"m\" }\n"
+    let own = "${ACCOUNT}harness = \"claude\"\n[[account.agent]]\nname = \"n\"\nmodel = \"m\"\n"
+    let harness = "[[harness]]\nname = \"h\"\nprogram = \"h\"\nargs = []\n"
+    is_unreadable(catalog, "efforts = { claude = [\"low\", \"hgih\"] }", "\"hgih\"", no_such_effort("hgih"))?
+    is_unreadable(
+        catalog,
+        "benchmark = { source = \"aa\", intelligence = 1.0, effort = \"Low\" }",
+        "\"Low\"",
+        no_such_effort("Low")
+    )?
+    is_unreadable(own, "effort = \"\"", "\"\"", no_such_effort(""))?
+    is_unreadable(own, "effort = 3", "3", "wanted string or table")?
+    is_unreadable(own, "efforts = [\"extreme\"]", "\"extreme\"", no_such_effort("extreme"))?
+    is_unreadable(own, "efforts = \"low\"", "\"low\"", "invalid type: string \"low\", expected a sequence")?
+    is_unreadable(harness, "efforts = [\"none\"]", "\"none\"", no_such_effort("none"))?
+}
+
+test "a harness that isn't written as one is refused by its place in the file" {
+    let name = "[[harness]]\nname = \"h\"\n"
+    let output = "${name}program = \"h\"\nargs = []\n"
+    let whole = "${output}output = { format = \"text\" }\n"
+    let host = "${whole}[harness.host]\nagents_dir = \"~/a\"\nfile = \"{name}.md\"\ntemplate = \"{marker}\"\n"
+    let cases: Vec<(str, str, str, str)> = [
+        ("", "harness = \"h\"", "\"h\"", "invalid type: string \"h\", expected a sequence")
+        ("", "harness = [\"h\"]", "\"h\"", "invalid type: string \"h\", expected struct CustomHarness")
+        ("", "[harness]", "[harness]", "invalid type: map, expected a sequence")
+        ("", "[[harness]]", "[[harness]]", "missing field `name`")
+        (name.clone(), "program = 7", "7", "invalid type: integer `7`, expected a string")
+        (
+            whole.clone(),
+            "sandbox = \"none\"",
+            "sandbox",
+            "unknown field `sandbox`, expected one of `name`, `product`, `program`, `args`, `efforts`, `effort_args`, `read_only_args`, `write_args`, `resume_args`, `output`, `host`"
+        )
+        (whole.clone(), "product = 7", "7", "invalid type: integer `7`, expected a string")
+        (
+            whole.clone(),
+            "write_args = \"--yolo\"",
+            "\"--yolo\"",
+            "invalid type: string \"--yolo\", expected a sequence"
+        )
+        (
+            output.clone(),
+            "output = \"text\"",
+            "\"text\"",
+            "invalid type: string \"text\", expected internally tagged enum OutputSpec"
+        )
+        (output.clone(), "output = { reply = \"/r\" }", "{ reply = \"/r\" }", "missing field `format`")
+        (
+            output.clone(),
+            "output = { format = \"xml\" }",
+            "\"xml\"",
+            "unknown variant `xml`, expected one of `text`, `json`, `jsonl`"
+        )
+        (
+            output.clone(),
+            "output = { format = \"text\", reply = \"/r\" }",
+            "{ format = \"text\", reply = \"/r\" }",
+            "unknown field `reply`, expected `limit_signs`"
+        )
+        (output.clone(), "output = { format = \"json\" }", "{ format = \"json\" }", "missing field `reply`")
+        (
+            output.clone(),
+            "output = { format = \"json\", reply = \"/r\", sesion = \"/s\" }",
+            "{ format = \"json\", reply = \"/r\", sesion = \"/s\" }",
+            "unknown field `sesion`, expected one of `reply`, `session`, `error`, `limit_signs`"
+        )
+        (
+            output.clone(),
+            "output = { format = \"jsonl\", reply = \"/r\", session = 1 }",
+            "{ format = \"jsonl\", reply = \"/r\", session = 1 }",
+            "invalid type: integer `1`, expected a string"
+        )
+        (whole.clone(), "host = \"~/a\"", "\"~/a\"", "invalid type: string \"~/a\", expected struct HostSpec")
+        (whole.clone(), "[harness.host]", "[harness.host]", "missing field `agents_dir`")
+        (
+            host.clone(),
+            "shell = \"bash\"",
+            "shell",
+            "unknown field `shell`, expected one of `agents_dir`, `file`, `template`, `shell_tool`"
+        )
+        (host.clone(), "shell_tool = 3", "3", "invalid type: integer `3`, expected a string")
+    ]
+    for (before, line, at, problem) in cases { is_unreadable(before, line, at, problem)? }
+}
+
+test "an entry that isn't written as one is refused by its place in the file" {
+    let source = "[benchmark_sources.aa]\nname = \"AA\"\nurl = \"https://example.com\"\n"
+    let served = "[[served_model]]\nid = \"example-model-30b\"\n"
+    let own = "$ACCOUNT[[account.agent]]\nname = \"n\"\nmodel = \"m\"\ndescription = \"d\"\n"
+    let cases: Vec<(str, str, str, str)> = [
+        (
+            "",
+            "acount = []",
+            "acount",
+            "unknown field `acount`, expected one of `benchmark_sources`, `catalog`, `served_model`, `account`, `harness`, `fallbacks`"
+        )
+        ("", "fallbacks = { sol = 1 }", "1", "invalid type: integer `1`, expected a string")
+        (
+            "",
+            "benchmark_sources = { aa = \"AA\" }",
+            "\"AA\"",
+            "invalid type: string \"AA\", expected struct SourceEntry"
+        )
+        ("", "benchmark_sources = []", "[]", "invalid type: sequence, expected a map")
+        (
+            source.clone(),
+            "date = \"2026-11-27\"",
+            "date",
+            "unknown field `date`, expected one of `name`, `url`, `read`"
+        )
+        (source.clone(), "read = 2026", "2026", "invalid type: integer `2026`, expected a string")
+        ("", "served_model = [\"m\"]", "\"m\"", "invalid type: string \"m\", expected struct ServedModelEntry")
+        ("", "[[served_model]]", "[[served_model]]", "missing field `id`")
+        (
+            served.clone(),
+            "model = \"m\"",
+            "model",
+            "unknown field `model`, expected one of `id`, `description`, `best_for`, `benchmark`"
+        )
+        (served.clone(), "description = 1", "1", "invalid type: integer `1`, expected a string")
+        (
+            served.clone(),
+            "benchmark = \"aa\"",
+            "\"aa\"",
+            "invalid type: string \"aa\", expected struct BenchmarkEntry"
+        )
+        (
+            served.clone(),
+            "benchmark = { source = \"aa\" }",
+            "{ source = \"aa\" }",
+            "missing field `intelligence`"
+        )
+        (
+            served.clone(),
+            "benchmark = { source = \"aa\", score = 1 }",
+            "score",
+            "unknown field `score`, expected one of `source`, `intelligence`, `cost_per_task`, `minutes_per_task`, `effort`"
+        )
+        (
+            served.clone(),
+            "benchmark = { source = \"aa\", intelligence = \"high\" }",
+            "\"high\"",
+            "invalid type: string \"high\", expected f64"
+        )
+        (
+            served.clone(),
+            r##"benchmark = { source = "aa", intelligence = 1, cost_per_task = "$1" }"##,
+            r##""$1""##,
+            r##"invalid type: string "$1", expected f64"##
+        )
+        ("", "catalog = { name = \"n\" }", "{ name = \"n\" }", "invalid type: map, expected a sequence")
+        ("", "catalog = [\"n\"]", "\"n\"", "invalid type: string \"n\", expected struct CatalogEntry")
+        (
+            "",
+            "catalog = [{ name = \"n\", description = \"d\" }]",
+            "{ name = \"n\", description = \"d\" }",
+            "missing field `models`"
+        )
+        (
+            CATALOG,
+            "model = \"m\"",
+            "model",
+            "unknown field `model`, expected one of `name`, `description`, `best_for`, `benchmark`, `models`, `efforts`"
+        )
+        (CATALOG, "models = \"m\"", "\"m\"", "invalid type: string \"m\", expected a map")
+        ("", "account = [\"x\"]", "\"x\"", "invalid type: string \"x\", expected struct AccountEntry")
+        ("", "[[account]]", "[[account]]", "missing field `name`")
+        (
+            ACCOUNT,
+            "sandbox = \"none\"",
+            "sandbox",
+            "unknown field `sandbox`, expected one of `name`, `enabled`, `disabled_agents`, `harness`, `agents`, `agent`, `max_runs`, `models_url`, `env`, `args`"
+        )
+        (ACCOUNT, "enabled = \"no\"", "\"no\"", "invalid type: string \"no\", expected a boolean")
+        (ACCOUNT, "max_runs = -1", "-1", "invalid value: integer `-1`, expected u32")
+        (ACCOUNT, "agent = [\"n\"]", "\"n\"", "invalid type: string \"n\", expected struct OwnAgent")
+        (
+            ACCOUNT,
+            "agent = [{ name = \"n\", model = \"m\" }]",
+            "{ name = \"n\", model = \"m\" }",
+            "missing field `description`"
+        )
+        (
+            own.clone(),
+            "fallback = \"sol\"",
+            "fallback",
+            "unknown field `fallback`, expected one of `name`, `harness`, `model`, `effort`, `efforts`, `description`, `best_for`, `benchmark`, `env`, `args`"
+        )
+        (own.clone(), "env = { A = 1 }", "1", "invalid type: integer `1`, expected a string")
+    ]
+    for (before, line, at, problem) in cases { is_unreadable(before, line, at, problem)? }
+}

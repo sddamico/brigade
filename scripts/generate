@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Rewrites plugin/ and .claude-plugin/marketplace.json from roster.toml, the
 # forwarders and the skills' templates, then checks nothing is left to change.
+# It also rewrites the Blood port's copy of roster.toml.
 # The generator is an ignored test in src/plugin.rs, so none of it is in the
 # binary, and it writes only when BRIGADE_WRITE_PLUGIN is 1.
 set -euo pipefail
@@ -18,5 +19,6 @@ run_test() {
   fi
 }
 
+scripts/blood-roster > blood/stored/built_in_roster.blood
 BRIGADE_WRITE_PLUGIN=1 run_test plugin::tests::generate
 run_test plugin::tests::plugin_is_current

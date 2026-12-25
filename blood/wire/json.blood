@@ -1,0 +1,346 @@
+// JSON, read as `serde_json` reads it, down to the words and places of its errors: they reach users
+// in what brigade says of a damaged file, and scripts read them in `--json`.
+namespace wire
+
+/// How many lists and tables deep a text can go.
+const DEEPEST: u64 = 127
+
+/// What `text` holds.
+pub fn parse_json(text: [u8]) -> Node fails { Unreadable } {
+    let at: u64 = 0
+    whole_text(text, mut at) catch { misfit => fail misfit.in_json(text) }
+}
+
+/// The sentence for a mistake in `text`.
+pub fn Misfit.in_json(misfit: Misfit, text: [u8]) -> Unreadable {
+    let at = misfit.at.start
+    let line: u64 = 1
+    let line_start: u64 = 0
+    for i in 0..at {
+        if text[i] == '\n' {
+            line += 1
+            line_start = i + 1
+        }
+    }
+    Unreadable { why: "${misfit.problem} at line $line column ${at - line_start}" }
+}
+
+fn whole_text(text: [u8], mut at: u64) -> Node fails { Misfit } {
+    let node = value(text, mut at, DEEPEST)?
+    if next_token(text, mut at) is .Some(_) { fail before_next(text, at, "trailing characters") }
+    node
+}
+
+/// A mistake found by looking at the next character, which is said to be after it.
+fn before_next(text: [u8], at: u64, problem: str) -> Misfit {
+    Misfit { problem: problem.clone(), at: Span.point(std.num.min(text.len, at + 1)) }
+}
+
+fn here(at: u64, problem: str) -> Misfit { Misfit { problem: problem.clone(), at: Span.point(at) } }
+
+fn peek(text: [u8], at: u64) -> Option<u8> { if at < text.len { .Some(text[at]) } else { .None } }
+
+/// Moves past any space, and gives the character there, which is still to be read.
+fn next_token(text: [u8], mut at: u64) -> Option<u8> {
+    while at < text.len && (text[at] == ' ' || text[at] == '\n' || text[at] == '\t' || text[at] == '\r') { at += 1 }
+    peek(text, at)
+}
+
+fn value(text: [u8], mut at: u64, depth: u64) -> Node fails { Misfit } {
+    let .Some(first) = next_token(text, mut at) else { fail before_next(text, at, "EOF while parsing a value") }
+    let start = at
+    match first {
+        '[' => {
+            if depth == 0 { fail before_next(text, at, "recursion limit exceeded") }
+            at += 1
+            let items = list(text, mut at, depth - 1)?
+            Node { value: .List { items }, marks: marks(start, start, at) }
+        }
+        '{' => {
+            if depth == 0 { fail before_next(text, at, "recursion limit exceeded") }
+            at += 1
+            let entries = table(text, mut at, depth - 1)?
+            Node { value: .Table { entries }, marks: marks(start, start, at) }
+        }
+        _ => {
+            let value = scalar(text, mut at, first)?
+            Node { value, marks: marks(start, at, at) }
+        }
+    }
+}
+
+/// The marks of a value from `start` to `end`.
+fn marks(start: u64, wrong: u64, end: u64) -> Marks {
+    Marks {
+        wrong: Span.point(wrong)
+        inside: Span.point(end)
+        refused: Span.point(end)
+        unnamed: .InJson { at: start + 1 }
+    }
+}
+
+fn scalar(text: [u8], mut at: u64, first: u8) -> Value fails { Misfit } {
+    match first {
+        'n' => {
+            word(text, mut at, "null")?
+            .Null
+        }
+        't' => {
+            word(text, mut at, "true")?
+            .Flag { is: true }
+        }
+        'f' => {
+            word(text, mut at, "false")?
+            .Flag { is: false }
+        }
+        '"' => {
+            at += 1
+            .Text { text: string(text, mut at)? }
+        }
+        _ => {
+            if first != '-' && !is_digit(first) { fail before_next(text, at, "expected value") }
+            number(text, mut at)?
+        }
+    }
+}
+
+/// Reads the rest of `word`, whose first character is there.
+fn word(text: [u8], mut at: u64, word: str) fails { Misfit } {
+    at += 1
+    for i in 1..word.len() {
+        let .Some(next) = peek(text, at) else { fail here(at, "EOF while parsing a value") }
+        at += 1
+        if next != word.byte(i) { fail here(at, "expected ident") }
+    }
+}
+
+fn list(text: [u8], mut at: u64, depth: u64) -> Vec<Node> fails { Misfit } {
+    let items: Vec<Node> = []
+    while true {
+        let .Some(next) = next_token(text, mut at) else { fail before_next(text, at, "EOF while parsing a list") }
+        if next == ']' { break }
+        if items.len() > 0 {
+            if next != ',' { fail before_next(text, at, "expected `,` or `]`") }
+            at += 1
+            let .Some(after) = next_token(text, mut at) else { fail before_next(text, at, "EOF while parsing a value") }
+            if after == ']' { fail before_next(text, at, "trailing comma") }
+        }
+        let item = value(text, mut at, depth)?
+        // An item that's refused is said to be after whatever parts it from the next.
+        let after = at
+        let parted = next_token(text, mut after)
+        if parted is .Some(_) { after += 1 }
+        if parted is .Some(',') { let _ = next_token(text, mut after) }
+        item.marks.refused = Span.point(after)
+        items.push(item)
+    }
+    at += 1
+    items
+}
+
+fn table(text: [u8], mut at: u64, depth: u64) -> Vec<Entry> fails { Misfit } {
+    let entries: Vec<Entry> = []
+    while true {
+        let .Some(next) = next_token(text, mut at) else { fail before_next(text, at, "EOF while parsing an object") }
+        if next == '}' { break }
+        if entries.len() > 0 {
+            if next != ',' { fail before_next(text, at, "expected `,` or `}`") }
+            at += 1
+            let .Some(after) = next_token(text, mut at) else { fail before_next(text, at, "EOF while parsing a value") }
+            if after == '}' { fail before_next(text, at, "trailing comma") }
+            next = after
+        }
+        if next != '"' { fail before_next(text, at, "key must be a string") }
+        at += 1
+        let key = string(text, mut at)?
+        let .Some(colon) = next_token(text, mut at) else { fail before_next(text, at, "EOF while parsing an object") }
+        if colon != ':' { fail before_next(text, at, "expected `:`") }
+        let key_at = Span.point(at)
+        at += 1
+        let node = value(text, mut at, depth)?
+        let after = at
+        if next_token(text, mut after) is .Some('}') { after += 1 }
+        node.marks.refused = Span.point(after)
+        entries.push(Entry { key, at: key_at, node })
+    }
+    at += 1
+    entries
+}
+
+/// The string whose opening quote was just read.
+fn string(text: [u8], mut at: u64) -> str fails { Misfit } {
+    let read = std.bytes.Bytes.new()
+    while true {
+        let run = at
+        while at < text.len && text[at] != '"' && text[at] != '\\' && text[at] >= 0x20 { at += 1 }
+        read.push_bytes(text[run..at])
+        let .Some(next) = peek(text, at) else { fail here(at, "EOF while parsing a string") }
+        at += 1
+        if next == '"' { break }
+        if next != '\\' { fail here(at, "control character (\\u0000-\\u001F) found while parsing a string") }
+        escape(text, mut at, mut read)?
+    }
+    read.to_str() catch { _ => fail here(at, "invalid unicode code point") }
+}
+
+/// What the escape whose `\` was just read stands for.
+fn escape(text: [u8], mut at: u64, mut read: std.bytes.Bytes) fails { Misfit } {
+    let .Some(next) = peek(text, at) else { fail here(at, "EOF while parsing a string") }
+    at += 1
+    match next {
+        '"' => read.push_byte('"')
+        '\\' => read.push_byte('\\')
+        '/' => read.push_byte('/')
+        'b' => read.push_byte(0x08)
+        'f' => read.push_byte(0x0c)
+        'n' => read.push_byte('\n')
+        'r' => read.push_byte('\r')
+        't' => read.push_byte('\t')
+        'u' => {
+            let named = code_point(text, mut at)?
+            let _ = read.push_scalar(named)
+        }
+        _ => fail here(at, "invalid escape")
+    }
+}
+
+/// The character `\u` and what follows it name, which may take a second `\u`.
+fn code_point(text: [u8], mut at: u64) -> u32 fails { Misfit } {
+    let first = hex(text, mut at)?
+    if first < 0xD800 || first > 0xDFFF { return first }
+    if first >= 0xDC00 { fail here(at, "lone leading surrogate in hex escape") }
+    for i in 0..2 {
+        let .Some(next) = peek(text, at) else { fail here(at, "EOF while parsing a string") }
+        at += 1
+        if next != (if i == 0 { '\\' } else { 'u' }) { fail here(at, "unexpected end of hex escape") }
+    }
+    let second = hex(text, mut at)?
+    if second < 0xDC00 || second > 0xDFFF { fail here(at, "lone leading surrogate in hex escape") }
+    0x10000 + (first - 0xD800) * 0x400 + (second - 0xDC00)
+}
+
+fn hex(text: [u8], mut at: u64) -> u32 fails { Misfit } {
+    if text.len - at < 4 {
+        at = text.len
+        fail here(at, "EOF while parsing a string")
+    }
+    let digits = text[at..at + 4]
+    at += 4
+    let read: u32 = 0
+    for digit in digits {
+        let .Some(four_bits) = std.enc.hex_nibble(digit) else { fail here(at, "invalid escape") }
+        read = read * 16 + four_bits.to_u32()
+    }
+    read
+}
+
+fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn number(text: [u8], mut at: u64) -> Value fails { Misfit } {
+    let start = at
+    let below = text[at] == '-'
+    if below { at += 1 }
+    let .Some(first) = peek(text, at) else { fail here(at, "EOF while parsing a value") }
+    at += 1
+    if !is_digit(first) { fail here(at, "invalid number") }
+    if first == '0' && is_digit(peek(text, at) ?? ' ') { fail before_next(text, at, "invalid number") }
+    skip_digits(text, mut at)
+    let whole = true
+    if peek(text, at) is .Some('.') {
+        whole = false
+        at += 1
+        let fraction = at
+        skip_digits(text, mut at)
+        if at == fraction {
+            fail before_next(text, at, if at == text.len { "EOF while parsing a value" } else { "invalid number" })
+        }
+    }
+    if peek(text, at) is .Some(e) && (e == 'e' || e == 'E') {
+        whole = false
+        at += 1
+        if peek(text, at) is .Some(sign) && (sign == '+' || sign == '-') { at += 1 }
+        let .Some(digit) = peek(text, at) else { fail here(at, "EOF while parsing a value") }
+        at += 1
+        if !is_digit(digit) { fail here(at, "invalid number") }
+        skip_digits(text, mut at)
+    }
+    let digits = ascii(text[start..at])
+    if whole {
+        // One too big for its type is a float, as is -0.
+        if below {
+            let n = std.num.parse_i64(digits) ?? 0
+            if n < 0 { return .Below { n } }
+        } else {
+            if (try std.num.parse_u64(digits)).ok() is .Some(n) { return .Whole { n } }
+        }
+    }
+    let .Some(x) = (try std.num.parse_f64(digits)).ok() else { fail here(at, "number out of range") }
+    if x == std.f64.INFINITY || x == std.f64.NEG_INFINITY { fail here(at, "number out of range") }
+    .Real { x }
+}
+
+fn skip_digits(text: [u8], mut at: u64) {
+    while at < text.len && is_digit(text[at]) { at += 1 }
+}
+
+/// Bytes that were just checked to be a number's.
+fn ascii(bytes: [u8]) -> str {
+    let read = std.bytes.Bytes.new()
+    read.push_bytes(bytes)
+    read.to_str() ?? ""
+}
+
+/// The value on one line.
+pub fn Node.compact(node: Node) -> str {
+    let out = ""
+    write(node, .None, mut out)
+    out
+}
+
+/// The value over several lines, each level two spaces further in.
+pub fn Node.pretty(node: Node) -> str {
+    let out = ""
+    write(node, .Some(0), mut out)
+    out
+}
+
+/// `level` is how far in the value's own line is, and None to keep it on one.
+fn write(node: Node, level: Option<u64>, mut out: str) {
+    let inner: Option<u64> = if level is .Some(outer) { .Some(outer + 1) } else { .None }
+    match node.value {
+        .Null => out.push("null")
+        .Flag { is } => out.push(if is { "true" } else { "false" })
+        .Whole { n } => out.push("$n")
+        .Below { n } => out.push("$n")
+        .Real { x } => out.push(std.json.encode(x))
+        .Text { text } => out.push(std.json.encode(text))
+        .List { items } => {
+            out.push("[")
+            for i in 0..items.len() {
+                next_line(inner, i > 0, mut out)
+                write(items[i], inner, mut out)
+            }
+            if items.len() > 0 { next_line(level, false, mut out) }
+            out.push("]")
+        }
+        .Table { entries } => {
+            out.push("{")
+            for i in 0..entries.len() {
+                next_line(inner, i > 0, mut out)
+                out.push(std.json.encode(entries[i].key))
+                out.push(if level.is_some() { ": " } else { ":" })
+                write(entries[i].node, inner, mut out)
+            }
+            if entries.len() > 0 { next_line(level, false, mut out) }
+            out.push("}")
+        }
+    }
+}
+
+fn next_line(level: Option<u64>, after_another: bool, mut out: str) {
+    if after_another { out.push(",") }
+    if level is .Some(deep) {
+        out.push("\n")
+        for _ in 0..deep { out.push("  ") }
+    }
+}

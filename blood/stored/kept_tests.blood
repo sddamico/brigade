@@ -1,0 +1,63 @@
+// The files brigade keeps between runs, as users have them on disk: one directory of
+// tests/fixtures/stored/ for each format, one file for each case. Every one is read and written
+// back, so a change to a byte of what's stored fails here.
+namespace stored
+
+const FIXTURES: str = "../tests/fixtures/stored"
+
+/// Checks that `rewrite`, which reads a file's text and gives what brigade writes for what it read,
+/// gives back every file of `format` as it is.
+fn is_kept(format: str, rewrite: str -> str fails E) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, E } {
+    let dir = "$FIXTURES/$format"
+    let files = std.sys.Fs.list(dir)?
+    assert !files.is_empty()
+    for file in files {
+        let kept = std.sys.Fs.read_text("$dir/${file.name}")?
+        std.test.assert_eq_str(file.name, rewrite(kept)?, kept)
+    }
+}
+
+test "an account's state is kept" {
+    provide { std.sys.Host } {
+        is_kept("account", { kept => write_account(read_account(kept)?) })?
+    }
+}
+
+test "the event log is kept" {
+    provide { std.sys.Host } {
+        is_kept("events", { kept =>
+            let lines = ""
+            for line in kept.lines() {
+                let .Some(event) = read_event(line) else { assert false }
+                lines.push("${write_event(event)}\n")
+            }
+            lines
+        })?
+    }
+}
+
+test "a run is kept" {
+    provide { std.sys.Host } {
+        is_kept("run", { kept => write_run(read_run(kept)?) })?
+    }
+}
+
+test "an outcome is kept" {
+    provide { std.sys.Host } {
+        is_kept("result", { kept => write_outcome(read_outcome(kept)?) })?
+    }
+}
+
+test "a worktree report is kept" {
+    provide { std.sys.Host } {
+        is_kept("worktree", { kept => write_worktree_report(read_worktree_report(kept)?) })?
+    }
+}
+
+test "every stored fixture is in a format a test reads" {
+    provide { std.sys.Host } {
+        let formats = std.sys.Fs.list(FIXTURES)?.map { format => format.name.clone() }
+        formats.sort()
+        assert formats == ["account", "events", "result", "run", "worktree"]
+    }
+}

@@ -1,0 +1,71 @@
+// An exclusive lock on a file, so only one brigade process at a time changes what the file guards,
+// and writes that replace a file in one step.
+namespace backend
+
+/// Held until it's released, or until the process that has it is gone, however it goes.
+pub linear struct FileLock {
+    priv fd: std.os.Fd,
+}
+
+pub fn FileLock.release(move held: FileLock) needs { std.sys.Fs } {
+    let FileLock { fd } = move held
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// The lock on the file `path`, once nobody else holds it. The file is made if it isn't there.
+pub fn lock(path: str) -> FileLock needs { std.sys.Fs } fails { FileFault } {
+    let fd = open_to_lock(path)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .Exclusive) catch { e => fail FileFault.of("can't lock $path", e) }
+    FileLock { fd: move fd }
+}
+
+/// As `lock`, or None while someone else holds it.
+pub fn try_lock(path: str) -> Option<FileLock> needs { std.sys.Fs } fails { FileFault } {
+    let fd = open_to_lock(path)?
+    match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+        .Ok(_) => .Some(FileLock { fd: move fd })
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move fd)
+            if e.kind != .WouldBlock { fail FileFault.of("can't lock $path", e) }
+            .None
+        }
+    }
+}
+
+/// A lock on directory `dir` itself, which needs no write access to it.
+pub fn lock_dir(dir: str) -> FileLock needs { std.sys.Fs } fails { FileFault } {
+    let fd = std.sys.Fs.open(dir, .Read) catch { e => fail FileFault.of("can't open $dir", e) }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.lock(fd, .Exclusive) catch { e => fail FileFault.of("can't lock $dir", e) }
+    FileLock { fd: move fd }
+}
+
+/// Does `change` while holding the lock on the file `path`.
+pub fn locked<R>(path: str, change: || -> R fails E) -> R needs { std.sys.Fs } fails { FileFault, E } {
+    let held = lock(path)?
+    defer FileLock.release(move held)
+    change()?
+}
+
+/// Whether a process holds the lock on the file `path`, or None when there's no file there to hold.
+pub fn is_held(path: str) -> Option<bool> needs { std.sys.Fs } {
+    let .Some(fd) = (try std.sys.Fs.open(path, .Read)).ok() else { return .None }
+    let free = (try std.sys.Fs.lock(fd, .SharedNonBlocking)).is_ok()
+    std.sys.Fs.close_quiet(move fd)
+    .Some(!free)
+}
+
+fn open_to_lock(path: str) -> std.os.Fd needs { std.sys.Fs } fails { FileFault } {
+    if (try std.path.parent(path)).ok() is .Some(dir) {
+        std.sys.Fs.make_dir_all(dir) catch { e => fail FileFault.of("can't create $dir", e) }
+    }
+    std.sys.Fs.open(path, .ReadWriteCreate) catch { e => fail FileFault.of("can't open $path", e) }
+}
+
+/// Replaces `path`'s contents in one step, so whoever reads it gets all of one write or of another.
+/// Each write goes through a temporary file of its own, since several processes renew the same
+/// lease.
+pub fn write_atomic(path: str, contents: [u8]) needs { std.sys.Fs } fails { FileFault } {
+    std.sys.Fs.write_atomic(path, contents) catch { e => fail FileFault.of("can't write $path", e) }
+}

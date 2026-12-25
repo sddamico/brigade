@@ -1,0 +1,654 @@
+namespace stored
+
+const FILE: str = "/home/me/roster.toml"
+
+fn agent_named(name: str) -> domain.AgentName {
+    let .Some(agent) = (try domain.AgentName.parse(name)).ok() else { assert false }
+    agent
+}
+
+fn account_named(name: str) -> domain.AccountName {
+    let .Some(account) = (try domain.AccountName.parse(name)).ok() else { assert false }
+    account
+}
+
+/// The built-in roster with a user's laid over it.
+fn with_user(text: str) -> domain.Roster fails { NotARoster, domain.RosterError } {
+    read_roster(BUILT_IN_ROSTER, .Some(UserRoster { path: FILE, text: text.clone() }))?
+}
+
+fn built_in() -> domain.Roster fails { NotARoster, domain.RosterError } { read_roster(BUILT_IN_ROSTER, .None)? }
+
+/// The roster `text` writes with nothing laid over it.
+fn alone(text: str) -> domain.Roster fails { NotARoster, domain.RosterError } { read_roster(text, .None)? }
+
+/// The error a user's roster doesn't load with, which has to be about something in that file.
+fn invalid(text: str) -> domain.RosterError {
+    let _ = with_user(text) catch {
+        NotARoster { why, .. } => {
+            assert why == "a roster"
+            assert false
+        }
+        domain.RosterError { origin, subject, problem } => {
+            assert origin == .User(FILE)
+            return domain.RosterError { origin, subject, problem }
+        }
+    }
+    assert false
+}
+
+fn is_invalid(text: str, subject: domain.Subject, problem: str) {
+    let error = invalid(text)
+    assert error.subject == subject
+    assert error.problem == problem
+}
+
+fn routes_of(roster: domain.Roster, name: str) -> Vec<domain.Route> fails { domain.NoAgent } {
+    roster.find_agent(name)?.routes.all()
+}
+
+fn accounts_offering(roster: domain.Roster, name: str) -> Vec<str> fails { domain.NoAgent } {
+    routes_of(roster, name)?.map { route => "${route.account}" }
+}
+
+fn names_of(names: Vec<domain.AgentName>) -> Vec<str> { names.map { name => "$name" } }
+
+fn account_names(roster: domain.Roster) -> Vec<str> { roster.accounts().map { account => "${account.name}" } }
+
+/// Why the roster has no such agent.
+fn no_agent(roster: domain.Roster, name: str) -> domain.NoAgent {
+    let .Some(why) = (try roster.find_agent(name)).err() else { assert false }
+    why
+}
+
+fn no_account(roster: domain.Roster, name: str) -> domain.NoAccount {
+    let .Some(why) = (try roster.find_account(name)).err() else { assert false }
+    why
+}
+
+test "an agent two accounts offer is one agent with a route through each" {
+    let roster = with_user(r#"
+        [[catalog]]
+        name = "opus"
+        description = "A test agent"
+        models = { claude = "example-claude-model", agy = "example-agy-model" }
+        efforts = { agy = ["low", "medium", "high"] }
+        benchmark = { source = "aa", intelligence = 42 }
+
+        [[account]]
+        name = "agy"
+        harness = "agy"
+        agents = ["neon", "helium", "opus"]
+    "#)?
+    assert names_of(roster.names()).filter({ name => name == "opus" }).len() == 1
+    let opus = roster.find_agent("opus")?
+    assert opus.description == "A test agent"
+    assert opus.benchmark.map({ move benchmark => benchmark.intelligence }) == .Some(42.0)
+
+    // In account order.
+    assert accounts_offering(roster, "opus")? == ["claude", "agy"]
+    let routes = routes_of(roster, "opus")?
+    assert routes[0].model == "example-claude-model"
+    assert routes[0].efforts == domain.BuiltIn.Claude.efforts()
+    assert routes[1].model == "example-agy-model"
+    assert routes[1].harness == .BuiltIn(.Agy)
+    assert routes[1].efforts == [.Low, .Medium, .High]
+}
+
+test "an agent two accounts define is what the first says it is" {
+    let roster = alone(r#"
+        [[account]]
+        name = "first"
+        harness = "claude"
+        [[account.agent]]
+        name = "reader"
+        model = "example-model-30b"
+        description = "The first account's words"
+        best_for = "reading"
+
+        [[account]]
+        name = "second"
+        harness = "codex"
+        [[account.agent]]
+        name = "reader"
+        model = "example-model-70b"
+        description = "The second account's words"
+        best_for = "writing"
+    "#)?
+    assert names_of(roster.names()) == ["reader"]
+    let reader = roster.find_agent("reader")?
+    assert reader.description == "The first account's words"
+    assert reader.best_for == .Some("reading")
+    // Each route keeps its own model.
+    assert routes_of(roster, "reader")?.map({ route => route.model.clone() }) == ["example-model-30b", "example-model-70b"]
+}
+
+test "accounts opt in and out and define their own agents" {
+    let roster = with_user(r#"
+        [[account]]
+        name = "claude"
+        harness = "claude"
+        agents = ["fable", "opus"]
+
+        [[account]]
+        name = "local"
+
+        [[account.agent]]
+        name = "lab-claude"
+        harness = "claude"
+        model = "$LAB_MODEL"
+        effort = "medium"
+        description = "A lab model"
+        env = { ANTHROPIC_BASE_URL = "$LAB_SERVER" }
+
+        [[account.agent]]
+        name = "lab-codex"
+        harness = "codex"
+        model = "$LAB_MODEL"
+        description = "A lab model"
+    "#)?
+    // The user's claude account leaves sonnet out.
+    assert roster.agent(agent_named("sonnet")) is .None
+    assert accounts_offering(roster, "lab-claude")? == ["local"]
+    let lab_claude = routes_of(roster, "lab-claude")?[0]
+    assert lab_claude.env.get_cloned("ANTHROPIC_BASE_URL") == .Some(r"$LAB_SERVER")
+    assert lab_claude.effort == .Some(.Medium)
+    assert accounts_offering(roster, "lab-codex")? == ["local"]
+    assert roster.find_account("local")?.source == .User
+    assert roster.find_account("codex")?.source == .BuiltIn
+    // An account that replaces a built-in one keeps its place, and the rest follow.
+    let expected = account_names(built_in()?)
+    expected.push("local")
+    assert account_names(roster) == expected
+}
+
+test "an account's max_runs is read whether or not it offers an agent" {
+    let roster = alone(r#"
+        [[account]]
+        name = "local"
+        harness = "claude"
+        max_runs = 2
+        [[account.agent]]
+        name = "reader"
+        model = "example-model-30b"
+        description = "A test agent"
+
+        [[account]]
+        name = "idle"
+        max_runs = 3
+    "#)?
+    assert roster.find_account("local")?.max_runs == .Some(2)
+    assert roster.find_account("idle")?.max_runs == .Some(3)
+}
+
+test "accounts and agents that can't work are refused" {
+    let account = "[[account]]\nname = \"x\"\n"
+    let own = "[[account]]\nname = \"x\"\nharness = \"claude\"\n[[account.agent]]\nname = \"n\"\n"
+    let cases: Vec<(str, str)> = [
+        ("${account}harness = \"codex\"\nagents = [\"neon\"]", "account `x` offers `neon`, which the catalog has no codex model for")
+        ("${account}harness = \"codex\"\nagents = [\"nope\"]", "account `x` offers `nope`, which isn't in the catalog")
+        ("${account}agents = [\"sol\"]", "account `x` offers `sol` but names no harness to run it in")
+        (
+            "${account}harness = \"agy\"\n[[account.agent]]\nname = \"n\"\nmodel = \"m\"\neffort = \"ultra\"\ndescription = \"x\"",
+            "agent `n` has effort `ultra`, but takes effort low, medium, high, xhigh"
+        )
+        (
+            "${account}harness = \"codex\"\n[[account.agent]]\nname = \"forward\"\nmodel = \"m\"\ndescription = \"x\"",
+            "agent `forward` can't be called `forward`"
+        )
+        ("${account}max_runs = 0", "account `x` has max_runs 0")
+        ("${own}model = \"\"\ndescription = \"x\"", "agent `n` needs a model")
+        ("${own}model = \"  \"\ndescription = \"x\"", "agent `n` needs a model")
+        ("${own}model = \"m\"\ndescription = \"\"", "agent `n` needs a description")
+        (
+            "[[catalog]]\nname = \"z\"\ndescription = \" \"\nmodels = { claude = \"m\" }",
+            "agent `z` needs a description"
+        )
+        (
+            "[[served_model]]\nid = \"example-model-30b\"\ndescription = \"\"",
+            "served model `example-model-30b` needs a description"
+        )
+        (
+            "[[catalog]]\nname = \"z\"\ndescription = \"z\"\nmodels = { claude = \"m\", agy = \"\" }",
+            "agent `z` needs a model for agy"
+        )
+        (
+            "[[account]]\nname = \"1lab\"",
+            "account `1lab` needs a name that starts with a lowercase letter and has only lowercase letters, digits and hyphens"
+        )
+        (
+            "[[catalog]]\nname = \"n\"\ndescription = \"x\"\nmodels = { claude = \"m\" }\nefforts = { claude = [\"ultra\"] }",
+            "agent `n` takes effort `ultra` in claude, which takes effort low, medium, high, xhigh, max"
+        )
+        (
+            "${own}model = \"m\"\nefforts = [\"ultra\"]\ndescription = \"x\"",
+            "agent `n` takes effort `ultra` in claude, which takes effort low, medium, high, xhigh, max"
+        )
+        (
+            "${own}model = \"m\"\neffort = \"high\"\nefforts = []\ndescription = \"x\"",
+            "agent `n` has effort `high`, but takes no effort levels"
+        )
+    ]
+    for (text, problem) in cases {
+        let said = "${invalid(text)}"
+        assert said.starts_with("$FILE: $problem")
+    }
+}
+
+test "a name that isn't in the roster is refused with the ones that are" {
+    let muse = "[[harness]]\nname = \"muse\"\nprogram = \"muse-code\"\nargs = [\"{model}\"]\n[harness.output]\nformat = \"text\"\n"
+    let known = "which isn't a harness brigade knows; try one of: claude, codex, agy, muse"
+    is_invalid("$muse[[account]]\nname = \"x\"\nharness = \"nope\"", .Account("x"), "runs in `nope`, $known")
+    is_invalid(
+        "$muse[[catalog]]\nname = \"z\"\ndescription = \"z\"\nmodels = { nope = \"m\" }",
+        .Agent("z"),
+        "names `nope`, $known"
+    )
+    let mine = "[benchmark_sources.mine]\nname = \"My runs\"\nurl = \"https://example.com\"\nread = \"2026-11-27\"\n"
+    is_invalid(
+        "$mine[[catalog]]\nname = \"z\"\ndescription = \"z\"\nmodels = { agy = \"m\" }\nbenchmark = { source = \"nope\", intelligence = 1 }",
+        .Agent("z"),
+        "has a benchmark from `nope`, which isn't a benchmark source; try one of: aa, mine"
+    )
+    // The built-in catalog, then the user's.
+    let example = "[[catalog]]\nname = \"example\"\ndescription = \"A test agent\"\nmodels = { muse = \"m\" }\n"
+    let found = invalid("$muse$example[[account]]\nname = \"x\"\nharness = \"muse\"\nagents = [\"nope\"]").problem
+    assert found.starts_with("offers `nope`, which isn't in the catalog; try one of: ")
+    assert found.ends_with(", example")
+}
+
+test "a user catalog entry that drops a built-in account's model is at fault itself" {
+    let entry = "[[catalog]]\nname = \"opus\"\ndescription = \"My opus\"\nmodels = { agy = \"example-agy-model\" }\n"
+    is_invalid(entry, .Agent("opus"), "has no claude model, but account `claude` of the built-in roster offers it")
+    // An account of the user's own is at fault for what it offers.
+    is_invalid(
+        "$entry[[account]]\nname = \"claude\"\nharness = \"claude\"\nagents = [\"opus\"]",
+        .Account("claude"),
+        "offers `opus`, which the catalog has no claude model for"
+    )
+}
+
+test "an agent whose efforts are empty takes none and one without them takes its harness's" {
+    let roster = alone(r#"
+        [[catalog]]
+        name = "listed"
+        description = "A test agent"
+        models = { claude = "example-model-30b", codex = "example-model-30b" }
+        efforts = { claude = [] }
+
+        [[account]]
+        name = "claude"
+        harness = "claude"
+        agents = ["listed"]
+        [[account.agent]]
+        name = "none"
+        model = "example-model-30b"
+        efforts = []
+        description = "A test agent"
+        [[account.agent]]
+        name = "unset"
+        model = "example-model-30b"
+        description = "A test agent"
+
+        [[account]]
+        name = "codex"
+        harness = "codex"
+        agents = ["listed"]
+    "#)?
+    assert routes_of(roster, "none")?[0].efforts == []
+    assert routes_of(roster, "unset")?[0].efforts == domain.BuiltIn.Claude.efforts()
+    let listed = routes_of(roster, "listed")?
+    assert listed.map({ route => route.efforts.clone() }) == [[], domain.BuiltIn.Codex.efforts()]
+}
+
+test "what's defined twice in one file is invalid" {
+    let account = "[[account]]\nname = \"x\"\n"
+    is_invalid("$account$account", .Account("x"), "is defined twice")
+    let entry = "[[catalog]]\nname = \"example\"\ndescription = \"A test agent\"\nmodels = { claude = \"m\" }\n"
+    is_invalid("$entry$entry", .Agent("example"), "is defined twice")
+    let model = "[[served_model]]\nid = \"example-model-30b\"\n"
+    is_invalid("$model$model", .ServedModel("example-model-30b"), "is defined twice")
+}
+
+test "a bad benchmark date names the source" {
+    let error = invalid("[benchmark_sources.mine]\nname = \"My runs\"\nurl = \"https://example.com\"\nread = \"last week\"\n")
+    assert "$error" == "$FILE: benchmark source `mine` was read on `last week`, which isn't a YYYY-MM-DD date"
+}
+
+test "a text harness takes limit signs" {
+    let harness = "[[harness]]\nname = \"muse\"\nprogram = \"muse-code\"\nargs = [\"{model}\"]\n"
+    let _ = with_user("$harness[harness.output]\nformat = \"text\"\nlimit_signs = [\"usage limit\"]\n")?
+}
+
+test "a fallback belongs to the agent, not to each route" {
+    let roster = with_user(r#"
+        [[account]]
+        name = "agy"
+        harness = "agy"
+        agents = ["neon", "opus"]
+
+        [fallbacks]
+        sol = "opus"
+        opus = "sol"
+    "#)?
+    assert accounts_offering(roster, "opus")? == ["claude", "agy"]
+    assert roster.find_agent("opus")?.fallback == .Some(agent_named("sol"))
+    // A fallback can name a built-in account's agent.
+    assert roster.find_agent("sol")?.fallback == .Some(agent_named("opus"))
+    assert roster.find_agent("neon")?.fallback is .None
+}
+
+test "a disabled account offers none of its agents" {
+    let roster = with_user("[[account]]\nname = \"agy\"\nenabled = false\n")?
+    assert account_names(roster) == ["claude", "codex"]
+    let turn_off = domain.TurnOff { account: "agy", by: .Enabled, origin: .User(FILE) }
+    assert no_agent(roster, "neon") == .TurnedOff { name: "neon", by: [turn_off] }
+    assert no_account(roster, "agy") == .TurnedOff { name: "agy", origin: .User(FILE) }
+    // The claude account still offers it.
+    assert roster.find_agent("opus")?.name == agent_named("opus")
+}
+
+test "a turned-off account's definition isn't checked" {
+    let account = "[[account]]\nname = \"My Work\"\nagents = [\"opus\"]\n"
+    is_invalid(account, .Account("My Work"), "needs a name that ${domain.NAME_RULE}")
+    let roster = with_user("${account}enabled = false\n")?
+    assert no_account(roster, "My Work") is .TurnedOff { .. }
+}
+
+test "an entry that only turns agents off keeps the rest of the account" {
+    let roster = with_user("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\"]\n")?
+    assert accounts_offering(roster, "neon")? == ["agy"]
+    assert accounts_offering(roster, "helium")? == ["agy"]
+    assert "${no_agent(roster, "carbon")}" == "agent `carbon` is turned off by `disabled_agents` on account `agy` in $FILE"
+    let _ = roster.find_account("agy")?
+}
+
+test "an agent is turned off only once no account offers it" {
+    let agy = "[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\ndisabled_agents = [\"opus\"]\n"
+    let roster = with_user(agy)?
+    assert accounts_offering(roster, "opus")? == ["claude"]
+    assert roster.turned_off_agents() == []
+
+    let neither = with_user("$agy[[account]]\nname = \"claude\"\nenabled = false\n")?
+    let why = no_agent(neither, "opus")
+    // Every account that offered it, in account order.
+    assert why == .TurnedOff {
+        name: "opus"
+        by: [
+            domain.TurnOff { account: "claude", by: .Enabled, origin: .User(FILE) }
+            domain.TurnOff { account: "agy", by: .DisabledAgents, origin: .User(FILE) }
+        ]
+    }
+    // The file they share, once.
+    assert "$why" == "agent `opus` is turned off by `enabled = false` on account `claude` and `disabled_agents` on account `agy` in $FILE"
+}
+
+test "turning off an agent the account doesn't offer loads with a warning and turns nothing off" {
+    let roster = with_user("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\", \"argon\", \"sol\"]\n")?
+    let warned: Vec<str> = []
+    for agent in ["argon", "sol"] {
+        warned.push("$FILE: account `agy` has `$agent` in `disabled_agents`, but doesn't offer it, so that turns nothing off; try one of: neon, helium, carbon")
+    }
+    assert roster.warnings().map({ warning => "$warning" }) == warned
+    // The rest of the list still holds, and what it turned off is only what the account offered.
+    assert no_agent(roster, "carbon") is .TurnedOff { .. }
+    assert no_agent(roster, "argon") is .Unknown { .. }
+    assert accounts_offering(roster, "sol")? == ["codex"]
+
+    // Whether or not the account is on.
+    let off = with_user("[[account]]\nname = \"agy\"\nenabled = false\ndisabled_agents = [\"carbn\"]\n")?
+    assert off.warnings().len() == 1
+
+    // The harness makes the entry a new definition of agy.
+    let redefined = with_user("[[account]]\nname = \"agy\"\nharness = \"agy\"\ndisabled_agents = [\"carbon\"]\n")?
+    let said = redefined.warnings().map { warning => "$warning" }
+    assert said.len() == 1
+    assert said[0].ends_with("turns nothing off; it offers no agents: an entry that sets anything besides `enabled` and `disabled_agents` replaces the account of its name")
+}
+
+test "an entry that changes nothing of the account of its name loads with a warning" {
+    let warning = "$FILE: account `claude` neither defines anything nor turns anything off, so the account of that name stays as it is; `enabled = false` turns it off, and an entry with a `harness` replaces it"
+    for entry in ["", "agents = []\n", "env = {}\n", "enabled = true\n", "disabled_agents = []\n"] {
+        let roster = with_user("[[account]]\nname = \"claude\"\n$entry")?
+        assert roster.names() == built_in()?.names()
+        assert roster.warnings().map({ warning => "$warning" }) == [warning.clone()]
+    }
+    for entry in [
+        "name = \"claude\"\nharness = \"claude\"\nagents = []\n"
+        "name = \"claude\"\nenabled = false\n"
+        "name = \"claude\"\ndisabled_agents = [\"opus\"]\n"
+        "name = \"lab\"\n"
+    ] {
+        assert with_user("[[account]]\n$entry")?.warnings() == []
+    }
+}
+
+test "an entry that turns off an account the roster doesn't have is invalid" {
+    let problem = "only turns things off, but there's no account of that name; the accounts are claude, codex and agy"
+    for entry in ["enabled = false", "disabled_agents = [\"carbon\"]"] {
+        is_invalid("[[account]]\nname = \"agyy\"\n$entry\n", .Account("agyy"), problem)
+    }
+    // An entry with only a name defines an empty account.
+    let _ = with_user("[[account]]\nname = \"lab\"\n")?
+}
+
+test "turning off an account defined in the same file says where to put the switch" {
+    let definition = "[[account]]\nname = \"lab\"\nharness = \"claude\"\nagents = [\"opus\"]\n"
+    let turn_off = "[[account]]\nname = \"lab\"\nenabled = false\n"
+    is_invalid(
+        "$definition$turn_off",
+        .Account("lab"),
+        "is defined twice; put `enabled` and `disabled_agents` in its definition"
+    )
+    // A turn-off has to come after what it turns off.
+    is_invalid(
+        "$turn_off$definition",
+        .Account("lab"),
+        "only turns things off, but there's no account of that name; the accounts are claude, codex and agy"
+    )
+}
+
+test "a catalog agent no account offers is told apart from a name the roster doesn't know" {
+    let roster = alone(r#"
+        [[catalog]]
+        name = "offered"
+        description = "A test agent"
+        models = { claude = "m" }
+
+        [[catalog]]
+        name = "spare"
+        description = "A test agent"
+        models = { agy = "m", claude = "m" }
+
+        [[account]]
+        name = "claude"
+        harness = "claude"
+        agents = ["offered"]
+    "#)?
+    assert "${no_agent(roster, "nope")}" == "no agent `nope` in the roster; try one of: offered"
+    // The built-in harnesses in their own order.
+    assert "${no_agent(roster, "spare")}" == "no account offers `spare`; the catalog has it for claude or agy, so declare an account in your roster with one of those harnesses and `agents = [\"spare\"]`"
+}
+
+test "a fallback is between two agents of the roster" {
+    let known = std.text.join(names_of(built_in()?.names()), ", ")
+    let offer_haiku = "the catalog has it for claude, so declare an account in your roster with `harness = \"claude\"` and `agents = [\"haiku\"]`"
+    is_invalid("[fallbacks]\nsol = \"sol\"", .Agent("sol"), "${domain.FallbackError.ItSelf}")
+    let nope = domain.NoAgent.Unknown { name: "nope", known: built_in()?.names() }
+    is_invalid("[fallbacks]\nsol = \"nope\"", .Agent("sol"), "${domain.FallbackError.NoAgent(nope)}")
+    is_invalid("[fallbacks]\nnope = \"sol\"", .Agent("nope"), "has a fallback, but isn't in the roster; try one of: $known")
+    is_invalid(
+        "[fallbacks]\nsol = \"haiku\"",
+        .Agent("sol"),
+        "can't fall back to `haiku`, which isn't offered by any account; $offer_haiku"
+    )
+    is_invalid("[fallbacks]\nhaiku = \"sol\"", .Agent("haiku"), "has a fallback, but isn't offered by any account; $offer_haiku")
+}
+
+test "a fallback to or from a turned-off agent says where it was turned off, and names the file once" {
+    let turn_off = "[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\"]\n"
+    let by = "by `disabled_agents` on account `agy`"
+    let to = invalid("$turn_off[fallbacks]\nsol = \"carbon\"\n")
+    assert "$to" == "$FILE: agent `sol` can't fall back to `carbon`, which is turned off $by"
+    let from = invalid("$turn_off[fallbacks]\ncarbon = \"sol\"\n")
+    assert "$from" == "$FILE: agent `carbon` has a fallback, but is turned off $by"
+}
+
+test "a route's limit model and an account's model ids expand variables and leave out agy's effort" {
+    let roster = alone(r#"
+        [[account]]
+        name = "agy"
+        harness = "agy"
+        [[account.agent]]
+        name = "custom"
+        model = "$LAB_MODEL"
+        description = "Custom"
+        [[account.agent]]
+        name = "unset"
+        model = "$MISSING"
+        description = "Unset"
+    "#)?
+    let env = domain.Env.from_pairs([("LAB_MODEL", "claude-opus-5-5-low")])
+    assert routes_of(roster, "custom")?[0].limit_model(env)? == "claude-opus-5-5"
+    assert (try routes_of(roster, "unset")?[0].limit_model(env)).is_err()
+    assert roster.model_ids(roster.find_account("agy")?, env) == ["claude-opus-5-5"]
+}
+
+/// The agents a built-in host gets a forwarder for.
+fn forwarded_in(roster: domain.Roster, host: domain.BuiltIn) -> Vec<str> {
+    names_of(roster.agents().filter({ agent => agent.forwarded_in(.BuiltIn(host)) }).map { agent => agent.name.clone() })
+}
+
+test "a host gets no forwarder for a plain agent of its own family" {
+    let roster = alone(r#"
+        [[catalog]]
+        name = "plain"
+        description = "Test agent"
+        models = { claude = "claude-model", codex = "codex-model" }
+
+        [[account]]
+        name = "claude"
+        harness = "claude"
+        agents = ["plain"]
+
+        [[account]]
+        name = "codex"
+        harness = "codex"
+        agents = ["plain"]
+    "#)?
+    assert forwarded_in(roster, .Claude) == []
+    // Its first route runs in Claude Code, so Codex forwards it though it has a Codex route.
+    assert forwarded_in(roster, .Codex) == ["plain"]
+    assert forwarded_in(roster, .Agy) == ["plain"]
+}
+
+test "a catalog agent stays native in its own host on another login" {
+    let roster = alone(r#"
+        [[catalog]]
+        name = "plain"
+        description = "Test agent"
+        models = { claude = "claude-model" }
+
+        [[account]]
+        name = "second-login"
+        harness = "claude"
+        env = { CLAUDE_CONFIG_DIR = "$HOME/.claude-second" }
+        agents = ["plain"]
+    "#)?
+    assert forwarded_in(roster, .Claude) == []
+    assert forwarded_in(roster, .Codex) == ["plain"]
+}
+
+test "an agent its env or args set apart keeps its forwarder in its own family" {
+    let roster = alone(r#"
+        [[account]]
+        name = "second-login"
+        harness = "claude"
+        env = { CLAUDE_CONFIG_DIR = "$HOME/.claude-second" }
+        [[account.agent]]
+        name = "second-claude"
+        model = "claude-model"
+        description = "Test agent"
+
+        [[account]]
+        name = "local"
+        [[account.agent]]
+        name = "local-claude"
+        harness = "claude"
+        model = "example-model-30b"
+        description = "Test agent"
+        env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
+        [[account.agent]]
+        name = "flagged-claude"
+        harness = "claude"
+        model = "claude-model"
+        description = "Test agent"
+        args = ["--example-flag"]
+    "#)?
+    assert forwarded_in(roster, .Claude) == ["second-claude", "local-claude", "flagged-claude"]
+}
+
+/// An agent whose model, env and args all need variables.
+const LAB: str = r#"
+    [[account]]
+    name = "lab"
+    harness = "claude"
+    env = { ENDPOINT = "${SERVER}/v1" }
+    args = ["--endpoint=$SERVER"]
+    [[account.agent]]
+    name = "reader"
+    model = "$MODEL"
+    description = "A lab agent"
+"#
+
+test "a route's model, env and args expand from the environment" {
+    let roster = alone(LAB)?
+    let env = domain.Env.from_pairs([("MODEL", "example-model"), ("SERVER", "https://example.org")])
+    let route = routes_of(roster, "reader")?[0].resolve(env)?
+    assert route.model == "example-model"
+    assert route.env == [("ENDPOINT", "https://example.org/v1")]
+    assert route.args == ["--endpoint=https://example.org"]
+}
+
+test "an unset variable is named with the route or account that needs it" {
+    let roster = alone(LAB)?
+    let env = domain.Env.from_pairs([("MODEL", "example-model")])
+    let .Some(route) = (try routes_of(roster, "reader")?[0].resolve(env)).err() else { assert false }
+    assert "$route" == "`reader` on the lab account needs $$SERVER, which isn't set"
+    let .Some(account) = (try roster.accounts()[0].resolve(env)).err() else { assert false }
+    assert "$account" == "the lab account needs $$SERVER, which isn't set"
+}
+
+test "a model its variable leaves blank is refused, naming the variable" {
+    let roster = alone(LAB)?
+    let route = routes_of(roster, "reader")?[0]
+    for blank in ["", "  "] {
+        let env = domain.Env.from_pairs([("MODEL", blank.clone()), ("SERVER", "https://example.org")])
+        let .Some(refused) = (try route.resolve(env)).err() else { assert false }
+        assert "$refused" == "`reader` on the lab account needs $$MODEL, which is blank"
+        assert route.listed_model(env) == r"$MODEL"
+    }
+    // Only a model needs its variables to say something.
+    let account = roster.accounts()[0].resolve(domain.Env.from_pairs([("SERVER", "")]))?
+    assert account.args == ["--endpoint="]
+}
+
+test "a route whose values escape a dollar needs no variable" {
+    let roster = alone(r#"
+        [[account]]
+        name = "lab"
+        harness = "claude"
+        env = { PASSWORD = "pa$$word" }
+        args = ["--price=$$5"]
+        [[account.agent]]
+        name = "reader"
+        model = "model-$$HOME"
+        description = "A lab agent"
+    "#)?
+    let route = routes_of(roster, "reader")?[0]
+    let resolved = route.resolve(domain.Env.from_pairs([]))?
+    assert resolved.model == r"model-$HOME"
+    assert resolved.env == [("PASSWORD", r"pa$word")]
+    assert resolved.args == [r"--price=$5"]
+    assert route.listed_model(domain.Env.from_pairs([])) == r"model-$HOME"
+}

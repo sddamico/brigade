@@ -1,0 +1,52 @@
+// Values stored as text. One of a fixed set is refused in the words serde has for an enum, and a run
+// id or a name in the words of its own `parse`.
+namespace stored
+
+fn read_run_id(node: wire.Node) -> domain.RunId fails { wire.Misfit } {
+    let text = wire.read_text(node)?
+    domain.RunId.parse(text) catch { invalid => fail node.refuse("$invalid") }
+}
+
+fn read_agent(node: wire.Node) -> domain.AgentName fails { wire.Misfit } {
+    let text = wire.read_text(node)?
+    domain.AgentName.parse(text) catch { invalid => fail node.refuse("$invalid") }
+}
+
+fn read_account_name(node: wire.Node) -> domain.AccountName fails { wire.Misfit } {
+    let text = wire.read_text(node)?
+    domain.AccountName.parse(text) catch { invalid => fail node.refuse("$invalid") }
+}
+
+fn read_effort(node: wire.Node) -> domain.Effort fails { wire.Misfit } {
+    let names: Vec<str> = []
+    for effort in domain.EFFORTS { names.push(effort.name()) }
+    node.named(names, domain.Effort.parse)?
+}
+
+fn read_efforts(node: wire.Node) -> Vec<domain.Effort> fails { wire.Misfit } { node.items(read_effort)? }
+
+fn read_access(node: wire.Node) -> domain.Access fails { wire.Misfit } {
+    let names: Vec<str> = []
+    for access in domain.ACCESS_MODES { names.push(access.name()) }
+    node.named(names, domain.Access.parse)?
+}
+
+fn read_status(node: wire.Node) -> domain.RunStatus fails { wire.Misfit } {
+    let names: Vec<str> = []
+    for status in domain.RUN_STATUSES { names.push(status.name()) }
+    node.named(names, domain.RunStatus.parse)?
+}
+
+fn write_run_id(id: domain.RunId) -> wire.Node { wire.Node.text("$id") }
+
+fn write_agent(name: domain.AgentName) -> wire.Node { wire.Node.text("$name") }
+
+fn write_account_name(name: domain.AccountName) -> wire.Node { wire.Node.text("$name") }
+
+fn write_effort(effort: domain.Effort) -> wire.Node { wire.Node.text(effort.name()) }
+
+fn write_efforts(efforts: Vec<domain.Effort>) -> wire.Node { wire.Node.list(efforts, write_effort) }
+
+fn write_access(access: domain.Access) -> wire.Node { wire.Node.text(access.name()) }
+
+fn write_status(status: domain.RunStatus) -> wire.Node { wire.Node.text(status.name()) }

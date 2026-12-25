@@ -1,0 +1,64 @@
+// Whatever brigade writes, it reads back as it was.
+namespace wire
+
+fn draw_value(mut t: std.Tape, depth: u64) -> Value {
+    match t.pick(if depth == 0 { 6 } else { 8 }) {
+        0 => .Null
+        1 => .Flag { is: t.bool() }
+        2 => .Whole { n: t.uint_span(0, std.u64.MAX) }
+        3 => .Below { n: t.int_span(std.i64.MIN, -1) }
+        4 => {
+            let above = t.int_span(-1000000, 1000000).to_f64()
+            let below = t.pick(1000).to_f64()
+            .Real { x: above / (below + 1.0) }
+        }
+        5 => .Text { text: t.utf8(12) }
+        6 => {
+            let items: Vec<Node> = []
+            for _ in 0..t.pick(4) { items.push(Node.of(draw_value(mut t, depth - 1))) }
+            .List { items }
+        }
+        _ => {
+            let record = Record.new()
+            for i in 0..t.pick(4) {
+                let name = t.utf8(4)
+                record.put("$i$name", Node.of(draw_value(mut t, depth - 1)))
+            }
+            record.node().value
+        }
+    }
+}
+
+test "a value written on one line or several reads back the same" (seed: u64, mut t: std.Tape) {
+    let node = Node.of(draw_value(mut t, 3))
+    let compact = node.compact()
+    t.show("compact", compact)
+    assert !compact.contains("\n")
+    let read = parse_json(compact)?
+    assert read.compact() == compact
+    let pretty = node.pretty()
+    let reread = parse_json(pretty)?
+    assert reread.pretty() == pretty
+    assert reread.compact() == compact
+}
+
+test "a text is read or refused at a place it has" (seed: u64, mut t: std.Tape) {
+    let text = "{\"a\": [1, \"b\\n\", null], \"c\": -1.5e3}"
+    let at = t.pick(text.len() + 1)
+    let odd = ["{", "}", "[", "]", "\"", ",", ":", "\\", "\n", "0", "x", "é"]
+    let added = odd[t.pick(12)]
+    let broken = if t.bool() { text[0..at].clone() } else { "${text[0..at]}$added${text[at..text.len()]}" }
+    t.show("text", broken)
+    match try parse_json(broken) {
+        .Ok(node) => assert parse_json(node.compact())?.compact() == node.compact()
+        .Err(e) => {
+            let place = e.why.split(" at line ")
+            assert place.len() == 2
+            let line = std.num.parse_u64(place[1].split(" column ")[0])?
+            let column = std.num.parse_u64(place[1].split(" column ")[1])?
+            let lines = broken.split("\n")
+            assert line >= 1 && line <= lines.len()
+            assert column <= lines[line - 1].len()
+        }
+    }
+}

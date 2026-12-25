@@ -2,5 +2,6 @@ Package {
     name: "backend"
     deps: [Dep { name: "domain", caps: [] }, Dep { name: "port", caps: [] }]
     caps: [.Clock, .Env, .Fs, .Process]
+    test_caps: [.Scheduler]
     ffi: Ffi { symbols: ["prctl"] }
 }

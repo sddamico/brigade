@@ -1,0 +1,131 @@
+// The roster's files: their entries as TOML, and the roster they make.
+namespace stored
+
+/// A roster file that isn't TOML, or not a roster's tables and keys.
+@derive(std.Eq)
+pub struct NotARoster {
+    pub origin: domain.Origin,
+    pub why: str,
+}
+
+impl Show for NotARoster {
+    fn show(x: NotARoster, mut out: str) { out.push("${x.origin}: ${x.why}") }
+}
+
+/// The user's roster file, by its path, and what it holds.
+pub struct UserRoster {
+    pub path: str,
+    pub text: str,
+}
+
+/// The roster `built_in` writes, with the user's laid over it.
+pub fn read_roster(built_in: str, user: Option<UserRoster>) -> domain.Roster fails { NotARoster, domain.RosterError } {
+    let base = read_roster_file(built_in, .BuiltIn)?
+    let .Some(theirs) = user else { return domain.Roster.build(base, .None)? }
+    let origin = domain.Origin.User(theirs.path.clone())
+    let file = read_roster_file(theirs.text, origin)?
+    domain.Roster.build(base, .Some(domain.LoadedRoster { file, origin }))?
+}
+
+fn read_roster_file(text: str, origin: domain.Origin) -> domain.RosterFile fails { NotARoster } {
+    let node = wire.parse_toml(text) catch { bad => fail NotARoster { origin: origin.clone(), why: bad.why.clone() } }
+    read_entries(node) catch {
+        misfit => fail NotARoster { origin: origin.clone(), why: misfit.in_toml(text).why }
+    }
+}
+
+fn read_entries(node: wire.Node) -> domain.RosterFile fails { wire.Misfit } {
+    node.only_fields("struct RosterFile", [
+        "benchmark_sources", "catalog", "served_model", "account", "harness", "fallbacks"
+    ])?
+    domain.RosterFile {
+        benchmark_sources: node.map_of("benchmark_sources", read_source)?
+        catalog: node.list_of("catalog", read_catalog_entry)?
+        served_model: node.list_of("served_model", read_served_model)?
+        account: node.list_of("account", read_account_entry)?
+        harness: node.list_of("harness", read_custom)?
+        fallbacks: node.map_of("fallbacks", wire.read_text)?
+    }
+}
+
+fn read_source(node: wire.Node) -> domain.SourceEntry fails { wire.Misfit } {
+    node.only_fields("struct SourceEntry", ["name", "url", "read"])?
+    domain.SourceEntry {
+        name: node.need("name", wire.read_text)?
+        url: node.need("url", wire.read_text)?
+        read: node.need("read", wire.read_text)?
+    }
+}
+
+fn read_benchmark(node: wire.Node) -> domain.BenchmarkEntry fails { wire.Misfit } {
+    node.only_fields("struct BenchmarkEntry", [
+        "source", "intelligence", "cost_per_task", "minutes_per_task", "effort"
+    ])?
+    domain.BenchmarkEntry {
+        source: node.need("source", wire.read_text)?
+        intelligence: node.need("intelligence", wire.read_f64)?
+        cost_per_task: node.maybe("cost_per_task", wire.read_f64)?
+        minutes_per_task: node.maybe("minutes_per_task", wire.read_f64)?
+        effort: node.maybe("effort", read_effort)?
+    }
+}
+
+fn read_served_model(node: wire.Node) -> domain.ServedModelEntry fails { wire.Misfit } {
+    node.only_fields("struct ServedModelEntry", ["id", "description", "best_for", "benchmark"])?
+    domain.ServedModelEntry {
+        id: node.need("id", wire.read_text)?
+        description: node.maybe("description", wire.read_text)?
+        best_for: node.maybe("best_for", wire.read_text)?
+        benchmark: node.maybe("benchmark", read_benchmark)?
+    }
+}
+
+fn read_catalog_entry(node: wire.Node) -> domain.CatalogEntry fails { wire.Misfit } {
+    node.only_fields("struct CatalogEntry", ["name", "description", "best_for", "benchmark", "models", "efforts"])?
+    domain.CatalogEntry {
+        name: node.need("name", wire.read_text)?
+        description: node.need("description", wire.read_text)?
+        best_for: node.maybe("best_for", wire.read_text)?
+        benchmark: node.maybe("benchmark", read_benchmark)?
+        models: node.need("models", read_text_map)?
+        efforts: node.map_of("efforts", read_efforts)?
+    }
+}
+
+fn read_text_map(node: wire.Node) -> std.BTreeMap<str, str> fails { wire.Misfit } { node.values(wire.read_text)? }
+
+fn read_account_entry(node: wire.Node) -> domain.AccountEntry fails { wire.Misfit } {
+    node.only_fields("struct AccountEntry", [
+        "name", "enabled", "disabled_agents", "harness", "agents", "agent", "max_runs", "models_url", "env", "args"
+    ])?
+    domain.AccountEntry {
+        name: node.need("name", wire.read_text)?
+        enabled: node.or("enabled", true, wire.read_flag)?
+        disabled_agents: node.list_of("disabled_agents", wire.read_text)?
+        harness: node.maybe("harness", wire.read_text)?
+        agents: node.list_of("agents", wire.read_text)?
+        agent: node.list_of("agent", read_own_agent)?
+        max_runs: node.maybe("max_runs", wire.read_u32)?
+        models_url: node.maybe("models_url", wire.read_text)?
+        env: node.map_of("env", wire.read_text)?
+        args: node.list_of("args", wire.read_text)?
+    }
+}
+
+fn read_own_agent(node: wire.Node) -> domain.OwnAgent fails { wire.Misfit } {
+    node.only_fields("struct OwnAgent", [
+        "name", "harness", "model", "effort", "efforts", "description", "best_for", "benchmark", "env", "args"
+    ])?
+    domain.OwnAgent {
+        name: node.need("name", wire.read_text)?
+        harness: node.maybe("harness", wire.read_text)?
+        model: node.need("model", wire.read_text)?
+        effort: node.maybe("effort", read_effort)?
+        efforts: node.maybe("efforts", read_efforts)?
+        description: node.need("description", wire.read_text)?
+        best_for: node.maybe("best_for", wire.read_text)?
+        benchmark: node.maybe("benchmark", read_benchmark)?
+        env: node.map_of("env", wire.read_text)?
+        args: node.list_of("args", wire.read_text)?
+    }
+}

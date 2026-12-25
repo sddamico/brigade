@@ -1,0 +1,45 @@
+// What the readers say of a text, in the words and places of the Rust libraries brigade was built on:
+// the files under tests/fixtures/wire/ hold texts and what `serde_json` and `toml` said of each.
+namespace wire
+
+/// Checks every text of a file against what `answer` gives for it.
+fn are_answered(file: str, answer: str -> str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+    let cases = std.sys.Fs.read_text("../tests/fixtures/wire/$file")?.split("\n%%\n")
+    assert cases.len() > 30
+    for case in cases {
+        let parts = case.split("\n=>\n")
+        assert parts.len() == 2
+        std.test.assert_eq_str(parts[0], answer(parts[0]), parts[1].trim_end())
+    }
+}
+
+test "JSON is read, or refused, as serde_json does" {
+    provide { std.sys.Host } {
+        are_answered("json.txt", { text =>
+            match try parse_json(text) {
+                .Ok(node) => "ok ${node.compact()}"
+                .Err(e) => e.why.clone()
+            }
+        })?
+    }
+}
+
+test "TOML is read, or refused, as the toml crate does" {
+    provide { std.sys.Host } {
+        are_answered("toml.txt", { text =>
+            match try parse_toml(text) {
+                .Ok(_) => "ok"
+                .Err(e) => e.why.trim_end().clone()
+            }
+        })?
+    }
+}
+
+test "lists nest 127 deep and no deeper" {
+    let deep = "${std.text.repeat("[", 127)}${std.text.repeat("]", 127)}"
+    assert parse_json(deep)?.compact() == deep
+    match try parse_json("[$deep]") {
+        .Ok(_) => assert false
+        .Err(e) => assert e.why == "recursion limit exceeded at line 1 column 128"
+    }
+}

@@ -1,0 +1,519 @@
+namespace stored
+
+/// reader runs on two accounts, and falls back to writer, which falls back to checker.
+const KITCHEN: str = r#"
+    [[catalog]]
+    name = "reader"
+    description = "A test agent"
+    models = { claude = "example-model-30b", agy = "example-model-30b-agy" }
+    efforts = { agy = ["low", "medium", "high"] }
+
+    [[catalog]]
+    name = "writer"
+    description = "A test agent"
+    models = { codex = "example-model-70b" }
+
+    [[catalog]]
+    name = "checker"
+    description = "A test agent"
+    models = { agy = "example-model-9b" }
+
+    [[account]]
+    name = "work"
+    harness = "claude"
+    agents = ["reader"]
+
+    [[account]]
+    name = "home"
+    harness = "agy"
+    agents = ["reader", "checker"]
+
+    [[account]]
+    name = "side"
+    harness = "codex"
+    agents = ["writer"]
+
+    [fallbacks]
+    reader = "writer"
+    writer = "checker"
+"#
+
+/// Every route needs a variable of its own: lab's on two accounts, and those of spare, which it
+/// falls back to, and of other.
+const NEEDS_VARIABLES: str = r#"
+    [[account]]
+    name = "first"
+    harness = "claude"
+    [[account.agent]]
+    name = "lab"
+    model = "$FIRST_MODEL"
+    description = "A test agent"
+
+    [[account]]
+    name = "second"
+    harness = "codex"
+    [[account.agent]]
+    name = "lab"
+    model = "$SECOND_MODEL"
+    description = "A test agent"
+    [[account.agent]]
+    name = "spare"
+    model = "$SPARE_MODEL"
+    description = "A test agent"
+    [[account.agent]]
+    name = "other"
+    model = "$OTHER_MODEL"
+    description = "A test agent"
+
+    [fallbacks]
+    lab = "spare"
+"#
+
+fn call(agent: str) -> domain.Request {
+    domain.Request {
+        agent: agent.clone()
+        model: .None
+        effort: .None
+        access: .ReadOnly
+        worktree: false
+        resume: .None
+        account: .None
+        fallback: .Roster
+    }
+}
+
+fn no_env() -> domain.Env { domain.Env.from_pairs([]) }
+
+/// The environment with each of `names` set.
+fn set(names: Vec<str>) -> domain.Env {
+    domain.Env.from_pairs(names.map { name => (name.clone(), "example-model-30b") })
+}
+
+/// The agent and account of each route the run may take, in order.
+fn routes_in(plan: domain.Plan) -> Vec<str> {
+    plan.routes.map { planned => "${planned.route.agent} on ${planned.route.account}" }
+}
+
+fn refusal_of(roster: domain.Roster, env: domain.Env, request: domain.Request) -> domain.Refusal {
+    let .Some(refusal) = (try roster.plan(env, request)).err() else { assert false }
+    refusal
+}
+
+test "an asked effort keeps only the agent's routes that take it and errors when none does" {
+    let roster = alone(KITCHEN)?
+    let request = call("reader")
+    request.fallback = .None
+    request.effort = .Some(.High)
+    assert routes_in(roster.plan(no_env(), request)?) == ["reader on work", "reader on home"]
+    // reader's model doesn't take max in agy.
+    request.effort = .Some(.Max)
+    assert routes_in(roster.plan(no_env(), request)?) == ["reader on work"]
+    request.effort = .Some(.Ultra)
+    assert refusal_of(roster, no_env(), request) == .EffortNotTaken {
+        agent: agent_named("reader")
+        routes: [
+            domain.RouteEfforts {
+                account: account_named("work")
+                harness: .BuiltIn(.Claude)
+                takes: [.Low, .Medium, .High, .Xhigh, .Max]
+            }
+            domain.RouteEfforts {
+                account: account_named("home")
+                harness: .BuiltIn(.Agy)
+                takes: [.Low, .Medium, .High]
+            }
+        ]
+    }
+}
+
+test "a chosen model keeps only the first route" {
+    let request = call("reader")
+    request.model = .Some("example-model-90b")
+    request.fallback = .None
+    // The model is one of claude's, which the agy route can't run.
+    assert routes_in(alone(KITCHEN)?.plan(no_env(), request)?) == ["reader on work"]
+}
+
+test "a blank model or session the call names is refused" {
+    let roster = alone(KITCHEN)?
+    for blank in ["", " "] {
+        let with_model = call("reader")
+        with_model.model = .Some(blank.clone())
+        assert refusal_of(roster, no_env(), with_model) == .Blank(.Model)
+        let resumed = call("reader")
+        resumed.resume = .Some(blank.clone())
+        resumed.account = .Some("work")
+        assert refusal_of(roster, no_env(), resumed) == .Blank(.Resume)
+    }
+}
+
+test "a resumed session runs on the account the call names" {
+    let roster = alone(KITCHEN)?
+    let request = call("reader")
+    request.resume = .Some("session-1")
+    let either = domain.Refusal.ResumeNeedsAccount {
+        agent: agent_named("reader")
+        accounts: [account_named("work"), account_named("home")]
+    }
+    assert refusal_of(roster, no_env(), request) == either
+    // The session may be on either account, even where another option leaves one route.
+    let only_work_takes_it = request.clone()
+    only_work_takes_it.effort = .Some(.Max)
+    assert refusal_of(roster, no_env(), only_work_takes_it) == either
+    let one_routes_model = request.clone()
+    one_routes_model.model = .Some("example-model-90b")
+    assert refusal_of(roster, no_env(), one_routes_model) == either
+
+    request.account = .Some("home")
+    assert routes_in(roster.plan(no_env(), request)?) == ["reader on home"]
+    request.account = .Some("side")
+    assert refusal_of(roster, no_env(), request) == .AccountDoesntOffer {
+        account: account_named("side")
+        agent: agent_named("reader")
+        offered_by: [account_named("work"), account_named("home")]
+        turned_off: .None
+    }
+}
+
+test "an account that doesn't exist is told apart from one that doesn't offer the agent" {
+    let roster = alone(KITCHEN)?
+    let nowhere = call("reader")
+    nowhere.account = .Some("nope")
+    assert refusal_of(roster, no_env(), nowhere) == .NoAccount(.Unknown {
+        name: "nope"
+        known: [account_named("work"), account_named("home"), account_named("side")]
+    })
+    let elsewhere = call("writer")
+    elsewhere.account = .Some("work")
+    assert refusal_of(roster, no_env(), elsewhere) == .AccountDoesntOffer {
+        account: account_named("work")
+        agent: agent_named("writer")
+        offered_by: [account_named("side")]
+        turned_off: .None
+    }
+}
+
+test "a fallback's routes come after the agent's own, and its own fallback isn't followed" {
+    let roster = alone(KITCHEN)?
+    let request = call("reader")
+    assert routes_in(roster.plan(no_env(), request)?) == ["reader on work", "reader on home", "writer on side"]
+    // The call's fallback replaces the roster's.
+    request.fallback = .Agent("checker")
+    assert routes_in(roster.plan(no_env(), request)?) == ["reader on work", "reader on home", "checker on home"]
+}
+
+test "an agent can't fall back to itself, from the roster or from the call" {
+    let roster = alone(KITCHEN)?
+    let nope = domain.FallbackError.NoAgent(.Unknown {
+        name: "nope"
+        known: [agent_named("reader"), agent_named("checker"), agent_named("writer")]
+    })
+    for (name, error) in [("reader", domain.FallbackError.ItSelf), ("nope", nope)] {
+        let request = call("reader")
+        request.fallback = .Agent(name.clone())
+        assert refusal_of(roster, no_env(), request) == .Fallback { agent: agent_named("reader"), error: error.clone() }
+        assert (try roster.check_fallback("reader", name)).err() == .Some(error.clone())
+    }
+}
+
+test "an agent no account offers is refused as not offered" {
+    let roster = alone("$KITCHEN\n[[catalog]]\nname = \"spare\"\ndescription = \"A test agent\"\nmodels = { agy = \"m\" }\n")?
+    let not_offered = domain.NoAgent.NotOffered { name: "spare", harnesses: ["agy"] }
+    assert refusal_of(roster, no_env(), call("spare")) == .NoAgent(not_offered.clone())
+    let request = call("reader")
+    request.fallback = .Agent("spare")
+    assert refusal_of(roster, no_env(), request) == .Fallback {
+        agent: agent_named("reader")
+        error: .NoAgent(not_offered)
+    }
+}
+
+test "an agent or account the roster turned off is refused as turned off" {
+    let roster = alone(r#"
+        [[catalog]]
+        name = "reader"
+        description = "A test agent"
+        models = { claude = "example-model-30b", agy = "example-model-30b-agy" }
+
+        [[catalog]]
+        name = "writer"
+        description = "A test agent"
+        models = { codex = "example-model-70b" }
+
+        [[catalog]]
+        name = "checker"
+        description = "A test agent"
+        models = { agy = "example-model-9b" }
+
+        [[account]]
+        name = "work"
+        harness = "claude"
+        agents = ["reader"]
+
+        [[account]]
+        name = "home"
+        enabled = false
+        harness = "agy"
+        agents = ["reader", "checker"]
+
+        [[account]]
+        name = "side"
+        harness = "codex"
+        agents = ["writer"]
+        disabled_agents = ["writer"]
+
+        [[account]]
+        name = "lab"
+        harness = "claude"
+        agents = ["reader"]
+        disabled_agents = ["reader"]
+    "#)?
+    assert refusal_of(roster, no_env(), call("checker")) == .NoAgent(.TurnedOff {
+        name: "checker"
+        by: [domain.TurnOff { account: "home", by: .Enabled, origin: .BuiltIn }]
+    })
+    let to_writer = call("reader")
+    to_writer.fallback = .Agent("writer")
+    assert refusal_of(roster, no_env(), to_writer) == .Fallback {
+        agent: agent_named("reader")
+        error: .NoAgent(.TurnedOff {
+            name: "writer"
+            by: [domain.TurnOff { account: "side", by: .DisabledAgents, origin: .BuiltIn }]
+        })
+    }
+    let at_home = call("reader")
+    at_home.account = .Some("home")
+    assert refusal_of(roster, no_env(), at_home) == .NoAccount(.TurnedOff { name: "home", origin: .BuiltIn })
+    let in_the_lab = call("reader")
+    in_the_lab.account = .Some("lab")
+    assert refusal_of(roster, no_env(), in_the_lab) == .AccountDoesntOffer {
+        account: account_named("lab")
+        agent: agent_named("reader")
+        offered_by: [account_named("work")]
+        turned_off: .Some(domain.TurnOff { account: "lab", by: .DisabledAgents, origin: .BuiltIn })
+    }
+}
+
+test "a resumed session never falls back" {
+    let roster = alone(KITCHEN)?
+    let request = call("writer")
+    request.resume = .Some("session-1")
+    // checker's harness couldn't continue the session.
+    assert routes_in(roster.plan(no_env(), request)?) == ["writer on side"]
+    request.fallback = .Agent("checker")
+    assert refusal_of(roster, no_env(), request) is .FallbackWithResume
+}
+
+test "a worktree needs a write run, and a session continues where it ran" {
+    let roster = alone(KITCHEN)?
+    let request = call("writer")
+    request.worktree = true
+    assert refusal_of(roster, no_env(), request) is .WorktreeNeedsWrite
+    request.access = .Write
+    request.resume = .Some("session-1")
+    assert refusal_of(roster, no_env(), request) is .WorktreeWithResume
+}
+
+test "a route that needs an unset variable is refused with what it is to the run" {
+    let roster = alone(NEEDS_VARIABLES)?
+    let own: Vec<str> = ["FIRST_MODEL", "SECOND_MODEL"]
+    let with_spare: Vec<str> = ["FIRST_MODEL", "SECOND_MODEL", "SPARE_MODEL"]
+    let labs_fallback = domain.RouteRole.Fallback { of: agent_named("lab"), named_by: .Roster }
+    let cases: Vec<(Vec<str>, domain.FallbackChoice, str, domain.RouteRole)> = [
+        ([], .Roster, "FIRST_MODEL", .First)
+        (["FIRST_MODEL"], .Roster, "SECOND_MODEL", .Later { first_account: account_named("first") })
+        (own.clone(), .Roster, "SPARE_MODEL", labs_fallback.clone())
+        // Leaving out a call's fallback that the roster gives too would pick it again.
+        (own.clone(), .Agent("spare"), "SPARE_MODEL", labs_fallback.clone())
+        (
+            with_spare.clone(),
+            .Agent("other"),
+            "OTHER_MODEL",
+            .Fallback { of: agent_named("lab"), named_by: .Call }
+        )
+    ]
+    for (names, fallback, unset, role) in cases {
+        let request = call("lab")
+        request.fallback = fallback.clone()
+        let .UnsetVar(route) = refusal_of(roster, set(names), request) else { assert false }
+        assert route.var.name == unset
+        assert route.role == role
+    }
+    let _ = roster.plan(set(with_spare), call("lab"))?
+    // The run keeps the models its harnesses get.
+    let alone = call("lab")
+    alone.fallback = .None
+    let models = roster.plan(set(own), alone)?.routes.map { planned => planned.model.clone() }
+    assert models == ["example-model-30b", "example-model-30b"]
+}
+
+test "a bare run is planned or refused as a call with no options is" {
+    let roster = alone(NEEDS_VARIABLES)?
+    let variables: Vec<str> = ["FIRST_MODEL", "SECOND_MODEL", "SPARE_MODEL", "OTHER_MODEL"]
+    for lacking in ["", "FIRST_MODEL", "SECOND_MODEL", "SPARE_MODEL", "OTHER_MODEL"] {
+        let env = set(variables.filter { name => name != lacking })
+        for agent in roster.agents() {
+            match try roster.plan(env, call("${agent.name}")) {
+                .Ok(plan) => { assert roster.plan_bare(agent, env)? == plan.routes }
+                .Err(refusal) => {
+                    let .Some(unset) = (try roster.plan_bare(agent, env)).err() else { assert false }
+                    assert refusal == .UnsetVar(unset)
+                }
+            }
+        }
+    }
+}
+
+/// `lab` runs on first, whose harness can't continue a session, and on second, and falls back to
+/// `spare`. Each route needs a variable of its own, and none takes the ultra effort.
+const REFUSES: str = r#"
+    [[harness]]
+    name = "plain"
+    program = "plain-cli"
+    args = ["--model", "{model}"]
+    read_only_args = ["--read-only"]
+    write_args = ["--write"]
+    [harness.output]
+    format = "text"
+
+    [[account]]
+    name = "first"
+    harness = "plain"
+    [[account.agent]]
+    name = "lab"
+    model = "$FIRST_MODEL"
+    description = "A test agent"
+
+    [[account]]
+    name = "second"
+    harness = "codex"
+    [[account.agent]]
+    name = "lab"
+    model = "$SECOND_MODEL"
+    efforts = ["low"]
+    description = "A test agent"
+
+    [[account]]
+    name = "third"
+    harness = "codex"
+    [[account.agent]]
+    name = "spare"
+    model = "$SPARE_MODEL"
+    efforts = ["low"]
+    description = "A test agent"
+
+    [fallbacks]
+    lab = "spare"
+"#
+
+/// Something wrong with a call of `lab`, in the order `plan` looks.
+@derive(Copy, std.Eq)
+enum Wrong {
+    BlankModel,
+    BlankSession,
+    ReadOnlyWorktree,
+    WorktreeForSession,
+    FallbackForSession,
+    Agent,
+    Account,
+    AccountWithoutAgent,
+    SessionOnEither,
+    Effort,
+    FirstVariable,
+    LaterVariable,
+    CantResume,
+    Fallback,
+    FallbacksVariable,
+}
+
+const WRONGS: [Wrong; 15] = [
+    .BlankModel, .BlankSession, .ReadOnlyWorktree, .WorktreeForSession, .FallbackForSession, .Agent, .Account
+    .AccountWithoutAgent, .SessionOnEither, .Effort, .FirstVariable, .LaterVariable, .CantResume, .Fallback
+    .FallbacksVariable
+]
+
+/// Makes the call wrong, or leaves one of the variables it needs out of `names`.
+fn Wrong.put(wrong: Wrong, mut call: domain.Request, mut names: Vec<str>) {
+    match wrong {
+        .BlankModel => { call.model = .Some(" ") }
+        .BlankSession => { call.resume = .Some(" ") }
+        .ReadOnlyWorktree => {
+            call.worktree = true
+            call.access = .ReadOnly
+        }
+        .WorktreeForSession => {
+            call.worktree = true
+            call.resume = .Some("session-1")
+        }
+        .FallbackForSession => {
+            call.resume = .Some("session-1")
+            if call.fallback is .Roster { call.fallback = .Agent("spare") }
+        }
+        .Agent => { call.agent = "nope" }
+        .Account => { call.account = .Some("nope") }
+        .AccountWithoutAgent => { call.account = .Some("third") }
+        .SessionOnEither => {
+            call.resume = .Some("session-1")
+            call.account = .None
+        }
+        .Effort => { call.effort = .Some(.Ultra) }
+        .FirstVariable => { names = names.filter { name => name != "FIRST_MODEL" } }
+        .LaterVariable => { names = names.filter { name => name != "SECOND_MODEL" } }
+        .CantResume => {
+            call.resume = .Some("session-1")
+            call.account = .Some("first")
+        }
+        .Fallback => { call.fallback = .Agent("nope") }
+        .FallbacksVariable => { names = names.filter { name => name != "SPARE_MODEL" } }
+    }
+}
+
+/// Whether `refusal` is the one for a call with nothing else wrong.
+fn Wrong.gets(wrong: Wrong, refusal: domain.Refusal) -> bool {
+    match wrong {
+        .BlankModel => refusal == .Blank(.Model)
+        .BlankSession => refusal == .Blank(.Resume)
+        .ReadOnlyWorktree => refusal is .WorktreeNeedsWrite
+        .WorktreeForSession => refusal is .WorktreeWithResume
+        .FallbackForSession => refusal is .FallbackWithResume
+        .Agent => refusal is .NoAgent(_)
+        .Account => refusal is .NoAccount(_)
+        .AccountWithoutAgent => refusal is .AccountDoesntOffer { .. }
+        .SessionOnEither => refusal is .ResumeNeedsAccount { .. }
+        .Effort => refusal is .EffortNotTaken { .. }
+        .FirstVariable => refusal is .UnsetVar(unset) && unset.role is .First
+        .LaterVariable => refusal is .UnsetVar(unset) && unset.role is .Later { .. }
+        .CantResume => refusal is .CantResume { .. }
+        .Fallback => refusal is .Fallback { .. }
+        .FallbacksVariable => refusal is .UnsetVar(unset) && unset.role is .Fallback { .. }
+    }
+}
+
+test "a call with several things wrong is refused for the first of them" {
+    let roster = alone(REFUSES)?
+    let set_names: Vec<str> = ["FIRST_MODEL", "SECOND_MODEL", "SPARE_MODEL"]
+    let starts = call("lab")
+    starts.access = .Write
+    let _ = roster.plan(set(set_names), starts)?
+    // A call that continues a session has one route, and is refused for a fallback, so it can't
+    // have the wrong one.
+    let never_together: Vec<(Wrong, Wrong)> = [
+        (.SessionOnEither, .Fallback)
+        (.LaterVariable, .CantResume)
+        (.CantResume, .Fallback)
+    ]
+    for i in 0..WRONGS.len {
+        let first = WRONGS[i]
+        for j in i..WRONGS.len {
+            let second = WRONGS[j]
+            if !never_together.any({ pair => pair.0 == first && pair.1 == second }) {
+                let request = starts.clone()
+                let names = set_names.clone()
+                // The first goes in last, so it stands where both set an option.
+                second.put(mut request, mut names)
+                first.put(mut request, mut names)
+                assert first.gets(refusal_of(roster, set(names), request))
+            }
+        }
+    }
+}

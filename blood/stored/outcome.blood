@@ -1,0 +1,338 @@
+// How a run ended, as result.json has it, and why it was cancelled, as its `cancel` file does.
+namespace stored
+
+pub fn read_outcome(text: [u8]) -> domain.Outcome fails { wire.Unreadable } {
+    let node = wire.parse_json(text)?
+    outcome_of(node) catch { misfit => fail misfit.in_json(text) }
+}
+
+pub fn write_outcome(outcome: domain.Outcome) -> str {
+    let record = wire.Record.new()
+    record.put("status", write_status(outcome.status()))
+    match outcome {
+        .Done { session, message } => {
+            record.put_some("session", session, wire.Node.text)
+            record.put("message", wire.Node.text(message))
+        }
+        .Failed(error) => put_error(mut record, error)
+        .Limited(limited) => {
+            record.put("ran", wire.Node.flag(limited.ran))
+            put_cause(mut record, "error", limited.cause)
+            put_scope(mut record, limited.scope)
+            put_lifts(mut record, limited.lifts)
+        }
+        .Cancelled(reason) => record.put("reason", write_reason(reason))
+    }
+    record.node().pretty()
+}
+
+pub fn read_cancel_reason(text: [u8]) -> domain.CancelReason fails { wire.Unreadable } {
+    let node = wire.parse_json(text)?
+    read_reason(node) catch { misfit => fail misfit.in_json(text) }
+}
+
+pub fn write_cancel_reason(reason: domain.CancelReason) -> str { write_reason(reason).compact() }
+
+fn outcome_of(node: wire.Node) -> domain.Outcome fails { wire.Misfit } {
+    let names: Vec<str> = []
+    for status in domain.FINISHED_STATUSES { names.push(status.name()) }
+    let outcome = node.tag("Outcome", "status", names)?
+    let fields = outcome.node
+    match outcome.name {
+        "done" => .Done {
+            session: fields.maybe("session", wire.read_text)?
+            message: fields.need("message", wire.read_text)?
+        }
+        "failed" => .Failed(read_error(fields)?)
+        "limited" => .Limited(domain.Limited {
+            ran: fields.need("ran", wire.read_flag)?
+            cause: cause_in(fields, "error")?
+            scope: scope_in(fields)?
+            lifts: lifts_in(fields)?
+        })
+        _ => .Cancelled(fields.need("reason", read_reason)?)
+    }
+}
+
+/// A run's error: `error` is the whole sentence, which is all that a brigade from before `cause`
+/// reads, and `cause` what it says. The cause of a `State`, which brigades kept before any other,
+/// is `unreadable`.
+fn put_error(mut record: wire.Record, error: domain.RunError) {
+    record.put("error", wire.Node.text("$error"))
+    match error {
+        .Said(_) => {}
+        .State(unreadable) => record.put("unreadable", write_unreadable(unreadable))
+        .AdvisedState { unreadable, .. } => record.put("unreadable", write_unreadable(unreadable))
+        _ => if write_cause(error) is .Some(cause) { record.put("cause", cause.clone()) }
+    }
+}
+
+fn read_error(fields: wire.Node) -> domain.RunError fails { wire.Misfit } {
+    let said = fields.need("error", wire.read_text)?
+    let unreadable = fields.maybe("unreadable", read_unreadable)?
+    // Unless a later brigade kept a cause this one doesn't know.
+    if fields.get("cause") is .Some(cause) && (try read_cause(cause)).ok() is .Some(error) { return error.clone() }
+    let .Some(state) = unreadable else { return .Said(said) }
+    if said == "$state" { .State(state.clone()) } else { .AdvisedState { said, unreadable: state.clone() } }
+}
+
+/// The cause by its name with what it holds, or its name alone. None for the ones `put_error` keeps
+/// another way.
+fn write_cause(cause: domain.RunError) -> Option<wire.Node> {
+    let held = wire.Record.new()
+    let name = match cause {
+        .Said(_) => { return .None }
+        .State(_) => { return .None }
+        .AdvisedState { .. } => { return .None }
+        .NeverStarted => { return .Some(wire.Node.text("never_started")) }
+        .File { error } => {
+            held.put("error", wire.Node.text(error))
+            "file"
+        }
+        .UnreadableFile(file) => {
+            held.put("path", wire.Node.text(file.path))
+            held.put("error", wire.Node.text(file.error))
+            "unreadable_file"
+        }
+        .UnreadableTask { error } => {
+            held.put("error", wire.Node.text(error))
+            "unreadable_task"
+        }
+        .UnsetVar(unset) => {
+            held.put("name", wire.Node.text(unset.name))
+            held.put("needed_by", write_needed_by(unset.needed_by))
+            held.put("gap", wire.Node.text(match unset.gap {
+                .Unset => "unset"
+                .Blank => "blank"
+            }))
+            "unset_var"
+        }
+        .TaskTooLong { program, bytes, max } => {
+            held.put("program", wire.Node.text(program))
+            held.put("bytes", wire.Node.whole(bytes))
+            held.put("max", wire.Node.whole(max))
+            "task_too_long"
+        }
+        .Logs { error } => {
+            held.put("error", wire.Node.text(error))
+            "logs"
+        }
+        .CwdGone { cwd } => {
+            held.put("cwd", wire.Node.text(cwd))
+            "cwd_gone"
+        }
+        .NotOnPath { program } => {
+            held.put("program", wire.Node.text(program))
+            "not_on_path"
+        }
+        .CantStart { program, error } => {
+            held.put("program", wire.Node.text(program))
+            held.put("error", wire.Node.text(error))
+            "cant_start"
+        }
+        .LostTrack { program, error } => {
+            held.put("program", wire.Node.text(program))
+            held.put("error", wire.Node.text(error))
+            "lost_track"
+        }
+        .OtherSession { product, asked, started } => {
+            held.put("product", wire.Node.text(product))
+            held.put("asked", wire.Node.text(asked))
+            held.put("started", wire.Node.text(started))
+            "other_session"
+        }
+        .NoResult { program, problem, ended, stderr } => {
+            held.put("program", wire.Node.text(program))
+            held.put("problem", wire.Node.text(problem))
+            held.put("ended", write_harness_end(ended))
+            if !stderr.is_empty() { held.put("stderr", wire.Node.text(stderr)) }
+            "no_result"
+        }
+        .WorkerDied(left) => {
+            held.put("left_running", match left {
+                .Stopped(count) => wire.Node.under("stopped", wire.Node.whole(count))
+                .CantStop { error } => wire.Node.under("cant_stop", wire.Node.under("error", wire.Node.text(error)))
+            })
+            "worker_died"
+        }
+    }
+    .Some(wire.Node.under(name, held.node()))
+}
+
+fn read_cause(node: wire.Node) -> domain.RunError fails { wire.Misfit } {
+    let cause = node.variant([
+        "file", "unreadable_file", "unreadable_task", "unset_var", "task_too_long", "logs", "cwd_gone", "not_on_path"
+        "cant_start", "lost_track", "other_session", "no_result", "worker_died", "never_started"
+    ])?
+    let held = cause.node
+    match cause.name {
+        "file" => .File { error: held.need("error", wire.read_text)? }
+        "unreadable_file" => .UnreadableFile(domain.FileError {
+            path: held.need("path", wire.read_path)?
+            error: held.need("error", wire.read_text)?
+        })
+        "unreadable_task" => .UnreadableTask { error: held.need("error", wire.read_text)? }
+        "unset_var" => .UnsetVar(domain.UnsetVar {
+            name: held.need("name", wire.read_text)?
+            needed_by: held.need("needed_by", read_needed_by)?
+            gap: held.need("gap", read_gap)?
+        })
+        "task_too_long" => .TaskTooLong {
+            program: held.need("program", wire.read_text)?
+            bytes: held.need("bytes", wire.read_usize)?
+            max: held.need("max", wire.read_usize)?
+        }
+        "logs" => .Logs { error: held.need("error", wire.read_text)? }
+        "cwd_gone" => .CwdGone { cwd: held.need("cwd", wire.read_path)? }
+        "not_on_path" => .NotOnPath { program: held.need("program", wire.read_text)? }
+        "cant_start" => .CantStart {
+            program: held.need("program", wire.read_text)?
+            error: held.need("error", wire.read_text)?
+        }
+        "lost_track" => .LostTrack {
+            program: held.need("program", wire.read_text)?
+            error: held.need("error", wire.read_text)?
+        }
+        "other_session" => .OtherSession {
+            product: held.need("product", wire.read_text)?
+            asked: held.need("asked", wire.read_text)?
+            started: held.need("started", wire.read_text)?
+        }
+        "no_result" => .NoResult {
+            program: held.need("program", wire.read_text)?
+            problem: held.need("problem", wire.read_text)?
+            ended: held.need("ended", read_harness_end)?
+            stderr: held.or("stderr", "", wire.read_text)?
+        }
+        "worker_died" => .WorkerDied(held.need("left_running", read_left_running)?)
+        _ => .NeverStarted
+    }
+}
+
+fn read_unreadable(node: wire.Node) -> domain.UnreadableState fails { wire.Misfit } {
+    node.fields("struct Unreadable", ["account", "file", "error"])?
+    domain.UnreadableState {
+        account: node.need("account", read_account_name)?
+        file: node.need("file", wire.read_path)?
+        error: node.need("error", wire.read_text)?
+    }
+}
+
+fn write_unreadable(unreadable: domain.UnreadableState) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("account", write_account_name(unreadable.account))
+    record.put("file", wire.Node.text(unreadable.file))
+    record.put("error", wire.Node.text(unreadable.error))
+    record.node()
+}
+
+fn read_needed_by(node: wire.Node) -> domain.NeededBy fails { wire.Misfit } {
+    let needed_by = node.variant(["route", "account", "harness", "models_url"])?
+    match needed_by.name {
+        "route" => .Route {
+            agent: needed_by.node.need("agent", read_agent)?
+            account: needed_by.node.need("account", read_account_name)?
+        }
+        "account" => .Account(read_account_name(needed_by.node)?)
+        "harness" => .Harness(wire.read_text(needed_by.node)?)
+        _ => .ModelsUrl(read_account_name(needed_by.node)?)
+    }
+}
+
+fn write_needed_by(needed_by: domain.NeededBy) -> wire.Node {
+    match needed_by {
+        .Route { agent, account } => {
+            let route = wire.Record.new()
+            route.put("agent", write_agent(agent))
+            route.put("account", write_account_name(account))
+            wire.Node.under("route", route.node())
+        }
+        .Account(account) => wire.Node.under("account", write_account_name(account))
+        .Harness(name) => wire.Node.under("harness", wire.Node.text(name))
+        .ModelsUrl(account) => wire.Node.under("models_url", write_account_name(account))
+    }
+}
+
+fn read_gap(node: wire.Node) -> domain.VarGap fails { wire.Misfit } {
+    if node.variant(["unset", "blank"])?.name == "unset" { .Unset } else { .Blank }
+}
+
+fn read_harness_end(node: wire.Node) -> domain.HarnessEnd fails { wire.Misfit } {
+    let ended = node.variant(["code", "signal", "other"])?
+    match ended.name {
+        "code" => .Code(wire.read_i32(ended.node)?)
+        "signal" => .Signal(wire.read_i32(ended.node)?)
+        _ => .Other(wire.read_text(ended.node)?)
+    }
+}
+
+fn write_harness_end(ended: domain.HarnessEnd) -> wire.Node {
+    match ended {
+        .Code(code) => wire.Node.under("code", wire.Node.signed(code.to_i64()))
+        .Signal(signal) => wire.Node.under("signal", wire.Node.signed(signal.to_i64()))
+        .Other(status) => wire.Node.under("other", wire.Node.text(status))
+    }
+}
+
+fn read_left_running(node: wire.Node) -> domain.LeftRunning fails { wire.Misfit } {
+    let left = node.variant(["stopped", "cant_stop"])?
+    if left.name == "stopped" { return .Stopped(wire.read_usize(left.node)?) }
+    .CantStop { error: left.node.need("error", wire.read_text)? }
+}
+
+fn read_reason(node: wire.Node) -> domain.CancelReason fails { wire.Misfit } {
+    let reason = node.tag("CancelReason", "kind", [
+        "user", "interrupted", "lease_lapsed", "worker_signal", "turned_off"
+    ])?
+    match reason.name {
+        "user" => .User
+        "interrupted" => .Interrupted { signal: reason.node.need("signal", wire.read_i32)? }
+        "lease_lapsed" => .LeaseLapsed { secs: reason.node.need("secs", wire.read_u64)? }
+        "worker_signal" => .WorkerSignal { signal: reason.node.need("signal", wire.read_i32)? }
+        _ => .TurnedOff(reason.node.need("routes", { routes => routes.items(read_turned_off_route)? })?)
+    }
+}
+
+fn write_reason(reason: domain.CancelReason) -> wire.Node {
+    let record = wire.Record.new()
+    match reason {
+        .User => record.put("kind", wire.Node.text("user"))
+        .Interrupted { signal } => {
+            record.put("kind", wire.Node.text("interrupted"))
+            record.put("signal", wire.Node.signed(signal.to_i64()))
+        }
+        .LeaseLapsed { secs } => {
+            record.put("kind", wire.Node.text("lease_lapsed"))
+            record.put("secs", wire.Node.whole(secs))
+        }
+        .WorkerSignal { signal } => {
+            record.put("kind", wire.Node.text("worker_signal"))
+            record.put("signal", wire.Node.signed(signal.to_i64()))
+        }
+        .TurnedOff(routes) => {
+            record.put("kind", wire.Node.text("turned_off"))
+            record.put("routes", wire.Node.list(routes, write_turned_off_route))
+        }
+    }
+    record.node()
+}
+
+fn read_turned_off_route(node: wire.Node) -> domain.TurnedOffRoute fails { wire.Misfit } {
+    node.fields("struct TurnedOffRoute", ["agent", "account", "key", "file"])?
+    domain.TurnedOffRoute {
+        agent: node.need("agent", read_agent)?
+        by: domain.TurnOff {
+            account: node.need("account", wire.read_text)?
+            by: node.need("key", read_switch)?
+            origin: node.need("file", read_origin)?
+        }
+    }
+}
+
+fn write_turned_off_route(route: domain.TurnedOffRoute) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("agent", write_agent(route.agent))
+    record.put("account", wire.Node.text(route.by.account))
+    put_turned_off_by(mut record, route.by.by, route.by.origin)
+    record.node()
+}

@@ -1,0 +1,82 @@
+// A usage limit's parts as brigade's files have them, in an account's state, a run's record and
+// outcome, and the event log. Some are flattened into their record, among its other fields.
+namespace stored
+
+/// A scope is the `model` it's on, which is left out for the whole account.
+fn put_scope(mut record: wire.Record, scope: domain.Scope) {
+    if scope is .Model(model) { record.put("model", wire.Node.text(model)) }
+}
+
+fn scope_in(record: wire.Node) -> domain.Scope fails { wire.Misfit } {
+    match record.maybe("model", wire.read_text)? {
+        .Some(model) => .Model(model.clone())
+        .None => .Account
+    }
+}
+
+/// A cause is a `message` or a `quota`, beside the record's other fields. A run's outcome has the
+/// harness's words under `error` instead, where a failed run has its error, so `words` says which.
+fn put_cause(mut record: wire.Record, words: str, cause: domain.Cause) {
+    match cause {
+        .Message(message) => record.put(words, wire.Node.text(message))
+        .Quota(used_up) => record.put("quota", write_used_up(used_up))
+    }
+}
+
+fn cause_in(record: wire.Node, words: str) -> domain.Cause fails { wire.Misfit } {
+    let cause = record.flattened("Cause", [words.clone(), "quota"])?
+    if cause.name == words { return .Message(wire.read_text(cause.node)?) }
+    .Quota(read_used_up(cause.node)?)
+}
+
+fn read_used_up(node: wire.Node) -> domain.UsedUp fails { wire.Misfit } {
+    node.fields("struct UsedUp", ["name", "window"])?
+    domain.UsedUp { name: node.need("name", wire.read_text)?, window: window_in(node)? }
+}
+
+fn write_used_up(used_up: domain.UsedUp) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("name", wire.Node.text(used_up.name))
+    put_window(mut record, used_up.window)
+    record.node()
+}
+
+/// When a limit lifts is one of `until`, `retry_at` and `probe`, beside the record's other fields.
+fn put_lifts(mut record: wire.Record, lifts: domain.Lifts) {
+    match lifts {
+        .Until(at) => record.put("until", wire.Node.whole(at))
+        .RetryAt(at) => record.put("retry_at", wire.Node.whole(at))
+        .Probe(run) => record.put("probe", write_run_id(run))
+    }
+}
+
+fn lifts_in(record: wire.Node) -> domain.Lifts fails { wire.Misfit } {
+    let lifts = record.flattened("Lifts", ["until", "retry_at", "probe"])?
+    match lifts.name {
+        "until" => .Until(wire.read_u64(lifts.node)?)
+        "retry_at" => .RetryAt(wire.read_u64(lifts.node)?)
+        _ => .Probe(read_run_id(lifts.node)?)
+    }
+}
+
+/// A window is left out where the harness named none.
+fn put_window(mut record: wire.Record, window: domain.Window) {
+    match window {
+        .Minutes(minutes) => record.put("window", wire.Node.under("minutes", wire.Node.whole(minutes)))
+        .Named(name) => record.put("window", wire.Node.under("named", wire.Node.text(name)))
+        .Unnamed => {}
+    }
+}
+
+fn window_in(record: wire.Node) -> domain.Window fails { wire.Misfit } {
+    record.or("window", .Unnamed, read_window)?
+}
+
+fn read_window(node: wire.Node) -> domain.Window fails { wire.Misfit } {
+    let window = node.variant(["minutes", "named", "unnamed"])?
+    match window.name {
+        "minutes" => .Minutes(wire.read_u64(window.node)?)
+        "named" => .Named(wire.read_text(window.node)?)
+        _ => .Unnamed
+    }
+}

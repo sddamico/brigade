@@ -1,0 +1,94 @@
+// The git worktree a `--worktree` run has to itself, and what became of it once the run ended.
+namespace domain
+
+@derive(Eq)
+pub struct Worktree {
+    pub path: str
+    pub branch: str
+    /// The main checkout the worktree belongs to.
+    pub repo: str
+    /// The commit the run started from.
+    pub base: str
+    /// `checkout` had uncommitted changes, which the worktree doesn't have, since it starts from
+    /// HEAD.
+    pub left_out_uncommitted: bool
+    /// The run continues in a worktree an earlier run made, so it isn't this run's to remove.
+    pub reused: bool
+    /// The run started with the worktree off `branch`, as an earlier run or the user left it.
+    pub off_branch: bool
+    /// The branch the worktree was on then, when it wasn't `branch`. None for a detached HEAD too.
+    pub started_on: Option<str>
+    /// The user's checkout the worktree stands in for, which the agent must leave alone, and its
+    /// HEAD and branch when the run started.
+    pub checkout: str
+    /// None before the checkout's first commit, such as on an orphan branch.
+    pub checkout_head: Option<str>
+    /// None for a detached HEAD.
+    pub checkout_branch: Option<str>
+}
+
+/// What a run did to its worktree, and to the user's checkout.
+@derive(Eq)
+pub struct WorktreeReport {
+    pub worktree: WorktreeState
+    /// A branch the agent switched the worktree to, which it was switched back from when the run
+    /// ended.
+    pub agent_branch: Option<AgentBranch>
+    /// How the checkout changed during the run, which it never should.
+    pub checkout_changed: Option<CheckoutChange>
+}
+
+/// A branch the agent switched the worktree to.
+@derive(Eq)
+pub struct AgentBranch {
+    pub name: str
+    /// Its commits that the run's branch doesn't have, oldest first: the agent went another way
+    /// than the run's branch, and they stay on its own.
+    pub diverged: Vec<str>
+}
+
+/// How the user's checkout moved while a run had its worktree: a switched branch or a new HEAD means
+/// the agent worked there instead.
+@derive(Eq)
+pub enum CheckoutChange {
+    /// None is a detached HEAD.
+    Branch { was: Option<str>, now: Option<str> }
+    /// The same branch, at another commit.
+    Head { was: str, now: str }
+}
+
+/// What became of a run's worktree once the run ended.
+@derive(Eq)
+pub enum WorktreeState {
+    Committed { commit: str }
+    Unchanged
+    Uncommitted { error: str }
+    /// A failed or cancelled run that left nothing behind: worktree and branch removed.
+    Removed
+    /// A failed or cancelled run's worktree, kept because it has changes or belongs to an earlier
+    /// run.
+    Kept
+    /// The agent left the worktree where brigade couldn't put it back on the run's branch, so its
+    /// work is there and not on that branch.
+    OffBranch(OffBranch)
+}
+
+/// Where a worktree that isn't on its run's branch was left, and why.
+@derive(Eq)
+pub struct OffBranch {
+    /// HEAD, as the agent left it.
+    pub commit: str
+    /// None for a detached HEAD.
+    pub on_branch: Option<str>
+    pub reason: OffBranchReason
+}
+
+/// Why brigade couldn't check the run's branch back out in its worktree.
+@derive(Copy, Eq)
+pub enum OffBranchReason {
+    /// The agent committed on a detached HEAD, off the run's branch: checking that branch out would
+    /// leave those commits on no branch.
+    DetachedCommits
+    /// Checking the run's branch out would overwrite changes the agent left uncommitted.
+    UncommittedInTheWay
+}

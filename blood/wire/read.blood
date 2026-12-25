@@ -1,0 +1,267 @@
+// Turning what a text holds into brigade's own values. What doesn't fit is refused in the words
+// serde has for it, which users and scripts know from every version of brigade.
+namespace wire
+
+pub fn read_text(node: Node) -> str fails { Misfit } {
+    let .Text { text } = node.value else { fail node.wrong_type("a string") }
+    text.clone()
+}
+
+/// A path, which brigade keeps as text.
+pub fn read_path(node: Node) -> str fails { Misfit } {
+    let .Text { text } = node.value else { fail node.wrong_type("path string") }
+    text.clone()
+}
+
+pub fn read_flag(node: Node) -> bool fails { Misfit } {
+    let .Flag { is } = node.value else { fail node.wrong_type("a boolean") }
+    is
+}
+
+pub fn read_u64(node: Node) -> u64 fails { Misfit } { whole(node, "u64", std.u64.MAX)? }
+
+pub fn read_usize(node: Node) -> u64 fails { Misfit } { whole(node, "usize", std.u64.MAX)? }
+
+pub fn read_u32(node: Node) -> u32 fails { Misfit } { whole(node, "u32", std.u32.MAX.to_u64())?.to_u32() }
+
+pub fn read_i32(node: Node) -> i32 fails { Misfit } {
+    let highest = std.i32.MAX.to_u64()
+    let lowest = std.i32.MIN.to_i64()
+    match node.value {
+        .Whole { n } => {
+            if n > highest { fail node.out_of_range("i32") }
+            n.to_i32()
+        }
+        .Below { n } => {
+            if n < lowest { fail node.out_of_range("i32") }
+            n.to_i32()
+        }
+        _ => fail node.wrong_type("i32")
+    }
+}
+
+pub fn read_f64(node: Node) -> f64 fails { Misfit } {
+    match node.value {
+        .Real { x } => x
+        .Whole { n } => n.to_f64()
+        .Below { n } => n.to_f64()
+        _ => fail node.wrong_type("f64")
+    }
+}
+
+fn whole(node: Node, wanted: str, most: u64) -> u64 fails { Misfit } {
+    match node.value {
+        .Whole { n } if n <= most => n
+        .Whole { .. } => fail node.out_of_range(wanted)
+        .Below { .. } => fail node.out_of_range(wanted)
+        _ => fail node.wrong_type(wanted)
+    }
+}
+
+pub fn read_texts(node: Node) -> Vec<str> fails { Misfit } { node.items(read_text)? }
+
+/// Each of the list's values as `read` has it.
+pub fn Node.items<T>(node: Node, read: Node -> T fails E) -> Vec<T> fails { Misfit, E } {
+    let .List { items } = node.value else { fail node.wrong_type("a sequence") }
+    let values: Vec<T> = []
+    for item in items { values.push(read(item)?) }
+    values
+}
+
+/// Each of the table's values as `read` has it, under its key.
+pub fn Node.values<T>(node: Node, read: Node -> T fails E) -> std.BTreeMap<str, T> fails { Misfit, E } {
+    let .Table { entries } = node.value else { fail node.wrong_type("a map") }
+    let values = std.BTreeMap.new<str, T>()
+    for entry in entries { values.insert(entry.key.clone(), read(entry.node)?) }
+    values
+}
+
+/// Checks that this is a table and has each of `known` once at most. `what` names it in the error
+/// for something that isn't one. Fields that aren't known are left alone.
+pub fn Node.fields(node: Node, what: str, known: [str]) fails { Misfit } {
+    let .Table { entries } = node.value else { fail node.wrong_type(what) }
+    for i in 0..entries.len() {
+        let entry = entries[i].clone()
+        if is_one_of(entry.key, known) && entries.slice(0, i).any({ earlier => earlier.key == entry.key }) {
+            fail Misfit { problem: "duplicate field `${entry.key}`", at: entry.at }
+        }
+    }
+}
+
+/// As `fields`, and refuses a field that isn't known.
+pub fn Node.only_fields(node: Node, what: str, known: [str]) fails { Misfit } {
+    node.fields(what, known)?
+    let .Table { entries } = node.value else { return }
+    for entry in entries {
+        if !is_one_of(entry.key, known) {
+            fail Misfit { problem: "unknown field `${entry.key}`, expected ${one_of(known)}", at: entry.at }
+        }
+    }
+}
+
+/// The field, which has to be there.
+pub fn Node.need<T>(node: Node, name: str, read: Node -> T fails E) -> T fails { Misfit, E } {
+    let .Some(field) = node.get(name) else { fail Misfit { problem: "missing field `$name`", at: node.marks.inside } }
+    read(field)?
+}
+
+/// The field, or None where it's missing or null.
+pub fn Node.maybe<T>(node: Node, name: str, read: Node -> T fails E) -> Option<T> fails { E } {
+    let .Some(field) = node.get(name) else { return .None }
+    if field.value is .Null { return .None }
+    .Some(read(field)?)
+}
+
+/// The field, or `missing` where it isn't there.
+pub fn Node.or<T>(node: Node, name: str, move missing: T, read: Node -> T fails E) -> T fails { E } {
+    let .Some(field) = node.get(name) else { return missing }
+    read(field)?
+}
+
+/// The field's list, empty where it isn't there.
+pub fn Node.list_of<T>(node: Node, name: str, read: Node -> T fails E) -> Vec<T> fails { Misfit, E } {
+    let .Some(field) = node.get(name) else { return [] }
+    field.items(read)?
+}
+
+/// The field's table, empty where it isn't there.
+pub fn Node.map_of<T>(node: Node, name: str, read: Node -> T fails E) -> std.BTreeMap<str, T> fails { Misfit, E } {
+    let .Some(field) = node.get(name) else { return std.BTreeMap.new<str, T>() }
+    field.values(read)?
+}
+
+/// The value `parse` gives for a name, which is one of `names`.
+pub fn Node.named<T>(node: Node, names: [str], parse: str -> Option<T>) -> T fails { Misfit } {
+    let named = node.variant(names)?
+    if !(named.node.value is .Null) { fail named.node.wrong_type("unit") }
+    let .Some(value) = parse(named.name) else { fail unknown_variant(named.name, names, node.marks.wrong) }
+    value
+}
+
+/// One of an enum's variants: its name, and what it holds.
+pub struct Variant {
+    pub name: str,
+    /// Null for a variant that holds nothing, which is written as its name alone.
+    pub node: Node,
+}
+
+/// The variant written as its name, or as one key with what it holds.
+pub fn Node.variant(node: Node, names: [str]) -> Variant fails { Misfit } {
+    match node.value {
+        .Text { text } => {
+            if !is_one_of(text, names) { fail unknown_variant(text, names, node.marks.wrong) }
+            Variant { name: text.clone(), node: Node { value: .Null, marks: node.marks } }
+        }
+        .Table { entries } if entries.len() == 1 && entries[0].key != DATE_KEY => {
+            let entry = entries[0].clone()
+            if !is_one_of(entry.key, names) { fail unknown_variant(entry.key, names, entry.at) }
+            Variant { name: entry.key.clone(), node: entry.node.clone() }
+        }
+        _ => fail node.not_a_name()
+    }
+}
+
+/// The variant that is one of the record's own fields. serde reads it from a copy of the record that
+/// has lost its places, so a mistake in it is said to be where the record ends. `what` names the
+/// enum.
+pub fn Node.flattened(node: Node, what: str, names: [str]) -> Variant fails { Misfit } {
+    if node.value is .Table { entries } {
+        for entry in entries {
+            if is_one_of(entry.key, names) {
+                return Variant { name: entry.key.clone(), node: entry.node.marked(node.marks.at(node.marks.inside)) }
+            }
+        }
+    }
+    fail Misfit { problem: "no variant of enum $what found in flattened data", at: node.marks.inside }
+}
+
+/// The variant whose name is under `tag`, among its fields. `what` names the enum. serde reads the
+/// fields from a copy that has lost their places, so a mistake in one is said to be in the whole.
+pub fn Node.tag(node: Node, what: str, tag: str, names: [str]) -> Variant fails { Misfit } {
+    let .Table { entries } = node.value else { fail node.wrong_type("internally tagged enum $what") }
+    let name = node.need(tag, { value => tag_name(value, names)? })?
+    let fields = entries.filter { entry => entry.key != tag }
+    let keys = fields.map { entry => entry.key.clone() }
+    node.fields(what, keys)?
+    let rest = Node { value: .Table { entries: fields }, marks: node.marks }
+    Variant { name, node: rest.marked(node.marks.at(node.marks.refused)) }
+}
+
+fn tag_name(node: Node, names: [str]) -> str fails { Misfit } {
+    let .Text { text: name } = node.value else { fail node.wrong_type("variant identifier") }
+    if !is_one_of(name, names) { fail unknown_variant(name, names, node.marks.wrong) }
+    name.clone()
+}
+
+pub fn Node.wrong_type(node: Node, wanted: str) -> Misfit {
+    Misfit { problem: "invalid type: ${node.found()}, expected $wanted", at: node.marks.wrong }
+}
+
+fn Node.not_a_name(node: Node) -> Misfit {
+    match node.marks.unnamed {
+        .InJson { at } => Misfit { problem: "expected value", at: Span.point(at) }
+        .InToml => Misfit { problem: "wanted string or table", at: node.marks.wrong }
+    }
+}
+
+fn Node.out_of_range(node: Node, wanted: str) -> Misfit {
+    Misfit { problem: "invalid value: ${node.found()}, expected $wanted", at: node.marks.wrong }
+}
+
+/// Text of the right type that `problem` says is no good.
+pub fn Node.refuse(node: Node, problem: str) -> Misfit { Misfit { problem: problem.clone(), at: node.marks.refused } }
+
+fn unknown_variant(name: str, names: [str], at: Span) -> Misfit {
+    Misfit { problem: "unknown variant `$name`, expected ${one_of(names)}", at }
+}
+
+/// What the value is, to be told apart from what was wanted.
+fn Node.found(node: Node) -> str {
+    match node.value {
+        .Null => "null"
+        .Flag { is } => "boolean `$is`"
+        .Whole { n } => "integer `$n`"
+        .Below { n } => "integer `$n`"
+        .Real { x } => "floating point `${std.json.encode(x)}`"
+        .Text { text } => "string ${quoted(text)}"
+        .List { .. } => "sequence"
+        .Table { .. } => "map"
+    }
+}
+
+/// The text in quotes, with what wouldn't show escaped.
+fn quoted(text: str) -> str {
+    let out = "\""
+    for c in text.chars() {
+        match c {
+            '"' => out.push("\\\"")
+            '\\' => out.push("\\\\")
+            '\n' => out.push("\\n")
+            '\r' => out.push("\\r")
+            '\t' => out.push("\\t")
+            0 => out.push("\\0")
+            _ if c < 0x20 || c == 0x7f => out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}}")
+            _ => std.text.push_scalar(mut out, c)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+fn is_one_of(name: str, names: [str]) -> bool {
+    for each in names { if each == name { return true } }
+    false
+}
+
+/// `names` as what was expected instead of another.
+fn one_of(names: [str]) -> str {
+    match names.len {
+        1 => "`${names[0]}`"
+        2 => "`${names[0]}` or `${names[1]}`"
+        _ => {
+            let listed: Vec<str> = []
+            for name in names { listed.push("`$name`") }
+            "one of ${std.text.join(listed, ", ")}"
+        }
+    }
+}

@@ -1,0 +1,169 @@
+// An account's state as its file has it.
+namespace stored
+
+/// The format of an account's state file. State another version wrote is dropped, not read, so a
+/// change to these shapes needs a new number and no migration.
+const STATE_VERSION: u64 = 2
+
+/// The state in `text`, what an account's file holds. One that another brigade version wrote is
+/// dropped, for an account brigade remembers nothing of.
+pub fn read_account(text: [u8]) -> domain.AccountState fails { wire.Unreadable } {
+    let node = wire.parse_json(text)?
+    account_state(node) catch { misfit => fail misfit.in_json(text) }
+}
+
+/// What an account's file holds for `state`.
+pub fn write_account(state: domain.AccountState) -> str {
+    let record = wire.Record.new()
+    record.put("version", wire.Node.whole(STATE_VERSION))
+    record.put_some("limit", state.limit, write_limit)
+    if !state.models.is_empty() { record.put("models", wire.Node.map(state.models, write_limit)) }
+    record.put_some("usage", state.usage, write_usage)
+    record.put_some("quotas", state.quotas, write_quotas)
+    put_texts(mut record, "serving", state.serving)
+    record.node().pretty()
+}
+
+/// Whether what a file holds is of `version`. Only that much is read of another version's.
+fn is_of_version(node: wire.Node, version: u64) -> bool fails { wire.Misfit } {
+    node.fields("struct Versioned", ["version"])?
+    let .Some(found) = node.maybe("version", wire.read_u32)? else { return false }
+    found.to_u64() == version
+}
+
+fn account_state(node: wire.Node) -> domain.AccountState fails { wire.Misfit } {
+    if !is_of_version(node, STATE_VERSION)? { return domain.AccountState.new() }
+    node.fields("struct StoredAccountState", ["version", "limit", "models", "usage", "quotas", "serving"])?
+    domain.AccountState {
+        limit: node.maybe("limit", read_limit)?
+        models: node.map_of("models", read_limit)?
+        usage: node.maybe("usage", read_usage)?
+        quotas: node.maybe("quotas", read_quotas)?
+        serving: node.list_of("serving", wire.read_text)?
+    }
+}
+
+fn read_limit(node: wire.Node) -> domain.Limit fails { wire.Misfit } {
+    node.fields("struct Limit", ["since", "last_hit", "message", "reset"])?
+    domain.Limit {
+        since: node.need("since", wire.read_u64)?
+        last_hit: node.need("last_hit", wire.read_u64)?
+        message: node.need("message", wire.read_text)?
+        reset: node.need("reset", read_reset)?
+    }
+}
+
+fn write_limit(limit: domain.Limit) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("since", wire.Node.whole(limit.since))
+    record.put("last_hit", wire.Node.whole(limit.last_hit))
+    record.put("message", wire.Node.text(limit.message))
+    record.put("reset", write_reset(limit.reset))
+    record.node()
+}
+
+fn read_reset(node: wire.Node) -> domain.Reset fails { wire.Misfit } {
+    let reset = node.variant(["at", "backoff"])?
+    if reset.name == "at" { return .At(wire.read_u64(reset.node)?) }
+    let backoff = reset.node
+    backoff.fields("struct variant Reset::Backoff", ["retry_at", "secs", "probe"])?
+    .Backoff {
+        retry_at: backoff.need("retry_at", wire.read_u64)?
+        secs: backoff.need("secs", wire.read_u64)?
+        probe: backoff.maybe("probe", read_run_id)?
+    }
+}
+
+fn write_reset(reset: domain.Reset) -> wire.Node {
+    match reset {
+        .At(at) => wire.Node.under("at", wire.Node.whole(at))
+        .Backoff { retry_at, secs, probe } => {
+            let record = wire.Record.new()
+            record.put("retry_at", wire.Node.whole(retry_at))
+            record.put("secs", wire.Node.whole(secs))
+            record.put_some("probe", probe, write_run_id)
+            wire.Node.under("backoff", record.node())
+        }
+    }
+}
+
+fn read_usage(node: wire.Node) -> domain.Usage fails { wire.Misfit } {
+    node.fields("struct Usage", ["at", "status", "window", "utilization", "resets_at"])?
+    domain.Usage {
+        at: node.need("at", wire.read_u64)?
+        status: node.need("status", read_usage_status)?
+        window: window_in(node)?
+        utilization: node.maybe("utilization", wire.read_f64)?
+        resets_at: node.maybe("resets_at", wire.read_u64)?
+    }
+}
+
+fn write_usage(usage: domain.Usage) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("at", wire.Node.whole(usage.at))
+    record.put("status", write_usage_status(usage.status))
+    put_window(mut record, usage.window)
+    record.put_some("utilization", usage.utilization, wire.Node.real)
+    record.put_some("resets_at", usage.resets_at, wire.Node.whole)
+    record.node()
+}
+
+fn read_usage_status(node: wire.Node) -> domain.UsageStatus fails { wire.Misfit } {
+    let status = node.variant(["allowed", "allowed_warning", "rejected", "other"])?
+    match status.name {
+        "allowed" => .Allowed
+        "allowed_warning" => .AllowedWarning
+        "rejected" => .Rejected
+        _ => .Other(wire.read_text(status.node)?)
+    }
+}
+
+fn write_usage_status(status: domain.UsageStatus) -> wire.Node {
+    match status {
+        .Allowed => wire.Node.text("allowed")
+        .AllowedWarning => wire.Node.text("allowed_warning")
+        .Rejected => wire.Node.text("rejected")
+        .Other(name) => wire.Node.under("other", wire.Node.text(name))
+    }
+}
+
+fn read_quotas(node: wire.Node) -> domain.QuotaReading fails { wire.Misfit } {
+    node.fields("struct QuotaReading", ["read_at", "quotas"])?
+    domain.QuotaReading {
+        read_at: node.need("read_at", wire.read_u64)?
+        quotas: node.need("quotas", { quotas => quotas.items(read_quota)? })?
+    }
+}
+
+fn write_quotas(reading: domain.QuotaReading) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("read_at", wire.Node.whole(reading.read_at))
+    record.put("quotas", wire.Node.list(reading.quotas, write_quota))
+    record.node()
+}
+
+/// The models a quota covers are the list of them, which is left out when it covers every model on
+/// the account.
+fn read_quota(node: wire.Node) -> domain.Quota fails { wire.Misfit } {
+    node.fields("struct Quota", ["name", "window", "used", "resets_at", "models"])?
+    domain.Quota {
+        name: node.need("name", wire.read_text)?
+        window: window_in(node)?
+        used: node.need("used", wire.read_f64)?
+        resets_at: node.maybe("resets_at", wire.read_u64)?
+        covers: match node.maybe("models", wire.read_texts)? {
+            .Some(models) => .Models(models.clone())
+            .None => .All
+        }
+    }
+}
+
+fn write_quota(quota: domain.Quota) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("name", wire.Node.text(quota.name))
+    put_window(mut record, quota.window)
+    record.put("used", wire.Node.real(quota.used))
+    record.put_some("resets_at", quota.resets_at, wire.Node.whole)
+    if quota.covers is .Models(models) { record.put("models", wire.Node.texts(models)) }
+    record.node()
+}

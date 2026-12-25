@@ -1,0 +1,157 @@
+// What a run's files say when something in them is wrong.
+namespace stored
+
+fn kept(file: str) -> wire.Node needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, wire.Unreadable } {
+    wire.parse_json(std.sys.Fs.read_text("$FIXTURES/$file")?)?
+}
+
+/// `node` with `value` where `path` leads, or with nothing there. What the path goes through is there.
+fn changed(node: wire.Node, path: [str], move value: Option<wire.Node>) -> wire.Node {
+    if path.len == 0 { return value ?? wire.Node.of(.Null) }
+    let at = path[0].clone()
+    match node.value {
+        .Table { entries } => {
+            let there = entries.clone()
+            if path.len == 1 && value is .None { return wire.Node.of(.Table { entries: there.filter { e => e.key != at } }) }
+            for i in 0..there.len() {
+                if there[i].key == at {
+                    let next = changed(there[i].node, path[1..path.len], move value)
+                    there[i].node = next
+                    return wire.Node.of(.Table { entries: there })
+                }
+            }
+            there.push(wire.Entry { key: at, at: node.marks.wrong, node: changed(node, path[1..path.len], move value) })
+            wire.Node.of(.Table { entries: there })
+        }
+        .List { items } => {
+            let there = items.clone()
+            let i = std.num.parse_u64(at) ?? 0
+            let next = changed(there[i], path[1..path.len], move value)
+            there[i] = next
+            wire.Node.of(.List { items: there })
+        }
+        _ => {
+            assert false
+        }
+    }
+}
+
+/// What reading a run says, without the place, once `path` has `value`, or None once it's read.
+fn refused(run: wire.Node, path: str, move value: Option<wire.Node>) -> Option<str> {
+    let text = changed(run, path.split("/"), move value).pretty()
+    let _ = read_run(text) catch {
+        OtherVersion {} => return .Some("another version")
+        wire.Unreadable { why } => return .Some(why.split(" at line ")[0].clone())
+    }
+    .None
+}
+
+fn json(text: str) -> Option<wire.Node> fails { wire.Unreadable } { .Some(wire.parse_json(text)?) }
+
+test "a run's value brigade doesn't know is refused with the ones it does" {
+    provide { std.sys.Host } {
+        let run = kept("run/waited-for-a-probe.json")?
+        let efforts = "expected one of `low`, `medium`, `high`, `xhigh`, `max`, `ultra`"
+        let ids = "one is an agent's name, a hyphen and 6 hex digits"
+        let no_harness = "data did not match any variant of untagged enum Harness"
+        let cases = [
+            ("id", "7", "invalid type: integer `7`, expected a string")
+            ("id", "null", "invalid type: null, expected a string")
+            ("id", "\"../neon\"", "`../neon` isn't a run id: $ids")
+            ("routes/0/agent", "\"Foo Bar\"", "`Foo Bar` isn't a name: one ${domain.NAME_RULE}")
+            ("routes/0/account", "\"Foo Bar\"", "`Foo Bar` isn't a name: one ${domain.NAME_RULE}")
+            ("routes/0/efforts", "[\"low\", \"most\"]", "unknown variant `most`, $efforts")
+            ("routes/0/efforts", "null", "invalid type: null, expected a sequence")
+            ("access", "\"read_only\"", "unknown variant `read_only`, expected `read-only` or `write`")
+            ("access", "null", "expected value")
+            ("routes/0/harness", "\"nope\"", no_harness.clone())
+            ("routes/0/harness", "{\"name\": \"h\", \"program\": \"h\", \"args\": [], \"output\": {\"format\": \"xml\"}}", no_harness.clone())
+            ("waited/run", "\"neon\"", "`neon` isn't a run id: $ids")
+            ("waited/on", "\"nothing\"", "unknown variant `nothing`, expected one of `slot`, `limit_reset`, `probe`")
+            ("depth", "-1", "invalid value: integer `-1`, expected u32")
+            ("current", "9", "it names a route it doesn't have")
+            ("version", "1", "another version")
+            ("version", "3", "another version")
+        ]
+        for case in cases {
+            std.test.assert_eq_str(case.0, refused(run, case.0, json(case.1)?) ?? "read", case.2)
+        }
+        for field in ["id", "access", "routes/0/harness", "routes/0/efforts", "waited/run", "started_at"] {
+            let path = field.split("/")
+            std.test.assert_eq_str(field, refused(run, field, .None) ?? "read", "missing field `${path[path.len() - 1]}`")
+        }
+    }
+}
+
+test "an asked effort is one of brigade's or none" {
+    provide { std.sys.Host } {
+        let run = kept("run/every-field.json")?
+        let efforts = "expected one of `low`, `medium`, `high`, `xhigh`, `max`, `ultra`"
+        for field in ["asked_effort", "routes/0/effort"] {
+            assert refused(run, field, json("\"High\"")?) == .Some("unknown variant `High`, $efforts")
+            assert refused(run, field, json("\"\"")?) == .Some("unknown variant ``, $efforts")
+            assert refused(run, field, json("3")?) == .Some("expected value")
+            for none in [json("null")?, .None] {
+                let read = read_run(changed(run, field.split("/"), none.clone()).pretty()) catch { _ => assert false }
+                if field == "asked_effort" {
+                    assert read.asked_effort == .None
+                } else {
+                    assert read.routes[0].effort == .None
+                }
+            }
+        }
+    }
+}
+
+test "a run with a session on a route it doesn't have is refused" {
+    provide { std.sys.Host } {
+        let run = kept("run/harness-session.json")?
+        assert refused(run, "harness_session/route", json("9")?) == .Some("it names a route it doesn't have")
+    }
+}
+
+/// The error a failed run's result.json with `cause` in it is read as.
+fn failure(cause: str) -> domain.RunError fails { wire.Unreadable } {
+    let text = "{\"status\": \"failed\", \"error\": \"`codex` isn't on PATH\", \"cause\": $cause, \"since\": 1}"
+    match read_outcome(text)? {
+        .Failed(error) => error
+        _ => assert false
+    }
+}
+
+test "a failure a later brigade stored still reads" {
+    assert failure("{\"not_on_path\": {\"program\": \"codex\", \"path\": \"/usr/bin\"}}")? == .NotOnPath { program: "codex" }
+    let said: domain.RunError = .Said("`codex` isn't on PATH")
+    let unknown = ["{\"moved\": {\"to\": \"elsewhere\"}}", "{\"not_on_path\": {\"binary\": \"codex\"}}", "\"asleep\"", "null"]
+    for cause in unknown { assert failure(cause)? == said }
+}
+
+test "an outcome that isn't one of brigade's is refused" {
+    let cases = [
+        ("{\"status\": \"asleep\"}", "unknown variant `asleep`, expected one of `done`, `failed`, `limited`, `cancelled`")
+        ("{\"message\": \"done\"}", "missing field `status`")
+        ("{\"status\": \"done\"}", "missing field `message`")
+        ("{\"status\": \"cancelled\", \"reason\": {\"kind\": \"bored\"}}", "unknown variant `bored`, expected one of `user`, `interrupted`, `lease_lapsed`, `worker_signal`, `turned_off`")
+        ("{\"status\": \"limited\", \"ran\": true, \"error\": \"no\"}", "no variant of enum Lifts found in flattened data")
+        ("{\"status\"", "EOF while parsing an object")
+    ]
+    for case in cases {
+        match try read_outcome(case.0) {
+            .Ok(_) => assert false
+            .Err(e) => std.test.assert_eq_str(case.0, e.why.split(" at line ")[0], case.1)
+        }
+    }
+}
+
+test "why a run is cancelled is kept on one line" {
+    let reasons: Vec<(domain.CancelReason, str)> = [
+        (.User, "{\"kind\":\"user\"}")
+        (.Interrupted { signal: 2 }, "{\"kind\":\"interrupted\",\"signal\":2}")
+        (.LeaseLapsed { secs: 90 }, "{\"kind\":\"lease_lapsed\",\"secs\":90}")
+        (.WorkerSignal { signal: 15 }, "{\"kind\":\"worker_signal\",\"signal\":15}")
+    ]
+    for each in reasons {
+        assert write_cancel_reason(each.0) == each.1
+        assert read_cancel_reason(each.1)? == each.0
+    }
+}

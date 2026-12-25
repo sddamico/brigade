@@ -1,0 +1,201 @@
+// A run as run.json has it.
+namespace stored
+
+/// The format of run.json, and of the outcome in result.json, which only a run of this version is
+/// read for. A run another version wrote is dropped, not read, so this goes up whenever either
+/// changes in a way the other can't parse: an older brigade would otherwise misreport such a run.
+const RUN_VERSION: u64 = 2
+
+/// A file another brigade version wrote.
+@derive(Copy, std.Eq)
+pub struct OtherVersion {}
+
+pub fn read_run(text: [u8]) -> domain.Run fails { OtherVersion, wire.Unreadable } {
+    let node = wire.parse_json(text)?
+    let is_ours = is_of_version(node, RUN_VERSION) catch { misfit => fail misfit.in_json(text) }
+    if !is_ours { fail OtherVersion {} }
+    let run = run_of(node) catch { misfit => fail misfit.in_json(text) }
+    if !run.names_its_routes() { fail wire.Unreadable { why: "it names a route it doesn't have" } }
+    run
+}
+
+pub fn write_run(run: domain.Run) -> str {
+    let record = wire.Record.new()
+    record.put("version", wire.Node.whole(RUN_VERSION))
+    record.put("id", write_run_id(run.id))
+    record.put("routes", wire.Node.list(run.routes, write_run_route))
+    record.put("current", wire.Node.whole(run.current))
+    record.put_some("asked_model", run.asked_model, wire.Node.text)
+    record.put_some("asked_effort", run.asked_effort, write_effort)
+    record.put("access", write_access(run.access))
+    record.put("cwd", wire.Node.text(run.cwd))
+    record.put_some("worktree", run.worktree, write_worktree)
+    record.put_some("resume", run.resume, wire.Node.text)
+    record.put("depth", wire.Node.whole(run.depth.to_u64()))
+    record.put("started_at", wire.Node.whole(run.started_at))
+    if !run.fell_back_from.is_empty() {
+        record.put("fell_back_from", wire.Node.list(run.fell_back_from, write_left_behind))
+    }
+    record.put_some("waited", run.waited, write_waited)
+    record.put_some("harness_session", run.harness_session, write_harness_session)
+    record.put("wait", wire.Node.flag(run.wait))
+    record.node().pretty()
+}
+
+fn run_of(node: wire.Node) -> domain.Run fails { wire.Misfit } {
+    node.fields("struct RunRecord", [
+        "version", "id", "routes", "current", "asked_model", "asked_effort", "access", "cwd", "worktree", "resume"
+        "depth", "started_at", "fell_back_from", "waited", "harness_session", "wait"
+    ])?
+    domain.Run {
+        id: node.need("id", read_run_id)?
+        routes: node.need("routes", { routes => routes.items(read_run_route)? })?
+        current: node.need("current", wire.read_usize)?
+        asked_model: node.maybe("asked_model", wire.read_text)?
+        asked_effort: node.maybe("asked_effort", read_effort)?
+        access: node.need("access", read_access)?
+        cwd: node.need("cwd", wire.read_path)?
+        worktree: node.maybe("worktree", read_worktree)?
+        resume: node.maybe("resume", wire.read_text)?
+        depth: node.need("depth", wire.read_u32)?
+        started_at: node.need("started_at", wire.read_u64)?
+        fell_back_from: node.list_of("fell_back_from", read_left_behind)?
+        waited: node.maybe("waited", read_waited)?
+        harness_session: node.maybe("harness_session", read_harness_session)?
+        wait: node.or("wait", false, wire.read_flag)?
+    }
+}
+
+fn read_run_route(node: wire.Node) -> domain.RunRoute fails { wire.Misfit } {
+    node.fields("struct StoredRoute", [
+        "agent", "account", "max_runs", "harness", "model", "effort", "efforts", "env", "args"
+    ])?
+    domain.RunRoute {
+        agent: node.need("agent", read_agent)?
+        account: node.need("account", read_account_name)?
+        max_runs: node.maybe("max_runs", wire.read_u32)?
+        harness: node.need("harness", read_harness)?
+        model: node.need("model", wire.read_text)?
+        effort: node.maybe("effort", read_effort)?
+        efforts: node.need("efforts", read_efforts)?
+        env: node.map_of("env", wire.read_text)?
+        args: node.list_of("args", wire.read_text)?
+    }
+}
+
+fn write_run_route(route: domain.RunRoute) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("agent", write_agent(route.agent))
+    record.put("account", write_account_name(route.account))
+    record.put_some("max_runs", route.max_runs, { max => wire.Node.whole(max.to_u64()) })
+    record.put("harness", write_harness(route.harness))
+    record.put("model", wire.Node.text(route.model))
+    record.put_some("effort", route.effort, write_effort)
+    record.put("efforts", write_efforts(route.efforts))
+    if !route.env.is_empty() { record.put("env", wire.Node.map(route.env, wire.Node.text)) }
+    put_texts(mut record, "args", route.args)
+    record.node()
+}
+
+/// Why the run left the route is a `why` beside its other fields, with fields of its own.
+fn read_left_behind(node: wire.Node) -> domain.LeftBehind fails { wire.Misfit } {
+    node.fields("struct LeftBehind", ["agent", "account", "harness"])?
+    domain.LeftBehind {
+        agent: node.need("agent", read_agent)?
+        account: node.need("account", read_account_name)?
+        harness: node.need("harness", read_harness)?
+        why: read_why(node.blurred())?
+    }
+}
+
+fn read_why(record: wire.Node) -> domain.Why fails { wire.Misfit } {
+    let why = record.tag("Why", "why", ["limited", "full", "turned_off"])?
+    match why.name {
+        "limited" => .Limited(cause_in(why.node, "message")?)
+        "full" => .Full
+        _ => .TurnedOff { by: why.node.need("key", read_switch)?, origin: why.node.need("file", read_origin)? }
+    }
+}
+
+fn write_left_behind(left: domain.LeftBehind) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("agent", write_agent(left.agent))
+    record.put("account", write_account_name(left.account))
+    record.put("harness", write_harness(left.harness))
+    match left.why {
+        .Limited(cause) => {
+            record.put("why", wire.Node.text("limited"))
+            put_cause(mut record, "message", cause)
+        }
+        .Full => record.put("why", wire.Node.text("full"))
+        .TurnedOff { by, origin } => {
+            record.put("why", wire.Node.text("turned_off"))
+            put_turned_off_by(mut record, by, origin)
+        }
+    }
+    record.node()
+}
+
+/// What turned something off is the `key` and the `file`, which is null for the built-in roster.
+fn put_turned_off_by(mut record: wire.Record, by: domain.Switch, origin: domain.Origin) {
+    record.put("key", wire.Node.text(match by {
+        .Enabled => "enabled"
+        .DisabledAgents => "disabled_agents"
+    }))
+    record.put("file", match origin {
+        .BuiltIn => wire.Node.of(.Null)
+        .User(path) => wire.Node.text(path)
+    })
+}
+
+fn read_switch(node: wire.Node) -> domain.Switch fails { wire.Misfit } {
+    let key = node.variant(["enabled", "disabled_agents"])?
+    if key.name == "enabled" { .Enabled } else { .DisabledAgents }
+}
+
+fn read_origin(node: wire.Node) -> domain.Origin fails { wire.Misfit } {
+    match node.value {
+        .Null => .BuiltIn
+        .Text { text } => .User(text.clone())
+        _ => fail node.refuse("data did not match any variant of untagged enum Origin")
+    }
+}
+
+fn read_waited(node: wire.Node) -> domain.Waited fails { wire.Misfit } {
+    node.fields("struct Waited", ["secs"])?
+    let on = node.blurred().tag("WaitedOn", "on", ["slot", "limit_reset", "probe"])?
+    domain.Waited {
+        secs: node.need("secs", wire.read_u64)?
+        on: match on.name {
+            "slot" => .Slot
+            "limit_reset" => .LimitReset
+            _ => .Probe(on.node.need("run", read_run_id)?)
+        }
+    }
+}
+
+fn write_waited(waited: domain.Waited) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("secs", wire.Node.whole(waited.secs))
+    match waited.on {
+        .Slot => record.put("on", wire.Node.text("slot"))
+        .LimitReset => record.put("on", wire.Node.text("limit_reset"))
+        .Probe(run) => {
+            record.put("on", wire.Node.text("probe"))
+            record.put("run", write_run_id(run))
+        }
+    }
+    record.node()
+}
+
+fn read_harness_session(node: wire.Node) -> domain.HarnessSession fails { wire.Misfit } {
+    node.fields("struct HarnessSession", ["route", "id"])?
+    domain.HarnessSession { route: node.need("route", wire.read_usize)?, id: node.need("id", wire.read_text)? }
+}
+
+fn write_harness_session(session: domain.HarnessSession) -> wire.Node {
+    let record = wire.Record.new()
+    record.put("route", wire.Node.whole(session.route))
+    record.put("id", wire.Node.text(session.id))
+    record.node()
+}

@@ -1,0 +1,89 @@
+// The event log's lines, each an event under its id and time.
+namespace stored
+
+/// What every line of the log has, whatever its event. Read apart from the event, so a line this
+/// brigade can't read, such as an event an older one wrote, still holds its id, and the next event
+/// doesn't reuse it.
+@derive(Copy, std.Eq)
+pub struct Stamp {
+    pub id: u64,
+    pub at: u64,
+}
+
+/// The stamp of `line`, or None for one that has none.
+pub fn read_stamp(line: [u8]) -> Option<Stamp> {
+    let .Some(node) = (try wire.parse_json(line)).ok() else { return .None }
+    (try stamp_of(node)).ok()
+}
+
+/// The event `line` holds, or None for one this brigade can't read.
+pub fn read_event(line: [u8]) -> Option<domain.Event> {
+    let .Some(node) = (try wire.parse_json(line)).ok() else { return .None }
+    (try event_of(node)).ok()
+}
+
+/// The line that holds `event`, without its end.
+pub fn write_event(event: domain.Event) -> str {
+    let data = wire.Record.new()
+    match event.kind {
+        .RunFinished { run, agent, account, state } => {
+            data.put("run", write_run_id(run))
+            data.put("agent", write_agent(agent))
+            data.put("account", write_account_name(account))
+            data.put("state", write_status(state))
+        }
+        .LimitHit { account, scope, lifts, cause } => {
+            data.put("account", write_account_name(account))
+            put_scope(mut data, scope)
+            put_lifts(mut data, lifts)
+            put_cause(mut data, "message", cause)
+        }
+        .LimitLifted { account, scope } => {
+            data.put("account", write_account_name(account))
+            put_scope(mut data, scope)
+        }
+    }
+    let record = wire.Record.new()
+    record.put("id", wire.Node.whole(event.id))
+    record.put("at", wire.Node.whole(event.at))
+    record.put("name", wire.Node.text(event.kind.name().name()))
+    record.put("data", data.node())
+    record.node().compact()
+}
+
+fn stamp_of(node: wire.Node) -> Stamp fails { wire.Misfit } {
+    node.fields("struct Stamp", ["id", "at"])?
+    Stamp { id: node.need("id", wire.read_u64)?, at: node.need("at", wire.read_u64)? }
+}
+
+fn event_of(node: wire.Node) -> domain.Event fails { wire.Misfit } {
+    node.fields("struct Event", ["id", "at", "name", "data"])?
+    let stamp = stamp_of(node)?
+    let name = node.need("name", read_event_name)?
+    let kind = node.need("data", { data => read_event_data(name, data)? })?
+    domain.Event { id: stamp.id, at: stamp.at, kind }
+}
+
+fn read_event_name(node: wire.Node) -> domain.EventName fails { wire.Misfit } {
+    let names: Vec<str> = []
+    for event in domain.EVENT_NAMES { names.push(event.name()) }
+    node.named(names, domain.EventName.parse)?
+}
+
+fn read_event_data(name: domain.EventName, data: wire.Node) -> domain.EventKind fails { wire.Misfit } {
+    match name {
+        .RunFinished => .RunFinished {
+            run: data.need("run", read_run_id)?
+            agent: data.need("agent", read_agent)?
+            account: data.need("account", read_account_name)?
+            state: data.need("state", read_status)?
+        }
+        .LimitHit => .LimitHit {
+            account: data.need("account", read_account_name)?
+            scope: scope_in(data)?
+            lifts: lifts_in(data)?
+            cause: cause_in(data, "message")?
+        }
+        .LimitLifted => .LimitLifted { account: data.need("account", read_account_name)?, scope: scope_in(data)? }
+    }
+}

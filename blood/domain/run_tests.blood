@@ -1,0 +1,233 @@
+namespace domain
+
+priv fn run_route(agent: str, account: str, efforts: Vec<Effort>, effort: Option<Effort>) -> RunRoute {
+    RunRoute {
+        agent: agent_named(agent)
+        account: account_named(account)
+        max_runs: .None
+        harness: .BuiltIn(.Agy)
+        model: "$agent-model"
+        effort
+        efforts: efforts.clone()
+        env: std.BTreeMap.new<str, str>()
+        args: []
+    }
+}
+
+priv fn run_on(routes: Vec<RunRoute>) -> Run {
+    Run {
+        id: run_of("opus", 1)
+        routes: routes.clone()
+        current: 0
+        asked_model: .None
+        asked_effort: .None
+        access: .ReadOnly
+        cwd: "/repo"
+        worktree: .None
+        resume: .None
+        depth: 1
+        started_at: 1000
+        fell_back_from: []
+        waited: .None
+        harness_session: .None
+        wait: false
+    }
+}
+
+priv fn out_of_usage() -> Why { .Limited(.Message("out of usage")) }
+
+test "a fallback route runs at the asked effort only if it takes it" {
+    let run = run_on([
+        run_route("opus", "claude", [.Low, .Max], .Some(.Low))
+        run_route("sol", "codex", [.Low, .Xhigh], .Some(.Low))
+        run_route("neon", "agy", [.Max], .None)
+    ])
+    run.asked_effort = .Some(.Max)
+    assert run.effort() == .Some(.Max)
+    // codex doesn't take max, so sol runs at its own.
+    run.switch(1, [])
+    assert run.effort() == .Some(.Low)
+    run.switch(2, [])
+    assert run.effort() == .Some(.Max)
+    // With nothing asked it's the route's own, which leaves it to the harness.
+    run.asked_effort = .None
+    assert run.effort() == .None
+}
+
+test "a model chosen on the call goes with the first route only" {
+    let run = run_on([run_route("opus", "claude", [], .None), run_route("sol", "codex", [], .None)])
+    run.asked_model = .Some("example-model-30b")
+    assert run.model() == "example-model-30b"
+    run.switch(1, [])
+    assert run.model() == "sol-model"
+    run.switch(0, [])
+    assert run.model() == "example-model-30b"
+}
+
+test "a run's limits are kept by its model without agy's effort suffix" {
+    let neon = run_route("neon", "agy", [], .None)
+    neon.model = "gemini-4-neon-low"
+    let helium = run_route("neon", "agy", [], .None)
+    helium.model = "gemini-helium-high"
+    let run = run_on([neon, helium])
+    assert run.model_meant_on(0) == "gemini-4-neon"
+    run.asked_model = .Some("claude-opus-5-5-high")
+    assert run.model_meant_on(0) == "claude-opus-5-5"
+    // The model asked for is the first route's.
+    assert run.model_meant_on(1) == "gemini-helium"
+}
+
+test "a run runs at the effort its model id picks unless brigade passes one" {
+    let route = run_route("neon", "agy", [.Low, .High], .None)
+    route.model = "gemini-4-neon-low"
+    let run = run_on([route])
+    assert run.effort() == .None
+    assert run.runs_at() == .Some(.Low)
+    run.asked_effort = .Some(.High)
+    assert run.runs_at() == .Some(.High)
+}
+
+test "a route the run leaves behind again is listed once" {
+    let routes: Vec<RunRoute> = [
+        run_route("opus", "claude", [], .None)
+        run_route("opus", "agy", [], .None)
+        run_route("opus", "claude-work", [], .None)
+    ]
+    let first = LeftBehind.of(routes[0], out_of_usage())
+    let full = LeftBehind.of(routes[1], .Full)
+    let limited = LeftBehind.of(routes[1], out_of_usage())
+    let last = LeftBehind.of(routes[2], out_of_usage())
+    let run = run_on(routes)
+    run.switch(2, [first.clone(), full.clone()])
+    run.switch(1, [last.clone(), first.clone()])
+    assert run.route().account == account_named("agy")
+    let once_each = [first.clone(), full.clone(), last.clone()]
+    assert run.fell_back_from == once_each
+    // Hitting a limit there again adds nothing.
+    run.switch(2, [limited.clone(), first.clone()])
+    run.switch(1, [last.clone(), first.clone()])
+    assert run.fell_back_from == once_each
+}
+
+test "a run doesn't leave behind the route it ends on" {
+    let routes: Vec<RunRoute> = [
+        run_route("sol", "codex", [], .None)
+        run_route("opus", "claude", [], .None)
+        run_route("opus", "agy", [], .None)
+    ]
+    let left = routes.map { route => LeftBehind.of(route, out_of_usage()) }
+    // It hit a limit on claude, and then found every route limited.
+    let every_route: Vec<LeftBehind> = [left[1].clone(), left[0].clone(), left[1].clone(), left[2].clone()]
+    let run = run_on(routes)
+    run.switch(1, [left[0].clone()])
+
+    let stayed = run.clone()
+    stayed.end_on(1, every_route)
+    assert stayed.route().account == account_named("claude")
+    assert stayed.fell_back_from == [left[0].clone(), left[2].clone()]
+
+    // It did leave the one it last ran on.
+    run.end_on(2, every_route)
+    assert run.route().account == account_named("agy")
+    assert run.fell_back_from == [left[0].clone(), left[1].clone()]
+}
+
+test "a run's own routes are the ones before its fallback's" {
+    let opus = run_route("opus", "claude", [], .None)
+    let work = run_route("opus", "claude-work", [], .None)
+    let sol = run_route("sol", "codex", [], .None)
+    assert run_on([opus.clone()]).own_routes() == 1
+    assert run_on([opus.clone(), work.clone(), sol.clone(), sol.clone()]).own_routes() == 2
+}
+
+test "the waits of a run add up, and the last says what for" {
+    let run = run_on([run_route("opus", "claude", [], .None)])
+    run.add_wait(Waited { secs: 5, on: .Slot })
+    run.add_wait(Waited { secs: 7, on: .LimitReset })
+    assert run.waited == .Some(Waited { secs: 12, on: .LimitReset })
+}
+
+test "only a write run has a worktree to tidy" {
+    let run = run_on([run_route("opus", "claude", [], .None)])
+    let worktree = Worktree {
+        path: "/state/worktree"
+        branch: "brigade/opus-000001"
+        repo: "/repo"
+        base: "0a1b2c3"
+        left_out_uncommitted: false
+        reused: false
+        off_branch: false
+        started_on: .None
+        checkout: "/repo"
+        checkout_head: .None
+        checkout_branch: .None
+    }
+    run.worktree = .Some(worktree.clone())
+    assert run.owned_worktree() == .None
+    run.access = .Write
+    assert run.owned_worktree() == .Some(worktree)
+}
+
+test "a run's session is continued as the run left it, naming only what wasn't its route's own" {
+    let run = run_on([run_route("opus", "claude", [.Low, .Max], .Some(.Low)), run_route("sol", "codex", [.Low], .Some(.Low))])
+    let done: RunState = .Finished(.Done { session: .Some("s-1"), message: "done" })
+    let plain = FollowUp {
+        agent: agent_named("opus")
+        account: account_named("claude")
+        session: "s-1"
+        cwd: "/repo"
+        model: .None
+        effort: .None
+        access: .ReadOnly
+    }
+    assert run.follow_up(done) == .Some(plain.clone())
+
+    run.asked_model = .Some("example-model-30b")
+    run.asked_effort = .Some(.Max)
+    run.access = .Write
+    let chosen = plain.clone()
+    chosen.model = .Some("example-model-30b")
+    chosen.effort = .Some(.Max)
+    chosen.access = .Write
+    assert run.follow_up(done) == .Some(chosen)
+
+    // What the call chose was the first route's, and the fallback has the session.
+    run.switch(1, [])
+    let fallback = plain.clone()
+    fallback.agent = agent_named("sol")
+    fallback.account = account_named("codex")
+    fallback.access = .Write
+    assert run.follow_up(done) == .Some(fallback)
+
+    let without: Vec<RunState> = [
+        .Finished(.Done { session: .None, message: "done" })
+        .Finished(.Failed(.Said("no")))
+        .Waiting
+        .Running
+        .Lost
+    ]
+    for state in without { assert run.follow_up(state) == .None }
+}
+
+test "a run points only at routes it has" {
+    let run = run_on([run_route("opus", "claude", [], .None), run_route("sol", "codex", [], .None)])
+    run.current = 1
+    run.harness_session = .Some(HarnessSession { route: 1, id: "s-1" })
+    assert run.names_its_routes()
+    run.harness_session = .Some(HarnessSession { route: 2, id: "s-1" })
+    assert !run.names_its_routes()
+    run.harness_session = .None
+    run.current = 2
+    assert !run.names_its_routes()
+}
+
+test "a harness ends in words that follow its name" {
+    let ended: Vec<(HarnessEnd, str)> = [
+        (.Code(1), "exited with code 1")
+        (.Signal(9), "was killed by SIGKILL")
+        (.Signal(15), "was killed by SIGTERM")
+        (.Signal(64), "was killed by signal 64")
+        (.Other("a stop"), "ended with a stop")
+    ]
+    for each in ended { assert "${each.0}" == each.1 }
+}
