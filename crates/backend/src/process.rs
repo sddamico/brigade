@@ -547,10 +547,18 @@ fn listed_by(mut ps: Command) -> Result<Vec<Row>, String> {
     Ok(table)
 }
 
-/// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`.
+/// Longer than any machine has been up.
+const LONGEST_UPTIME_DAYS: u64 = 36_500;
+
+/// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`. A process that started while `ps`
+/// was looking is zero seconds old, but some versions on Linux go below zero
+/// there and print a million years.
 fn elapsed(etime: &str) -> Option<Duration> {
     let (days, clock) = etime.split_once('-').unwrap_or(("0", etime));
     let days = days.parse::<u64>().ok()?;
+    if days > LONGEST_UPTIME_DAYS {
+        return Some(Duration::ZERO);
+    }
     let clock: Vec<&str> = clock.split(':').collect();
     let (hours, rest) = match clock.as_slice() {
         [hours, rest @ ..] if rest.len() == 2 => (hours.parse::<u64>().ok()?, rest),
@@ -637,6 +645,8 @@ mod tests {
         assert_eq!(secs("01:02:03"), Some(3_723));
         assert_eq!(secs("9-07:42:34"), Some(9 * 86_400 + 7 * 3_600 + 42 * 60 + 34));
         assert_eq!(secs("-"), None);
+        // What Ubuntu 24.04's prints for a process that started after it read the clock.
+        assert_eq!(secs("441077234-00:18:40"), Some(0));
     }
 
     /// A harness that does `on_term` when it's told to stop, once it's ready to.
