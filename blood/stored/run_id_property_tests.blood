@@ -1,0 +1,51 @@
+// Run ids as brigade's files hold them. One names a directory brigade reads, writes and deletes, so a
+// file may not hold one that the command line would refuse.
+namespace stored
+
+/// A run id, as often as not with something added to it or in place of some of it.
+priv fn draw_stored_id(mut t: std.Tape) -> str {
+    let digits = "0123456789abcdef"
+    let id = "neon-"
+    for _ in 0..6 {
+        let i = t.pick(16)
+        id.push(digits[i..i + 1])
+    }
+    if t.bool() { return id }
+    let odd = ["/", "..", ".", "\\", "\0", "\n", " ", "~", "-", "é", "٣"]
+    let added = if t.bool() { odd[t.pick(11)].clone() } else { t.utf8(4) }
+    let from = t.pick(id.len() + 1)
+    let to = from + t.pick(id.len() + 1 - from)
+    "${id[0..from]}$added${id[to..id.len()]}"
+}
+
+test "a run id in a stored file is taken or refused as one from anywhere else is" (seed: u64) {
+    let t = std.tape.fresh(seed)
+    let text = draw_stored_id(mut t)
+    let held = wire.Node.text(text)
+    let invalid = (try domain.RunId.parse(text)).err().map({ move e => "$e" })
+    provide { std.sys.Host } {
+        let run = kept("run/waited-for-a-probe.json")?
+        for path in ["id", "waited/run"] {
+            let why = refused(run, path, .Some(held.clone()))
+            std.test.assert_eq_str("$path $text", why ?? "read", invalid ?? "read")
+            if invalid is .None {
+                let file = changed(run, path.split("/"), .Some(held.clone())).pretty()
+                assert write_run(read_run(file)?) == file
+            }
+        }
+
+        let probe = "limit/reset/backoff/probe".split("/")
+        let account = changed(kept("account/backoff-with-a-probe.json")?, probe, .Some(held.clone())).pretty()
+        match try read_account(account) {
+            .Ok(state) => assert invalid is .None && write_account(state) == account
+            .Err(unreadable) => assert invalid == .Some(unreadable.why.split(" at line ")[0].clone())
+        }
+
+        let log = std.sys.Fs.read_text("$FIXTURES/events/run-finished.jsonl")?
+        let line = changed(wire.parse_json(log.lines()[0])?, ["data", "run"], .Some(held.clone())).compact()
+        match read_event(line) {
+            .Some(event) => assert invalid is .None && write_event(event) == line
+            .None => assert invalid is .Some(_)
+        }
+    }
+}
