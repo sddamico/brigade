@@ -382,6 +382,23 @@ test "a run that's still going is given back once the wait is over" {
     }
 }
 
+test "whoever waits on a run hears of its end without waiting for the next look" {
+    provide { OnSetClock, EnvironmentOf(clean_env()), std.sys.ProcSys } {
+        provide { Interrupted } {
+            with_state({ settings =>
+                let run = waiting_run(settings)?
+                let done: domain.Outcome = .Done { session: .None, message: "all done" }
+                let report = domain.WorktreeReport { worktree: .Removed, agent_branch: .None, checkout_changed: .None }
+                let warnings: Vec<port.Warning> = []
+                let from = std.sys.Clock.now()
+                Meanwhile.worker_does(run, .End(done.clone(), report), 1)
+                assert run.wait(.None, { => false }, mut warnings) == .Finished(done)
+                assert std.sys.Clock.now() - from < POLL.ns.to_u64()
+            })?
+        }
+    }
+}
+
 test "finished runs older than a week are pruned, and younger ones kept" {
     provide { OnSetClock, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>

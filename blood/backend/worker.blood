@@ -3,7 +3,7 @@ namespace backend
 
 /// How often the worker saves the harness's process tree, so whoever finds the worker gone can stop
 /// what it left behind.
-const TREE_SAVE_SECS: u64 = 2
+const TREE_SAVE: std.time.Duration = std.time.Duration { ns: 2_000_000_000 }
 
 /// How long a harness gets to exit after SIGTERM before it is killed.
 const TERM_GRACE: u64 = 5 * SECOND
@@ -258,23 +258,24 @@ fn Worker.watch(
     let pid = child.pid().to_i32()
     let sent: u64 = 0
     let last_save: Option<u64> = .None
+    let last_look: Option<u64> = .None
     loop {
-        let is_due = match last_save {
-            .Some(at) => has_passed(at, TREE_SAVE_SECS)
-            .None => true
-        }
-        if is_due {
+        // Before the tree, which takes a while to list, so the harness gets to work meanwhile.
+        let is_fed = feed(mut child, input, mut sent)
+        if is_due(last_save, TREE_SAVE) {
             w.save_tree(pid, mut tree)
             last_save = .Some(std.sys.Clock.now())
         }
-        let is_fed = feed(mut child, input, mut sent)
         match reaped(pid) {
             .Ok(.Some(exit)) => return .Exited(exit)
             .Ok(.None) => {}
             .Err(e) => return .Lost(port.numbered(e))
         }
-        if w.stop_reason() is .Some(reason) { return .Asked(reason) }
-        std.sys.Clock.sleep(if is_fed { POLL } else { FEED_POLL })
+        if is_due(last_look, POLL) {
+            if w.stop_reason() is .Some(reason) { return .Asked(reason) }
+            last_look = .Some(std.sys.Clock.now())
+        }
+        std.sys.Clock.sleep(if is_fed { END_POLL } else { FEED_POLL })
     }
 }
 

@@ -11,8 +11,12 @@ namespace backend
 /// What it takes of the machine to run a run.
 pub bundle Machine = { std.sys.Clock, Environment, std.sys.Fs, std.sys.ProcSys, std.sys.Process }
 
-/// How often whoever watches a run looks at it.
+/// How often whoever watches a run looks at all there is to see of it: its lease, its worker and
+/// whether it's to stop.
 const POLL: std.time.Duration = std.time.Duration { ns: 500_000_000 }
+
+/// How often it looks whether the run, or its harness, has ended, which takes the system one call.
+const END_POLL: std.time.Duration = std.time.Duration { ns: 50_000_000 }
 
 /// How long whoever starts a run has, from writing its request to recording its worker, which takes
 /// milliseconds. A run with no worker after that lost its starter before it got one.
@@ -347,8 +351,23 @@ pub fn RunDir.wait(
         let kept = dir.keep_alive(now, mut warnings)
         if !is_going_in(kept.state) || interrupted() { return kept.state }
         if timeout_secs is .Some(secs) { if has_passed(started, secs) { return kept.state } }
-        std.sys.Clock.sleep(POLL)
+        dir.pause()
     }
+}
+
+/// Waits until it's time to look at the run again, which is at once when it ends.
+fn RunDir.pause(dir: RunDir) needs { std.sys.Clock, std.sys.Fs } {
+    let from = std.sys.Clock.now()
+    loop {
+        std.sys.Clock.sleep(END_POLL)
+        if is_there(dir.file("result.json")) || is_due(.Some(from), POLL) { return }
+    }
+}
+
+/// Whether it's `every` since `last`, or there was no last time.
+fn is_due(last: Option<u64>, every: std.time.Duration) -> bool needs { std.sys.Clock } {
+    let .Some(at) = last else { return true }
+    std.sys.Clock.now().saturating_sub(at) >= every.ns.to_u64()
 }
 
 /// Whether `secs` have passed since `started`, as the clock that only goes forward has it.
@@ -382,7 +401,7 @@ pub fn RunDir.cancel(
             }
             .Running | .Waiting => { if has_passed(started, grace_secs) { return .StillStopping } }
         }
-        std.sys.Clock.sleep(POLL)
+        dir.pause()
     }
 }
 
