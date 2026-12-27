@@ -61,7 +61,7 @@ fn relayed(id: u64, heard: str) -> str {
 /// Has the client asked, and answers with what it said.
 fn relay(within_ms: u64) -> Option<wire.Node> needs { Client } {
     let answer = Client.ask("question", within_ms) ?? wire.Node.table([])
-    .Some(wire.Node.table([("heard", answer.get("result") ?? wire.Node.of(.Null))]))
+    .Some(wire.Node.table([("heard", (answer.get("result") ?? wire.Node.of(.Null)).to_owned())]))
 }
 
 test "a cancelled request is told to stop and gets no answer" {

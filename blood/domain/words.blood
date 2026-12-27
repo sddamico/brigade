@@ -62,17 +62,21 @@ pub fn split_at_space(text: str) -> Vec<str> {
 
 /// The lines of `text`, each without the `\r` before its `\n`, and none after a final `\n`. A `\r` that
 /// ends the text stays, which `std.text.lines` drops.
-pub fn lines_of(text: str) -> Vec<str> {
-    let lines: Vec<str> = []
+pub fn lines_of(text: str) -> Vec<view str> {
+    let lines: Vec<view str> = []
     let n = text.len()
     let start: u64 = 0
     for i in 0..n {
         if text.byte(i) == '\n' {
             let end = if i > start && text.byte(i - 1) == '\r' { i - 1 } else { i }
-            lines.push(text[start..end].clone())
+            let line: view str = text[start..end]
+            lines.push(line)
             start = i + 1
         }
     }
-    if start < n { lines.push(text[start..n].clone()) }
+    if start < n {
+        let last: view str = text[start..n]
+        lines.push(last)
+    }
     lines
 }

@@ -240,7 +240,7 @@ priv fn codex_rate_limits(
     }
     match ended {
         .Answered(reply) => match reply.get("result") {
-            .Some(result) => result
+            .Some(result) => result.to_owned()
             .None => {
                 let err = reply.get("error") ?? wire.Node.of(.Null)
                 fail port.ReadError.CodexRefused(err.in_key_order().compact())

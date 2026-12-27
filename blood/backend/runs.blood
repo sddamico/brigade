@@ -25,8 +25,8 @@ const START_WINDOW_SECS: u64 = 30
 /// A run's directory. It keeps its file names to itself, and changes where the run stands.
 pub struct RunDir {
     path: str,
-    /// The settings it was opened with, for the state directory its events go to.
-    settings: Settings,
+    /// Where its end is logged.
+    events: EventStore,
 }
 
 /// Where one harness attempt writes.
@@ -55,7 +55,7 @@ fn allocate_run(
         let id = domain.RunId.new(agent, token)
         let path = std.path.join(runs, "$id")
         match try std.sys.Fs.create_dir_mode(path, 0o700) {
-            .Ok(_) => return (id, RunDir { path, settings: settings.clone() })
+            .Ok(_) => return (id, RunDir { path, events: settings.event_store() })
             .Err(e) => { if e.kind != .Exists { fail FileFault.of("can't create $path", e) } }
         }
         token = if token == std.u32.MAX { 0 } else { token + 1 }
@@ -77,7 +77,7 @@ fn short_token() -> u32 needs { std.sys.Clock } {
 pub fn open_run(
     settings: Settings, id: domain.RunId,
 ) -> (domain.Run, RunDir) needs { std.sys.Fs } fails { port.OpenError } {
-    let dir = RunDir { path: std.path.join(settings.runs_dir(), "$id"), settings: settings.clone() }
+    let dir = RunDir { path: std.path.join(settings.runs_dir(), "$id"), events: settings.event_store() }
     let run = dir.run()?
     (run, dir)
 }
@@ -212,7 +212,7 @@ fn RunDir.log_outcome(
     dir: RunDir, outcome: domain.Outcome,
 ) needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
     let .Some(run) = (try dir.run()).ok() else { return }
-    runs_finished(dir.settings, [finished(run, outcome)])?
+    runs_finished(dir.events, [finished(run, outcome)])?
 }
 
 /// The run's outcome, once it has one. A run whose outcome is there but can't be read has ended, so
@@ -611,7 +611,7 @@ fn running(
     settings: Settings,
 ) -> std.BTreeMap<domain.AccountName, u64> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let running = std.BTreeMap.new<domain.AccountName, u64>()
-    for found in list_runs(settings) {
+    for found in list_unfinished(settings) {
         if found.state != .Running { continue }
         let account = found.run.route().account
         let others = running.get_cloned(account) ?? 0
@@ -653,8 +653,19 @@ fn RunDir.has_worker_here(dir: RunDir) -> bool needs { std.sys.Fs, std.sys.ProcS
 
 /// Every run brigade can read, oldest first.
 fn list_runs(settings: Settings) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    read_runs(run_dirs(settings))
+}
+
+/// Those of `list_runs` that had no outcome when it looked, for a caller that goes by their state, since
+/// one may have ended meanwhile. An outcome that can't be read ends a run too, so whether the file is
+/// there tells, and brigade needn't read every run it keeps.
+fn list_unfinished(settings: Settings) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    read_runs(run_dirs(settings).filter { dir => !is_there(dir.file("result.json")) })
+}
+
+fn read_runs(dirs: Vec<RunDir>) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let runs: Vec<FoundRun> = []
-    for dir in run_dirs(settings) {
+    for dir in dirs {
         // A run that takes a slot writes its record first, so a record read after the state names the
         // route a running run is on.
         let state = dir.state()
@@ -668,7 +679,7 @@ fn run_dirs(settings: Settings) -> Vec<RunDir> needs { std.sys.Fs } {
     let runs = settings.runs_dir()
     // There's no such directory until the first run.
     let entries = (try std.sys.Fs.list(runs)).ok() ?? []
-    entries.map { entry => RunDir { path: std.path.join(runs, entry.name), settings: settings.clone() } }
+    entries.map { entry => RunDir { path: std.path.join(runs, entry.name), events: settings.event_store() } }
 }
 
 /// Deletes finished runs started longer ago than `keep_secs`, and runs whose record it can't read once
@@ -684,7 +695,9 @@ pub fn prune_runs(
     let old: Vec<FoundRun> = []
     let ended: Vec<domain.EventKind> = []
     let worktrees: Vec<str> = []
-    for found in list_runs(settings) {
+    let dirs = run_dirs(settings)
+    let runs = read_runs(dirs)
+    for found in runs {
         if found.state is .Finished(outcome) {
             if found.run.started_at <= cutoff {
                 old.push(found.clone())
@@ -695,7 +708,7 @@ pub fn prune_runs(
         if found.run.worktree is .Some(worktree) { worktrees.push(worktree.path) }
     }
     // A worker can record its outcome and die before logging it, and then nobody else may have.
-    runs_finished(settings, ended) catch { e => warnings.push(.RunsUnlogged(e)) }
+    runs_finished(settings.event_store(), ended) catch { e => warnings.push(.RunsUnlogged(e)) }
     let in_use = InUse { worktrees, cwd: starting_in.clone() }
     let pruned: u64 = 0
     for found in old {
@@ -704,8 +717,10 @@ pub fn prune_runs(
         }
         if found.dir.delete() { pruned += 1 }
     }
-    for dir in run_dirs(settings) {
-        if !dir.is_unreadable() || dir.worker_lives() == .Some(true) { continue }
+    let read = std.BTreeSet.new<str>()
+    for found in runs { let _ = read.insert(found.dir.path.clone()) }
+    for dir in dirs {
+        if read.contains(dir.path) || !dir.is_unreadable() || dir.worker_lives() == .Some(true) { continue }
         if (try dir.run()).err() is .Some(.NoSuchRun { run }) {
             if (try domain.RunId.parse(run)).ok() is .Some(id) {
                 tidy_unrecorded(settings, id, { worktree => !in_use.has(worktree) })
@@ -735,7 +750,7 @@ fn InUse.has(in_use: InUse, worktree: str) -> bool {
 fn reap_every_lost_run(
     settings: Settings, mut warnings: Vec<port.Warning>,
 ) needs { Machine } {
-    for found in list_runs(settings) {
+    for found in list_unfinished(settings) {
         // One that can't be reaped stays lost, and the next start tries again.
         if found.state == .Lost { let _ = (try found.dir.reap_lost(mut warnings)).is_ok() }
     }

@@ -456,6 +456,9 @@ fn record_on_account<T>(
 }
 
 fn tail_lines(text: str, n: u64) -> str {
-    let lines = domain.lines_of(domain.trimmed_end(text))
-    std.text.join(lines.slice(lines.len().saturating_sub(n), lines.len()), "\n")
+    let trimmed = domain.trimmed_end(text)
+    let lines = domain.lines_of(trimmed)
+    let kept: Vec<str> = []
+    for i in lines.len().saturating_sub(n)..lines.len() { kept.push(lines[i].to_owned()) }
+    std.text.join(kept, "\n")
 }

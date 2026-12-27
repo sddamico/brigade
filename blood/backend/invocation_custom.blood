@@ -125,27 +125,26 @@ priv fn custom_first(events: Vec<wire.Node>, pointer: str, read: wire.Node -> Op
 }
 
 /// RFC 6901 JSON Pointer lookup, matching `serde_json::Value::pointer`.
-priv fn json_pointer(node: wire.Node, pointer: str) -> Option<wire.Node> {
-    if pointer.is_empty() { return .Some(node.clone()) }
+priv fn json_pointer(node: wire.Node, pointer: str) -> Option<view wire.Node> {
+    if pointer.is_empty() { return .Some(node) }
     if !pointer.starts_with("/") { return .None }
-    let current = node.clone()
-    let rest = pointer[1..pointer.len()].clone()
-    for raw in rest.split("/") {
-        let token = raw.replace("~1", "/").replace("~0", "~")
-        match current.value {
-            .Table { .. } => {
-                let .Some(next) = current.get(token) else { return .None }
-                current = next
-            }
-            .List { items } => {
-                let index = pointer_index(token)?
-                if index >= items.len() { return .None }
-                current = items[index].clone()
-            }
-            _ => return .None
-        }
+    let current: view wire.Node = node
+    for raw in pointer[1..pointer.len()].clone().split("/") {
+        current = pointed(current, raw.replace("~1", "/").replace("~0", "~"))?
     }
     .Some(current)
+}
+
+/// The value one step into `node`.
+priv fn pointed(node: wire.Node, token: str) -> Option<view wire.Node> {
+    match node.value {
+        .Table { .. } => node.get(token)
+        .List { items } => {
+            let index = pointer_index(token)?
+            if index < items.len() { .Some(items[index]) } else { .None }
+        }
+        _ => .None
+    }
 }
 
 /// Array index as `serde_json::Value::pointer` parses it: no `+` sign and no leading zeros.

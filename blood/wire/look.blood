@@ -2,8 +2,8 @@
 namespace wire
 
 /// The value under `path`, a key for each level, or None when a level lacks its key.
-pub fn Node.at(node: Node, path: [str]) -> Option<Node> {
-    let found = node.clone()
+pub fn Node.at(node: Node, path: [str]) -> Option<view Node> {
+    let found: view Node = node
     for key in path { found = found.get(key)? }
     .Some(found)
 }

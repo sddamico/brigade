@@ -56,7 +56,8 @@ fn listed_runs(
     settings: Settings, status: Option<domain.RunStatus>,
 ) -> Vec<port.Listed> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
     let listed: Vec<port.Listed> = []
-    for found in list_runs(settings) {
+    let runs = if status is .Some(.Waiting | .Running) { list_unfinished(settings) } else { list_runs(settings) }
+    for found in runs {
         if !is_in(found.state, status) { continue }
         let settled = settle(settings, found.dir, found.run, found.state) catch {
             // It was pruned meanwhile.

@@ -77,8 +77,8 @@ pub layer Client.OnStdio: Client needs { std.sys.Stdio } {
             })
             return .None
         }
-        let params = message.get("params") ?? wire.Node.table([])
-        if message.get("id") is .Some(id) { return .Some(Request { id, method, params }) }
+        let params = (message.get("params") ?? wire.Node.table([])).to_owned()
+        if message.get("id") is .Some(id) { return .Some(Request { id: id.to_owned(), method, params }) }
         if method == "notifications/cancelled" {
             let request = id_text(params, "requestId")
             cancelled.with_mutex({ mut cancelled =>

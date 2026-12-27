@@ -189,8 +189,9 @@ pub fn parse(harness: domain.Harness, output: Output, now: u64, zone: Option<str
             Parsed { result, session, usage: .None }
         }
         .BuiltIn(.Claude) => {
-            let usage = claude_usage(output.stdout)
-            let (result, session) = claude_reply(output.stdout, usage, now, zone)
+            let events = claude_events(output.stdout)
+            let usage = claude_usage(events)
+            let (result, session) = claude_reply(events, usage, now, zone)
             Parsed { result, session, usage }
         }
         .BuiltIn(.Codex) => {

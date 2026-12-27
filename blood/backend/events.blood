@@ -6,9 +6,16 @@
 // the domain's, in events.blood.
 namespace backend
 
-fn Settings.event_log(settings: Settings) -> str { std.path.join(settings.state_dir, "events.jsonl") }
+/// Where the event log is kept, which is all that a run's directory needs to log how the run ended.
+struct EventStore {
+    dir: str,
+}
 
-fn Settings.event_lock(settings: Settings) -> str { std.path.join(settings.state_dir, "events.lock") }
+fn Settings.event_store(settings: Settings) -> EventStore { EventStore { dir: settings.state_dir.clone() } }
+
+fn EventStore.log(store: EventStore) -> str { std.path.join(store.dir, "events.jsonl") }
+
+fn EventStore.lock(store: EventStore) -> str { std.path.join(store.dir, "events.lock") }
 
 /// The log's file, read.
 struct LogFile {
@@ -34,8 +41,8 @@ fn stamped(text: str) -> Vec<Stamped> {
 
 /// The log's text, empty before the first event. A line cut short inside a character isn't UTF-8, and
 /// mustn't cost the lines around it.
-fn log_text(settings: Settings) -> str needs { std.sys.Fs } fails { port.LogError } {
-    let path = settings.event_log()
+fn log_text(store: EventStore) -> str needs { std.sys.Fs } fails { port.LogError } {
+    let path = store.log()
     match try std.sys.Fs.read(path) {
         .Ok(bytes) => std.text.from_utf8_lossy(bytes)
         .Err(e) => {
@@ -45,8 +52,8 @@ fn log_text(settings: Settings) -> str needs { std.sys.Fs } fails { port.LogErro
     }
 }
 
-fn read_log(settings: Settings) -> LogFile needs { std.sys.Fs } fails { port.LogError } {
-    let text = log_text(settings)?
+fn read_log(store: EventStore) -> LogFile needs { std.sys.Fs } fails { port.LogError } {
+    let text = log_text(store)?
     let newest: u64 = 0
     let events: Vec<domain.Event> = []
     for each in stamped(text) {
@@ -61,28 +68,28 @@ fn read_log(settings: Settings) -> LogFile needs { std.sys.Fs } fails { port.Log
 
 /// Does `change` while no other process reads or changes the log.
 fn with_log_locked<T>(
-    settings: Settings, change: || -> T fails E,
+    store: EventStore, change: || -> T fails E,
 ) -> T needs { std.sys.Fs } fails { port.LogError, E } {
-    let held = lock(settings.event_lock()) catch { fault => fail port.LogError.Unwritten(fault.why) }
+    let held = lock(store.lock()) catch { fault => fail port.LogError.Unwritten(fault.why) }
     defer FileLock.release(move held)
     change()?
 }
 
 /// The newest event's id, or 0 before the first.
 pub fn latest_event(settings: Settings) -> u64 needs { std.sys.Fs } fails { port.LogError } {
-    read_log(settings)?.log.newest
+    read_log(settings.event_store())?.log.newest
 }
 
 /// The log's `page` of events after `cursor`.
 pub fn events_after(
     settings: Settings, cursor: u64, filter: Option<domain.EventName>, max: u64, max_age_secs: Option<u64>,
 ) -> domain.EventPage needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
-    read_log(settings)?.log.page(cursor, filter, max, max_age_secs, now())
+    read_log(settings.event_store())?.log.page(cursor, filter, max, max_age_secs, now())
 }
 
 /// Appends events for what happened, leaving out a run already reported.
 fn append_events(
-    settings: Settings, file: LogFile, kinds: Vec<domain.EventKind>, at: u64,
+    store: EventStore, file: LogFile, kinds: Vec<domain.EventKind>, at: u64,
 ) needs { std.sys.Fs } fails { port.LogError } {
     let reported = std.BTreeSet.new<str>()
     for event in file.log.events {
@@ -97,7 +104,7 @@ fn append_events(
     }
     if lines.is_empty() { return }
     if file.cut_short { lines = "\n$lines" }
-    let path = settings.event_log()
+    let path = store.log()
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 0o600) catch {
         e => fail port.LogError.Unwritten(failed("can't open $path", e))
     }
@@ -107,9 +114,9 @@ fn append_events(
 
 /// Appends a `run_finished` for each of `runs` that the log doesn't have yet.
 pub fn runs_finished(
-    settings: Settings, runs: Vec<domain.EventKind>,
+    store: EventStore, runs: Vec<domain.EventKind>,
 ) needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
-    with_log_locked(settings, { => append_events(settings, read_log(settings)?, runs, now())? })?
+    with_log_locked(store, { => append_events(store, read_log(store)?, runs, now())? })?
 }
 
 /// Appends a `limit_hit` for each limit in effect that the log doesn't have as it is now, and a
@@ -118,15 +125,16 @@ pub fn runs_finished(
 pub fn reconcile(
     settings: Settings, roster: domain.Roster, at: u64, alive: domain.RunId -> bool,
 ) -> Vec<domain.UnreadableState> needs { std.sys.Fs } fails { port.LogError } {
-    with_log_locked(settings, { =>
-        let file = read_log(settings)?
+    let store = settings.event_store()
+    with_log_locked(store, { =>
+        let file = read_log(store)?
         let found = limits_in_effect(settings, roster, at, alive)
         // brigade no longer reads an account that left the roster, or one whose state it couldn't read,
         // so it can't tell whether its limit lifted, and says nothing.
         let kinds = domain.limit_changes(file.log.events, found.limits, { account =>
             roster.account(account).is_some() && !found.unreadable.any({ state => state.account == account })
         })
-        append_events(settings, file, kinds, at)?
+        append_events(store, file, kinds, at)?
         found.unreadable.clone()
     })?
 }
@@ -165,8 +173,9 @@ fn limits_in_effect(
 pub fn prune_events(
     settings: Settings, keep_secs: u64,
 ) needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
-    with_log_locked(settings, { =>
-        let text = log_text(settings)?
+    let store = settings.event_store()
+    with_log_locked(store, { =>
+        let text = log_text(store)?
         let cutoff = now().saturating_sub(keep_secs)
         let lines = stamped(text)
         let newest: u64 = 0
@@ -179,6 +188,6 @@ pub fn prune_events(
             count += 1
         }
         if count == text.lines().len() { return }
-        write_atomic(settings.event_log(), kept) catch { fault => fail port.LogError.Unwritten(fault.why) }
+        write_atomic(store.log(), kept) catch { fault => fail port.LogError.Unwritten(fault.why) }
     })?
 }

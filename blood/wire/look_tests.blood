@@ -20,3 +20,15 @@ test "the last of two values with one key counts, and keys are written in order"
     assert node.text_at(["a"]) == .Some("last")
     assert node.in_key_order().compact() == r#"{"a":"last","b":[{"c":2,"d":1}]}"#
 }
+
+/// A document can be a harness's whole transcript, and brigade looks into it many times.
+@budget(max_heap_allocs: 0)
+priv fn looked_up(node: Node, path: [str], known: [str]) -> bool {
+    (try node.fields("a map", known)).is_ok() && node.at(path) is .Some(_)
+}
+
+test "looking a value up copies nothing" {
+    let items = "\"a text longer than one held in place\",".repeat(50)
+    let node = parse_json("{\"first\":[${items}1],\"a\":{\"list\":[${items}2]}}")?
+    assert looked_up(node, ["a", "list"], ["first", "a"])
+}

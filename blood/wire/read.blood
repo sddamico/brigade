@@ -81,9 +81,10 @@ pub fn Node.values<T>(node: Node, read: Node -> T fails E) -> std.BTreeMap<str, 
 pub fn Node.fields(node: Node, what: str, known: [str]) fails { Misfit } {
     let .Table { entries } = node.value else { fail node.wrong_type(what) }
     for i in 0..entries.len() {
-        let entry = entries[i].clone()
-        if is_one_of(entry.key, known) && entries.slice(0, i).any({ earlier => earlier.key == entry.key }) {
-            fail Misfit { problem: "duplicate field `${entry.key}`", at: entry.at }
+        let entry = entries[i]
+        if !is_one_of(entry.key, known) { continue }
+        for j in 0..i {
+            if entries[j].key == entry.key { fail Misfit { problem: "duplicate field `${entry.key}`", at: entry.at } }
         }
     }
 }
@@ -153,7 +154,7 @@ pub fn Node.variant(node: Node, names: [str]) -> Variant fails { Misfit } {
             Variant { name: text.clone(), node: Node { value: .Null, marks: node.marks } }
         }
         .Table { entries } if entries.len() == 1 && entries[0].key != DATE_KEY => {
-            let entry = entries[0].clone()
+            let entry = entries[0]
             if !is_one_of(entry.key, names) { fail unknown_variant(entry.key, names, entry.at) }
             Variant { name: entry.key.clone(), node: entry.node.clone() }
         }

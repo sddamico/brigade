@@ -29,12 +29,26 @@ priv fn claude_args(req: Request) -> Vec<str> {
     args
 }
 
+/// The events of the stream that say how it went: its results, its words on the account's usage and the
+/// first to name the session. The rest is the conversation, which can run to many megabytes.
+priv fn claude_events(stdout: str) -> Vec<wire.Node> {
+    let kept: Vec<wire.Node> = []
+    let has_session = false
+    for line in domain.lines_of(stdout) {
+        let .Some(event) = (try wire.parse_json(line)).ok() else { continue }
+        let kind = event.text_at(["type"])
+        let names_session = !has_session && session_id(event, "session_id") is .Some(_)
+        if names_session { has_session = true }
+        if names_session || kind == .Some("result") || kind == .Some("rate_limit_event") { kept.push(event) }
+    }
+    kept
+}
+
 /// Claude Code's stream-json, read for its final `result` event, which carries what
 /// `--output-format json` would have printed.
 priv fn claude_reply(
-    stdout: str, usage: Option<RunUsage>, now: u64, zone: Option<str>,
+    events: Vec<wire.Node>, usage: Option<RunUsage>, now: u64, zone: Option<str>,
 ) -> (Result<Reply, ParseFailure>, Option<str>) needs { Calendar } {
-    let events = json_events(stdout)
     let result: Option<wire.Node> = .None
     let i = events.len()
     while i > 0 {
@@ -135,8 +149,7 @@ priv fn claude_limit(
 }
 
 /// The last word on the account's usage in the stream.
-priv fn claude_usage(stdout: str) -> Option<RunUsage> {
-    let events = json_events(stdout)
+priv fn claude_usage(events: Vec<wire.Node>) -> Option<RunUsage> {
     let last_event: Option<wire.Node> = .None
     for event in events {
         if event.text_at(["type"]) == .Some("rate_limit_event") { last_event = .Some(event.clone()) }

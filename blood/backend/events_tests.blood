@@ -10,11 +10,11 @@ priv fn end_of(run: str, state: domain.RunStatus) -> domain.EventKind {
 
 /// Logs that `run` is done.
 priv fn finish_run(settings: Settings, run: str) needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
-    runs_finished(settings, [end_of(run, .Done)])?
+    runs_finished(settings.event_store(), [end_of(run, .Done)])?
 }
 
 priv fn logged(settings: Settings) -> Vec<domain.Event> needs { std.sys.Fs } fails { port.LogError } {
-    read_log(settings)?.log.events.clone()
+    read_log(settings.event_store())?.log.events.clone()
 }
 
 priv fn logged_ids(settings: Settings) -> Vec<u64> needs { std.sys.Fs } fails { port.LogError } {
@@ -23,7 +23,7 @@ priv fn logged_ids(settings: Settings) -> Vec<u64> needs { std.sys.Fs } fails { 
 
 /// Adds `text` to the log as something else than this brigade wrote it.
 priv fn write_to_log(settings: Settings, text: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let fd = std.sys.Fs.open(settings.event_log(), .Append)?
+    let fd = std.sys.Fs.open(settings.event_store().log(), .Append)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, text)?
 }
@@ -58,7 +58,7 @@ priv fn on(scope: domain.Scope) -> str {
 /// The data of each `limit_hit` in the log, oldest first, as the log has it.
 priv fn hits(settings: Settings) -> Vec<str> needs { std.sys.Fs } fails { port.LogError } {
     let data: Vec<str> = []
-    for line in log_text(settings)?.lines() {
+    for line in log_text(settings.event_store())?.lines() {
         if !line.contains(r#""name":"limit_hit""#) { continue }
         let .Some(halves) = (try std.text.split_once(line, r#""data":"#)).ok() else { assert false }
         data.push(halves.after[0..halves.after.len() - 1].clone())
@@ -371,7 +371,7 @@ test "a line cut inside a character loses only its own event" {
 
             set_clock(1_000 + 7 * 24 * 60 * 60)
             prune_events(settings, WEEK_SECS)?
-            assert log_text(settings)?.lines().len() == 2
+            assert log_text(settings.event_store())?.lines().len() == 2
             assert logged_ids(settings)? == [2, 3]
         })?
     }
@@ -381,19 +381,19 @@ test "a log that can't be read gets no events" {
     provide { std.sys.Host } {
         with_state({ settings =>
             finish_run(settings, "sol-00000a")?
-            let before = log_text(settings)?
+            let before = log_text(settings.event_store())?
             let _ = back_off(settings, 1_000)?
-            chmod(settings.event_log(), 0o200)?
-            let told = "can't read the event log ${settings.event_log()}: Permission denied (os error 13)"
+            chmod(settings.event_store().log(), 0o200)?
+            let told = "can't read the event log ${settings.event_store().log()}: Permission denied (os error 13)"
             let finished_b = try finish_run(settings, "sol-00000b")
             let reconciled = try reconcile(settings, built_in_roster(), 1_000, is_going)
             // A cursor of 0 would replay every event.
             let cursor = try latest_event(settings)
-            chmod(settings.event_log(), 0o600)?
+            chmod(settings.event_store().log(), 0o600)?
             assert why(finished_b.err()) == told
             assert why(reconciled.err()) == told
             assert why(cursor.err()) == told
-            assert log_text(settings)? == before
+            assert log_text(settings.event_store())? == before
         })?
     }
 }
@@ -407,7 +407,7 @@ test "nobody else can read the log" {
     provide { std.sys.Host } {
         with_state({ settings =>
             finish_run(settings, "sol-00000a")?
-            assert std.sys.Fs.stat(settings.event_log())?.mode & 0o777 == 0o600
+            assert std.sys.Fs.stat(settings.event_store().log())?.mode & 0o777 == 0o600
         })?
     }
 }
@@ -416,7 +416,7 @@ test "a run is reported finished once" {
     provide { std.sys.Host } {
         with_state({ settings =>
             finish_run(settings, "sol-00000a")?
-            runs_finished(settings, [end_of("sol-00000a", .Failed)])?
+            runs_finished(settings.event_store(), [end_of("sol-00000a", .Failed)])?
             assert logged(settings)?.map({ event => event.kind.clone() }) == [end_of("sol-00000a", .Done)]
         })?
     }
@@ -432,7 +432,7 @@ test "a finished run's line with an id or state brigade doesn't know is skipped"
                 lines.push("{\"id\":${i + 1},\"at\":1000,\"name\":\"run_finished\",\"data\":{$data}}\n")
             }
             std.sys.Fs.make_dir_all(settings.state_dir)?
-            std.sys.write_text(settings.event_log(), lines)?
+            std.sys.write_text(settings.event_store().log(), lines)?
             assert logged_ids(settings)? == [1, 4]
         })?
     }

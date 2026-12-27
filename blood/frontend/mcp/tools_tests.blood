@@ -37,7 +37,7 @@ fn refusal_of(tool: Tool, given: wire.Node) -> Option<str> {
 fn with_only(given: wire.Node, keep: |str| -> bool) -> wire.Node {
     let kept: Vec<(str, wire.Node)> = []
     for name in given.keys() {
-        if keep(name) { if given.get(name) is .Some(value) { kept.push((name.clone(), value)) } }
+        if keep(name) { if given.get(name) is .Some(value) { kept.push((name.clone(), value.to_owned())) } }
     }
     wire.Node.table(kept)
 }

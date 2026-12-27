@@ -146,15 +146,15 @@ pub fn Record.put_some<T>(mut record: Record, key: str, maybe: Option<T>, write:
     if maybe is .Some(value) { record.put(key, write(value)) }
 }
 
-pub fn Record.node(record: Record) -> Node { Node.of(.Table { entries: record.entries.clone() }) }
+pub fn Record.node(move record: Record) -> Node { Node.of(.Table { entries: record.entries }) }
 
 /// The value under `key`, if this is a table that has it. The last one counts when there are two.
-pub fn Node.get(node: Node, key: str) -> Option<Node> {
+pub fn Node.get(node: Node, key: str) -> Option<view Node> {
     let .Table { entries } = node.value else { return .None }
     let i = entries.len()
     while i > 0 {
         i -= 1
-        if entries[i].key == key { return .Some(entries[i].node.clone()) }
+        if entries[i].key == key { return .Some(entries[i].node) }
     }
     .None
 }

@@ -264,6 +264,29 @@ test "a run is listed on the route it took, and not the one before" {
     }
 }
 
+test "the unfinished runs are those of the whole list that have no outcome" {
+    provide { OnSetClock, EnvironmentOf(clean_env()), std.sys.ProcSys } {
+        with_state({ settings =>
+            let warnings: Vec<port.Warning> = []
+            set_clock(1_000)
+            let waiting = waiting_run(settings)?
+            set_clock(1_001)
+            let running = waiting_run_on(settings, [neon()])?
+            running.1.take_slot(running.1.run()?)?
+            set_clock(1_002)
+            let lost = waiting_run(settings)?
+            lost.write_pid(dead_pid()?)?
+            waiting_run(settings)?.write_outcome(said("no"), mut warnings)?
+            let damaged = waiting_run(settings)?
+            overwrite(damaged, "result.json", "{")?
+
+            let states = list_unfinished(settings).map { found => (found.dir.path.clone(), found.state.clone()) }
+            assert states == [(waiting.path, .Waiting), (running.1.path, .Running), (lost.path, .Lost)]
+            assert list_runs(settings).len() == 5
+        })?
+    }
+}
+
 test "a record from another version is reported as that, not as missing" {
     provide { std.sys.Host, EnvironmentOf(clean_env()) } {
         with_state({ settings =>
@@ -363,7 +386,7 @@ test "whoever holds a run logs the end its worker didn't, once" {
             let warnings: Vec<port.Warning> = []
             for _ in 0..2 {
                 assert run.wait(.None, { => false }, mut warnings) == .Finished(done.clone())
-                assert read_log(settings)?.log.events.len() == 1
+                assert read_log(settings.event_store())?.log.events.len() == 1
             }
         })?
     }
