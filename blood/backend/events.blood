@@ -52,8 +52,25 @@ fn log_text(store: EventStore) -> str needs { std.sys.Fs } fails { port.LogError
     }
 }
 
-fn read_log(store: EventStore) -> LogFile needs { std.sys.Fs } fails { port.LogError } {
+/// The log as it was when last read, for whoever reads it over and over: it's parsed again only once it
+/// has changed.
+pub struct LogSeen {
+    text: str,
+    file: LogFile,
+}
+
+pub fn LogSeen.nothing() -> LogSeen { LogSeen { text: "", file: parse_log("") } }
+
+fn LogSeen.reread(mut seen: LogSeen, store: EventStore) needs { std.sys.Fs } fails { port.LogError } {
     let text = log_text(store)?
+    if text == seen.text { return }
+    seen.file = parse_log(text)
+    seen.text = text
+}
+
+fn read_log(store: EventStore) -> LogFile needs { std.sys.Fs } fails { port.LogError } { parse_log(log_text(store)?) }
+
+fn parse_log(text: str) -> LogFile {
     let newest: u64 = 0
     let events: Vec<domain.Event> = []
     for each in stamped(text) {
@@ -76,21 +93,31 @@ fn with_log_locked<T>(
 }
 
 /// The newest event's id, or 0 before the first.
-pub fn latest_event(settings: Settings) -> u64 needs { std.sys.Fs } fails { port.LogError } {
-    read_log(settings.event_store())?.log.newest
+pub fn latest_event(
+    settings: Settings, mut seen: LogSeen,
+) -> u64 needs { std.sys.Fs } fails { port.LogError } {
+    seen.reread(settings.event_store())?
+    seen.file.log.newest
 }
 
 /// The log's `page` of events after `cursor`.
 pub fn events_after(
-    settings: Settings, cursor: u64, filter: Option<domain.EventName>, max: u64, max_age_secs: Option<u64>,
+    settings: Settings,
+    mut seen: LogSeen,
+    cursor: u64,
+    filter: Option<domain.EventName>,
+    max: u64,
+    max_age_secs: Option<u64>,
 ) -> domain.EventPage needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
-    read_log(settings.event_store())?.log.page(cursor, filter, max, max_age_secs, now())
+    seen.reread(settings.event_store())?
+    seen.file.log.page(cursor, filter, max, max_age_secs, now())
 }
 
 /// Appends events for what happened, leaving out a run already reported.
 fn append_events(
     store: EventStore, file: LogFile, kinds: Vec<domain.EventKind>, at: u64,
 ) needs { std.sys.Fs } fails { port.LogError } {
+    if kinds.is_empty() { return }
     let reported = std.BTreeSet.new<str>()
     for event in file.log.events {
         if event.kind is .RunFinished { run, .. } { let _ = reported.insert("$run") }
@@ -123,18 +150,18 @@ pub fn runs_finished(
 /// `limit_lifted` for each the log has that's no longer in effect, on the roster's accounts. A limit a
 /// run is probing is in effect. Returns the accounts whose state it can't read, which get no events.
 pub fn reconcile(
-    settings: Settings, roster: domain.Roster, at: u64, alive: domain.RunId -> bool,
+    settings: Settings, mut seen: LogSeen, roster: domain.Roster, at: u64, alive: domain.RunId -> bool,
 ) -> Vec<domain.UnreadableState> needs { std.sys.Fs } fails { port.LogError } {
     let store = settings.event_store()
     with_log_locked(store, { =>
-        let file = read_log(store)?
+        seen.reread(store)?
         let found = limits_in_effect(settings, roster, at, alive)
         // brigade no longer reads an account that left the roster, or one whose state it couldn't read,
         // so it can't tell whether its limit lifted, and says nothing.
-        let kinds = domain.limit_changes(file.log.events, found.limits, { account =>
+        let kinds = domain.limit_changes(seen.file.log.events, found.limits, { account =>
             roster.account(account).is_some() && !found.unreadable.any({ state => state.account == account })
         })
-        append_events(store, file, kinds, at)?
+        append_events(store, seen.file, kinds, at)?
         found.unreadable.clone()
     })?
 }

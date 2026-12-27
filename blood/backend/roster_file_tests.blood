@@ -24,6 +24,26 @@ test "a user's roster is laid over the built-in one" {
     }
 }
 
+test "a roster loaded before is loaded again once its file changes" {
+    provide { std.sys.Host } {
+        with_state({ settings =>
+            let seen = RosterSeen.nothing()
+            assert seen.load(settings)?.find_account("claude")?.max_runs is .None
+            for max_runs in [2u32, 2, 3] {
+                assert refused(settings, "[[account]]\nname = \"claude\"\nmax_runs = $max_runs\n")? == "it loads"
+                assert seen.load(settings)?.find_account("claude")?.max_runs == .Some(max_runs)
+            }
+            let why = refused(settings, "accounts")?
+            for _ in 0..2 {
+                let again = (try seen.load(settings)).err().map { move e => "$e" }
+                assert again == .Some(why.clone())
+            }
+            std.sys.Fs.remove(settings.roster_file)?
+            assert seen.load(settings)?.find_account("claude")?.max_runs is .None
+        })?
+    }
+}
+
 test "a roster that doesn't load says which file and what in it" {
     provide { std.sys.Host } {
         with_state({ settings =>

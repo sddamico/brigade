@@ -88,7 +88,8 @@ priv fn probe(settings: Settings) -> u64 needs { std.sys.Fs } fails { port.Chang
 priv fn update_log(
     settings: Settings, at: u64, alive: domain.RunId -> bool,
 ) needs { std.sys.Fs } fails { port.LogError } {
-    assert reconcile(settings, built_in_roster(), at, alive)?.is_empty()
+    let seen = LogSeen.nothing()
+    assert reconcile(settings, mut seen, built_in_roster(), at, alive)?.is_empty()
 }
 
 test "a limit isn't lifted while a run probes it" {
@@ -169,7 +170,8 @@ test "an account that left the roster logs nothing for its limits" {
             change_account(settings, "a-second-agy", { mut state =>
                 let _ = state.record_limit(.Account, "credits too low", .Some(90_000), 1_000)
             })?
-            assert reconcile(settings, with_it, 1_000, is_going)?.is_empty()
+            let seen = LogSeen.nothing()
+            assert reconcile(settings, mut seen, with_it, 1_000, is_going)?.is_empty()
             assert limits_logged(settings)? == ["a-second-agy hit"]
 
             // Its limit never lifted.
@@ -273,7 +275,8 @@ test "an unreadable account is returned without stopping others or lifting its l
                 let _ = state.record_limit(.Account, "out of usage", .Some(9_000), 1_100)
             })?
 
-            let unreadable = reconcile(settings, built_in_roster(), 1_100, is_going)?
+            let seen = LogSeen.nothing()
+            let unreadable = reconcile(settings, mut seen, built_in_roster(), 1_100, is_going)?
             let accounts = unreadable.map { state => "${state.account}" }
             assert accounts == ["claude"]
             // Whether claude's limit lifted isn't known.
@@ -312,7 +315,8 @@ test "pruning keeps the newest event, so ids keep counting up" {
             let kept = logged(settings)?.map { event => event.kind.clone() }
             assert kept == [end_of("sol-00000b", .Done)]
             finish_run(settings, "sol-00000c")?
-            assert latest_event(settings)? == 3
+            let seen = LogSeen.nothing()
+            assert latest_event(settings, mut seen)? == 3
         })?
     }
 }
@@ -326,7 +330,8 @@ test "pruning keeps the newest line, even one brigade can't read" {
             set_clock(2_000 + 8 * 24 * 60 * 60)
             prune_events(settings, WEEK_SECS)?
             finish_run(settings, "sol-00000b")?
-            assert latest_event(settings)? == 3
+            let seen = LogSeen.nothing()
+            assert latest_event(settings, mut seen)? == 3
             assert logged_ids(settings)? == [3]
         })?
     }
@@ -339,14 +344,35 @@ test "an event after a line brigade can't read takes the next id" {
             finish_run(settings, "sol-00000a")?
             write_to_log(settings, old_backoff_hit(2, 1_000))?
             // A cursor for now passes the line.
-            assert latest_event(settings)? == 2
+            let seen = LogSeen.nothing()
+            assert latest_event(settings, mut seen)? == 2
 
             finish_run(settings, "sol-00000b")?
             assert logged_ids(settings)? == [1, 3]
             // A client holding the line's id hears of the next event.
-            let page = events_after(settings, 2, .None, 10, .None)?
+            let page = events_after(settings, mut seen, 2, .None, 10, .None)?
             let ids = page.events.map { event => event.id }
             assert ids == [3]
+        })?
+    }
+}
+
+test "whoever read the log before sees what was added to it and pruned since" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Test } {
+        with_state({ settings =>
+            set_clock(1_000)
+            let seen = LogSeen.nothing()
+            assert latest_event(settings, mut seen)? == 0
+            finish_run(settings, "sol-00000a")?
+            for _ in 0..2 { assert latest_event(settings, mut seen)? == 1 }
+            finish_run(settings, "sol-00000b")?
+            let both = events_after(settings, mut seen, 0, .None, 10, .None)?
+            assert both.events.len() == 2 && !both.truncated
+
+            set_clock(1_000 + 2 * 7 * 24 * 60 * 60)
+            prune_events(settings, WEEK_SECS)?
+            let left = events_after(settings, mut seen, 0, .None, 10, .None)?
+            assert left.events.map({ event => event.id }) == [2] && left.truncated
         })?
     }
 }
@@ -386,9 +412,11 @@ test "a log that can't be read gets no events" {
             chmod(settings.event_store().log(), 0o200)?
             let told = "can't read the event log ${settings.event_store().log()}: Permission denied (os error 13)"
             let finished_b = try finish_run(settings, "sol-00000b")
-            let reconciled = try reconcile(settings, built_in_roster(), 1_000, is_going)
+            let seen = LogSeen.nothing()
+            let reconciled = try reconcile(settings, mut seen, built_in_roster(), 1_000, is_going)
             // A cursor of 0 would replay every event.
-            let cursor = try latest_event(settings)
+            let seen = LogSeen.nothing()
+            let cursor = try latest_event(settings, mut seen)
             chmod(settings.event_store().log(), 0o600)?
             assert why(finished_b.err()) == told
             assert why(reconciled.err()) == told

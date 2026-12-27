@@ -10,7 +10,8 @@ fn accounts_capacity(
 ) -> Vec<domain.AccountCapacity> needs {
     std.sys.Clock, std.sys.Fs, std.sys.ProcSys
 } fails { domain.UnreadableState } {
-    let running = running(settings)
+    let ended = EndedRuns.none_yet()
+    let running = running(settings, mut ended)
     let waiting = waiting_on(settings)?
     let at = now()
     let capacity: Vec<domain.AccountCapacity> = []
@@ -40,7 +41,8 @@ fn listed_agents(
 ) -> Vec<domain.ListedAgent> needs {
     std.sys.Clock, std.sys.Fs, std.sys.ProcSys
 } fails { domain.UnreadableState } {
-    let running = running(settings)
+    let ended = EndedRuns.none_yet()
+    let running = running(settings, mut ended)
     let at = now()
     let offers: Vec<domain.Offer> = []
     for account in roster.accounts() {

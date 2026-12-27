@@ -5,11 +5,11 @@ namespace backend
 
 /// Where the run in `dir` stands now.
 fn standing_of(
-    settings: Settings, dir: RunDir,
+    settings: Settings, mut seen: Seen, dir: RunDir,
 ) -> port.Standing needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.StandingError } {
     let state = dir.state()
     let run = dir.run() catch { e => fail port.StandingError.Run(e) }
-    let settled = settle(settings, dir, run, state)?
+    let settled = settle(settings, mut seen, dir, run, state)?
     // A worker records what became of the worktree before the outcome.
     let worktree: Option<domain.WorktreeReport> = .None
     let warning: Option<port.Warning> = .None
@@ -37,7 +37,8 @@ fn standing_at_start(
 ) -> port.Standing needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     // An account state that can't be read leaves the hold out rather than the run's id: the run has
     // started, and a caller without its id can only start it again.
-    let hold = (try will_wait_for(settings, run)).ok() ?? .None
+    let seen = Seen.nothing()
+    let hold = (try will_wait_for(settings, mut seen, run)).ok() ?? .None
     // Read after the hold, as in `settle`.
     let waits = dir.state() == .Waiting && hold is .Some(_)
     port.Standing {
@@ -56,10 +57,11 @@ fn listed_runs(
     settings: Settings, status: Option<domain.RunStatus>,
 ) -> Vec<port.Listed> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
     let listed: Vec<port.Listed> = []
-    let runs = if status is .Some(.Waiting | .Running) { list_unfinished(settings) } else { list_runs(settings) }
+    let seen = Seen.nothing()
+    let runs = if status is .Some(.Waiting | .Running) { list_unfinished(settings, mut seen.ended) } else { list_runs(settings) }
     for found in runs {
         if !is_in(found.state, status) { continue }
-        let settled = settle(settings, found.dir, found.run, found.state) catch {
+        let settled = settle(settings, mut seen, found.dir, found.run, found.state) catch {
             // It was pruned meanwhile.
             port.StandingError.Run(_) => continue
             port.StandingError.Account(unreadable) => fail unreadable
@@ -91,10 +93,10 @@ struct Settled {
 /// What holds the run in `dir` back, given its state and then its record as just read, with the state and
 /// record that are true along with it.
 fn settle(
-    settings: Settings, dir: RunDir, run: domain.Run, state: domain.RunState,
+    settings: Settings, mut seen: Seen, dir: RunDir, run: domain.Run, state: domain.RunState,
 ) -> Settled needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.StandingError } {
     if state != .Waiting { return Settled { run: run.clone(), state: state.clone(), hold: .None } }
-    let hold = try waiting_for(settings, run)
+    let hold = try waiting_for(settings, mut seen, run)
     // A worker that took its slot while the hold was read counts its run on the account, which can read as
     // the run holding itself.
     let moved_on = dir.state()

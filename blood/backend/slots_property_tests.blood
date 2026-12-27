@@ -179,9 +179,12 @@ fn check_route_choices(mut t: std.Tape) needs {
     with_state({ settings =>
         set_up_logins(settings, logins)?
         set_clock(100_000)
+        // One run's memory of its last look serves here for every run's, so it goes through more.
+        let seen = Seen.nothing()
         for choice in choices {
-            check_choice(settings, mut logins, choice)?
-            let counts = running(settings)
+            check_choice(settings, mut seen, mut logins, choice)?
+            let ended = EndedRuns.none_yet()
+            let counts = running(settings, mut ended)
             for i in 0..logins.len() {
                 let count = (counts.get_cloned(account_named(LOGINS[i])) ?? 0).to_u32()
                 assert count == logins[i].going
@@ -192,7 +195,7 @@ fn check_route_choices(mut t: std.Tape) needs {
 }
 
 fn check_choice(
-    settings: Settings, mut logins: Vec<Login>, choice: RouteChoice,
+    settings: Settings, mut seen: Seen, mut logins: Vec<Login>, choice: RouteChoice,
 ) needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { FileFault, port.OpenError, domain.UnreadableState, domain.RunError } {
     let own = choice.own.map { i => logins[i].standing(OWN) }
     let fallback = choice.fallback.map { i => logins[i].standing(FALLBACK) }
@@ -206,9 +209,9 @@ fn check_choice(
     run.wait = choice.wait
 
     // What brigade tells the caller holds the run, before its worker looks.
-    let waits_on = waiting_for(settings, run)?.map { move hold => hold.route }
-    let will_wait = will_wait_for(settings, run)? is .Some(_)
-    match look(settings, mut run, .None, dir, .None)? {
+    let waits_on = waiting_for(settings, mut seen, run)?.map { move hold => hold.route }
+    let will_wait = will_wait_for(settings, mut seen, run)? is .Some(_)
+    match look(settings, mut seen, mut run, .None, dir, .None)? {
         .Free(took) => {
             assert should_take(own, fallback) == .Some(took)
             assert run.current == took

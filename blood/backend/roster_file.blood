@@ -3,9 +3,33 @@ namespace backend
 
 /// The built-in roster with the user's laid over it. A missing user roster is not an error.
 pub fn load_roster(settings: Settings) -> domain.Roster needs { std.sys.Fs } fails { port.LoadError } {
+    let seen = RosterSeen.nothing()
+    seen.load(settings)?
+}
+
+/// The roster as it was when last loaded, for whoever loads it over and over: it's built again only once
+/// the user's file has changed.
+pub struct RosterSeen {
+    last: Option<Loaded>,
+}
+
+/// A roster, and what the user's file said then, if there was one.
+struct Loaded {
+    text: Option<str>,
+    roster: domain.Roster,
+}
+
+pub fn RosterSeen.nothing() -> RosterSeen { RosterSeen { last: .None } }
+
+pub fn RosterSeen.load(
+    mut seen: RosterSeen, settings: Settings,
+) -> domain.Roster needs { std.sys.Fs } fails { port.LoadError } {
     let text = text_in(settings.roster_file) catch { e => fail port.LoadError.Read(e) }
-    let user = text.map { move text => stored.UserRoster { path: settings.roster_file.clone(), text } }
-    roster_of(user)?
+    if seen.last is .Some(last) { if last.text == text { return last.roster.clone() } }
+    let user = text.clone().map { move text => stored.UserRoster { path: settings.roster_file.clone(), text } }
+    let roster = roster_of(user)?
+    seen.last = .Some(Loaded { text, roster: roster.clone() })
+    roster
 }
 
 /// The built-in roster alone. The tests read it, so one that doesn't load never ships.

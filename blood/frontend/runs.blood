@@ -142,6 +142,7 @@ fn wait_in_foreground(
             break
         }
         if watch.look() { break }
+        if state != .Waiting { continue }
         // What holds it is said for information alone, so a look that fails waits for the next.
         if (try port.Runs.standing(run)).ok() is .Some(standing) {
             let line = waiting_text(standing.run, standing.hold) ?? said

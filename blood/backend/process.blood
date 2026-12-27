@@ -427,12 +427,20 @@ fn release_trap(move trap: port.SignalTrap) needs { std.sys.Signals } {
 
 const LINEAGE_DEPTH: u64 = 3
 
-fn lineage_of_self() -> port.Lineage needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
-    let parents = parents()?
+fn lineage_of_self() -> port.Lineage needs {
+    Native, std.sys.Fs, std.sys.ProcSys, std.sys.Process
+} fails { port.Unlisted } {
     let links: Vec<(i32, i32)> = []
     let pid = std.sys.Process.pid().to_i32()
     while links.len() < LINEAGE_DEPTH {
-        let ppid = parents.get_cloned(pid) ?? 0
+        let ppid = parent_of(pid) catch {
+            // What's above a process the system hides, as another user's can be, isn't known. The links
+            // below it still tell when they break.
+            unlisted => {
+                if links.is_empty() { fail unlisted }
+                break
+            }
+        } ?? 0
         if ppid <= 1 { break }
         links.push((pid, ppid))
         pid = ppid
@@ -440,15 +448,43 @@ fn lineage_of_self() -> port.Lineage needs { std.sys.Clock, std.sys.Process } fa
     port.Lineage { links }
 }
 
-fn is_broken(lineage: port.Lineage) -> bool needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
-    let parents = parents()?
-    lineage.links.any { link => parents.get_cloned(link.0) != .Some(link.1) }
+/// Looks from this process up, so a link is looked at only while the ones below it hold.
+fn is_broken(lineage: port.Lineage) -> bool needs { Native, std.sys.Fs, std.sys.ProcSys } fails { port.Unlisted } {
+    for link in lineage.links { if parent_of(link.0)? != .Some(link.1) { return true } }
+    false
 }
 
-fn parents() -> std.BTreeMap<i32, i32> needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
-    let parents = std.BTreeMap.new<i32, i32>()
-    for row in process_table()? { parents.insert(row.pid, row.ppid) }
-    parents
+/// The parent of the process `pid`, or None when there's no such process. The system is asked for this
+/// one alone: a waiter looks every 2 seconds for as long as its run lasts, and `ps` reads every process.
+fn parent_of(pid: i32) -> Option<i32> needs { Native, std.sys.Fs, std.sys.ProcSys } fails { port.Unlisted } {
+    let parent = if std.os.target() is .MacOs { parent_in_kernel(pid) } else { parent_in_proc(pid) }
+    if parent is .None && is_alive(pid) { fail port.Unlisted { why: "can't look up the parent of process $pid" } }
+    parent
+}
+
+fn parent_in_proc(pid: i32) -> Option<i32> needs { std.sys.Fs } {
+    parent_in_stat(std.text.from_utf8_lossy((try std.sys.Fs.read("/proc/$pid/stat")).ok()?))
+}
+
+/// The parent in the text of a process's `stat` file: `<pid> (<name>) <state> <parent> …`. A name can have
+/// anything in it, parentheses and spaces too.
+fn parent_in_stat(stat: str) -> Option<i32> {
+    let after_name = (try std.text.rsplit_once(stat, ")")).ok()?.after
+    (try std.num.parse_i32(after_name.trim().split(" ").get_cloned(1)?)).ok()
+}
+
+/// macOS's `struct proc_bsdshortinfo`, which it gives of any user's process, and where in it the parent is.
+const PROC_PIDT_SHORTBSDINFO: i32 = 13
+/// Has it look among the processes that exited and whose parent hasn't noticed too.
+const WITH_ZOMBIES: u64 = 1
+const SHORTBSDINFO_SIZE: u64 = 64
+const SHORTBSDINFO_PARENT: u64 = 4
+
+fn parent_in_kernel(pid: i32) -> Option<i32> needs { Native } {
+    let info = Vec.filled<u8>(SHORTBSDINFO_SIZE, 0)
+    let read = Native.proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, WITH_ZOMBIES, mut info, SHORTBSDINFO_SIZE.to_i32())
+    if read != SHORTBSDINFO_SIZE.to_i32() { return .None }
+    .Some(std.bytes.load_u32_le(info, SHORTBSDINFO_PARENT).to_i32())
 }
 
 struct Row {

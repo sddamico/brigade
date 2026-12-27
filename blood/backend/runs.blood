@@ -244,8 +244,10 @@ fn RunDir.finish_worktree(
     }
 }
 
+/// The lease says when it was renewed to the second, so one renewed this second is left as it is.
 fn RunDir.renew_lease(dir: RunDir) needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
-    write_atomic(dir.file("lease"), "${now()}")?
+    let now = now()
+    if dir.lease_renewed() != .Some(now) { write_atomic(dir.file("lease"), "$now")? }
 }
 
 /// Whether nobody renewed the lease for longer than `lease_secs`. One renewed "in the future", after
@@ -622,10 +624,10 @@ fn finished(run: domain.Run, outcome: domain.Outcome) -> domain.EventKind {
 
 /// How many runs are running on each account, each on its current route.
 fn running(
-    settings: Settings,
+    settings: Settings, mut ended: EndedRuns,
 ) -> std.BTreeMap<domain.AccountName, u64> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let running = std.BTreeMap.new<domain.AccountName, u64>()
-    for found in list_unfinished(settings) {
+    for found in list_unfinished(settings, mut ended) {
         if found.state != .Running { continue }
         let account = found.run.route().account
         let others = running.get_cloned(account) ?? 0
@@ -673,8 +675,34 @@ fn list_runs(settings: Settings) -> Vec<FoundRun> needs { std.sys.Clock, std.sys
 /// Those of `list_runs` that had no outcome when it looked, for a caller that goes by their state, since
 /// one may have ended meanwhile. An outcome that can't be read ends a run too, so whether the file is
 /// there tells, and brigade needn't read every run it keeps.
-fn list_unfinished(settings: Settings) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
-    read_runs(run_dirs(settings).filter { dir => !is_there(dir.file("result.json")) })
+fn list_unfinished(
+    settings: Settings, mut ended: EndedRuns,
+) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    read_runs(ended.leave_out(run_dirs(settings)))
+}
+
+/// The runs that had an outcome at the last look, for whoever looks over and over: a run that has one
+/// keeps it, so it isn't looked for again.
+struct EndedRuns {
+    paths: Set<str>,
+}
+
+fn EndedRuns.none_yet() -> EndedRuns { EndedRuns { paths: Set.new<str>() } }
+
+/// Those of `dirs` whose runs have no outcome.
+fn EndedRuns.leave_out(mut ended: EndedRuns, dirs: Vec<RunDir>) -> Vec<RunDir> needs { std.sys.Fs } {
+    let unfinished: Vec<RunDir> = []
+    // Made anew, so that a run that was pruned is forgotten.
+    let paths = Set.new<str>()
+    for dir in dirs {
+        if ended.paths.contains(dir.path) || is_there(dir.file("result.json")) {
+            let _ = paths.insert(dir.path.clone())
+        } else {
+            unfinished.push(dir.clone())
+        }
+    }
+    ended.paths = paths
+    unfinished
 }
 
 fn read_runs(dirs: Vec<RunDir>) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
@@ -764,7 +792,8 @@ fn InUse.has(in_use: InUse, worktree: str) -> bool {
 fn reap_every_lost_run(
     settings: Settings, mut warnings: Vec<port.Warning>,
 ) needs { Machine } {
-    for found in list_unfinished(settings) {
+    let ended = EndedRuns.none_yet()
+    for found in list_unfinished(settings, mut ended) {
         // One that can't be reaped stays lost, and the next start tries again.
         if found.state == .Lost { let _ = (try found.dir.reap_lost(mut warnings)).is_ok() }
     }

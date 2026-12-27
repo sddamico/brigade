@@ -171,17 +171,32 @@ fn a_foreground_run_killed_outright_is_cancelled_once_its_lease_lapses() {
 
 #[test]
 fn a_waiter_whose_caller_was_killed_stops_holding_the_run() {
+    // A stand-in for a forwarder's shell: it waits on the run, then is killed
+    // outright, leaving its `brigade wait` orphaned.
+    a_waiter_stops_once_killed(r#""$BRIGADE" wait "$RUN" > /dev/null 2>&1 & echo $! > "$WAITER_PID"; wait"#);
+}
+
+/// As when a host is killed that runs its commands through a process of its
+/// own: the shell the waiter was started by lives on, with another parent.
+#[test]
+fn a_waiter_whose_shell_outlives_its_killed_caller_stops_holding_the_run() {
+    a_waiter_stops_once_killed(
+        r#"sh -c '"$BRIGADE" wait "$RUN" > /dev/null 2>&1 & echo $! > "$WAITER_PID"; wait' & wait"#,
+    );
+}
+
+/// Has a shell run `script`, which starts a `brigade wait` for a run, and kills
+/// that shell.
+fn a_waiter_stops_once_killed(script: &str) {
     let sandbox = Sandbox::new();
     let id = detach_with(&sandbox, &["neon", "job"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
     let harness = sandbox.harness_pid("agy");
 
-    // A stand-in for a forwarder's shell: it waits on the run, then is killed
-    // outright, leaving its `brigade wait` orphaned.
     let waiter_pid = sandbox.root().join("waiter.pid");
     let mut caller = sandbox
         .process("sh")
         .arg("-c")
-        .arg(r#""$BRIGADE" wait "$RUN" > /dev/null 2>&1 & echo $! > "$WAITER_PID"; wait"#)
+        .arg(script)
         .env("BRIGADE", brigade())
         .env("RUN", &id)
         .env("WAITER_PID", &waiter_pid)

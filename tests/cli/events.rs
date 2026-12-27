@@ -301,6 +301,39 @@ fn events_go_on_after_a_log_line_cut_inside_a_character() {
     assert_eq!(events[0]["data"]["run"], started["run"]["id"], "{next}");
 }
 
+/// Whoever writes to the log has its lock, for as long as pruning takes.
+#[test]
+fn a_poll_is_answered_while_a_next_event_waits_for_the_logs_lock() {
+    let sandbox = Sandbox::new();
+    assert!(sandbox.brigade(&["run", "sol", "go"]).status.success());
+    let lock = fs::File::open(sandbox.root().join("state/brigade/events.lock")).unwrap();
+    let mut mcp = Mcp::start(sandbox.command(&[]));
+
+    lock.lock().unwrap();
+    let waiting = mcp.ask(
+        "tools/call",
+        serde_json::json!({ "name": "next_event", "arguments": { "cursor": "0" } }),
+    );
+    // The two are answered at once, so more than one poll finds the other waiting.
+    for _ in 0..50 {
+        let polled = mcp.request(
+            "events/poll",
+            serde_json::json!({ "name": "run_finished", "cursor": null }),
+        );
+        assert_eq!(polled["result"]["cursor"], "1", "{polled}");
+    }
+    assert!(
+        mcp.next(Duration::ZERO, |m| m["id"] == waiting).is_none(),
+        "it didn't wait for the lock"
+    );
+    lock.unlock().unwrap();
+    let next = mcp
+        .next(SOON, |m| m["id"] == waiting)
+        .expect("no reply once the lock is free");
+    let (next, _) = Mcp::tool_result(&next);
+    assert_eq!(next["events"][0]["name"], "run_finished", "{next}");
+}
+
 #[test]
 fn a_run_starts_while_the_event_log_cant_be_read_and_next_event_says_why() {
     let sandbox = Sandbox::new();

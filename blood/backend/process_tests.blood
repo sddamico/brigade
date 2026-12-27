@@ -247,13 +247,41 @@ test "a program is stopped with what it started in a session of its own" {
 }
 
 test "a lineage is broken once a link of it isn't there" {
-    provide { std.sys.Host } {
+    provide { Native, std.sys.Host, std.sys.ProcSys } {
         let lineage = lineage_of_self()?
         assert !is_broken(lineage)?
         assert !lineage.links.is_empty()
         let moved = port.Lineage { links: [(std.sys.Process.pid().to_i32(), std.i32.MAX)] }
         assert is_broken(moved)?
     }
+}
+
+test "a lineage ends below a process the system hides" {
+    // macOS tells of every process.
+    if std.os.target() is .MacOs { return }
+    provide { Native, std.sys.Host, std.sys.ProcSys } {
+        let whole = lineage_of_self()?
+        let (pid, parent) = whole.links[0]
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/proc/$pid")?
+            std.sys.write_text("/proc/$pid/stat", "$pid (test) S $parent 1 1 0")?
+            let known = lineage_of_self()?
+            assert known.links == [(pid, parent)]
+            assert !is_broken(known)?
+
+            std.sys.write_text("/proc/$pid/stat", "$pid (test) S 1 1 1 0")?
+            assert is_broken(known)?
+            std.sys.Fs.remove("/proc/$pid/stat")?
+            assert (try lineage_of_self()).is_err()
+        }
+    }
+}
+
+test "a process's parent is found whatever its name" {
+    for name in ["sh", "tmux: server", "a) R 7", "(sd-pam)", ""] {
+        assert parent_in_stat("4242 ($name) S 4200 4242 4200 34816 5000 4194304 0") == .Some(4200)
+    }
+    for cut in ["", "4242 (sh", "4242 (sh) S", "4242 (sh) S x"] { assert parent_in_stat(cut) is .None }
 }
 
 test "a trap tells the latest signal that arrived, again and again" {

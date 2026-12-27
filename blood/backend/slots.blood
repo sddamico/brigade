@@ -21,14 +21,22 @@ enum Slot {
     Ended(domain.Outcome),
 }
 
+/// What one look at the routes leaves the next with nothing to read again of.
+struct Seen {
+    roster: RosterSeen,
+    ended: EndedRuns,
+}
+
+fn Seen.nothing() -> Seen { Seen { roster: RosterSeen.nothing(), ended: EndedRuns.none_yet() } }
+
 /// What the roster has turned off of each of the run's routes. A run keeps the routes it was planned
 /// with, so one the user turns off while the run waits stops being one it can take; a route that only
 /// changed is still taken as planned. A roster that doesn't load, as while the user is editing it,
 /// turns nothing off.
 fn turned_off(
-    settings: Settings, routes: Vec<domain.RunRoute>,
+    settings: Settings, mut seen: RosterSeen, routes: Vec<domain.RunRoute>,
 ) -> Vec<Option<domain.TurnOff>> needs { std.sys.Fs } {
-    match try load_roster(settings) {
+    match try seen.load(settings) {
         .Ok(roster) => routes.map { route => roster.turned_off_on(route.account, route.agent) }
         .Err(_) => routes.map { _ => .None }
     }
@@ -37,9 +45,9 @@ fn turned_off(
 /// What a waiting run waits on now, by the rule its worker looks by; None when its worker's next look
 /// takes a free route, or ends the run because every route is limited and it won't wait them out.
 fn waiting_for(
-    settings: Settings, run: domain.Run,
+    settings: Settings, mut seen: Seen, run: domain.Run,
 ) -> Option<port.Hold> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
-    let .Some(holding) = holding_now(settings, run)? else { return .None }
+    let .Some(holding) = holding_now(settings, mut seen, run)? else { return .None }
     let is_held = match holding {
         .Slot { .. } | .TurnedOff(_) => true
         .Limits(_) => run.wait
@@ -50,20 +58,20 @@ fn waiting_for(
 /// What a run that hasn't taken a slot yet will wait on: None when a route is free, and also when
 /// every route is limited and the run won't wait them out, since its worker then ends it as limited.
 fn will_wait_for(
-    settings: Settings, run: domain.Run,
+    settings: Settings, mut seen: Seen, run: domain.Run,
 ) -> Option<port.Hold> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
-    let .Some(holding) = holding_now(settings, run)? else { return .None }
+    let .Some(holding) = holding_now(settings, mut seen, run)? else { return .None }
     if holding.waits(run.wait) { .Some(hold_of(run, holding)) } else { .None }
 }
 
 fn holding_now(
-    settings: Settings, run: domain.Run,
+    settings: Settings, mut seen: Seen, run: domain.Run,
 ) -> Option<domain.Holding> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
-    let off = turned_off(settings, run.routes)
+    let off = turned_off(settings, mut seen.roster, run.routes)
     let looked = domain.look_over(run.own_routes(), run.routes.len(), { route, _looked =>
         if off[route] is .Some(by) { return .Some(domain.Held.TurnedOff(by.clone())) }
         let state = load_account(settings, run.routes[route].account)?
-        domain.Held.of(availability(settings, run, route, state, now()))
+        domain.Held.of(availability(settings, mut seen.ended, run, route, state, now()))
     })?
     match looked {
         .Free(_) => .None
@@ -87,6 +95,7 @@ fn take_slot(
     stopped: || -> Option<domain.CancelReason>,
 ) -> Slot needs { Calendar, Machine, WorkerLog } {
     let started = std.sys.Clock.now()
+    let seen = Seen.nothing()
     let last_look: Option<u64> = .None
     // What held each route at the last look, once the run has waited.
     let last: Option<Vec<domain.Held>> = .None
@@ -101,7 +110,7 @@ fn take_slot(
         }
         let secs = (std.sys.Clock.now() - started) / SECOND
         let waited = last.clone().map { move held => WaitSoFar { held, secs } }
-        let looked = look(settings, mut run, hit, dir, waited) catch { e => return .Ended(.Failed(e)) }
+        let looked = look(settings, mut seen, mut run, hit, dir, waited) catch { e => return .Ended(.Failed(e)) }
         let .Held(held) = looked else { return .Taken }
         if given_up(run, hit, held) is .Some(slot) { return slot }
         if last is .None { WorkerLog.note("waiting: none of the run's routes has capacity") }
@@ -218,11 +227,16 @@ struct WaitSoFar {
 /// One look at the run's routes, taking a slot on the first that has capacity. `hit` is the limit the
 /// run hit on the route it's on, if it's looking again.
 fn look(
-    settings: Settings, mut run: domain.Run, hit: Option<domain.Cause>, dir: RunDir, waited: Option<WaitSoFar>,
+    settings: Settings,
+    mut seen: Seen,
+    mut run: domain.Run,
+    hit: Option<domain.Cause>,
+    dir: RunDir,
+    waited: Option<WaitSoFar>,
 ) -> domain.Look<domain.Held> needs {
     std.sys.Clock, std.sys.Fs, std.sys.ProcSys
 } fails { domain.RunError } {
-    let off = turned_off(settings, run.routes)
+    let off = turned_off(settings, mut seen.roster, run.routes)
     domain.look_over(run.own_routes(), run.routes.len(), { route, looked =>
         if off[route] is .Some(by) { return .Some(domain.Held.TurnedOff(by.clone())) }
         let taken = run.clone()
@@ -230,7 +244,7 @@ fn look(
         if waited is .Some(so_far) {
             taken.add_wait(domain.Waited { secs: so_far.secs, on: waited_on(so_far.held, route) })
         }
-        let held = claim(settings, run, route, { => try dir.take_slot(taken) })?
+        let held = claim(settings, mut seen.ended, run, route, { => try dir.take_slot(taken) })?
         if held is .None { run = taken }
         held
     })?
@@ -275,13 +289,13 @@ fn left_on_hitting(run: domain.Run, cause: domain.Cause) -> domain.LeftBehind {
 
 /// `routes[route]`'s availability to the run, given its account's state.
 fn availability(
-    settings: Settings, run: domain.Run, route: u64, state: domain.AccountState, at: u64,
+    settings: Settings, mut ended: EndedRuns, run: domain.Run, route: u64, state: domain.AccountState, at: u64,
 ) -> domain.Availability needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let on = run.routes[route].clone()
     state.availability(
         run.model_meant_on(route),
         .Some(run.id.clone()),
-        { => running(settings).get_cloned(on.account) ?? 0 },
+        { => running(settings, mut ended).get_cloned(on.account) ?? 0 },
         on.max_runs,
         at,
         { id => is_run_going(settings, id) },
@@ -293,13 +307,13 @@ fn availability(
 /// the route that ran out, and `taking` moves it to the route and takes the slot, still in that update,
 /// so a run counting the account's runs next sees this one on it.
 fn claim(
-    settings: Settings, run: domain.Run, route: u64, taking: || -> Result<(), FileFault>,
+    settings: Settings, mut ended: EndedRuns, run: domain.Run, route: u64, taking: || -> Result<(), FileFault>,
 ) -> Option<domain.Held> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.RunError } {
     let at = now()
     let claimed: Update<Result<Option<domain.Held>, FileFault>> = update_account(
         settings, run.routes[route].account,
         { mut state =>
-            let held = domain.Held.of(availability(settings, run, route, state, at))
+            let held = domain.Held.of(availability(settings, mut ended, run, route, state, at))
             if held is .Some(_) { return .Ok(held) }
             state.claim_probe(run.model_meant_on(route), run.id, at)
             match taking() {

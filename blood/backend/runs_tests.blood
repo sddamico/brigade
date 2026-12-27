@@ -291,9 +291,17 @@ test "the unfinished runs are those of the whole list that have no outcome" {
             let damaged = waiting_run(settings)?
             overwrite(damaged, "result.json", "{")?
 
-            let states = list_unfinished(settings).map { found => (found.dir.path.clone(), found.state.clone()) }
-            assert states == [(waiting.path, .Waiting), (running.1.path, .Running), (lost.path, .Lost)]
+            let ended = EndedRuns.none_yet()
+            for _ in 0..2 {
+                let states = list_unfinished(settings, mut ended).map { found => (found.dir.path.clone(), found.state.clone()) }
+                assert states == [(waiting.path.clone(), .Waiting), (running.1.path.clone(), .Running), (lost.path.clone(), .Lost)]
+            }
             assert list_runs(settings).len() == 5
+
+            // One that ends between two looks is left out of the second.
+            running.1.write_outcome(said("no"), mut warnings)?
+            let paths = list_unfinished(settings, mut ended).map { found => found.dir.path.clone() }
+            assert paths == [waiting.path, lost.path]
         })?
     }
 }
@@ -412,6 +420,23 @@ test "a run that's still going is given back once the wait is over" {
             assert run.wait(.Some(10), { => false }, mut warnings) == .Waiting
             assert (std.sys.Clock.now() - from) / SECOND == 10
             assert run.wait(.None, { => true }, mut warnings) == .Waiting
+        })?
+    }
+}
+
+test "a run that's waited on has its lease renewed every second" {
+    provide { OnSetClock, EnvironmentOf(clean_env()), std.sys.ProcSys } {
+        with_state({ settings =>
+            set_clock(1_000)
+            let run = waiting_run(settings)?
+            let warnings: Vec<port.Warning> = []
+            let found: Vec<u64> = []
+            let looked = run.wait(.Some(3), { =>
+                if run.lease_renewed() is .Some(at) { if !found.contains(at) { found.push(at) } }
+                false
+            }, mut warnings)
+            assert looked == .Waiting
+            assert found == [1_000, 1_001, 1_002, 1_003]
         })?
     }
 }

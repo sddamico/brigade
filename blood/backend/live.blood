@@ -9,6 +9,7 @@ pub layer SystemClock: port.Clock needs { Calendar, std.sys.Clock } {
 }
 
 pub layer RunsOnDisk(settings: Settings): port.Runs needs { Calendar, Machine } {
+    let seen: std.sync.Shared<std.sync.Mutex<Seen>> = std.sync.Shared.new_mutex<Seen>(Seen.nothing())
     fn plan(roster: domain.Roster, request: port.RunRequest) -> port.NewRun fails { port.PlanError } {
         plan_run(settings, roster, request)?
     }
@@ -39,7 +40,10 @@ pub layer RunsOnDisk(settings: Settings): port.Runs needs { Calendar, Machine } 
     }
     fn standing(id: domain.RunId) -> port.Standing fails { port.StandingError } {
         let opened = open_run(settings, id) catch { e => fail port.StandingError.Run(e) }
-        standing_of(settings, opened.1)?
+        let standing: Result<port.Standing, port.StandingError> = seen.with_mutex({ mut seen =>
+            try standing_of(settings, mut seen, opened.1)
+        })
+        standing?
     }
     fn listed(status: Option<domain.RunStatus>) -> Vec<port.Listed> fails { domain.UnreadableState } {
         listed_runs(settings, status)?
@@ -65,7 +69,11 @@ pub layer WorkerOfRun(settings: Settings): port.Worker needs {
 }
 
 pub layer AccountsOnDisk(settings: Settings): port.Accounts needs { Calendar, Machine, std.tasks.Tasks } {
-    fn roster() -> domain.Roster fails { port.LoadError } { load_roster(settings)? }
+    let rosters: std.sync.Shared<std.sync.Mutex<RosterSeen>> = std.sync.Shared.new_mutex<RosterSeen>(RosterSeen.nothing())
+    fn roster() -> domain.Roster fails { port.LoadError } {
+        let loaded: Result<domain.Roster, port.LoadError> = rosters.with_mutex({ mut seen => try seen.load(settings) })
+        loaded?
+    }
     fn built_in_roster() -> domain.Roster { built_in_roster() }
     fn capacity(roster: domain.Roster) -> Vec<domain.AccountCapacity> fails { domain.UnreadableState } {
         accounts_capacity(settings, roster)?
@@ -80,14 +88,26 @@ pub layer AccountsOnDisk(settings: Settings): port.Accounts needs { Calendar, Ma
 }
 
 pub layer EventsOnDisk(settings: Settings): port.Events needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    // Reconciling waits for whoever has the log's lock, which reading doesn't, so each remembers for itself.
+    let reconciled: std.sync.Shared<std.sync.Mutex<LogSeen>> = std.sync.Shared.new_mutex<LogSeen>(LogSeen.nothing())
+    let read: std.sync.Shared<std.sync.Mutex<LogSeen>> = std.sync.Shared.new_mutex<LogSeen>(LogSeen.nothing())
     fn reconcile(roster: domain.Roster) -> Vec<domain.UnreadableState> fails { port.LogError } {
-        reconcile(settings, roster, now(), { id => is_run_going(settings, id) })?
+        let unreadable: Result<Vec<domain.UnreadableState>, port.LogError> = reconciled.with_mutex({ mut seen =>
+            try reconcile(settings, mut seen, roster, now(), { id => is_run_going(settings, id) })
+        })
+        unreadable?
     }
-    fn latest() -> u64 fails { port.LogError } { latest_event(settings)? }
+    fn latest() -> u64 fails { port.LogError } {
+        let latest: Result<u64, port.LogError> = read.with_mutex({ mut seen => try latest_event(settings, mut seen) })
+        latest?
+    }
     fn after(
         cursor: u64, named: Option<domain.EventName>, max: u64, max_age_secs: Option<u64>,
     ) -> domain.EventPage fails { port.LogError } {
-        events_after(settings, cursor, named, max, max_age_secs)?
+        let page: Result<domain.EventPage, port.LogError> = read.with_mutex({ mut seen =>
+            try events_after(settings, mut seen, cursor, named, max, max_age_secs)
+        })
+        page?
     }
 }
 
@@ -97,7 +117,7 @@ pub layer InstallerOnDisk(settings: Settings): port.Installer needs { std.sys.Fs
     }
 }
 
-pub layer CallerOfProcess: port.Caller needs { Machine, std.sys.Signals } {
+pub layer CallerOfProcess: port.Caller needs { Machine, Native, std.sys.Signals } {
     fn cwd() -> str fails { port.NoCwd } {
         std.sys.Fs.resolve(".") catch { e => fail port.NoCwd { why: port.in_words(e) } }
     }

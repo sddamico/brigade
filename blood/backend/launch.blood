@@ -6,6 +6,8 @@ pub extern service Native {
     fn prctl(option: i32, signal: u64) -> i32 fails { std.os.Errno } = "prctl";
     @target(os = "linux")
     fn parent() -> i32 = "getppid";
+    @target(os = "macos")
+    fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, @ptr mut into: [u8], size: i32) -> i32 = "proc_pidinfo";
 }
 
 const PR_SET_PDEATHSIG: i32 = 1

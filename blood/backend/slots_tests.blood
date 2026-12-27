@@ -6,7 +6,8 @@ fn claim_first_route(
     settings: Settings, dir: RunDir,
 ) -> Option<domain.Held> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.RunError, port.OpenError } {
     let run = dir.run()?
-    claim(settings, run, 0, { => try dir.take_slot(run) })?
+    let ended = EndedRuns.none_yet()
+    claim(settings, mut ended, run, 0, { => try dir.take_slot(run) })?
 }
 
 /// Records a backoff limit on the route's model now, as a run that hit it does, and returns when it runs
@@ -52,7 +53,8 @@ fn both_look_at_the_last_slot(
     }
     let took = std.tasks.par_map(looking, { dir =>
         let .Some(run) = (try dir.run()).ok() else { return false }
-        (try look(settings, mut run, .None, dir, .None)).ok() is .Some(.Free(_))
+        let seen = Seen.nothing()
+        (try look(settings, mut seen, mut run, .None, dir, .None)).ok() is .Some(.Free(_))
     })
     took.filter { each => each }.len()
 }
@@ -63,6 +65,31 @@ test "runs looking at an account's last slot at once take it once" {
             let took = with_state({ settings => both_look_at_the_last_slot(settings)? })?
             assert took == 1
         }
+    }
+}
+
+test "a run that has looked before sees what changed since" {
+    provide { OnSetClock, std.sys.ProcSys } {
+        with_state({ settings =>
+            let seen = Seen.nothing()
+            let going = waiting_run_on(settings, [one_at_a_time("agy")])?.1
+            going.take_slot(going.run()?)?
+            let (_, dir) = waiting_run_on(settings, [one_at_a_time("agy")])?
+            let run = dir.run()?
+            for _ in 0..2 {
+                let looked = look(settings, mut seen, mut run, .None, dir, .None)?
+                assert looked == domain.Look.Held([domain.Held.Full { max_runs: 1 }])
+            }
+
+            overwrite(going, "result.json", "{")?
+            std.sys.Fs.make_dir_all(std.path.parent(settings.roster_file)?)?
+            std.sys.write_text(settings.roster_file, "[[account]]\nname = \"agy\"\nenabled = false\n")?
+            let .Held(held) = look(settings, mut seen, mut run, .None, dir, .None)? else { assert false }
+            assert held[0] is .TurnedOff(_)
+
+            std.sys.Fs.remove(settings.roster_file)?
+            assert look(settings, mut seen, mut run, .None, dir, .None)? is .Free(_)
+        })?
     }
 }
 

@@ -100,7 +100,7 @@ test "a waiting run stands with the route holding it" {
             let _ = hit_limit(settings, "limited", .Account, 2_000)?
             let (id, run) = waiting_run_on(settings, [neon_on("limited"), neon_on("full")])?
 
-            let standing = standing_of(settings, run)?
+            let standing = looked_at(settings, run)?
             assert stands(standing) == (domain.RunState.Waiting, .Some(domain.Held.Full { max_runs: 1 }))
             let .Some(hold) = standing.hold else { assert false }
             assert hold.route.account == account_named("full")
@@ -117,7 +117,7 @@ test "a run that takes its slot meanwhile doesn't hold itself" {
             with_state({ settings =>
                 let read = waiting_run_on(settings, [neon_on("only")])?.1
                 Meanwhile.worker_does(read, .TakeSlot { route: 0 }, 1)
-                assert stands(standing_of(settings, read)?) == (domain.RunState.Running, .None)
+                assert stands(looked_at(settings, read)?) == (domain.RunState.Running, .None)
                 let just_started = waiting_run_on(settings, [neon_on("other")])?.1
                 Meanwhile.worker_does(just_started, .TakeSlot { route: 0 }, 1)
                 let standing = standing_at_start(settings, just_started.run()?, just_started)
@@ -138,7 +138,7 @@ test "a run that gives up its slot meanwhile doesn't hold itself" {
                 // Whatever looked at what holds it would by then have found its first account full, with the run
                 // itself.
                 Meanwhile.worker_does(run, .GiveUpSlot, 2)
-                assert standing_of(settings, run)?.hold is .None
+                assert looked_at(settings, run)?.hold is .None
             })?
         }
     }
@@ -151,7 +151,7 @@ test "a run that takes another route meanwhile is shown on that one" {
             with_state({ settings =>
                 let run = waiting_run_on(settings, [neon_on("first"), neon_on("second")])?.1
                 Meanwhile.worker_does(run, .TakeSlot { route: 1 }, 1)
-                let standing = standing_of(settings, run)?
+                let standing = looked_at(settings, run)?
                 assert standing.state == .Running
                 assert standing.run.route().account == account_named("second")
             })?
@@ -168,7 +168,7 @@ test "a run that ends meanwhile stands finished with what became of its worktree
                 let report = domain.WorktreeReport { worktree: .Removed, agent_branch: .None, checkout_changed: .None }
                 let outcome = domain.Outcome.Failed(.NeverStarted)
                 Meanwhile.worker_does(run, .End(outcome.clone(), report.clone()), 1)
-                let standing = standing_of(settings, run)?
+                let standing = looked_at(settings, run)?
                 assert standing.state == .Finished(outcome.clone())
                 assert standing.worktree == .Some(report.clone())
             })?
@@ -200,7 +200,7 @@ test "an account that can't be read only matters to a run waiting on it" {
             with_state({ settings =>
                 let run = waiting_run_on(settings, [neon_on("damaged"), neon_on("other")])?.1
                 damage(settings, "damaged")?
-                let .Some(.Account(unreadable)) = (try standing_of(settings, run)).err() else { assert false }
+                let .Some(.Account(unreadable)) = (try looked_at(settings, run)).err() else { assert false }
                 assert unreadable.account == account_named("damaged")
                 let .Some(unlisted) = (try listed_runs(settings, .None)).err() else { assert false }
                 assert unlisted.account == account_named("damaged")
@@ -211,7 +211,7 @@ test "an account that can't be read only matters to a run waiting on it" {
                 let _ = hit_limit(settings, "damaged", .Account, 2_000)?
                 damage(settings, "other")?
                 Meanwhile.worker_does(run, .TakeSlot { route: 0 }, 1)
-                assert standing_of(settings, run)?.state == .Running
+                assert looked_at(settings, run)?.state == .Running
                 assert listed_runs(settings, .None)?[0].state == .Running
             })?
         }
@@ -226,17 +226,25 @@ test "a run one model's limit ended says whether its whole account is limited to
             let warnings: Vec<port.Warning> = []
             let on_model = hit_limit(settings, "only", .Model(neon().model), 9_000)?
             run.write_outcome(.Limited(on_model), mut warnings)?
-            assert !standing_of(settings, run)?.account_limited
+            assert !looked_at(settings, run)?.account_limited
 
             let on_account = hit_limit(settings, "only", .Account, 2_000)?
-            assert standing_of(settings, run)?.account_limited
+            assert looked_at(settings, run)?.account_limited
             set_clock(2_001)
-            assert !standing_of(settings, run)?.account_limited
+            assert !looked_at(settings, run)?.account_limited
             set_clock(1_000)
 
             // The limit it hit says so itself.
             run.write_outcome(.Limited(on_account), mut warnings)?
-            assert !standing_of(settings, run)?.account_limited
+            assert !looked_at(settings, run)?.account_limited
         })?
     }
+}
+
+/// Where the run in `dir` stands, as whoever looks for the first time finds it.
+priv fn looked_at(
+    settings: Settings, dir: RunDir,
+) -> port.Standing needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.StandingError } {
+    let seen = Seen.nothing()
+    standing_of(settings, mut seen, dir)?
 }
