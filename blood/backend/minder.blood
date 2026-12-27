@@ -9,18 +9,19 @@ namespace backend
 
 const PR_SET_CHILD_SUBREAPER: i32 = 36
 
-/// Whether a run's worker has a minder on this system.
+/// Whether a run's worker has a minder on this system. Around a call that only Linux has, the system is
+/// tested for by name instead: the compiler leaves the call out elsewhere only when the `if` says so.
 fn has_minder() -> bool { std.os.target() is .Linux }
 
 /// Has the kernel make this process the parent of everything below it that loses its own, in sessions of
 /// their own too.
 fn adopt_orphans() needs { Native } fails { std.os.Errno } {
-    if has_minder() { let _ = Native.prctl(PR_SET_CHILD_SUBREAPER, 1)? }
+    if std.os.target() is .Linux { let _ = Native.prctl(PR_SET_CHILD_SUBREAPER, 1)? }
 }
 
 /// Has this process told to stop, by SIGTERM, when `minder`, its parent, dies.
 fn follow(minder: i32) needs { Native, std.sys.ProcSys, std.sys.Process } fails { std.os.Errno } {
-    if has_minder() {
+    if std.os.target() is .Linux {
         let _ = Native.prctl(PR_SET_PDEATHSIG, SIGTERM.to_u64())?
         // It may have died before this was asked for.
         if Native.parent() != minder { let _ = std.sys.ProcSys.send_signal(std.sys.Process.pid().to_i32(), SIGTERM)? }

@@ -10,6 +10,11 @@ blood pkg fetch
 blood check
 blood lint
 blood test
+# macOS's program, as far as it can be made without a Mac, which finds a call
+# that only Linux has.
+ir=$(mktemp -d)
+trap 'rm -r "$ir"' EXIT
+blood build brigade.main --emit ir --target aarch64-apple-macosx15.0 -o "$ir/brigade.ll"
 # The properties again, on more input than the few seeds each gets above.
 ../scripts/blood-properties worktrees 0:40 &
 ../scripts/blood-properties quick 0:300
