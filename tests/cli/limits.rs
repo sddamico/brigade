@@ -1749,8 +1749,8 @@ fn a_usage_read_stops_a_child_left_in_its_own_session_by_a_harness_that_exits() 
             "touch \"$HOME/listed\"\n{START_AWAY}\
              listed() {{ wc -l < \"$HOME/listed\"; }}\n\
              enough=$(($(listed) + 2))\n\
-             left=400\n\
-             while [ $(listed) -lt $enough ] && [ $left -gt 0 ]; do left=$((left - 1)); sleep 0.05; done\n\
+             end=$(($(date +%s) + 20))\n\
+             while [ $(listed) -lt $enough ] && [ $(date +%s) -lt $end ]; do sleep 0.05; done\n\
              echo 'Current week (all models): 37% used · resets Dec 2, 2am'\n"
         ),
     );
