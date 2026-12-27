@@ -100,7 +100,7 @@ test "short -h, long --help, and help subcommand match clap, including runs -h v
     assert expect_misused([]) == root
     assert expect_misused(["--"]) == root
 
-    for cmd in ["agents", "run", "wait", "cancel", "capacity", "mcp", "install-agents", "__exec"] {
+    for cmd in ["agents", "run", "wait", "cancel", "capacity", "mcp", "install-agents", "__exec", "__mind"] {
         let long_text = expect_print([cmd.clone(), "--help"])
         assert expect_print([cmd.clone(), "-h"]) == long_text
         assert expect_print(["help", cmd.clone()]) == long_text
@@ -114,10 +114,10 @@ test "short -h, long --help, and help subcommand match clap, including runs -h v
     let expected_runs_short = "List runs, oldest first\n\nUsage: brigade runs [OPTIONS]\n\nOptions:\n      --state <STATE>  Only runs in this state [possible values: waiting, running, done, failed,\n                       limited, cancelled, lost]\n      --prune          Delete every finished run's directory. Finished runs older than ${port.KEEP_RUNS_DAYS} days are\n                       deleted anyway\n      --json           Print the result as JSON\n  -h, --help           Print help (see more with '--help')\n"
     std.test.assert_eq_str("runs -h", runs_short, expected_runs_short)
 
-    // `help help` prints the help subcommand's own help, and `__exec` keeps its exact text.
+    // `help help` prints the help subcommand's own help, and `__exec` has one of its own.
     let expected_help_help = "Print this message or the help of the given subcommand(s)\n\nUsage: brigade help [COMMAND]...\n\nArguments:\n  [COMMAND]...  Print help for the subcommand(s)\n"
     std.test.assert_eq_str("help help", expect_print(["help", "help"]), expected_help_help)
-    assert expect_print(["__exec", "--help"]) == "Usage: brigade __exec <RUN>\n\nArguments:\n  <RUN>  \n\nOptions:\n  -h, --help  Print help\n"
+    assert expect_print(["__exec", "--help"]) == "Usage: brigade __exec [OPTIONS] <RUN>\n\nArguments:\n  <RUN>  \n\nOptions:\n      --minder <PID>  \n  -h, --help          Print help\n"
 
     // `help` rejects unknown subcommands, flags, and extra arguments.
     assert expect_misused(["help", "unknown"]).contains("unrecognized subcommand 'unknown'")
@@ -187,8 +187,10 @@ test "every command parses its options in both --name value and --name=value for
 
     assert read_args(["mcp"])? == .Mcp
     assert read_args(["install-agents"])? == .InstallAgents
-    assert read_args(["__exec", "neon-00000a"])? == .Execute(id.clone())
-    assert read_args(["__exec", "--", "neon-00000a"])? == .Execute(id)
+    assert read_args(["__exec", "neon-00000a"])? == .Execute { run: id.clone(), minder: .None }
+    assert read_args(["__exec", "--", "neon-00000a"])? == .Execute { run: id.clone(), minder: .None }
+    assert read_args(["__exec", "--minder", "7", "neon-00000a"])? == .Execute { run: id.clone(), minder: .Some(7) }
+    assert read_args(["__mind", "neon-00000a"])? == .Mind(id)
 
     let expected_run = RunCommand {
         agent: "sol"

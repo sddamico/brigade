@@ -41,7 +41,11 @@ fn Tree.group(root: i32) -> Tree {
 /// `root`, the processes of this tree that are still running, and the descendants of each, as `ps`
 /// sees them now. A process whose parent has exited is found only through this tree.
 pub fn Tree.relisted(tree: Tree, root: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
-    let table = process_table()?
+    tree.relisted_in(process_table()?, root)
+}
+
+/// `relisted`, of the processes `table` lists.
+fn Tree.relisted_in(tree: Tree, table: Vec<Row>, root: i32) -> Tree {
     let children = std.BTreeMap.new<i32, Vec<i32>>()
     let row_of = std.BTreeMap.new<i32, Row>()
     for row in table {
@@ -66,6 +70,29 @@ pub fn Tree.relisted(tree: Tree, root: i32) -> Tree needs { std.sys.Clock, std.s
     // The root's group always counts, even once the root has exited.
     let _ = now.groups.insert(root)
     now
+}
+
+/// Everything below the process `own` in `table`, but not `own`, and no signal to its group either, since
+/// one would stop it too.
+fn Tree.below(own: i32, table: Vec<Row>) -> Tree fails { port.Unlisted } {
+    let .Some(mine) = table.find({ row => row.pid == own }) else {
+        fail port.Unlisted { why: "ps left out the process that ran it" }
+    }
+    let tree = Tree.empty().relisted_in(table, own)
+    let _ = tree.pids.remove(own)
+    let _ = tree.groups.remove(own)
+    let _ = tree.groups.remove(mine.pgid)
+    let _ = tree.starts.remove(own)
+    tree
+}
+
+/// What the harness `pid`, this process's child, has running. Where this process is given what loses its
+/// parent, that's all there is below it.
+fn Tree.of_harness(pid: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
+    if !has_minder() { return Tree.of(pid)? }
+    let tree = Tree.below(std.sys.Process.pid().to_i32(), process_table()?)?
+    let _ = tree.groups.insert(pid)
+    tree
 }
 
 fn Tree.merge(mut tree: Tree, other: Tree) {
@@ -117,6 +144,44 @@ fn kill_listed(
     stopped
 }
 
+/// How often `kill_started` lists what's left, since a process can start another after it was listed.
+const KILL_ROUNDS: u64 = 5
+
+/// How long the processes killed in one of those rounds get to be gone.
+const KILL_WAIT: u64 = SECOND / 5
+
+/// SIGKILLs everything below this process, once `adopt_orphans` has it given whatever loses its parent,
+/// and gives what it killed. What this user may not kill is left running after `KILL_ROUNDS`.
+fn kill_started() -> std.BTreeSet<i32> needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.Unlisted } {
+    let killed = std.BTreeSet.new<i32>()
+    for _ in 0..KILL_ROUNDS {
+        // Each one's children come here as it goes, so with no child left there's nothing left at all.
+        if childless() { break }
+        let left = Tree.below(std.sys.Process.pid().to_i32(), process_table()?)?
+        // One that can't be signalled is gone already, or another user's.
+        for pid in left.pids.to_vec_cloned() {
+            if (try std.sys.ProcSys.send_signal(pid, std.sys.SIGKILL)).is_ok() { let _ = killed.insert(pid) }
+        }
+        let from = std.sys.Clock.now()
+        while !childless() && std.sys.Clock.now() - from < KILL_WAIT { std.sys.Clock.sleep(KILL_POLL) }
+    }
+    killed
+}
+
+const KILL_POLL: std.time.Duration = std.time.Duration { ns: 5_000_000 }
+
+/// Reaps every child of this process that has ended, and tells whether that was all of them.
+fn childless() -> bool needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    loop {
+        match try std.sys.ProcSys.wait(-1, mut status, WNOHANG) {
+            .Ok(0) => return false
+            .Ok(_) => {}
+            .Err(e) => if e.code != std.os.EINTR { return true }
+        }
+    }
+}
+
 /// Sends `signal` to all of it. A process that is already gone just can't be sent one.
 fn Tree.signal(tree: Tree, signal: i32) needs { std.sys.ProcSys } {
     for group in tree.groups.to_vec_cloned() { let _ = std.sys.ProcSys.kill(-group, signal) }
@@ -131,12 +196,15 @@ pub struct Stopped {
     pub unlisted: Option<port.Unlisted>,
 }
 
-/// SIGTERM to everything the harness `root` started, then SIGKILL to whatever is left after `grace`
-/// nanoseconds. `root` is this process's child, which is reaped.
-pub fn stop(root: i32, grace: u64) -> Stopped needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } {
+/// SIGTERM to everything the harness `root` started, as `listed` has it, then SIGKILL to whatever is
+/// left after `grace` nanoseconds. `root` is this process's child, which is reaped.
+pub fn stop(
+    root: i32, grace: u64, listed: || -> Result<Tree, port.Unlisted>,
+) -> Stopped needs { std.sys.Clock, std.sys.ProcSys } {
     let unlisted: Option<port.Unlisted> = .None
-    let tree = Tree.of(root) catch {
-        why => {
+    let tree = match listed() {
+        .Ok(tree) => tree
+        .Err(why) => {
             unlisted = .Some(why)
             Tree.group(root)
         }
@@ -152,8 +220,9 @@ pub fn stop(root: i32, grace: u64) -> Stopped needs { std.sys.Clock, std.sys.Pro
         std.sys.Clock.sleep(EXIT_POLL)
     }
     // Whatever the harness started while it was shutting down.
-    tree.merge(Tree.of(root) catch {
-        why => {
+    tree.merge(match listed() {
+        .Ok(late) => late
+        .Err(why) => {
             unlisted = .Some(why)
             Tree.group(root)
         }
@@ -170,6 +239,18 @@ pub fn reaped(pid: i32) -> Result<Option<std.sys.Exit>, std.os.Errno> needs { st
     let status = std.sys.SpawnStatus { value: 0 }
     try {
         if std.sys.ProcSys.wait(pid, mut status, WNOHANG)? == 0 { .None } else { .Some(std.sys.wait_exit(status.value)) }
+    }
+}
+
+/// `reaped`, for a process with no other child to wait for: it also reaps those it was given.
+fn reaped_with_orphans(pid: i32) -> Result<Option<std.sys.Exit>, std.os.Errno> needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    try {
+        loop {
+            let ended = std.sys.ProcSys.wait(-1, mut status, WNOHANG)?
+            if ended == 0 { return .Ok(.None) }
+            if ended == pid { return .Ok(.Some(std.sys.wait_exit(status.value))) }
+        }
     }
 }
 
@@ -415,7 +496,9 @@ fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Pro
     for row in table {
         if row.pid == ps_pid { if row.age is .Some(age) { since_read = took.saturating_sub(age + SECOND) } }
     }
-    table.map { row => Row { age: row.age.map { move age => age + since_read }, ..row.clone() } }
+    // It's gone by now, and its pid can be another process's by the time anything here is signalled.
+    let others = table.filter { row => row.pid != ps_pid && row.ppid != ps_pid }
+    others.map { row => Row { age: row.age.map { move age => age + since_read }, ..row.clone() } }
 }
 
 fn row_in(line: str) -> Option<Row> {

@@ -212,6 +212,33 @@ impl Sandbox {
         await_pid(&self.root().join("calls").join(cli).join("pid"))
     }
 
+    /// The process that does a run's work, once it's there.
+    pub fn worker(&self, run: &str) -> i32 {
+        let mut worker = None;
+        assert!(
+            eventually(|| {
+                let listed = Command::new("ps")
+                    .args(["-A", "-ww", "-o", "pid=,args="])
+                    .output()
+                    .unwrap();
+                worker = stdout(&listed)
+                    .lines()
+                    .find(|line| line.contains(" __exec ") && line.trim_end().ends_with(run))
+                    .and_then(|line| line.split_whitespace().next()?.parse().ok());
+                worker.is_some()
+            }),
+            "{run} has no worker"
+        );
+        worker.unwrap()
+    }
+
+    /// The parent the Blood port gives a run's worker on Linux, which is then
+    /// the process the run has the pid of.
+    pub fn minder(&self, run: &str) -> Option<i32> {
+        let started = await_pid(&self.run_dir(run).join("pid"));
+        (self.worker(run) != started).then_some(started)
+    }
+
     /// Lets the runs of `cli` that `FAKE_HOLD` keeps working finish.
     pub fn release(&self, cli: &str) {
         let log = self.root().join("calls").join(cli);

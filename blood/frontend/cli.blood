@@ -67,7 +67,8 @@ fn dispatch(command: Command) -> u8 needs { CommandServices } fails { Failed } {
         }
         .Mcp => serve_mcp()
         .InstallAgents => install_agents()?
-        .Execute(run) => execute_run(run)?
+        .Execute { run, minder } => execute_run(run, minder)?
+        .Mind(run) => mind_run(run)?
         .Launch { .. } => return EXIT_NOT_LAUNCHED
     }
     0
@@ -142,9 +143,18 @@ fn print_changes(changes: Vec<port.InstallChange>) needs { std.sys.Stdio } fails
     }
 }
 
+/// `__mind`: the parent of a run's worker on Linux.
+fn mind_run(run: domain.RunId) needs { port.Worker } fails { Failed } {
+    match try port.Worker.mind(run) {
+        .Ok(()) => {}
+        .Err(.Run(e)) => fail failed(e)
+        .Err(.Worker(why)) => fail Failed { why: "can't start the worker: $why" }
+    }
+}
+
 /// `__exec`: a run's worker.
-fn execute_run(run: domain.RunId) needs { port.Worker } fails { Failed } {
-    match try port.Worker.execute(run) {
+fn execute_run(run: domain.RunId, minder: Option<i32>) needs { port.Worker } fails { Failed } {
+    match try port.Worker.execute(run, minder) {
         .Ok(()) => {}
         .Err(.Run(e)) => fail failed(e)
         .Err(.Signals(why)) => fail Failed { why: "can't trap signals: $why" }

@@ -15,8 +15,10 @@ pub enum Command {
     Prune,
     Mcp,
     InstallAgents,
-    /// `__exec <run>`: a run's worker.
-    Execute(domain.RunId),
+    /// `__exec [--minder <pid>] <run>`: a run's worker.
+    Execute { run: domain.RunId, minder: Option<i32> },
+    /// `__mind <run>`: the parent of a run's worker on Linux.
+    Mind(domain.RunId),
     /// `__launch <worker> <fault> <path> <name> <args>`: see `cli.blood`. No option in it is brigade's.
     Launch { worker: i32, fault: str, path: str, argv: Vec<str> },
 }
@@ -48,7 +50,7 @@ priv const ROOT_USAGE: str = "Usage: brigade <COMMAND>"
 priv const TRY_HELP: str = "For more information, try '--help'."
 
 @derive(Copy, std.Eq)
-priv enum CommandKind { Agents, Run, Wait, Cancel, Capacity, Runs, Mcp, InstallAgents, Execute }
+priv enum CommandKind { Agents, Run, Wait, Cancel, Capacity, Runs, Mcp, InstallAgents, Execute, Mind }
 
 @derive(Copy, std.Eq)
 priv enum ValueKind { Flag, Text, NonEmpty, U64, Effort, RunStatus }
@@ -193,9 +195,18 @@ priv fn command_specs() -> Vec<CommandSpec> {
         CommandSpec {
             kind: .Execute
             name: "__exec"
-            usage: "Usage: brigade __exec <RUN>"
+            usage: "Usage: brigade __exec [OPTIONS] <RUN>"
             short_help: EXEC_HELP.clone()
             long_help: EXEC_HELP.clone()
+            options: [value_spec("minder", "<PID>", .U64)]
+            positionals: .RunId
+        }
+        CommandSpec {
+            kind: .Mind
+            name: "__mind"
+            usage: "Usage: brigade __mind <RUN>"
+            short_help: MIND_HELP.clone()
+            long_help: MIND_HELP.clone()
             options: []
             positionals: .RunId
         }
@@ -494,7 +505,13 @@ priv fn build_command(
         .InstallAgents => .InstallAgents
         .Execute => {
             let .Some(run) = pos_run else { fail missing_required("<RUN>", spec.usage) }
-            .Execute(run.clone())
+            // A number too big for a process's id is no parent of this one either way.
+            let minder = u64_opt(spec, vals, "minder").map { move pid => std.num.min(pid, std.i32.MAX.to_u64()).to_i32() }
+            .Execute { run: run.clone(), minder }
+        }
+        .Mind => {
+            let .Some(run) = pos_run else { fail missing_required("<RUN>", spec.usage) }
+            .Mind(run.clone())
         }
     }
 }

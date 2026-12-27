@@ -236,13 +236,13 @@ fn a_run_whose_worker_died_has_what_it_left_running_stopped() {
     )
     .id;
     let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
-    await_in_saved_tree(&sandbox, &id, detached);
-    kill_worker(&sandbox, &id);
+    await_findable(&sandbox, &id, detached);
     assert!(is_alive(detached));
+    assert_eq!(unsafe { libc::kill(sandbox.worker(&id), libc::SIGKILL) }, 0);
 
     let waited = sandbox.brigade(&["wait", &id]);
     assert!(
-        stderr(&waited).contains("brigade's worker process died before the run finished"),
+        stderr(&waited).contains("brigade's worker process died before the run finished; brigade stopped the "),
         "{}",
         stderr(&waited)
     );
@@ -252,9 +252,14 @@ fn a_run_whose_worker_died_has_what_it_left_running_stopped() {
     );
 }
 
-/// Waits until the run's worker has saved its harness's process tree with
-/// `pid` in it.
-fn await_in_saved_tree(sandbox: &Sandbox, id: &str, pid: i32) {
+/// Waits until brigade can find `pid`, which the run's harness started, without
+/// its parent: at once where the run has a minder, which is given whatever loses
+/// its parent, and otherwise when the worker has saved it in its tree.
+fn await_findable(sandbox: &Sandbox, id: &str, pid: i32) {
+    if sandbox.minder(id).is_some() {
+        await_pid(&sandbox.run_dir(id).join("harness.pid"));
+        return;
+    }
     let saved_tree = sandbox.run_dir(id).join("tree.json");
     assert!(
         eventually(|| {
@@ -277,7 +282,7 @@ fn a_harness_that_is_killed_has_what_it_started_stopped() {
     )
     .id;
     let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
-    await_in_saved_tree(&sandbox, &id, detached);
+    await_findable(&sandbox, &id, detached);
     let harness = sandbox.harness_pid("codex");
     assert_eq!(unsafe { libc::kill(harness, libc::SIGKILL) }, 0);
 
@@ -295,6 +300,71 @@ fn a_harness_that_is_killed_has_what_it_started_stopped() {
         eventually(|| !is_alive(detached)),
         "a command in its own session outlived the killed harness"
     );
+}
+
+/// A run of astra whose harness has started a process whose own parent is gone,
+/// in a session of its own, which only a run with a minder keeps track of.
+fn with_an_orphan(sandbox: &Sandbox) -> Option<(String, i32)> {
+    sandbox.stand_in(
+        "codex",
+        &format!("({START_AWAY})\necho $$ > \"$HOME/harness\"\nexec sleep 300\n"),
+    );
+    let id = detach(sandbox, &["astra", "job"]).id;
+    let harness = await_pid(&sandbox.root().join("harness"));
+    if sandbox.minder(&id).is_none() {
+        sandbox.brigade(&["cancel", &id]);
+        unsafe { libc::kill(await_pid(&sandbox.root().join("away")), libc::SIGKILL) };
+        return None;
+    }
+    Some((id, harness))
+}
+
+#[test]
+fn a_process_whose_parent_is_gone_ends_with_the_run() {
+    let ends: [fn(&Sandbox, &str, i32); 4] = [
+        |sandbox, id, _| assert!(sandbox.brigade(&["cancel", id]).status.success()),
+        |_, _, harness| assert_eq!(unsafe { libc::kill(harness, libc::SIGKILL) }, 0),
+        |sandbox, id, _| assert_eq!(unsafe { libc::kill(sandbox.worker(id), libc::SIGKILL) }, 0),
+        |sandbox, id, _| assert_eq!(unsafe { libc::kill(sandbox.minder(id).unwrap(), libc::SIGKILL) }, 0),
+    ];
+    for (ended, status) in ends.iter().zip(["cancelled", "failed", "failed", "cancelled"]) {
+        let sandbox = Sandbox::new();
+        let Some((id, harness)) = with_an_orphan(&sandbox) else {
+            return;
+        };
+        ended(&sandbox, &id, harness);
+        let view = json_of(&sandbox.brigade(&["wait", &id, "--json"]));
+        assert_eq!(view["status"], status, "{view}");
+        // Whoever sees that the run is over finds nothing of it left.
+        let away = await_pid(&sandbox.root().join("away"));
+        assert!(!is_alive(harness) && !is_alive(away), "{view}");
+    }
+}
+
+/// It records the outcome before it logs that the run ended, and can die in between.
+#[test]
+fn a_worker_that_dies_once_its_run_is_over_leaves_what_the_harness_left() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(
+        &sandbox,
+        &["astra", "job"],
+        &[(FAKE_HOLD, "1"), (FAKE_DETACHED_CHILD, "1")],
+    )
+    .id;
+    let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
+    let worker = sandbox.worker(&id);
+    let log = fs::File::create(sandbox.state().join("events.lock")).unwrap();
+    log.lock().unwrap();
+    sandbox.release("codex");
+    assert!(eventually(|| sandbox.run_dir(&id).join("result.json").exists()));
+    assert_eq!(unsafe { libc::kill(worker, libc::SIGKILL) }, 0);
+    drop(log);
+
+    assert!(sandbox.brigade(&["wait", &id]).status.success());
+    let lock = fs::File::open(sandbox.run_dir(&id).join("worker.lock")).unwrap();
+    assert!(eventually(|| lock.try_lock().is_ok()), "the run still has a process");
+    assert!(is_alive(detached), "the run was over, so it was left on purpose");
+    unsafe { libc::kill(detached, libc::SIGKILL) };
 }
 
 /// The worker lists the harness's processes every so often, and the harness can
@@ -318,7 +388,12 @@ fn a_harness_killed_just_before_its_processes_are_listed_has_what_it_started_sto
     )
     .id;
     let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
-    await_in_saved_tree(&sandbox, &id, detached);
+    if sandbox.minder(&id).is_some() {
+        // Its worker lists nothing until the harness is gone.
+        sandbox.brigade(&["cancel", &id]);
+        return;
+    }
+    await_findable(&sandbox, &id, detached);
     let harness = sandbox.harness_pid("codex");
     write_atomic(&kill_harness, harness.to_string().as_bytes()).unwrap();
     // Only the worker runs `ps` until then.
@@ -345,7 +420,7 @@ fn a_harness_that_exits_by_itself_leaves_what_it_detached() {
     )
     .id;
     let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
-    await_in_saved_tree(&sandbox, &id, detached);
+    await_findable(&sandbox, &id, detached);
 
     sandbox.release("codex");
     assert!(sandbox.brigade(&["wait", &id]).status.success());

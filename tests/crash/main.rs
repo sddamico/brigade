@@ -72,6 +72,21 @@ const WORK: Scenario = Scenario {
     },
 };
 
+/// The parent of a worker whose harness kills it, leaving a process behind.
+/// Only the Blood port's runs have one.
+const MIND: Scenario = Scenario {
+    process: "__mind",
+    prepare: |sandbox| {
+        // A reaper needs the harness's pid too.
+        let noted = format!("cat '{}'/*/harness.pid", sandbox.runs_dir().display());
+        let script = format!(
+            "sleep 60 > /dev/null 2>&1 &\nuntil {noted}; do sleep 0.02; done > /dev/null 2>&1\nkill -9 $PPID\nsleep 60\n"
+        );
+        sandbox.stand_in("agy", &script);
+    },
+    command: |sandbox| sandbox.command(&["run", "--detach", "--write", "--worktree", "helium", "job"]),
+};
+
 /// Whoever finds a run whose worker was killed.
 const REAP: Scenario = Scenario {
     process: "wait",
@@ -80,10 +95,15 @@ const REAP: Scenario = Scenario {
         assert!(run.env(FAKE_SLEEP, "60").output().unwrap().status.success());
         let id = sandbox.recorded_runs().remove(0);
         let dir = sandbox.runs_dir().join(&id);
+        let minded = sandbox.minder(&id).is_some();
         until("the harness is going", || {
-            dir.join("tree.json").exists() && sandbox.root().join("calls/codex/sleep").exists()
+            let noted = dir.join(if minded { "harness.pid" } else { "tree.json" });
+            noted.exists() && sandbox.root().join("calls/codex/sleep").exists()
         });
-        kill(fs::read_to_string(dir.join("pid")).unwrap().parse().unwrap());
+        let worker: i32 = fs::read_to_string(dir.join("pid")).unwrap().parse().unwrap();
+        // SAFETY: it only sends a signal, to processes this test started. The
+        // worker leads their group, or its minder does.
+        let _ = unsafe { libc::killpg(worker, libc::SIGKILL) };
     },
     command: |sandbox| sandbox.command(&["wait", &sandbox.recorded_runs().remove(0)]),
 };
@@ -117,6 +137,21 @@ fn a_worker_killed_at_any_step_loses_no_outcome_event_or_work() {
     crash_at_each_step(&WORK, "kill", matters);
 }
 
+/// Whether the binary under test gives a worker a minder.
+fn has_minders() -> bool {
+    let sandbox = CrashSandbox::new();
+    let mut run = sandbox.command(&["run", "--detach", "astra", "job"]);
+    assert!(run.env(FAKE_SLEEP, "60").output().unwrap().status.success());
+    sandbox.minder(&sandbox.recorded_runs().remove(0)).is_some()
+}
+
+#[test]
+fn a_minder_killed_at_any_step_leaves_a_run_that_ends_with_nothing_going() {
+    if has_minders() {
+        crash_at_each_step(&MIND, "kill", matters);
+    }
+}
+
 #[test]
 fn a_reaper_killed_at_any_step_leaves_a_run_the_next_one_can_reap() {
     crash_at_each_step(&REAP, "kill", matters);
@@ -140,7 +175,8 @@ fn every_step_of_every_scenario() {
             .iter()
             .any(|what| step.contains(&format!(" {what}")))
     };
-    for scenario in [START, WORK, REAP, PRUNE] {
+    let mind = has_minders().then_some(MIND);
+    for scenario in [START, WORK, REAP, PRUNE].into_iter().chain(mind) {
         crash_at_each_step(&scenario, "kill", |_| true);
         for how in ["fail", "torn"] {
             crash_at_each_step(&scenario, how, |step| !on_a_process(step));

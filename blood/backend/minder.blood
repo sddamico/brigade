@@ -1,0 +1,76 @@
+// The minder: on Linux, the parent of a run's worker, which sleeps while the worker lives and stops what
+// the worker leaves running if it dies.
+//
+// Linux gives a process whose parent has died to the nearest process above it that asked for that. The
+// worker asks, and so does the minder, which has the worker's once the worker is gone. So everything a
+// harness started is always below one of the two, and is listed only when it has to be stopped. macOS has
+// nothing like it: a run has no minder there, and its worker lists the harness's processes every so often.
+namespace backend
+
+const PR_SET_CHILD_SUBREAPER: i32 = 36
+
+/// Whether a run's worker has a minder on this system.
+fn has_minder() -> bool { std.os.target() is .Linux }
+
+/// Has the kernel make this process the parent of everything below it that loses its own, in sessions of
+/// their own too.
+fn adopt_orphans() needs { Native } fails { std.os.Errno } {
+    if has_minder() { let _ = Native.prctl(PR_SET_CHILD_SUBREAPER, 1)? }
+}
+
+/// Has this process told to stop, by SIGTERM, when `minder`, its parent, dies.
+fn follow(minder: i32) needs { Native, std.sys.ProcSys, std.sys.Process } fails { std.os.Errno } {
+    if has_minder() {
+        let _ = Native.prctl(PR_SET_PDEATHSIG, SIGTERM.to_u64())?
+        // It may have died before this was asked for.
+        if Native.parent() != minder { let _ = std.sys.ProcSys.send_signal(std.sys.Process.pid().to_i32(), SIGTERM)? }
+    }
+}
+
+/// Starts the worker of the run `id` and sleeps until it exits. If it died before the run ended, whatever it left running is
+/// stopped, and how many processes that was is recorded for whoever reaps the run. This process has the
+/// worker's lock too, so nobody takes the run for lost before that's done.
+pub fn mind_run(
+    id: domain.RunId, dir: RunDir,
+) needs { Machine, Native, WorkerLog } fails { std.sys.IoError } {
+    // The run is worth going on with: its harness's process group can still be stopped.
+    adopt_orphans() catch { e => WorkerLog.note("can't adopt what the worker leaves running: ${port.numbered(e)}") }
+    let command = std.sys.command(own_program()?)
+    command.args = ["__exec", "--minder", "${std.sys.Process.pid()}", "$id"].to_vec()
+    // In this process's group, so that a signal to the group reaches both.
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: .Inherit
+        stdout: .Inherit
+        stderr: .Inherit
+        own_group: false
+        reset_sigpipe: true
+    })?
+    let worker = child.pid().to_i32()
+    let_go(move child)
+    let ended = outlive(worker)
+    // A run that has its outcome is over, and what its harness left running then is there on purpose.
+    if ended is .Code { code: 0 } || dir.outcome() is .Some(_) { return }
+    let stopped = kill_started() catch {
+        unlisted => {
+            WorkerLog.note("the worker died, and what it left running can't be listed: ${unlisted.why}")
+            return
+        }
+    }
+    // The harness dies with its worker, and isn't something it left.
+    if (try dir.pid("harness.pid")).ok() is .Some(.Some(harness)) { let _ = stopped.remove(harness) }
+    WorkerLog.note("the worker died; stopped ${stopped.len()} of the processes it left running")
+    // Nobody hears how many there were, then.
+    dir.save_stopped(stopped.len()) catch { FileFault { why } => WorkerLog.note("couldn't record that: $why") }
+}
+
+/// Sleeps until the child `pid` ends, reaping what this process is given meanwhile.
+fn outlive(pid: i32) -> std.sys.Exit needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    loop {
+        match try std.sys.ProcSys.wait(-1, mut status, 0) {
+            .Ok(ended) => if ended == pid { return std.sys.wait_exit(status.value) }
+            // A signal can cut the wait short.
+            .Err(e) => if e.code != std.os.EINTR { return .Unknown }
+        }
+    }
+}

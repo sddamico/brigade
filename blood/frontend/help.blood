@@ -208,7 +208,9 @@ Options:
 
 """
 
-priv const EXEC_HELP: str = "Usage: brigade __exec <RUN>\n\nArguments:\n  <RUN>  \n\nOptions:\n  -h, --help  Print help\n"
+priv const EXEC_HELP: str = "Usage: brigade __exec [OPTIONS] <RUN>\n\nArguments:\n  <RUN>  \n\nOptions:\n      --minder <PID>  \n  -h, --help          Print help\n"
+
+priv const MIND_HELP: str = "Usage: brigade __mind <RUN>\n\nArguments:\n  <RUN>  \n\nOptions:\n  -h, --help  Print help\n"
 
 priv const HELP_COMMAND_HELP: str = """
 Print this message or the help of the given subcommand(s)

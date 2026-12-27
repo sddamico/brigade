@@ -88,6 +88,19 @@ fn sh_ps(script: str) -> std.sys.Command {
     command
 }
 
+test "the ps that lists the processes isn't among them" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("brigade")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let ps = sh_ps(r#"echo $$ > pid; exec ps "$@""#)
+        ps.cwd = dir.path().clone()
+        let table = listed_by(ps)?
+        let pid = std.num.parse_i64(std.sys.Fs.read_text(std.path.join(dir.path(), "pid"))?.trim())?.to_i32()
+        assert !table.is_empty()
+        assert !table.any({ row => row.pid == pid })
+    }
+}
+
 test "a ps that fails or isn't there says why nothing is listed" {
     provide { std.sys.Host } {
         let failed = (try listed_by(sh_ps("echo no such option >&2; exit 1"))).err()
@@ -129,7 +142,7 @@ test "a harness told to stop gets time to tidy up" {
         let dir = std.r#test.TempDir.with_prefix("brigade")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let pid = harness(dir.path(), "sleep 0.5; touch tidied; exit")?
-        let stopped = stop(pid, SOON)
+        let stopped = stop(pid, SOON, { => try Tree.of(pid) })
         assert stopped.on_sigterm
         assert stopped.unlisted == .None
         assert std.sys.Fs.exists(std.path.join(dir.path(), "tidied"))?
@@ -143,7 +156,7 @@ test "what a harness starts while it stops is stopped too" {
         // In a session of its own, out of reach of a signal to the harness's group.
         let on_term = r#"python3 -c "import os, time; os.setsid(); open(\"away\", \"w\"); time.sleep(60)" & echo $! > late"#
         let pid = harness(dir.path(), on_term)?
-        let stopped = stop(pid, 3 * SECOND)
+        let stopped = stop(pid, 3 * SECOND, { => try Tree.of(pid) })
         assert !stopped.on_sigterm
         assert std.sys.Fs.exists(std.path.join(dir.path(), "away"))?
         let late = std.sys.Fs.read_text(std.path.join(dir.path(), "late"))?

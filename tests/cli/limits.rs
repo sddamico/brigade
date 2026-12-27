@@ -1715,26 +1715,6 @@ fn a_refresh_reads_usage_and_model_servers_at_the_same_time() {
     assert_eq!(refresh_failures(&sandbox), []);
 }
 
-/// Starts a child in a session of its own, which holds none of the script's
-/// output open, and goes on once the child has noted its pid in `away`.
-const START_AWAY: &str = r#"
-python3 -c '
-import os, time
-os.setsid()
-away = os.path.join(os.environ["HOME"], "away")
-with open(away + ".new", "w") as f:
-    f.write(str(os.getpid()))
-os.rename(away + ".new", away)
-time.sleep(300)
-' > /dev/null 2>&1 &
-until [ -e "$HOME/away" ]; do sleep 0.05; done
-"#;
-
-fn away_is_gone(sandbox: &Sandbox) -> bool {
-    let away = await_pid(&sandbox.root().join("away"));
-    eventually(|| !is_alive(away))
-}
-
 #[test]
 fn a_usage_read_stops_a_child_its_harness_started_in_a_session_of_its_own() {
     let sandbox = Sandbox::new();

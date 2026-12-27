@@ -1128,7 +1128,7 @@ fn agents_and_capacity() {
     run_out_backoffs(&sandbox, "agy", Some(&filler));
     listings(&mut document);
     // The waiting run would fall back to served-agent on its worker's next look.
-    let worker = await_pid(&sandbox.run_dir(&waiting).join("pid"));
+    let worker = sandbox.worker(&waiting);
     unsafe { libc::kill(worker, libc::SIGSTOP) };
     sandbox.user_roster(&roster(TURNED_OFF, ""));
     document.brigade(&["capacity"]);

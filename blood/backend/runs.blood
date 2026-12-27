@@ -190,6 +190,16 @@ fn RunDir.save_tree(dir: RunDir, tree: Tree) needs { std.sys.Fs } fails { FileFa
     write_atomic(dir.file("tree.json"), stored.write_tree(tree.saved()))?
 }
 
+/// How many processes the run's minder stopped when the worker died, for a reaper to tell.
+fn RunDir.save_stopped(dir: RunDir, count: u64) needs { std.sys.Fs } fails { FileFault } {
+    write_atomic(dir.file("stopped"), "$count")?
+}
+
+fn RunDir.stopped(dir: RunDir) -> u64 needs { std.sys.Fs } {
+    let .Some(.Some(count)) = (try text_in(dir.file("stopped"))).ok() else { return 0 }
+    (try std.num.parse_u64(count)).ok() ?? 0
+}
+
 fn RunDir.write_pid(dir: RunDir, pid: i32) needs { std.sys.Fs } fails { FileFault } {
     write_atomic(dir.file("pid"), "$pid")?
 }
@@ -434,10 +444,11 @@ fn RunDir.reap_lost(
 fn RunDir.stop_left(
     dir: RunDir, mut warnings: Vec<port.Warning>,
 ) -> domain.LeftRunning needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process } {
-    // The worker saves the harness's pid before its tree, so with no pid it never started the harness.
+    // The worker saves the harness's pid before its tree, so with no pid only a minder can have found
+    // anything to stop.
     let file = dir.file("harness.pid")
     let harness = dir.pid("harness.pid") catch { e => return .CantStop { error: "$e" } }
-    let .Some(harness) = harness else { return .Stopped(0) }
+    let .Some(harness) = harness else { return .Stopped(dir.stopped()) }
     let saved = read_stored(dir.file("tree.json"), { text => try stored.read_tree(text) }) catch {
         e => {
             warnings.push(.TreeUnknown(e))
@@ -446,7 +457,7 @@ fn RunDir.stop_left(
     }
     let recorded = (try std.sys.Fs.stat(file)).ok().map { move stat => stat.modified }
     match try kill_left(saved ?? [], harness, recorded) {
-        .Ok(stopped) => .Stopped(stopped)
+        .Ok(stopped) => .Stopped(stopped.saturating_add(dir.stopped()))
         .Err(unlisted) => .CantStop { error: unlisted.why }
     }
 }
@@ -579,13 +590,15 @@ fn give_worker(
     worker
 }
 
+/// Kills the child `pid` and the rest of the process group it leads.
 fn kill_child(pid: i32) needs { std.sys.ProcSys } fails { std.os.Errno } {
+    let _ = std.sys.ProcSys.kill(-pid, std.sys.SIGKILL)
     std.sys.ProcSys.send_signal(pid, std.sys.SIGKILL)?
     let _ = wait_for(pid)?
 }
 
-/// Starts the worker for a run in a session of its own, so it outlives the shell call that started it.
-/// `held` is its lock, which it keeps for as long as it lives.
+/// Starts the worker for a run, or the minder that starts it, in a session of its own, so it outlives the
+/// shell call that started it. `held` is its lock, which it keeps for as long as it lives.
 fn spawn_worker(
     run: domain.Run, dir: RunDir, move held: FileLock,
 ) -> Result<i32, FileFault> needs { Environment, std.sys.Fs, std.sys.ProcSys, std.sys.Process } {
@@ -595,7 +608,8 @@ fn spawn_worker(
             return .Err(FileFault.of("can't find the brigade binary", e))
         }
     }
-    try start_worker(own, ["brigade", "__exec", "${run.id}"], move held, dir.file("worker.log"))
+    let command = if has_minder() { "__mind" } else { "__exec" }
+    try start_worker(own, ["brigade", command, "${run.id}"], move held, dir.file("worker.log"))
 }
 
 /// The event of a run that ended with `outcome`.

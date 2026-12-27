@@ -48,11 +48,19 @@ pub layer RunsOnDisk(settings: Settings): port.Runs needs { Calendar, Machine } 
     fn prune(mut warnings: Vec<port.Warning>) -> u64 { prune_runs(settings, 0, .None, mut warnings) }
 }
 
-pub layer WorkerOfRun(settings: Settings): port.Worker needs { Calendar, Machine, port.Wording, std.sys.Signals } {
-    fn execute(id: domain.RunId) fails { port.ExecuteError } {
+pub layer WorkerOfRun(settings: Settings): port.Worker needs {
+    Calendar, Machine, Native, port.Wording, std.sys.Signals
+} {
+    fn mind(id: domain.RunId) fails { port.MindError } {
+        let (_, dir) = open_run(settings, id) catch { e => fail port.MindError.Run(e) }
+        provide { WorkerLog.InFile(dir.file("worker.log")) } {
+            mind_run(id, dir) catch { e => fail port.MindError.Worker(port.in_words(e)) }
+        }
+    }
+    fn execute(id: domain.RunId, minder: Option<i32>) fails { port.ExecuteError } {
         let (run, dir) = open_run(settings, id) catch { e => fail port.ExecuteError.Run(e) }
         if dir.state() is .Finished(_) { return }
-        execute_run(settings, run, dir) catch { e => fail port.ExecuteError.Signals(port.in_words(e)) }
+        execute_run(settings, run, dir, minder) catch { e => fail port.ExecuteError.Signals(port.in_words(e)) }
     }
 }
 

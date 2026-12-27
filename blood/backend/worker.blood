@@ -1,8 +1,8 @@
 // Runs a run: takes a slot for it and supervises the harness.
 namespace backend
 
-/// How often the worker saves the harness's process tree, so whoever finds the worker gone can stop
-/// what it left behind.
+/// How often the worker saves the harness's process tree where a run has no minder, so whoever finds the
+/// worker gone can stop what it left behind.
 const TREE_SAVE: std.time.Duration = std.time.Duration { ns: 2_000_000_000 }
 
 /// How long a harness gets to exit after SIGTERM before it is killed.
@@ -32,16 +32,23 @@ struct Ran {
 /// The worker's job: takes a slot on the first of the run's routes that has capacity, its fallback's
 /// only once every route of its own agent is limited, runs the harness CLI until it exits, the run is
 /// cancelled or its lease lapses, and records the outcome.
+/// `minder` is the parent the run gave this process, which it doesn't outlive for long.
 pub fn execute_run(
-    settings: Settings, run: domain.Run, dir: RunDir,
-) needs { Calendar, Machine, port.Wording, std.sys.Signals } fails { std.sys.IoError } {
+    settings: Settings, run: domain.Run, dir: RunDir, minder: Option<i32>,
+) needs { Calendar, Machine, Native, port.Wording, std.sys.Signals } fails { std.sys.IoError } {
     let worker = Worker {
         settings: settings.clone()
         dir: dir.clone()
         signals: trap([.Term, .Hup])?
         said_unlisted: false
     }
-    provide { WorkerLog.InFile(dir.file("worker.log")) } { worker.execute(run) }
+    provide { WorkerLog.InFile(dir.file("worker.log")) } {
+        adopt_orphans() catch { e => WorkerLog.note("can't adopt what the harness leaves running: ${port.numbered(e)}") }
+        if minder is .Some(pid) {
+            follow(pid) catch { e => WorkerLog.note("can't be told when the run's minder dies: ${port.numbered(e)}") }
+        }
+        worker.execute(run)
+    }
     let Worker { signals, .. } = move worker
     release_trap(move signals)
 }
@@ -190,9 +197,10 @@ fn Worker.attempt(
     // A harness a signal killed never got to stop the commands it was running. One that exits by itself
     // chose what to leave, such as a server the task asked it to start.
     if ended is .Signal(_) {
-        if (try kill_left(tree.saved(), pid, .None)).err() is .Some(unlisted) {
-            WorkerLog.note("couldn't stop what it left running: ${unlisted.why}")
-        }
+        try {
+            let _ = kill_left(tree.saved(), pid, .None)?
+            if has_minder() { let _ = kill_started()? }
+        } catch { unlisted => WorkerLog.note("couldn't stop what it left running: ${unlisted.why}") }
     }
     let session = parsed.session.clone()
     let outcome = match attempt_of(run, parsed.result, session, invocation.program, ended, output.stderr) {
@@ -251,7 +259,7 @@ enum Watched {
 }
 
 /// Watches the harness `child` until it exits or the run is to stop, giving it `input` as it takes it
-/// and keeping what it started in `tree`.
+/// and, where the run has no minder, keeping what it started in `tree`.
 fn Worker.watch(
     mut w: Worker, mut child: std.sys.IoChild, input: str, mut tree: Tree,
 ) -> Watched needs { Machine, std.sys.Signals, WorkerLog } {
@@ -262,11 +270,11 @@ fn Worker.watch(
     loop {
         // Before the tree, which takes a while to list, so the harness gets to work meanwhile.
         let is_fed = feed(mut child, input, mut sent)
-        if is_due(last_save, TREE_SAVE) {
+        if !has_minder() && is_due(last_save, TREE_SAVE) {
             w.save_tree(pid, mut tree)
             last_save = .Some(std.sys.Clock.now())
         }
-        match reaped(pid) {
+        match reaped_with_orphans(pid) {
             .Ok(.Some(exit)) => return .Exited(exit)
             .Ok(.None) => {}
             .Err(e) => return .Lost(port.numbered(e))
@@ -310,8 +318,10 @@ fn Worker.save_tree(mut w: Worker, pid: i32, mut tree: Tree) needs { Machine, Wo
 
 fn Worker.stop_harness(mut w: Worker, pid: i32, reason: domain.CancelReason) needs { Machine, WorkerLog } {
     WorkerLog.note("stopping it: ${stored.write_cancel_reason(reason)}")
-    let stopped = stop(pid, TERM_GRACE)
+    let stopped = stop(pid, TERM_GRACE, { => try Tree.of_harness(pid) })
     if stopped.unlisted is .Some(unlisted) { w.note_unlisted(unlisted) }
+    // What was started since it was last listed.
+    if has_minder() { let _ = (try kill_started()).is_ok() }
     WorkerLog.note(if stopped.on_sigterm {
         "it stopped on SIGTERM"
     } else {

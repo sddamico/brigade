@@ -229,13 +229,13 @@ fn group_is_gone(group: i32) -> bool {
     unsafe { libc::killpg(group, 0) == -1 }
 }
 
-/// Kills a run's worker once it has noted its harness's pid, which a reaper
-/// needs to find the harness.
+/// Kills a run's worker, and its minder if it has one, once the harness's pid
+/// is noted, which a reaper needs to find the harness.
 fn kill_worker(sandbox: &Sandbox, id: &str) {
     let worker = await_pid(&sandbox.run_dir(id).join("pid"));
     await_pid(&sandbox.run_dir(id).join("harness.pid"));
-    assert_eq!(unsafe { libc::kill(worker, libc::SIGKILL) }, 0);
-    assert!(eventually(|| !is_alive(worker)), "worker {worker} survived");
+    assert_eq!(unsafe { libc::killpg(worker, libc::SIGKILL) }, 0);
+    assert!(eventually(|| group_is_gone(worker)), "worker {worker} survived");
 }
 
 /// A detached run whose worker is killed once its harness has started the
@@ -247,6 +247,26 @@ fn lose_worker(sandbox: &Sandbox) -> (String, i32) {
     kill_worker(sandbox, &id);
     assert!(!group_is_gone(harness), "the harness's sleep should outlive its worker");
     (id, harness)
+}
+
+/// Starts a child in a session of its own, which holds none of the script's
+/// output open, and goes on once the child has noted its pid in `away`.
+const START_AWAY: &str = r#"
+python3 -c '
+import os, time
+os.setsid()
+away = os.path.join(os.environ["HOME"], "away")
+with open(away + ".new", "w") as f:
+    f.write(str(os.getpid()))
+os.rename(away + ".new", away)
+time.sleep(300)
+' > /dev/null 2>&1 &
+until [ -e "$HOME/away" ]; do sleep 0.05; done
+"#;
+
+fn away_is_gone(sandbox: &Sandbox) -> bool {
+    let away = await_pid(&sandbox.root().join("away"));
+    eventually(|| !is_alive(away))
 }
 
 /// sol falls back to an agent whose env and args, and its account's, hold

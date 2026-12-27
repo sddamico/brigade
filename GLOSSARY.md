@@ -46,6 +46,8 @@
 
 **Worker**: the process that runs a run's harness CLI, in a session of its own, with the harness in a process group so cancelling reaches everything the harness started. When a signal kills the harness, the worker stops what it left running; what a harness that exits by itself left running stays.
 
+**Minder**: the parent of a run's worker, which the Blood port has on Linux. It sleeps while the worker lives. When the worker dies before the run is over, it stops everything the worker left running, in sessions of their own too, before the run reads as lost; when the minder dies, the worker is told to stop and its run is cancelled.
+
 **Lease**: a run's claim to stay alive, renewed by whoever waits on it. A worker whose lease lapses (90 seconds by default, `BRIGADE_LEASE_SECS`) cancels its run.
 
 **Cancelled run**: a run stopped by `brigade cancel`, by Ctrl-C on a foreground run or by its lease lapsing, or a waiting run whose every route the roster turned off while it waited. Its worker stops the harness and tidies the run's worktree; a cancel that's still waiting on that after 15 seconds says the run is still stopping and leaves the worker to finish.

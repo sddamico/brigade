@@ -124,6 +124,17 @@ test "a second reaper leaves what the first one recorded" {
     }
 }
 
+test "a reaper counts what the run's minder stopped though the harness's pid was never noted" {
+    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
+        with_state({ settings =>
+            let run = worktree_run(settings, "${settings.home}/gone")?
+            run.save_stopped(3)?
+            let warnings: Vec<port.Warning> = []
+            assert run.reap_lost(mut warnings)? == .Failed(.WorkerDied(.Stopped(3)))
+        })?
+    }
+}
+
 test "reaping a run keeps what its worker recorded of its worktree" {
     provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
         with_state({ settings =>

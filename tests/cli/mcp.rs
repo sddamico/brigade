@@ -654,7 +654,7 @@ fn a_worker_the_mcp_server_started_reads_as_gone_once_it_dies() {
     let harness = sandbox.harness_pid("codex");
     let worker = await_pid(&sandbox.run_dir(id).join("pid"));
     await_pid(&sandbox.run_dir(id).join("harness.pid"));
-    assert_eq!(unsafe { libc::kill(worker, libc::SIGKILL) }, 0);
+    assert_eq!(unsafe { libc::killpg(worker, libc::SIGKILL) }, 0);
 
     // The server is the worker's parent, so it's the one to reap it.
     let (ended, _) = mcp.call("wait", serde_json::json!({ "run": id, "timeout": 10 }));

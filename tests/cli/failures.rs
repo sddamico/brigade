@@ -52,8 +52,8 @@ fn meddled_while_waiting(sandbox: &Sandbox, agent: &str, args: &[&str], meddle: 
 /// Kills the worker of a waiting run, which has no harness yet.
 fn kill_waiting_worker(sandbox: &Sandbox, id: &str) {
     let worker = await_pid(&sandbox.run_dir(id).join("pid"));
-    assert_eq!(unsafe { libc::kill(worker, libc::SIGKILL) }, 0);
-    assert!(eventually(|| !is_alive(worker)), "worker {worker} survived");
+    assert_eq!(unsafe { libc::killpg(worker, libc::SIGKILL) }, 0);
+    assert!(eventually(|| group_is_gone(worker)), "worker {worker} survived");
 }
 
 /// A run of `lab` whose worker has no $LAB_TOKEN, though its start had.
