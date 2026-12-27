@@ -382,18 +382,21 @@ fn a_worker_that_dies_once_its_run_is_over_leaves_what_the_harness_left() {
     unsafe { libc::kill(detached, libc::SIGKILL) };
 }
 
-/// The worker lists the harness's processes every so often, and the harness can
+/// A worker lists the harness's processes every so often, and the harness can
 /// be killed right before it does: what the harness started then has no parent
-/// to be found by.
+/// to be found by. Only one that runs `ps` for it can be caught at that.
 #[test]
 fn a_harness_killed_just_before_its_processes_are_listed_has_what_it_started_stopped() {
     let sandbox = Sandbox::new();
     let kill_harness = sandbox.root().join("kill-harness");
+    let listed = sandbox.root().join("listed");
     sandbox.stand_in(
         "ps",
         &format!(
-            "PATH=${{PATH#*:}}\nif [ -e '{0}' ]; then kill -9 \"$(cat '{0}')\" && rm '{0}'; fi\nexec ps \"$@\"\n",
-            kill_harness.display()
+            "PATH=${{PATH#*:}}\ntouch '{1}'\n\
+             if [ -e '{0}' ]; then kill -9 \"$(cat '{0}')\" && rm '{0}'; fi\nexec ps \"$@\"\n",
+            kill_harness.display(),
+            listed.display()
         ),
     );
     let id = detach_with(
@@ -403,12 +406,11 @@ fn a_harness_killed_just_before_its_processes_are_listed_has_what_it_started_sto
     )
     .id;
     let detached = await_pid(&sandbox.root().join("calls/codex/detached-child"));
-    if sandbox.minder(&id).is_some() {
-        // Its worker lists nothing until the harness is gone.
+    await_findable(&sandbox, &id, detached);
+    if !listed.exists() {
         sandbox.brigade(&["cancel", &id]);
         return;
     }
-    await_findable(&sandbox, &id, detached);
     let harness = sandbox.harness_pid("codex");
     write_atomic(&kill_harness, harness.to_string().as_bytes()).unwrap();
     // Only the worker runs `ps` until then.

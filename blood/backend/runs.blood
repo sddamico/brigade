@@ -9,7 +9,9 @@
 namespace backend
 
 /// What it takes of the machine to run a run.
-pub bundle Machine = { std.sys.Clock, Environment, std.sys.Fs, std.sys.ProcSys, std.sys.Process }
+pub bundle Machine = {
+    Calendar, std.sys.Clock, Environment, std.sys.Fs, Native, std.sys.ProcSys, std.sys.Process
+}
 
 /// How often whoever watches a run looks at all there is to see of it: its lease, its worker and
 /// whether it's to stop.
@@ -186,7 +188,7 @@ fn RunDir.save_harness(dir: RunDir, pid: i32) needs { std.sys.Fs } fails { FileF
 }
 
 /// The harness's process tree, for a reaper to stop if the worker dies.
-fn RunDir.save_tree(dir: RunDir, tree: Tree) needs { std.sys.Fs } fails { FileFault } {
+fn RunDir.save_tree(dir: RunDir, tree: Tree) needs { Calendar, std.sys.Fs } fails { FileFault } {
     write_atomic(dir.file("tree.json"), stored.write_tree(tree.saved()))?
 }
 
@@ -445,7 +447,7 @@ fn RunDir.reap_lost(
 /// Stops what the harness left running when the worker died.
 fn RunDir.stop_left(
     dir: RunDir, mut warnings: Vec<port.Warning>,
-) -> domain.LeftRunning needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process } {
+) -> domain.LeftRunning needs { Machine } {
     // The worker saves the harness's pid before its tree, so with no pid only a minder can have found
     // anything to stop.
     let file = dir.file("harness.pid")

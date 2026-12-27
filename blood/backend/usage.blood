@@ -19,7 +19,7 @@ priv fn readable_harness(account: domain.Account) -> Option<domain.BuiltIn> {
 /// where one is the same model. Reset times are read in the machine's zone.
 pub fn read_usage(
     settings: Settings, roster: domain.Roster, account: domain.Account, now: u64,
-) -> Option<Result<Vec<domain.Quota>, port.ReadError>> needs { Calendar, std.sys.Clock, Environment, std.sys.ProcSys, std.sys.Process } {
+) -> Option<Result<Vec<domain.Quota>, port.ReadError>> needs { Calendar, std.sys.Clock, Environment, Native, std.sys.ProcSys, std.sys.Process } {
     let harness = readable_harness(account)?
     let resolved = match try account.resolve(settings.env) {
         .Ok(r) => r
@@ -47,7 +47,7 @@ priv fn command_with_env(
 
 priv fn harness_quotas(
     harness: domain.BuiltIn, env: Vec<(str, str)>, args: Vec<str>, local_zone: Option<str>, now: u64,
-) -> Vec<domain.Quota> needs { Calendar, std.sys.Clock, Environment, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
+) -> Vec<domain.Quota> needs { Calendar, std.sys.Clock, Environment, Native, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
     let program = harness.name()
     let asked = port.Asked.Harness(program.clone())
     match harness {
@@ -90,7 +90,7 @@ priv fn harness_quotas(
 /// is what it has loaded.
 pub fn served_models(
     account: domain.AccountName, url: str, env: domain.Env,
-) -> Vec<str> needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
+) -> Vec<str> needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
     let expanded = domain.NeededBy.ModelsUrl(account.clone()).expand(url, env) catch {
         e => fail port.ReadError.Unset(e)
     }
@@ -99,7 +99,7 @@ pub fn served_models(
 
 priv fn listed_models(
     url: str,
-) -> Vec<str> needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
+) -> Vec<str> needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
     let command = std.sys.command("curl")
     command.args = ["--silent", "--show-error", "--fail", "--max-time", "10", url.clone()]
     let out = usage_output(command, .ModelServer(url.clone()), READ_TIMEOUT)?
@@ -120,7 +120,7 @@ priv fn listed_models(
 /// asked for.
 priv fn usage_output(
     command: std.sys.Command, asked: port.Asked, timeout: u64,
-) -> str needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
+) -> str needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
     let ended = run_until<u8>(command, .None, { _ => .None }, timeout) catch {
         e => fail port.ReadError.NotStarted { asked: asked.clone(), error: port.in_words(e) }
     }
@@ -229,7 +229,7 @@ priv fn agy_quotas(text: str) -> Vec<domain.Quota> needs { Calendar } fails { po
 /// Asks the Codex app server `server` starts for the account's rate limits.
 priv fn codex_rate_limits(
     server: std.sys.Command, timeout: u64,
-) -> wire.Node needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
+) -> wire.Node needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
     let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"brigade\",\"version\":\"${port.VERSION}\"}}}\n"
     let initialized = "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}\n"
     let read = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account/rateLimits/read\"}\n"

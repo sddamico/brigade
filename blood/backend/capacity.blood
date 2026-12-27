@@ -66,7 +66,7 @@ enum Fresh {
 /// since each read takes a few seconds, and records them. Returns what it couldn't read or record.
 fn refresh_accounts(
     settings: Settings, roster: domain.Roster,
-) -> Vec<port.RefreshFailure> needs { Calendar, Machine, std.tasks.Tasks } {
+) -> Vec<port.RefreshFailure> needs { Machine, std.tasks.Tasks } {
     let at = now()
     let reads: Vec<(domain.Account, port.Refreshed)> = []
     for account in roster.accounts() { reads.push((account.clone(), .ServedModels)) }
@@ -85,7 +85,7 @@ fn refresh_accounts(
 
 fn read_afresh(
     settings: Settings, roster: domain.Roster, account: domain.Account, what: port.Refreshed, at: u64,
-) -> Fresh needs { Calendar, Machine } {
+) -> Fresh needs { Machine } {
     match what {
         .ServedModels => match account.models_url {
             .Some(url) => .Served(try served_models(account.name, url, settings.env))

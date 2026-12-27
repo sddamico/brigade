@@ -239,7 +239,7 @@ fn check_choice(
 }
 
 test "a run takes its first open route and leaves its agent only for limits" (seed: u64) {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         let tape = std.tape.fresh(seed)
         check_route_choices(mut tape)?
     }

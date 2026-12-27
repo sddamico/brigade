@@ -37,7 +37,7 @@ fn run_of(
 }
 
 test "an account's capacity counts the runs on it and the runs waiting for it" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         set_clock(1_000)
         with_state({ settings =>
             let roster = roster_in(TWO_ACCOUNTS)
@@ -56,7 +56,7 @@ test "an account's capacity counts the runs on it and the runs waiting for it" {
 }
 
 test "agents come in roster order, each with its account's state as stored" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         set_clock(1_000)
         with_state({ settings =>
             let roster = roster_in(TWO_ACCOUNTS)
@@ -83,7 +83,7 @@ fn no_such(account: str) -> port.ClearError {
 }
 
 test "clear takes only an account of the roster" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         set_clock(1_000)
         with_state({ settings =>
             let roster = built_in_roster()
@@ -103,7 +103,7 @@ test "clear takes only an account of the roster" {
 }
 
 test "a refresh records what it reads, and forgets what a server served before one that failed" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         set_clock(1_000)
         with_state({ settings =>
             let lab = account_named("lab")

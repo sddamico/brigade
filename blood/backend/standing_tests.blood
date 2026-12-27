@@ -92,7 +92,7 @@ fn stands(standing: port.Standing) -> (domain.RunState, Option<domain.Held>) {
 }
 
 test "a waiting run stands with the route holding it" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         set_clock(1_000)
         with_state({ settings =>
             let going = waiting_run_on(settings, [neon_on("full")])?.1
@@ -111,7 +111,7 @@ test "a waiting run stands with the route holding it" {
 }
 
 test "a run that takes its slot meanwhile doesn't hold itself" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         provide { Interrupted } {
             set_clock(1_000)
             with_state({ settings =>
@@ -128,7 +128,7 @@ test "a run that takes its slot meanwhile doesn't hold itself" {
 }
 
 test "a run that gives up its slot meanwhile doesn't hold itself" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         provide { Interrupted } {
             set_clock(1_000)
             with_state({ settings =>
@@ -145,7 +145,7 @@ test "a run that gives up its slot meanwhile doesn't hold itself" {
 }
 
 test "a run that takes another route meanwhile is shown on that one" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         provide { Interrupted } {
             set_clock(1_000)
             with_state({ settings =>
@@ -160,7 +160,7 @@ test "a run that takes another route meanwhile is shown on that one" {
 }
 
 test "a run that ends meanwhile stands finished with what became of its worktree" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         provide { Interrupted } {
             set_clock(1_000)
             with_state({ settings =>
@@ -177,7 +177,7 @@ test "a run that ends meanwhile stands finished with what became of its worktree
 }
 
 test "a listed run that takes its slot meanwhile is listed as running on it" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         provide { Interrupted } {
             set_clock(1_000)
             for asked in [Option<domain.RunStatus>.None, .Some(.Waiting)] {
@@ -194,7 +194,7 @@ test "a listed run that takes its slot meanwhile is listed as running on it" {
 }
 
 test "an account that can't be read only matters to a run waiting on it" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         provide { Interrupted } {
             set_clock(1_000)
             with_state({ settings =>
@@ -219,7 +219,7 @@ test "an account that can't be read only matters to a run waiting on it" {
 }
 
 test "a run one model's limit ended says whether its whole account is limited too" {
-    provide { OnSetClock, std.sys.ProcSys } {
+    provide { OnSetClock } {
         set_clock(1_000)
         with_state({ settings =>
             let run = waiting_run_on(settings, [neon_on("only")])?.1

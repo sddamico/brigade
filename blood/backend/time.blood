@@ -31,6 +31,9 @@ pub shareable extern service Calendar {
     fn mktime(mut parts: BrokenDown) -> i64 = "mktime";
     fn timegm(mut parts: BrokenDown) -> i64 = "timegm";
     fn strftime(mut into: [u8], format: std.ffi.CStr, parts: BrokenDown) -> u64 = "strftime";
+    fn strftime_in(mut into: [u8], format: std.ffi.CStr, parts: BrokenDown, locale: u64) -> u64 = "strftime_l";
+    fn new_locale(categories: i32, name: std.ffi.CStr, base: u64) -> u64 = "newlocale";
+    fn free_locale(locale: u64) = "freelocale";
 }
 
 fn BrokenDown.zero() -> BrokenDown {
@@ -121,6 +124,20 @@ pub fn local_time(epoch: u64) -> str needs { Calendar } { formatted(broken_down(
 
 /// ISO 8601 in UTC, as MCP's event timestamps are.
 pub fn utc_timestamp(epoch: u64) -> str needs { Calendar } { formatted(broken_down(epoch, true), c"%Y-%m-%dT%H:%M:%SZ") }
+
+/// `LC_ALL_MASK`: the C library's six categories.
+const EVERY_CATEGORY: i32 = 63
+
+/// A time in the words `locale` has for a date and time. An empty name is the user's own, and one the C
+/// library doesn't know leaves it with C's.
+fn in_words_of(locale: std.ffi.CStr, parts: BrokenDown) -> str needs { Calendar } {
+    let words = Calendar.new_locale(EVERY_CATEGORY, locale, 0)
+    if words == 0 { return formatted(parts, c"%c") }
+    let into: [u8; 128] = [0; 128]
+    let written = Calendar.strftime_in(mut into, c"%c", parts, words)
+    Calendar.free_locale(words)
+    std.text.from_utf8_lossy(into[0..written])
+}
 
 fn formatted(parts: BrokenDown, format: std.ffi.CStr) -> str needs { Calendar } {
     let into: [u8; 64] = [0; 64]

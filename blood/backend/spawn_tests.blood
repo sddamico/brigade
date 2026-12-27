@@ -1,7 +1,7 @@
 namespace backend
 
 test "a worker gets a session of its own and keeps its run's lock until it exits" {
-    provide { std.sys.Host, EnvironmentOf(clean_env().with([("GREETING", "hello")])), std.sys.ProcSys } {
+    provide { OnMachine, EnvironmentOf(clean_env().with([("GREETING", "hello")])) } {
         in_temp_dir({ dir =>
             std.sys.write_text("$dir/log", "from an earlier worker")?
             // It ends once the test has looked, or by itself if the test fails first.

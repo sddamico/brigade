@@ -1741,7 +1741,8 @@ fn a_usage_read_stops_a_child_left_in_its_own_session_by_a_harness_that_exits() 
         "PATH=${PATH#*:} ps \"$@\"\ncode=$?\necho >> \"$HOME/listed\"\nexit $code\n",
     );
     // The first listing to finish from here on may have begun before the child
-    // was there; the one after it didn't.
+    // was there; the one after it didn't. Nothing shows when a brigade that
+    // doesn't run `ps` lists them, so for one the harness stays its 20 seconds.
     sandbox.stand_in(
         "claude",
         &format!(

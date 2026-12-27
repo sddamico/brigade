@@ -6,8 +6,13 @@ fn with_state<R>(check: Settings -> R fails E) -> R needs { std.sys.Env, std.sys
     in_temp_dir({ dir => check(settings_in(dir))? })?
 }
 
+/// The machine as it is.
+layer OnMachine = { Calendar, Native, std.sys.Host, std.sys.ProcSys }
+
 /// The machine, on a clock the test sets.
-layer OnSetClock = { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test }
+layer OnSetClock = {
+    Calendar, Native, std.sys.ProcSys, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test
+}
 
 /// Sets the clock to `secs` since the epoch.
 fn set_clock(secs: i64) needs { std.sys.Clock.TestControl } {

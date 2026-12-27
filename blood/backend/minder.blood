@@ -33,7 +33,7 @@ fn follow(minder: i32) needs { Native, std.sys.ProcSys, std.sys.Process } fails 
 /// worker's lock too, so nobody takes the run for lost before that's done.
 pub fn mind_run(
     id: domain.RunId, dir: RunDir,
-) needs { Machine, Native, WorkerLog } fails { std.sys.IoError } {
+) needs { Machine, WorkerLog } fails { std.sys.IoError } {
     // The run is worth going on with: its harness's process group can still be stopped.
     adopt_orphans() catch { e => WorkerLog.note("can't adopt what the worker leaves running: ${port.numbered(e)}") }
     let command = std.sys.command(own_program()?)

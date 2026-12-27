@@ -64,7 +64,7 @@ test "a sliver of agy quota left isn't read as used up" {
 }
 
 test "a usage read that times out stops the harness's whole group" {
-    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
+    provide { OnMachine, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let child = "$dir/child"
             let cmd = sh(r#"sleep 30 & echo $! > "$0"; wait"#)
@@ -78,7 +78,7 @@ test "a usage read that times out stops the harness's whole group" {
 }
 
 test "a usage read is over when the harness exits and leaves nothing running" {
-    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
+    provide { OnMachine, EnvironmentOf(clean_env()) } {
         let timeout = 5 * SECOND
         // The first child keeps the harness's stdout open; the second doesn't.
         for left in ["sleep 30", "sleep 30 > /dev/null 2>&1"] {
@@ -97,7 +97,7 @@ test "a usage read is over when the harness exits and leaves nothing running" {
 }
 
 test "a Codex server that gives no rate limits says why" {
-    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
+    provide { OnMachine, EnvironmentOf(clean_env()) } {
         let cases: Vec<(str, u64, str)> = [
             ("echo starting >&2; echo 'not logged in' >&2; exit 1", READ_TIMEOUT, "`codex` failed: not logged in")
             ("exit 1", READ_TIMEOUT, "the Codex app server didn't report rate limits")
@@ -129,7 +129,7 @@ test "an agy group with no models to read is an error" {
 }
 
 test "reading Codex's rate limits stops everything the app server started" {
-    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
+    provide { OnMachine, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let child = "$dir/child"
             let server = sh(r#"sleep 30 & echo $! > "$0"; head -n 3 > /dev/null; echo '{"id":2,"result":{}}'; wait"#)
@@ -142,7 +142,7 @@ test "reading Codex's rate limits stops everything the app server started" {
 }
 
 test "a models URL that answers with an error status says so" {
-    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
+    provide { OnMachine, EnvironmentOf(clean_env()) } {
         in_temp_dir({ dir =>
             let port_file = "$dir/port"
             let py = std.sys.command("python3")
@@ -206,7 +206,7 @@ test "Codex allowing ordinary usage or not saying adds no quota" {
 }
 
 test "a usage read gives up at its timeout" {
-    provide { std.sys.Host, EnvironmentOf(clean_env()), std.sys.ProcSys } {
+    provide { OnMachine, EnvironmentOf(clean_env()) } {
         let started = std.sys.Clock.now()
         let cmd = std.sys.command("sleep")
         cmd.args = ["60"]

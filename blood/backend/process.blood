@@ -1,4 +1,5 @@
-// Process trees and lineages, read from `ps` so the same code works on Linux and macOS.
+// Process trees and lineages. Processes are listed by `ps` on Linux, and by the kernel on macOS, whose
+// worker lists them for as long as its harness runs.
 //
 // Stopping a harness means stopping everything it started. Codex runs each tool command in a session
 // of its own, out of reach of a signal to the harness's process group, and a command is reparented
@@ -16,21 +17,19 @@ const SIGTERM: i32 = 15
 pub struct Tree {
     pids: std.BTreeSet<i32>,
     groups: std.BTreeSet<i32>,
-    /// Each process's start time as `ps` gives it, which tells a process apart from a later one that
-    /// reused its pid.
-    starts: std.BTreeMap<i32, str>,
+    starts: std.BTreeMap<i32, Start>,
 }
 
 pub fn Tree.empty() -> Tree {
-    Tree { pids: std.BTreeSet.new<i32>(), groups: std.BTreeSet.new<i32>(), starts: std.BTreeMap.new<i32, str>() }
+    Tree { pids: std.BTreeSet.new<i32>(), groups: std.BTreeSet.new<i32>(), starts: std.BTreeMap.new<i32, Start>() }
 }
 
-/// `root` and its descendants as `ps` sees them now.
-pub fn Tree.of(root: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
+/// `root` and its descendants as the system lists them now.
+pub fn Tree.of(root: i32) -> Tree needs { Native, std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     Tree.empty().relisted(root)?
 }
 
-/// What there is to stop when `ps` can't be read: `root` and its process group.
+/// What there is to stop when the processes can't be listed: `root` and its process group.
 fn Tree.group(root: i32) -> Tree {
     let tree = Tree.empty()
     let _ = tree.pids.insert(root)
@@ -38,9 +37,11 @@ fn Tree.group(root: i32) -> Tree {
     tree
 }
 
-/// `root`, the processes of this tree that are still running, and the descendants of each, as `ps`
-/// sees them now. A process whose parent has exited is found only through this tree.
-pub fn Tree.relisted(tree: Tree, root: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
+/// `root`, the processes of this tree that are still running, and the descendants of each, as the
+/// system lists them now. A process whose parent has exited is found only through this tree.
+pub fn Tree.relisted(
+    tree: Tree, root: i32,
+) -> Tree needs { Native, std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     tree.relisted_in(process_table()?, root)
 }
 
@@ -55,7 +56,7 @@ fn Tree.relisted_in(tree: Tree, table: Vec<Row>, root: i32) -> Tree {
         row_of.insert(row.pid, row.clone())
     }
     let pending = [root].to_vec()
-    for known in tree.saved() {
+    for known in tree.starts.entries_cloned() {
         if row_of.get_cloned(known.0) is .Some(row) { if row.start == known.1 { pending.push(known.0) } }
     }
     let now = Tree.empty()
@@ -76,7 +77,7 @@ fn Tree.relisted_in(tree: Tree, table: Vec<Row>, root: i32) -> Tree {
 /// one would stop it too.
 fn Tree.below(own: i32, table: Vec<Row>) -> Tree fails { port.Unlisted } {
     let .Some(mine) = table.find({ row => row.pid == own }) else {
-        fail port.Unlisted { why: "ps left out the process that ran it" }
+        fail port.Unlisted { why: "the list of processes left out this one" }
     }
     let tree = Tree.empty().relisted_in(table, own)
     let _ = tree.pids.remove(own)
@@ -88,7 +89,7 @@ fn Tree.below(own: i32, table: Vec<Row>) -> Tree fails { port.Unlisted } {
 
 /// What the harness `pid`, this process's child, has running. Where this process is given what loses its
 /// parent, that's all there is below it.
-fn Tree.of_harness(pid: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
+fn Tree.of_harness(pid: i32) -> Tree needs { Native, std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     if !has_minder() { return Tree.of(pid)? }
     let tree = Tree.below(std.sys.Process.pid().to_i32(), process_table()?)?
     let _ = tree.groups.insert(pid)
@@ -98,11 +99,13 @@ fn Tree.of_harness(pid: i32) -> Tree needs { std.sys.Clock, std.sys.Process } fa
 fn Tree.merge(mut tree: Tree, other: Tree) {
     for pid in other.pids.to_vec_cloned() { let _ = tree.pids.insert(pid) }
     for group in other.groups.to_vec_cloned() { let _ = tree.groups.insert(group) }
-    for known in other.saved() { tree.starts.insert(known.0, known.1.clone()) }
+    for known in other.starts.entries_cloned() { tree.starts.insert(known.0, known.1.clone()) }
 }
 
 /// The tree's processes with their start times, to save and stop later.
-pub fn Tree.saved(tree: Tree) -> Vec<(i32, str)> { tree.starts.entries_cloned() }
+pub fn Tree.saved(tree: Tree) -> Vec<(i32, str)> needs { Calendar } {
+    tree.starts.entries_cloned().map { each => (each.0, each.1.in_words()) }
+}
 
 /// SIGKILLs what a harness that is gone left running: its process group `harness`, then whatever of
 /// its saved tree is still running in a session of its own. The group is left alone if its pid now
@@ -113,14 +116,14 @@ pub fn Tree.saved(tree: Tree) -> Vec<(i32, str)> { tree.starts.entries_cloned() 
 /// how many processes it stopped.
 pub fn kill_left(
     saved: Vec<(i32, str)>, harness: i32, recorded: Option<std.time.Timestamp>,
-) -> u64 needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.Unlisted } {
+) -> u64 needs { Calendar, Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.Unlisted } {
     kill_listed(process_table()?, saved, harness, recorded)
 }
 
 /// `kill_left`, of the processes `table` lists.
 fn kill_listed(
     table: Vec<Row>, saved: Vec<(i32, str)>, harness: i32, recorded: Option<std.time.Timestamp>,
-) -> u64 needs { std.sys.Clock, std.sys.ProcSys } {
+) -> u64 needs { Calendar, std.sys.Clock, std.sys.ProcSys } {
     let since_recorded: Option<u64> = if saved.any({ each => each.0 == harness }) {
         // It's in a saved tree, which knows it better.
         .None
@@ -152,7 +155,9 @@ const KILL_WAIT: u64 = SECOND / 5
 
 /// SIGKILLs everything below this process, once `adopt_orphans` has it given whatever loses its parent,
 /// and gives what it killed. What this user may not kill is left running after `KILL_ROUNDS`.
-fn kill_started() -> std.BTreeSet<i32> needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.Unlisted } {
+fn kill_started() -> std.BTreeSet<i32> needs {
+    Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process
+} fails { port.Unlisted } {
     let killed = std.BTreeSet.new<i32>()
     for _ in 0..KILL_ROUNDS {
         // Each one's children come here as it goes, so with no child left there's nothing left at all.
@@ -297,11 +302,11 @@ pub enum Ended<T> {
 /// Runs `command` until it exits, prints a line on stdout that `answer` makes something of, or
 /// `timeout` nanoseconds run out. Whichever it is, everything it started is killed then, in sessions
 /// of their own too. Two things get past that: a session begun less than `RELIST` before the program
-/// exits, and any session of its own when `ps` can't be read. The program gets `input` on its stdin,
+/// exits, and any session of its own when the processes can't be listed. The program gets `input` on its stdin,
 /// which stays open while it runs. It fails when the program can't start.
 pub fn run_until<T>(
     command: std.sys.Command, input: Option<str>, answer: str -> Option<T>, timeout: u64,
-) -> Ended<T> needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
+) -> Ended<T> needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
     let started = std.sys.Clock.now()
     let deadline = started.saturating_add(timeout)
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
@@ -487,17 +492,39 @@ fn parent_in_kernel(pid: i32) -> Option<i32> needs { Native } {
     .Some(std.bytes.load_u32_le(info, SHORTBSDINFO_PARENT).to_i32())
 }
 
+/// When a process started, which tells it apart from a later one that reused its pid.
+@derive(std.Eq)
+enum Start {
+    /// As `ps` words it.
+    Worded(str),
+    /// In epoch seconds, as macOS's kernel has it.
+    At(u64),
+}
+
+/// As `ps` words it, which is how a run's tree.json has it, whichever brigade saved it.
+fn Start.in_words(start: Start) -> str needs { Calendar } {
+    match start {
+        .Worded(words) => words.clone()
+        .At(epoch) => one_spaced(in_words_of(c"", broken_down(epoch, false)))
+    }
+}
+
+/// `text` with one space between its words, since `ps` pads some.
+fn one_spaced(text: str) -> str { std.text.join(std.text.split_whitespace(text), " ") }
+
 struct Row {
     pid: i32,
     ppid: i32,
     pgid: i32,
-    /// The least it can have been running for once `ps` was done, in nanoseconds, to the second. None
-    /// when `ps` prints something else.
+    /// The least it can have been running for once the processes were listed, in nanoseconds. `ps` tells
+    /// it to the second. None when `ps` prints something else.
     age: Option<u64>,
-    start: str,
+    start: Start,
 }
 
-fn Row.is_in(row: Row, saved: Vec<(i32, str)>) -> bool { saved.any { each => each.0 == row.pid && each.1 == row.start } }
+fn Row.is_in(row: Row, saved: Vec<(i32, str)>) -> bool needs { Calendar } {
+    saved.any { each => each.0 == row.pid && each.1 == row.start.in_words() }
+}
 
 /// Whether it can have been running for `since` nanoseconds. Nothing is known to have without it.
 fn Row.started_by_then(row: Row, since: Option<u64>) -> bool {
@@ -505,8 +532,64 @@ fn Row.started_by_then(row: Row, since: Option<u64>) -> bool {
     false
 }
 
-fn process_table() -> Vec<Row> needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
-    listed_by(std.sys.command("ps"))?
+fn process_table() -> Vec<Row> needs { Native, std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
+    if std.os.target() is .MacOs { listed_by_kernel(PROCESSES)? } else { listed_by(std.sys.command("ps"))? }
+}
+
+/// `sysctl`'s name for every process: CTL_KERN, KERN_PROC and KERN_PROC_ALL.
+const EVERY_PROCESS: [i32; 4] = [1, 14, 0, 0]
+
+/// macOS's `struct kinfo_proc`, which it gives of any user's process and its own `ps` reads too, and where
+/// in it each thing is.
+const KINFO_SIZE: u64 = 648
+const KINFO_START_SECS: u64 = 0
+const KINFO_START_MICROS: u64 = 8
+const KINFO_PID: u64 = 40
+const KINFO_PARENT: u64 = 560
+const KINFO_GROUP: u64 = 564
+
+/// How many processes there's room for at first, and more than any Mac may have.
+const PROCESSES: u64 = 1_024
+const MOST_PROCESSES: u64 = 128 * PROCESSES
+
+/// Every process, asked for with room for `at_first` of them, and for more while that's too few.
+fn listed_by_kernel(at_first: u64) -> Vec<Row> needs { Native, std.sys.Clock } fails { port.Unlisted } {
+    let room = at_first
+    loop {
+        let found = Vec.filled<u8>(room * KINFO_SIZE, 0)
+        let size = found.len()
+        match try Native.sysctl(EVERY_PROCESS, 4, mut found, mut size, 0, 0) {
+            .Ok(_) => return rows_in_kinfo(found[0..size], std.sys.Clock.wall())
+            .Err(e) => {
+                if e.code != std.os.ENOMEM || room >= MOST_PROCESSES {
+                    fail port.Unlisted { why: "can't list the processes: ${port.numbered(e)}" }
+                }
+            }
+        }
+        room *= 2
+    }
+}
+
+fn rows_in_kinfo(found: [u8], now: std.time.Timestamp) -> Vec<Row> {
+    let table: Vec<Row> = []
+    for i in 0..found.len() / KINFO_SIZE {
+        let info = found[i * KINFO_SIZE..(i + 1) * KINFO_SIZE]
+        let pid = std.bytes.load_i32_le(info, KINFO_PID)
+        // The kernel itself, which `ps` leaves out too. To a signal, 0 is brigade's own process group.
+        if pid == 0 { continue }
+        let secs = std.bytes.load_i64_le(info, KINFO_START_SECS)
+        let micros = std.bytes.load_i32_le(info, KINFO_START_MICROS).to_i64()
+        let started = secs.saturating_mul(1_000_000_000).saturating_add(micros * 1_000)
+        let age = now.ns.saturating_sub(started)
+        table.push(Row {
+            pid
+            ppid: std.bytes.load_i32_le(info, KINFO_PARENT)
+            pgid: std.bytes.load_i32_le(info, KINFO_GROUP)
+            age: .Some(if age < 0 { 0 } else { age.to_u64() })
+            start: .At(since_epoch(secs) ?? 0)
+        })
+    }
+    table
 }
 
 fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
@@ -548,7 +631,7 @@ fn row_in(line: str) -> Option<Row> {
         ppid
         pgid
         age: elapsed(fields[3])
-        start: std.text.join(fields.slice(4, fields.len()), " ")
+        start: .Worded(std.text.join(fields.slice(4, fields.len()), " "))
     })
 }
 

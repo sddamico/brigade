@@ -93,7 +93,7 @@ fn take_slot(
     hit: Option<domain.Cause>,
     dir: RunDir,
     stopped: || -> Option<domain.CancelReason>,
-) -> Slot needs { Calendar, Machine, WorkerLog } {
+) -> Slot needs { Machine, WorkerLog } {
     let started = std.sys.Clock.now()
     let seen = Seen.nothing()
     let last_look: Option<u64> = .None
@@ -148,7 +148,7 @@ fn given_up(run: domain.Run, hit: Option<domain.Cause>, held: Vec<domain.Held>) 
 /// account's last came to nothing.
 fn reread_quotas(
     settings: Settings, run: domain.Run, held: Vec<domain.Held>, mut failed: std.BTreeMap<domain.AccountName, u64>,
-) -> bool needs { Calendar, Machine, WorkerLog } {
+) -> bool needs { Machine, WorkerLog } {
     let is_newer = false
     for route in 0..held.len() {
         let .Limited(_) = held[route] else { continue }
@@ -184,7 +184,7 @@ fn wants_quotas(
 /// Reads the account's quotas and records them. Whether both worked; the log says what didn't.
 fn record_quotas_now(
     settings: Settings, account: domain.AccountName,
-) -> bool needs { Calendar, Machine, WorkerLog } {
+) -> bool needs { Machine, WorkerLog } {
     WorkerLog.note("the quota behind the $account account's limit has reset: reading its usage")
     let at = now()
     let .Some(quotas) = read_quotas(settings, account, at) else { return false }
@@ -202,7 +202,7 @@ fn record_quotas_now(
 /// log, or when its harness reports none.
 fn read_quotas(
     settings: Settings, account: domain.AccountName, at: u64,
-) -> Option<Vec<domain.Quota>> needs { Calendar, Machine, WorkerLog } {
+) -> Option<Vec<domain.Quota>> needs { Machine, WorkerLog } {
     let roster = load_roster(settings) catch {
         e => {
             WorkerLog.note("couldn't load the roster to read the account's usage: $e")

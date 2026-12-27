@@ -1,7 +1,8 @@
 // Runs a run: takes a slot for it and supervises the harness.
 namespace backend
 
-/// How often the worker saves the harness's process tree where a run has no minder, so whoever finds the
+/// How often the worker lists the harness's processes, and saves them if they changed, where a run has no
+/// minder, so whoever finds the
 /// worker gone can stop what it left behind.
 const TREE_SAVE: std.time.Duration = std.time.Duration { ns: 2_000_000_000 }
 
@@ -21,6 +22,8 @@ linear struct Worker {
     signals: port.SignalTrap,
     /// Whether the log says that the harness's processes can't be listed.
     said_unlisted: bool,
+    /// The processes in tree.json, once this worker has written it.
+    saved_tree: Option<Vec<(i32, Start)>>,
 }
 
 /// An attempt's outcome, and the session the harness reported, if any.
@@ -35,12 +38,13 @@ struct Ran {
 /// `minder` is the parent the run gave this process, which it doesn't outlive for long.
 pub fn execute_run(
     settings: Settings, run: domain.Run, dir: RunDir, minder: Option<i32>,
-) needs { Calendar, Machine, Native, port.Wording, std.sys.Signals } fails { std.sys.IoError } {
+) needs { Machine, port.Wording, std.sys.Signals } fails { std.sys.IoError } {
     let worker = Worker {
         settings: settings.clone()
         dir: dir.clone()
         signals: trap([.Term, .Hup])?
         said_unlisted: false
+        saved_tree: .None
     }
     provide { WorkerLog.InFile(dir.file("worker.log")) } {
         adopt_orphans() catch { e => WorkerLog.note("can't adopt what the harness leaves running: ${port.numbered(e)}") }
@@ -53,7 +57,7 @@ pub fn execute_run(
     release_trap(move signals)
 }
 
-fn Worker.execute(mut w: Worker, run: domain.Run) needs { Calendar, Machine, std.sys.Signals, WorkerLog } {
+fn Worker.execute(mut w: Worker, run: domain.Run) needs { Machine, std.sys.Signals, WorkerLog } {
     let going = run.clone()
     let task = ""
     let outcome: domain.Outcome = match try w.dir.task() {
@@ -81,7 +85,7 @@ fn Worker.execute(mut w: Worker, run: domain.Run) needs { Calendar, Machine, std
 /// run sends it back to look at its routes again.
 fn Worker.attempts(
     mut w: Worker, mut run: domain.Run, task: str,
-) -> domain.Outcome needs { Calendar, Machine, std.sys.Signals, WorkerLog } {
+) -> domain.Outcome needs { Machine, std.sys.Signals, WorkerLog } {
     // The limit the run hit on its route, which it ends with if it looks again and no route can take it.
     let hit: Option<domain.Cause> = .None
     loop {
@@ -137,7 +141,7 @@ fn Worker.stop_reason(
 /// Runs the harness once.
 fn Worker.run_harness(
     mut w: Worker, run: domain.Run, task: str,
-) -> Ran needs { Calendar, Machine, std.sys.Signals, WorkerLog } {
+) -> Ran needs { Machine, std.sys.Signals, WorkerLog } {
     let ran = w.attempt(run, task) catch { e => Ran { outcome: .Failed(e), session: .None } }
     // A run probes a limit for one attempt. Getting through or hitting the same limit again already
     // settled it; however else the attempt ended, even on another limit, the next run may try it.
@@ -147,7 +151,7 @@ fn Worker.run_harness(
 
 fn Worker.attempt(
     mut w: Worker, run: domain.Run, task: str,
-) -> Ran needs { Calendar, Machine, std.sys.Signals, WorkerLog } fails { domain.RunError } {
+) -> Ran needs { Machine, std.sys.Signals, WorkerLog } fails { domain.RunError } {
     let warnings: Vec<port.Warning> = []
     let logs = w.dir.fresh_harness_logs(mut warnings)
     note_all(warnings)
@@ -311,9 +315,16 @@ fn Worker.save_tree(mut w: Worker, pid: i32, mut tree: Tree) needs { Machine, Wo
         .Ok(relisted) => tree = relisted
         .Err(unlisted) => w.note_unlisted(unlisted)
     }
+    // A harness mostly has the same processes as at the last look.
+    let processes = tree.starts.entries_cloned()
+    if w.saved_tree is .Some(saved) { if saved == processes { return } }
     w.dir.save_tree(tree) catch {
-        FileFault { why } => WorkerLog.note("couldn't save the harness's process tree: $why")
+        FileFault { why } => {
+            WorkerLog.note("couldn't save the harness's process tree: $why")
+            return
+        }
     }
+    w.saved_tree = .Some(processes)
 }
 
 fn Worker.stop_harness(mut w: Worker, pid: i32, reason: domain.CancelReason) needs { Machine, WorkerLog } {
@@ -396,7 +407,7 @@ fn ended_on_account(
 /// limit lifts.
 fn limited_on_account(
     settings: Settings, run: domain.Run, limit: HarnessLimit, reported: Option<RunUsage>,
-) -> domain.Outcome needs { Calendar, Machine, WorkerLog } {
+) -> domain.Outcome needs { Machine, WorkerLog } {
     let model = run.model_meant_on(run.current)
     let at = now()
     let usage = stored_usage(reported, at)
@@ -422,7 +433,7 @@ fn limited_on_account(
 /// the account's quotas can't be read, which leaves the backoff.
 fn holding_after_quotas(
     settings: Settings, run: domain.Run, model: str, at: u64,
-) -> Option<domain.LimitInEffect> needs { Calendar, Machine, WorkerLog } {
+) -> Option<domain.LimitInEffect> needs { Machine, WorkerLog } {
     let account = run.route().account
     let quotas = read_quotas(settings, account, at)?
     record_on_account(settings, account, { mut state =>

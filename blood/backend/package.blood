@@ -7,5 +7,5 @@ Package {
         Dep { name: "wire", caps: [] }
     ]
     caps: [.Clock, .Env, .Fs, .Process, .Scheduler]
-    ffi: Ffi { symbols: ["getppid", "gmtime_r", "localtime_r", "mktime", "prctl", "proc_pidinfo", "readlink", "setenv", "strftime", "timegm", "tzset", "unsetenv"] }
+    ffi: Ffi { symbols: ["freelocale", "getppid", "gmtime_r", "localtime_r", "mktime", "newlocale", "prctl", "proc_pidinfo", "readlink", "setenv", "strftime", "strftime_l", "sysctl", "timegm", "tzset", "unsetenv"] }
 }

@@ -45,7 +45,7 @@ fn earlier(than: std.time.Timestamp, secs: i64) -> std.time.Timestamp {
 }
 
 test "a harness its worker never saved in a tree is stopped unless its pid was reused" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         let pid = start(sh("exec sleep 30"))?
         let now = std.sys.Clock.wall()
         assert kill_left([], pid, .Some(earlier(now, 60)))? == 0
@@ -62,7 +62,7 @@ test "a harness its worker never saved in a tree is stopped unless its pid was r
 /// the pid, when `script` runs `ps`.
 fn stopped_by(
     script: str, late: i64,
-) -> u64 needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError, port.Unlisted } {
+) -> u64 needs { Calendar, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError, port.Unlisted } {
     let recorded = earlier(std.sys.Clock.wall(), late)
     let pid = start(sh("exec sleep 30"))?
     let table = try listed_by(sh_ps(script))
@@ -72,7 +72,7 @@ fn stopped_by(
 }
 
 test "a harness is told from a later process with its pid, however long ps takes" {
-    provide { std.sys.Host, std.sys.ProcSys, std.tasks.PoolTasks } {
+    provide { OnMachine, std.tasks.PoolTasks } {
         let slow_to_end = r#"ps "$@"; sleep 4"#
         let slow_to_start = r#"sleep 4; ps "$@""#
         let cases: Vec<(str, i64)> = [(slow_to_end.clone(), 0), (slow_to_end, 3), (slow_to_start, 3)]
@@ -101,6 +101,32 @@ test "the ps that lists the processes isn't among them" {
     }
 }
 
+@target(os: "macos")
+test "macOS's kernel tells of a process what ps does" {
+    provide { OnMachine } {
+        let pid = start(sh("exec sleep 30"))?
+        defer finish(pid)
+        let own = std.sys.Process.pid().to_i32()
+        // The British put the day before the month, and the Germans have names of their own.
+        let locales: Vec<std.ffi.CStr> = [c"C", c"en_US.UTF-8", c"en_GB.UTF-8", c"de_DE.UTF-8", c"no-such-locale"]
+        for locale in locales {
+            // In UTC, since another test changes the local zone.
+            let by_ps = listed_by(sh_ps("TZ=UTC LC_ALL=${locale.to_str()?} exec ps \"$$@\""))?
+            // It asks again when there are more processes than it left room for.
+            let by_kernel = listed_by_kernel(1)?
+            assert !by_kernel.any({ row => row.pid == 0 })
+            // launchd is another user's.
+            for each in [1i32, own, pid] {
+                let .Some(row) = by_ps.find({ row => row.pid == each }) else { assert false }
+                let .Some(same) = by_kernel.find({ row => row.pid == each }) else { assert false }
+                assert (same.ppid, same.pgid) == (row.ppid, row.pgid)
+                let .At(started) = same.start else { assert false }
+                assert row.start == .Worded(one_spaced(in_words_of(locale, broken_down(started, true))))
+            }
+        }
+    }
+}
+
 test "a ps that fails or isn't there says why nothing is listed" {
     provide { std.sys.Host } {
         let failed = (try listed_by(sh_ps("echo no such option >&2; exit 1"))).err()
@@ -111,7 +137,7 @@ test "a ps that fails or isn't there says why nothing is listed" {
 }
 
 test "a harness noted at any time the disk can hold is looked for" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         for ns in [std.i64.MIN, 0, std.i64.MAX] {
             assert kill_listed([], [], std.i32.MAX, .Some(std.time.Timestamp { ns })) == 0
         }
@@ -138,7 +164,7 @@ fn harness(
 }
 
 test "a harness told to stop gets time to tidy up" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         let dir = std.r#test.TempDir.with_prefix("brigade")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let pid = harness(dir.path(), "sleep 0.5; touch tidied; exit")?
@@ -150,7 +176,7 @@ test "a harness told to stop gets time to tidy up" {
 }
 
 test "what a harness starts while it stops is stopped too" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         let dir = std.r#test.TempDir.with_prefix("brigade")?
         defer std.r#test.TempDir.close_quiet(move dir)
         // In a session of its own, out of reach of a signal to the harness's group.
@@ -165,12 +191,12 @@ test "what a harness starts while it stops is stopped too" {
 }
 
 test "a relisted tree keeps a known process only while it's still the same one" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         let known = start(sh("exec sleep 30"))?
         let root = start(sh("exec sleep 30"))?
         let kept = try Tree.of(known)?.relisted(root)
         let stale = Tree.empty()
-        stale.starts.insert(known, "another start")
+        stale.starts.insert(known, .Worded("another start"))
         let reused = try stale.relisted(root)
         finish(known)
         finish(root)
@@ -189,7 +215,7 @@ fn number(line: str) -> Option<i64> { (try std.num.parse_i64(line.trim())).ok() 
 fn nothing(line: str) -> Option<i64> { .None }
 
 test "a program is stopped at the line that answers, with its stdin open until then" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         // It would exit without answering if its stdin closed after the question.
         let script = r#"exec 3<&0; read question; echo noise; (read more <&3; kill $$) &
                         sleep 1; echo "$question"; wait"#
@@ -198,7 +224,7 @@ test "a program is stopped at the line that answers, with its stdin open until t
 }
 
 test "an answer a program exits right after still counts" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         for script in ["echo 7", "printf 7"] {
             assert run_until(sh(script), .None, number, SOON)? == .Answered(7)
         }
@@ -206,7 +232,7 @@ test "an answer a program exits right after still counts" {
 }
 
 test "a program that exits without an answer gives all it printed" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         let ended = run_until(sh("echo one; echo two; echo why >&2; exit 3"), .None, nothing, SOON)?
         assert ended == .Exited { success: false, stdout: "one\ntwo\n", stderr: "why\n" }
         let long = run_until(sh("seq 1 200000; echo done >&2"), .None, nothing, SOON)?
@@ -219,7 +245,7 @@ test "a program that exits without an answer gives all it printed" {
 }
 
 test "a program that says nothing runs out of time, whether or not it closed its output" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         for script in ["exec sleep 30", "exec >&- 2>&-; exec sleep 30"] {
             let from = std.sys.Clock.now()
             assert run_until(sh(script), .None, nothing, SECOND)? == .TimedOut
@@ -229,7 +255,7 @@ test "a program that says nothing runs out of time, whether or not it closed its
 }
 
 test "a program that can't start says so" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         let started = try run_until(std.sys.command("no-such-program"), .None, nothing, SECOND)
         let .Err(e) = started else { assert false }
         assert e.kind == .NotFound
@@ -237,7 +263,7 @@ test "a program that can't start says so" {
 }
 
 test "a program is stopped with what it started in a session of its own" {
-    provide { std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         let program = std.sys.command("python3")
         program.args.push("-c")
         program.args.push("import os, time\nif os.fork() == 0:\n    os.setsid()\n    print(os.getpid(), flush=True)\ntime.sleep(60)")
@@ -247,7 +273,7 @@ test "a program is stopped with what it started in a session of its own" {
 }
 
 test "a lineage is broken once a link of it isn't there" {
-    provide { Native, std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         let lineage = lineage_of_self()?
         assert !is_broken(lineage)?
         assert !lineage.links.is_empty()
@@ -259,7 +285,7 @@ test "a lineage is broken once a link of it isn't there" {
 test "a lineage ends below a process the system hides" {
     // macOS tells of every process.
     if std.os.target() is .MacOs { return }
-    provide { Native, std.sys.Host, std.sys.ProcSys } {
+    provide { OnMachine } {
         let whole = lineage_of_self()?
         let (pid, parent) = whole.links[0]
         provide { std.sys.MemFs } {
