@@ -927,3 +927,34 @@ fn a_harness_that_isnt_installed_is_named() {
         .unwrap();
     assert!(stderr(&output).contains("`codex` isn't on PATH"), "{}", stderr(&output));
 }
+
+/// macOS has no such names.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_directory_whose_name_isnt_utf8_is_refused() {
+    use std::os::unix::ffi::OsStrExt;
+    let sandbox = Sandbox::new();
+    let odd = sandbox.root().join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+    fs::create_dir_all(&odd).unwrap();
+    let link = sandbox.root().join("cafe");
+    std::os::unix::fs::symlink(&odd, &link).unwrap();
+
+    let there = sandbox
+        .command(&["run", "sol", "go"])
+        .current_dir(&odd)
+        .output()
+        .unwrap();
+    let led_there = sandbox.brigade(&["run", "sol", "--cwd", link.to_str().unwrap(), "go"]);
+    for refused in [there, led_there] {
+        assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+        assert!(
+            stderr(&refused).ends_with(": its path isn't valid UTF-8\n"),
+            "{}",
+            stderr(&refused)
+        );
+    }
+    assert_eq!(
+        fs::read_dir(sandbox.state().join("runs")).into_iter().flatten().count(),
+        0
+    );
+}

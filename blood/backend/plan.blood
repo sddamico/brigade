@@ -31,13 +31,18 @@ fn plan_run(
     }
 }
 
+/// Why a path that's there couldn't be resolved. `std` calls one that isn't text invalid.
+fn unresolved(e: std.sys.IoError) -> str {
+    if e.kind == .Invalid { "its path isn't valid UTF-8" } else { port.in_words(e) }
+}
+
 /// The directory `path` leads to, without symlinks.
 fn directory(path: str) -> str needs { std.sys.Fs } fails { port.PlanError } {
     // What isn't there is refused here: `resolve` takes a path whose end isn't.
     let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         e => fail port.PlanError.BadCwd { cwd: path.clone(), why: port.in_words(e) }
     }
-    let real = std.sys.Fs.resolve(path) catch { e => fail port.PlanError.BadCwd { cwd: path.clone(), why: port.in_words(e) } }
+    let real = std.sys.Fs.resolve(path) catch { e => fail port.PlanError.BadCwd { cwd: path.clone(), why: unresolved(e) } }
     if found.kind != .Dir { fail port.PlanError.BadCwd { cwd: real, why: "it isn't a directory" } }
     real
 }

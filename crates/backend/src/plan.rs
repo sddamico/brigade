@@ -97,6 +97,13 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
             why: "it isn't a directory".into(),
         });
     }
+    // run.json couldn't hold it.
+    if cwd.to_str().is_none() {
+        return Err(PlanError::BadCwd {
+            cwd,
+            why: "its path isn't valid UTF-8".into(),
+        });
+    }
     if request.worktree {
         worktree::branchable(&cwd).map_err(PlanError::Worktree)?;
     }
