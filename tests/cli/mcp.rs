@@ -803,6 +803,28 @@ fn a_slow_reap_doesnt_keep_the_server_from_renewing_its_other_runs() {
 }
 
 #[test]
+fn a_run_outlives_its_lease_however_many_calls_wait_on_its_server() {
+    let sandbox = Sandbox::new();
+    let mut server = sandbox.command(&[]);
+    server.env("BRIGADE_LEASE_SECS", MCP_LEASE_SECS).env(FAKE_HOLD, "1");
+    let mut mcp = Mcp::start(server);
+    let (started, failed) = mcp.call(
+        "run",
+        serde_json::json!({ "agent": "sol", "cwd": sandbox.work(), "task": "go" }),
+    );
+    assert!(!failed, "{started}");
+    let run = started["run"]["id"].as_str().unwrap();
+    // More than the Blood port has threads for.
+    for _ in 0..300 {
+        mcp.ask(
+            "tools/call",
+            serde_json::json!({ "name": "next_event", "arguments": { "cursor": started["cursor"], "timeout": 50 } }),
+        );
+    }
+    await_renewals(&sandbox, run, 2);
+}
+
+#[test]
 fn an_mcp_run_a_full_account_holds_starts_out_waiting_with_what_holds_it() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(ONE_SLOT_CODEX);

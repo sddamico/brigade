@@ -8,7 +8,26 @@ pub fn in_words(error: std.sys.IoError) -> str {
 }
 
 /// As `in_words`, for an error the system gave by its number alone.
-pub fn numbered(error: std.os.Errno) -> str { "${error.message()} (os error ${error.code})" }
+pub fn numbered(error: std.os.Errno) -> str { "${words_of(error)} (os error ${error.code})" }
+
+/// The system's words, with those `std` lacks for what starting a program, or a disk with a quota, on a
+/// network, encrypted or damaged, can give.
+fn words_of(error: std.os.Errno) -> str {
+    match (std.os.target() is .Linux, error.code) {
+        (_, 7) => "Argument list too long"
+        (_, 8) => "Exec format error"
+        (_, 26) => "Text file busy"
+        (true, 37) => "No locks available"
+        (true, 116) => "Stale file handle"
+        (true, 117) => "Structure needs cleaning"
+        (true, 122) => "Disk quota exceeded"
+        (true, 126) => "Required key not available"
+        (false, 69) => "Disc quota exceeded"
+        (false, 70) => "Stale NFS file handle"
+        (false, 77) => "No locks available"
+        _ => error.message()
+    }
+}
 
 /// None for a failure that `std` found by itself.
 fn code_of(kind: std.sys.IoKind) -> Option<i32> {

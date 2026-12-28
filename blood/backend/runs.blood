@@ -49,7 +49,7 @@ fn allocate_run(
     settings: Settings, agent: domain.AgentName,
 ) -> (domain.RunId, RunDir) needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
     let runs = settings.runs_dir()
-    std.sys.Fs.make_dir_all(runs) catch { e => fail FileFault.of("can't create $runs", e) }
+    make_dirs(runs) catch { e => fail FileFault.of("can't create $runs", e) }
     // Each run's own directory is made private too.
     let _ = (try make_private(runs)).is_ok()
     let token = short_token()
@@ -608,14 +608,8 @@ fn kill_child(pid: i32) needs { std.sys.ProcSys } fails { std.os.Errno } {
 fn spawn_worker(
     run: domain.Run, dir: RunDir, move held: FileLock,
 ) -> Result<i32, FileFault> needs { Environment, std.sys.Fs, std.sys.ProcSys, std.sys.Process } {
-    let own = own_program() catch {
-        e => {
-            FileLock.release(move held)
-            return .Err(FileFault.of("can't find the brigade binary", e))
-        }
-    }
     let command = if has_minder() { "__mind" } else { "__exec" }
-    try start_worker(own, ["brigade", command, "${run.id}"], move held, dir.file("worker.log"))
+    try start_worker({ => try own_program() }, ["brigade", command, "${run.id}"], move held, dir.file("worker.log"))
 }
 
 /// The event of a run that ended with `outcome`.

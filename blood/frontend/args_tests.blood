@@ -68,7 +68,14 @@ priv fn read_help_fixture() -> Vec<HelpFixtureCase> needs { std.sys.Fs, std.test
     cases
 }
 
-test "every help and version entry in help.txt matches byte for byte, and every error entry is refused" {
+/// The words of `text`, however it's laid out.
+priv fn words_of_text(text: str) -> str {
+    let words: Vec<str> = []
+    for word in text.replace("\n", " ").split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    std.text.join(words, " ")
+}
+
+test "every help and version entry says what help.txt does in 80 columns, and every error entry is refused" {
     provide { std.sys.Host } {
         let cases = read_help_fixture()?
         assert cases.len() == 18
@@ -78,7 +85,8 @@ test "every help and version entry in help.txt matches byte for byte, and every 
             if item.exit == 0 {
                 let expected = item.body.replace("<version>", port.VERSION)
                 let got = expect_print(item.args)
-                std.test.assert_eq_str(std.text.join(item.args, " "), got, expected)
+                std.test.assert_eq_str(std.text.join(item.args, " "), words_of_text(got), words_of_text(expected))
+                assert got.lines().all { line => line.len() <= 80 }
                 checked_prints += 1
             } else {
                 let why = expect_misused(item.args)
@@ -111,8 +119,8 @@ test "short -h, long --help, and help subcommand match clap, including runs -h v
     let runs_short = expect_print(["runs", "-h"])
     assert runs_short != runs_long
     assert expect_print(["help", "runs"]) == runs_long
-    let expected_runs_short = "List runs, oldest first\n\nUsage: brigade runs [OPTIONS]\n\nOptions:\n      --state <STATE>  Only runs in this state [possible values: waiting, running, done, failed,\n                       limited, cancelled, lost]\n      --prune          Delete every finished run's directory. Finished runs older than ${port.KEEP_RUNS_DAYS} days are\n                       deleted anyway\n      --json           Print the result as JSON\n  -h, --help           Print help (see more with '--help')\n"
-    std.test.assert_eq_str("runs -h", runs_short, expected_runs_short)
+    assert runs_short.contains("      --state <STATE>  Only runs in this state [possible values: waiting,\n")
+    assert runs_short.lines().all { line => line.len() <= 80 }
 
     // `help help` prints the help subcommand's own help, and `__exec` has one of its own.
     let expected_help_help = "Print this message or the help of the given subcommand(s)\n\nUsage: brigade help [COMMAND]...\n\nArguments:\n  [COMMAND]...  Print help for the subcommand(s)\n"

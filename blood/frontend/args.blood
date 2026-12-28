@@ -213,6 +213,17 @@ priv fn command_specs() -> Vec<CommandSpec> {
     ]
 }
 
+/// `raw` as text. An argument that isn't is refused: a task with a character changed is another task.
+pub fn text_args(raw: Vec<std.bytes.Bytes>) -> Vec<str> fails { Misused } {
+    let args: Vec<str> = []
+    for each in raw {
+        args.push(each.to_str() catch {
+            std.Malformed { .. } => fail usage_error("invalid UTF-8 was detected in one or more arguments", ROOT_USAGE)
+        })
+    }
+    args
+}
+
 /// Parses `args` (without the program's name) into the command it asks for.
 pub fn read_args(args: Vec<str>) -> Command fails { Misused } {
     if args.is_empty() { fail Misused { why: root_help() } }

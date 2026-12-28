@@ -1,11 +1,12 @@
 // How brigade starts the processes that outlive a call: a run's worker, and the worker's harness.
 namespace backend
 
-/// Starts `argv` as the program `path` in a session of its own, so it outlives whatever started it,
-/// with the process's environment. `held` is a lock it keeps as its stdin for as long as it lives;
+/// Starts `argv` as `program` in a session of its own, so it outlives whatever started it, with the
+/// process's environment. The program is asked for last, since an update can replace this one's file at
+/// any moment. `held` is a lock it keeps as its stdin for as long as it lives;
 /// its stdout is dropped, and its stderr replaces what `log` holds. Gives its pid.
 fn start_worker(
-    path: str, argv: Vec<str>, move held: FileLock, log: str,
+    program: || -> Result<str, std.sys.IoError>, argv: Vec<str>, move held: FileLock, log: str,
 ) -> i32 needs { Environment, std.sys.Fs, std.sys.ProcSys } fails { FileFault } {
     let FileLock { fd: lock_fd } = move held
     defer std.sys.Fs.close_quiet(move lock_fd)
@@ -19,6 +20,7 @@ fn start_worker(
     let err = std.sys.Fs.open(log, .Append) catch { e => fail FileFault.of(cant_log, e) }
     defer std.sys.Fs.close_quiet(move err)
     let streams = [lock_fd.borrow().raw_fd(), null.borrow().raw_fd(), err.borrow().raw_fd()]
+    let path = program() catch { e => fail FileFault.of("can't find the brigade binary", e) }
     start_session(path, argv, streams) catch {
         std.os.Errno { code } => fail FileFault.of("can't start the worker", std.sys.io_of(code, path))
     }
@@ -86,6 +88,8 @@ struct Background {
 /// Starts it. On Linux it goes through `launch`, so it dies when this process does; `launch_fault` tells
 /// whether that worked, once it has exited.
 fn Background.start(b: Background) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { CantStart } {
+    // A task that is an argument can have one, and the system's own error for it says only "Invalid argument".
+    if b.args.any(has_nul) || b.env.any(has_nul) { fail .Refused(FileFault { why: "nul byte found in provided data" }) }
     let path = b.program_path()?
     let command = std.sys.command(path)
     command.args = b.args.clone()
@@ -113,6 +117,8 @@ fn Background.launch_fault(b: Background) -> Option<CantStart> needs { std.sys.F
     let code = (try std.num.parse_i64(told.trim())).ok()?
     .Some(b.cant_start(std.sys.io_of(code.to_i32(), b.program)))
 }
+
+fn has_nul(text: str) -> bool { text.contains("\0") }
 
 fn Background.cant_start(b: Background, e: std.sys.IoError) -> CantStart needs { std.sys.Fs } {
     if e.kind != .NotFound { return .Refused(FileFault { why: port.in_words(e) }) }

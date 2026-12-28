@@ -42,6 +42,19 @@ pub fn environment() -> domain.Env needs { std.sys.Env } {
     domain.Env.from_pairs(pairs)
 }
 
+/// Opens /dev/null as each of stdin, stdout and stderr this process was started without. The next file
+/// it opened would otherwise take that one's place, and get what is printed.
+pub fn fill_closed_streams() needs { std.sys.Fs } {
+    loop {
+        let .Some(fd) = (try std.sys.Fs.open("/dev/null", .ReadWrite)).ok() else { return }
+        if fd.borrow().raw_fd() > 2 {
+            std.sys.Fs.close_quiet(move fd)
+            return
+        }
+        let _ = std.os.into_raw(move fd)
+    }
+}
+
 /// The settings `env` gives, on the machine as it is.
 pub fn Settings.read(env: domain.Env) -> Settings needs { Files, std.sys.Fs } fails { BadSetting } {
     let settings = Settings.of(env)?

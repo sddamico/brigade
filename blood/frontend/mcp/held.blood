@@ -65,9 +65,11 @@ fn HeldRuns.take_in_hand(mut held: HeldRuns) -> Vec<HeldRun> {
 fn keep_held() needs { Client, Held, port.Runs, std.sys.Stdio, std.tasks.Tasks } {
     let every = std.num.min(LEASE_RENEWAL_MS, port.Runs.lease_secs().saturating_mul(1_000) / 3)
     let queue = std.sync.Channel.unbounded<HeldRun>()
-    let free = std.sync.Atomic.new(0i64)
+    let free = std.sync.Atomic.new(1i64)
     scope {
         let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        // The first is started before there's a run, since calls that wait can take every thread there is.
+        tasks.push_linear(fork { work_through(queue, free, { held => see_to(held) }) })
         while !Client.is_closed() {
             for held in Held.take_in_hand() {
                 if takes_another(queue, free, held.clone()) {

@@ -2,6 +2,45 @@
 
 use super::*;
 
+/// `brigade` with `args`, from a shell that closes streams first with `closing`, as in `>&-`.
+fn with_closed(sandbox: &Sandbox, closing: &str, args: &[&str]) -> Output {
+    sandbox
+        .process("sh")
+        .args(["-c", &format!("exec \"$@\" {closing}"), "sh", &brigade()])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn a_stream_brigade_was_started_without_is_as_good_as_dev_null() {
+    let sandbox = Sandbox::new();
+    let run = with_closed(&sandbox, ">&- 2>&-", &["run", "sol", "hi"]);
+    assert_eq!(run.status.code(), Some(0));
+    let runs = json_of(&sandbox.brigade(&["runs", "--json"]));
+    assert_eq!(runs[0]["state"], "done", "{runs}");
+
+    let listed = with_closed(&sandbox, ">&-", &["runs"]);
+    assert_eq!((listed.status.code(), stderr(&listed)), (Some(0), String::new()));
+
+    let taskless = with_closed(&sandbox, "<&-", &["run", "sol"]);
+    assert_eq!(stderr(&taskless), "brigade: the task is empty\n");
+}
+
+#[test]
+fn an_argument_that_isnt_text_is_refused_before_anything_starts() {
+    use std::os::unix::ffi::OsStrExt;
+    let sandbox = Sandbox::new();
+    let output = sandbox
+        .command(&["run", "sol"])
+        .arg(std::ffi::OsStr::from_bytes(b"caf\xe9"))
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr(&output).contains("invalid UTF-8"), "{}", stderr(&output));
+    assert!(!sandbox.runs_dir().exists(), "a run was started");
+}
+
 #[test]
 fn read_only_codex_run_prints_the_reply_and_how_to_continue() {
     let sandbox = Sandbox::new();

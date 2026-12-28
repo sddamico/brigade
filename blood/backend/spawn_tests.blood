@@ -10,7 +10,7 @@ test "a worker gets a session of its own and keeps its run's lock until it exits
             echo "$$0 $$GREETING $$(python3 -c 'import os; print(os.getsid(0))')" >&2
             for _ in $$(seq 600); do [ -e $dir/seen ] && exit; sleep 0.1; done
             """
-            let worker = start_worker("/bin/sh", ["brigade", "-c", script, "worker"], lock("$dir/lock")?, "$dir/log")?
+            let worker = start_worker({ => .Ok("/bin/sh") }, ["brigade", "-c", script, "worker"], lock("$dir/lock")?, "$dir/log")?
             let told = ""
             while !told.ends_with("\n") { told = std.sys.Fs.read_text("$dir/log")? }
             let words = told.split(" ")
@@ -55,6 +55,23 @@ test "a program is looked for on its own path, from where it runs" {
 
             assert (try in_background("cli", dir, "/none").program_path()).err() == .Some(.NotOnPath)
             assert (try in_background("cli", "$dir/gone", "/none").program_path()).err() == .Some(.NoCwd)
+        })?
+    }
+}
+
+test "a task with a NUL in it is refused in so many words" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let cli = in_background("/bin/sh", dir, "/none")
+            cli.args = ["a\0b"]
+            let refused: Option<CantStart> = match try cli.start() {
+                .Ok(child) => {
+                    let _ = (try child.wait()).is_ok()
+                    .None
+                }
+                .Err(e) => .Some(e)
+            }
+            assert refused == .Some(.Refused(FileFault { why: "nul byte found in provided data" }))
         })?
     }
 }

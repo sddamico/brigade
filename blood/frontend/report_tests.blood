@@ -259,6 +259,9 @@ test "only a used-up window reads as 100% used" {
 
         let nearly = sample_quota("codex", .Minutes(300), 0.996)
         assert quota_used(nearly) == "codex, 5-hour: 99% used"
+        // --json shows 0.825 of it used.
+        let half = sample_quota("Gemini Models", .Named("weekly"), 0.82496)
+        assert quota_used(half) == "Gemini Models, weekly: 83% used"
         let usage = domain.Usage {
             at: 0
             status: .AllowedWarning

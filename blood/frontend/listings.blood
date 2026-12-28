@@ -179,8 +179,11 @@ fn said(cause: domain.Cause) -> str {
     }
 }
 
-/// How much of a quota is gone: "codex, 5-hour: 40% used".
-fn quota_used(quota: domain.Quota) -> str { "${quota_label(quota.name, quota.window)}: ${percent_used(quota.used)}" }
+/// How much of a quota is gone: "codex, 5-hour: 40% used". It's the use `--json` shows that is
+/// rounded, so the two agree.
+fn quota_used(quota: domain.Quota) -> str {
+    "${quota_label(quota.name, quota.window)}: ${percent_used(shown_use(quota.used))}"
+}
 
 /// What people call a quota: "codex, 5-hour", "Gemini Models, weekly".
 fn quota_label(name: str, window: domain.Window) -> str {

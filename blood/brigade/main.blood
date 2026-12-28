@@ -1,7 +1,8 @@
 namespace brigade
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    let command = frontend.read_args(std.os.args()) catch {
+    provide { std.sys.SystemFs } { backend.fill_closed_streams() }
+    let command = try { frontend.read_args(frontend.text_args(std.os.args_bytes())?)? } catch {
         frontend.Misused { why } => {
             frontend.say(why)
             return frontend.EXIT_MISUSED

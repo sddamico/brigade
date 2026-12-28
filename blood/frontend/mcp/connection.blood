@@ -205,14 +205,15 @@ fn error_node(failure: Failure) -> wire.Node {
     error.node()
 }
 
-/// The next line of stdin, or None at its end. The last one may have no newline. Input that can't be read
+/// The next line of stdin, without its "\n" or "\r\n", or None at its end. The last one may have neither. Input that can't be read
 /// or isn't text ends it too. `unread` keeps what was read after the line.
 fn next_line(mut unread: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } {
     let searched: u64 = 0
     loop {
         for i in searched..unread.len() {
             if unread.view_of()[i] == 10 {
-                let line = std.text.from_utf8_slice(unread.view_of()[0..i]) catch {
+                let end = if i > 0 && unread.view_of()[i - 1] == 13 { i - 1 } else { i }
+                let line = std.text.from_utf8_slice(unread.view_of()[0..end]) catch {
                     std.Malformed { .. } => return .None
                 }
                 unread.consume(i + 1)

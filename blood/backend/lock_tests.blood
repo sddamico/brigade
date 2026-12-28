@@ -79,6 +79,28 @@ test "what can't be done to a file is said with the system's words and number" {
     }
 }
 
+test "a file in a directory's way is told from one in the way of a directory above it" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            std.sys.write_text("$dir/file", "")?
+            for (path, why) in [
+                ("$dir/file", "File exists (os error 17)")
+                ("$dir/file/under", "Not a directory (os error 20)")
+                ("$dir/file/under/it", "Not a directory (os error 20)")
+            ] {
+                let said = match try make_dirs(path) {
+                    .Ok(_) => "made"
+                    .Err(e) => port.in_words(e)
+                }
+                assert said == why
+            }
+            make_dirs("$dir/a/b")?
+            make_dirs("$dir/a/b")?
+            assert is_dir("$dir/a/b")
+        })?
+    }
+}
+
 test "concurrent writers never leave the file empty or fail" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         in_temp_dir({ dir =>

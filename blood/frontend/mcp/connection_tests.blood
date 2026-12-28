@@ -150,6 +150,18 @@ test "a request that awaits an answer ends when the session closes" {
     }
 }
 
+test "a line may end in CRLF, which is no part of what is wrong with it" {
+    provide { Pipes, Client.OnStdio, std.tasks.PoolTasks } {
+        FarEnd.says("{\"id\r\n{\"id\n\r\n")
+        FarEnd.leaves()
+        serve_requests({ _ => .Ok(.None) })
+        let crlf = FarEnd.hears().compact()
+        assert crlf.contains("not JSON")
+        assert crlf == FarEnd.hears().compact()
+        assert FarEnd.unheard() == 0
+    }
+}
+
 test "the last line needs no newline, and is refused when it was cut off" {
     let whole = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#
     for line in [whole.clone(), whole[0..whole.len() - 1].clone()] {
