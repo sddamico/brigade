@@ -38,6 +38,8 @@ pub fn mind_run(
     adopt_orphans() catch { e => WorkerLog.note("can't adopt what the worker leaves running: ${port.numbered(e)}") }
     let command = std.sys.command(own_program()?)
     command.args = ["__exec", "--minder", "${std.sys.Process.pid()}", "$id"].to_vec()
+    // Not this process's own, whose $TZ `settle_zone` may have changed.
+    command.env = .Some(Environment.variables().assignments())
     // In this process's group, so that a signal to the group reaches both.
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
         stdin: .Inherit

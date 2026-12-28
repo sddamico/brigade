@@ -37,3 +37,15 @@ test "a local time is shown with its zone and logged without" {
         assert shown.len() > "2026-11-27 00:09 ".len()
     }
 }
+
+test "only a zone that leaves out when summer time starts is given dates" {
+    for zone in ["EST5EDT", "CET-1CEST", "NZST-12:00NZDT-13:00", "<-03>3<-02>"] {
+        assert with_us_dates(zone) == .Some("$zone,M3.2.0,M11.1.0")
+    }
+    for zone in [
+        "", "UTC", "EST5", "GMT0", "EST5EDT,M3.2.0,M11.1.0", "America/New_York", "Etc/GMT+5", ":EST5EDT", "/etc/localtime"
+        "<-03", "EST+"
+    ] {
+        assert with_us_dates(zone) == .None
+    }
+}

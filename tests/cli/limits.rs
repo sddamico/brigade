@@ -1813,3 +1813,25 @@ fn what_a_refresh_couldnt_read_comes_back_in_the_result() {
         assert_eq!(report["refresh_failures"], failures, "the {tool} tool");
     }
 }
+
+#[test]
+fn a_zone_that_leaves_out_when_summer_time_starts_still_has_a_winter() {
+    let sandbox = Sandbox::new();
+    let zone = [("TZ", "CET-1CEST")];
+    for (until, shown) in [
+        (1894708800, "2030-01-15 13:00 CET"),
+        (1910347200, "2030-07-15 14:00 CEST"),
+    ] {
+        edit_account(&sandbox, "claude", |state| {
+            state.limit = None;
+            state.record_limit(&Scope::Account, "usage limit", Some(until), now());
+        });
+        let capacity = sandbox.command(&["capacity"]).envs(zone).output().unwrap();
+        assert!(stdout(&capacity).contains(shown), "{}", stdout(&capacity));
+    }
+
+    // The harness reads the zone as the user set it.
+    let run = sandbox.command(&["run", "sol", "go"]).envs(zone).output().unwrap();
+    assert!(run.status.success(), "{}", stderr(&run));
+    assert_eq!(sandbox.env_var("codex", "TZ").as_deref(), Some("CET-1CEST"));
+}

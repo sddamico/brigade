@@ -101,6 +101,48 @@ pub fn system_zone(env: &Env) -> Option<String> {
     target.split_once("zoneinfo/").map(|(_, zone)| zone.to_string())
 }
 
+/// Has the C library read local times by the user's zone when $TZ names its
+/// summer time but not when that starts, as `EST5EDT` does. musl then keeps
+/// summer time all year, where other C libraries take the US dates. For `main`,
+/// before any other thread starts and once `env` is read: what brigade starts
+/// gets the user's own $TZ (`Settings::own_zone`).
+pub fn settle_zone(env: &Env) {
+    if let Some(zone) = env.var("TZ").and_then(with_us_dates) {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the C library reads its zone from nowhere else"
+        )]
+        // SAFETY: no other thread is there to read the environment.
+        unsafe {
+            std::env::set_var("TZ", zone);
+        }
+    }
+}
+
+/// A POSIX zone that names its summer time without its dates, with the US ones.
+fn with_us_dates(zone: &str) -> Option<String> {
+    let summer = after_offset(after_name(zone)?)?;
+    let rest = after_name(summer)?;
+    after_offset(rest)
+        .unwrap_or(rest)
+        .is_empty()
+        .then(|| format!("{zone},M3.2.0,M11.1.0"))
+}
+
+fn after_name(zone: &str) -> Option<&str> {
+    if let Some(quoted) = zone.strip_prefix('<') {
+        return quoted.split_once('>').map(|(_, rest)| rest);
+    }
+    let rest = zone.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+    (rest.len() < zone.len()).then_some(rest)
+}
+
+fn after_offset(zone: &str) -> Option<&str> {
+    let hours = zone.strip_prefix(['+', '-']).unwrap_or(zone);
+    let rest = hours.trim_start_matches(|c: char| c.is_ascii_digit() || c == ':');
+    (rest.len() < hours.len()).then_some(rest)
+}
+
 /// "2026-11-28 00:43:07", for log lines.
 pub(crate) fn local_timestamp(epoch: u64) -> String {
     format_time(epoch, c"%Y-%m-%d %H:%M:%S", false)
@@ -133,6 +175,26 @@ mod tests {
         let nine = local_epoch(2026, 10, 27, 9, 0).unwrap();
         assert_eq!(next_local(9, 0, nine), Some(nine));
         assert_eq!(next_local(9, 0, nine + 1), local_epoch(2026, 10, 28, 9, 0));
+    }
+
+    #[test]
+    fn only_a_zone_that_leaves_out_when_summer_time_starts_is_given_dates() {
+        for zone in ["EST5EDT", "CET-1CEST", "NZST-12:00NZDT-13:00", "<-03>3<-02>"] {
+            assert_eq!(with_us_dates(zone), Some(format!("{zone},M3.2.0,M11.1.0")));
+        }
+        for zone in [
+            "",
+            "UTC",
+            "EST5",
+            "GMT0",
+            "EST5EDT,M3.2.0,M11.1.0",
+            "America/New_York",
+            "Etc/GMT+5",
+            ":EST5EDT",
+            "/etc/localtime",
+        ] {
+            assert_eq!(with_us_dates(zone), None, "{zone}");
+        }
     }
 
     #[test]

@@ -1486,7 +1486,8 @@ pub enum StartError {
 /// can't start leaves nothing behind: no directory, and no worktree of its own.
 pub fn start(settings: &Settings, run: NewRun, task: &Task) -> Warned<Result<(RunRecord, RunDir), StartError>> {
     Warned::gather(|warnings| {
-        let (record, dir, mut worker) = start_with(settings, run, task, &spawn_worker, warnings)?;
+        let spawn = |record: &RunRecord, dir: &RunDir, held| spawn_worker(settings, record, dir, held);
+        let (record, dir, mut worker) = start_with(settings, run, task, &spawn, warnings)?;
         // Reaped here so a worker that dies shows up as gone rather than as a zombie.
         std::thread::spawn(move || worker.wait());
         Ok((record, dir))
@@ -1574,12 +1575,13 @@ fn start_with(
 /// Starts the worker for a run in a session of its own, so it outlives the
 /// shell call that started it. `held` is its lock, which it keeps as its stdin
 /// for as long as it lives. `start_with` records its pid.
-fn spawn_worker(record: &RunRecord, dir: &RunDir, held: FileLock) -> Result<Child, String> {
+fn spawn_worker(settings: &Settings, record: &RunRecord, dir: &RunDir, held: FileLock) -> Result<Child, String> {
     let exe = std::env::current_exe().map_err(|e| format!("can't find the brigade binary: {e}"))?;
     let log = fs::File::create(dir.file("worker.log")).map_err(|e| format!("can't create the worker log: {e}"))?;
     let mut command = Command::new(exe);
     command
         .args(["__exec", record.id.as_str()])
+        .envs(settings.own_zone())
         .stdin(held)
         .stdout(Stdio::null())
         .stderr(log);

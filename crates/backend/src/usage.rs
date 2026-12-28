@@ -131,10 +131,16 @@ pub(crate) fn read(
     now: u64,
 ) -> Option<Result<Vec<Quota>, ReadError>> {
     let harness = readable(account)?;
+    let own_zone = settings
+        .own_zone()
+        .map(|(name, zone)| (name.to_string(), zone.to_string()));
     let quotas = account
         .resolve(&settings.env)
         .map_err(ReadError::Unset)
-        .and_then(|Resolved { env, args, .. }| harness_quotas(harness, env, args, settings.local_zone.as_deref(), now));
+        .and_then(|Resolved { env, args, .. }| {
+            let env = own_zone.into_iter().chain(env).collect();
+            harness_quotas(harness, env, args, settings.local_zone.as_deref(), now)
+        });
     let model_ids = roster.model_ids(account, &settings.env);
     Some(quotas.map(|quotas| {
         quotas

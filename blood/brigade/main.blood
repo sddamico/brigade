@@ -15,6 +15,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         backend.CallerOfProcess, backend.SystemClock, frontend.CommandLineWording
     } {
         if frontend.run_bare(command) is .Some(status) { return status }
+        backend.settle_zone(env)
         let settings = backend.Settings.read(env) catch {
             backend.BadSetting { why } => {
                 frontend.say("brigade: $why\n")

@@ -28,7 +28,7 @@ use brigade_backend::roster_file;
 use brigade_backend::runs::{self, CancelReason, Outcome, RunDir, State};
 use brigade_backend::settings::{DEFAULT_LEASE_SECS, LEASE_VAR, Probes, Settings, environment};
 use brigade_backend::standing::{self, Standing, standing};
-use brigade_backend::time::{DAY_SECS, SystemClock, system_zone};
+use brigade_backend::time::{DAY_SECS, SystemClock, settle_zone, system_zone};
 use brigade_backend::worker;
 use brigade_domain::access::Access;
 use brigade_domain::effort::Effort;
@@ -233,6 +233,7 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
         in_codex_linux_sandbox: process::in_codex_linux_sandbox(),
         local_zone: system_zone(&env),
     };
+    settle_zone(&env);
     let settings = Settings::new(env, probes, Arc::new(SystemClock))?;
     match command {
         Command::Agents { refresh, json } => {

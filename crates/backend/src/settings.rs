@@ -126,6 +126,12 @@ impl Settings {
         self.clock.now()
     }
 
+    /// $TZ as the user set it, for whatever brigade starts:
+    /// `time::settle_zone` may have changed it in this process.
+    pub(crate) fn own_zone(&self) -> Option<(&'static str, &str)> {
+        self.env.var("TZ").map(|zone| ("TZ", zone))
+    }
+
     /// Where `host` finds the user's own subagents. A custom harness names its
     /// own directory, where `~/` and `$VAR` expand.
     pub fn agents_dir(&self, host: &Host) -> Result<PathBuf, UnsetVar> {

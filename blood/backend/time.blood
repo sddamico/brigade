@@ -34,6 +34,7 @@ pub shareable extern service Calendar {
     fn strftime_in(mut into: [u8], format: std.ffi.CStr, parts: BrokenDown, locale: u64) -> u64 = "strftime_l";
     fn new_locale(categories: i32, name: std.ffi.CStr, base: u64) -> u64 = "newlocale";
     fn free_locale(locale: u64) = "freelocale";
+    fn set_variable(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv";
 }
 
 fn BrokenDown.zero() -> BrokenDown {
@@ -112,6 +113,45 @@ pub fn utc_epoch(text: str) -> Option<u64> needs { Calendar } {
 fn whole(digits: str) -> Option<i32> {
     let n = (try std.num.parse_i64(digits)).ok()?
     if n < std.i32.MIN.to_i64() || n > std.i32.MAX.to_i64() { .None } else { .Some(n.to_i32()) }
+}
+
+/// Has the C library read local times by the user's zone when $TZ names its summer time but not when
+/// that starts, as `EST5EDT` does. musl then keeps summer time all year, where other C libraries take
+/// the US dates. For `main`, before any other thread starts and once `env` is read: what brigade starts
+/// gets `env`, with the user's own $TZ.
+pub fn settle_zone(env: domain.Env) needs { Calendar } {
+    let .Some(zone) = env.get("TZ") else { return }
+    let .Some(dated) = with_us_dates(zone) else { return }
+    provide { std.mem.Arena } {
+        if (try std.ffi.CStr.from_str(dated)).ok() is .Some(value) { let _ = Calendar.set_variable(c"TZ", value, 1) }
+    }
+}
+
+/// A POSIX zone that names its summer time without its dates, with the US ones.
+fn with_us_dates(zone: str) -> Option<str> {
+    let summer = after_offset(zone, after_name(zone, 0)?)?
+    let named = after_name(zone, summer)?
+    let end = after_offset(zone, named) ?? named
+    if end == zone.len() { .Some("$zone,M3.2.0,M11.1.0") } else { .None }
+}
+
+/// Where the zone's name that starts at `from` ends.
+fn after_name(zone: str, from: u64) -> Option<u64> {
+    if from < zone.len() && zone.byte(from) == '<' {
+        return (try zone.find_from(">", from)).ok().map({ move close => close + 1 })
+    }
+    let end = from
+    while end < zone.len() && std.text.is_ascii_alpha(zone.byte(end)) { end += 1 }
+    if end > from { .Some(end) } else { .None }
+}
+
+/// Where the offset that starts at `from` ends.
+fn after_offset(zone: str, from: u64) -> Option<u64> {
+    let signed = from < zone.len() && (zone.byte(from) == '+' || zone.byte(from) == '-')
+    let hours = if signed { from + 1 } else { from }
+    let end = hours
+    while end < zone.len() && (std.text.is_ascii_digit(zone.byte(end)) || zone.byte(end) == ':') { end += 1 }
+    if end > hours { .Some(end) } else { .None }
 }
 
 /// "2026-11-28 00:43:07", for log lines.
