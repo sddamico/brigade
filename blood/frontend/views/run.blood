@@ -229,7 +229,7 @@ fn worktree_view(report: domain.WorktreeReport) -> wire.Node {
                 .UncommittedInTheWay => "uncommitted_in_the_way"
             }))
         }
-        // Its directory isn't there any more, though its branch wasn't removed.
+        // Its directory isn't there any more, though brigade didn't remove it.
         .Kept { missing } => put_if(mut record, "missing", missing)
         .Unchanged | .Removed => {}
     }

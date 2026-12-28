@@ -605,7 +605,7 @@ test "a run with a worktree reports its worktree, agent branch and checkout chan
 
     run.worktree = .Some(sample_worktree(false))
     assert worktree_lines(run, .Some(left_as(.Kept { missing: true }))) ==
-        "[brigade] its worktree /wt/neon-00000a isn't there any more; brigade kept its branch, brigade/neon-00000a\n"
+        "[brigade] its worktree /wt/neon-00000a isn't there any more, and brigade didn't remove it; look for anything it committed on branch brigade/neon-00000a, or one the agent made\n"
     let switched = left_as(.Unchanged)
     switched.agent_branch = .Some(domain.AgentBranch { name: "develop", made: false, diverged: [] })
     assert worktree_lines(run, .Some(switched)).ends_with(

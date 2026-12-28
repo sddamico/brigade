@@ -187,6 +187,11 @@ fn RunDir.save_harness(dir: RunDir, pid: i32) needs { std.sys.Fs } fails { FileF
     write_atomic(dir.file("harness.pid"), "$pid")?
 }
 
+/// When the worker last started a harness, if it's known.
+fn RunDir.began(dir: RunDir) -> Option<u64> needs { std.sys.Fs } {
+    (try std.sys.Fs.stat(dir.file("harness.pid"))).ok().map { move stat => std.num.max(stat.modified.ns, 0).to_u64() / SECOND }
+}
+
 /// The harness's process tree, for a reaper to stop if the worker dies.
 fn RunDir.save_tree(dir: RunDir, tree: Tree) needs { Calendar, std.sys.Fs } fails { FileFault } {
     write_atomic(dir.file("tree.json"), stored.write_tree(tree.saved()))?
@@ -240,7 +245,7 @@ fn RunDir.finish_worktree(
     dir: RunDir, run: domain.Run, finish: Finish, mut warnings: Vec<port.Warning>,
 ) needs { Environment, std.sys.Fs, std.sys.Process } {
     let .Some(worktree) = run.owned_worktree() else { return }
-    let report = stored.write_worktree_report(finish_worktree(worktree, finish, run.started_at))
+    let report = stored.write_worktree_report(finish_worktree(worktree, finish, dir.began()))
     write_atomic(dir.file("worktree.json"), report) catch {
         FileFault { why } => warnings.push(.WorktreeUnrecorded(why))
     }

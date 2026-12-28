@@ -178,7 +178,7 @@ fn worktree_lines(run: domain.Run, report: Option<domain.WorktreeReport>) -> str
         .Some(.Unchanged) => "[brigade] it changed nothing; its worktree $path is on branch $branch\n"
         .Some(.Uncommitted { error }) => "[brigade] its changes are uncommitted in worktree $path on branch $branch, because $error\n"
         .Some(.Removed) => "[brigade] it left no changes, so its worktree and branch $branch were removed\n"
-        .Some(.Kept { missing: true }) => "[brigade] its worktree $path isn't there any more; brigade kept its branch, $branch\n"
+        .Some(.Kept { missing: true }) => "[brigade] its worktree $path isn't there any more, and brigade didn't remove it; look for anything it committed on branch $branch, or one the agent made\n"
         .Some(.Kept { missing: false }) | .None => "[brigade] its worktree $path on branch $branch is still there\n"
         .Some(.OffBranch(off)) => match off.reason {
             .DetachedCommits => "[brigade] its changes are committed as ${off.commit} in worktree $path, but not on branch $branch: the agent committed on a detached HEAD, which checking out $branch would leave on no branch\n"

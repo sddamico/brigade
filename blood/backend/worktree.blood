@@ -274,11 +274,11 @@ priv fn subject(task: str) -> str {
 /// the reply names the branch the worktree is on and a follow-up there starts from it. A worktree
 /// that can't go back is left where the agent left it: a finished run's changes are committed there
 /// if that's a detached HEAD, on top of the commits already on it, and otherwise nothing is
-/// committed or removed. `started` is when the run did.
+/// committed or removed. `began` is when its agent did, if that's known.
 pub fn finish_worktree(
-    worktree: domain.Worktree, finish: Finish, started: u64,
+    worktree: domain.Worktree, finish: Finish, began: Option<u64>,
 ) -> domain.WorktreeReport needs { Environment, std.sys.Fs, std.sys.Process } {
-    let outcome: (domain.WorktreeState, Option<domain.AgentBranch>) = match try reclaim_branch(worktree, started) {
+    let outcome: (domain.WorktreeState, Option<domain.AgentBranch>) = match try reclaim_branch(worktree, began) {
         .Ok(agent_branch) => {
             let state: domain.WorktreeState = match finish {
                 .Commit { message } => commit_worktree(worktree, message)
@@ -381,7 +381,7 @@ priv fn file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
 /// is. Returns the branch the agent switched to, if it did. One the worktree was on when the run
 /// started is only returned for commits the run's branch doesn't have.
 priv fn reclaim_branch(
-    worktree: domain.Worktree, started: u64,
+    worktree: domain.Worktree, began: Option<u64>,
 ) -> Option<domain.AgentBranch> needs { Environment, std.sys.Fs, std.sys.Process } fails { Unreclaimed } {
     let is_own = is_worktree(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
     if !is_own { fail Unreclaimed.Git("its .git no longer leads to the run's repo") }
@@ -435,18 +435,21 @@ priv fn reclaim_branch(
     }
     match current {
         .Some(name) if worktree.started_on != .Some(name.clone()) || !diverged.is_empty() => {
-            let made = (try made_since(started, name, worktree)).ok() == .Some(true)
+            let made = match began {
+                .Some(began) => (try made_since(began, name, worktree)).ok() == .Some(true)
+                .None => false
+            }
             .Some(domain.AgentBranch { name, made, diverged })
         }
         _ => .None
     }
 }
 
-/// Whether the agent of a run that started at `started` made the branch `name`, as git's log of it
-/// tells: it was made since, or is the run's own, renamed. One with no log, or made in the second the
-/// run started, may be the user's.
+/// Whether an agent that began at `began` made the branch `name`, as git's log of it tells: it was made
+/// since, or is the run's own, renamed since. One with no log, or made in the second the agent began,
+/// may be the user's.
 priv fn made_since(
-    started: u64, name: str, worktree: domain.Worktree,
+    began: u64, name: str, worktree: domain.Worktree,
 ) -> bool needs { Environment, std.sys.Process } fails { GitError } {
     let log = git_in(worktree.path, [
         "reflog", "show", "--date=unix", "--format=%gd %gs", branch_ref(name), "--"
@@ -457,9 +460,9 @@ priv fn made_since(
     for line in log.lines() {
         let .Ok(entry) = try std.text.split_once(line, "@{") else { continue }
         let .Ok(said) = try std.text.split_once(entry.after, "} ") else { continue }
-        if said.after.starts_with(renamed) { return true }
-        let at = (try std.num.parse_u64(said.before)).ok() ?? 0
-        is_new = said.after.starts_with("branch: Created from ") && at > started
+        let is_since = ((try std.num.parse_u64(said.before)).ok() ?? 0) > began
+        if said.after.starts_with(renamed) && is_since { return true }
+        is_new = said.after.starts_with("branch: Created from ") && is_since
     }
     is_new
 }

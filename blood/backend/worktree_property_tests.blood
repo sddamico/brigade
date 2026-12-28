@@ -286,7 +286,7 @@ priv fn run_prop_history(
             for act in stage.1.acts { prop_take(worktree, act)? }
             let left = prop_left_by(worktree)
             let fin: Finish = if stage.1.done { .Commit { message: "the run's" } } else { .Tidy }
-            let report = finish_worktree(worktree, fin, 0)
+            let report = finish_worktree(worktree, fin, .None)
             check_prop_kept(left, worktree)
             check_prop_true(report.worktree, worktree)
             assert report.checkout_changed == .None

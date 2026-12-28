@@ -83,7 +83,7 @@ fi
 later="@$(($(date +%s) + 2)) +0000"
 [ -n "${FAKE_BRANCH:-}" ] && GIT_COMMITTER_DATE=$later git checkout -qb "$FAKE_BRANCH"
 [ -n "${FAKE_SWITCH:-}" ] && git checkout -q "$FAKE_SWITCH"
-[ -n "${FAKE_RENAME_BRANCH:-}" ] && git branch -m "$FAKE_RENAME_BRANCH"
+[ -n "${FAKE_RENAME_BRANCH:-}" ] && GIT_COMMITTER_DATE=$later git branch -m "$FAKE_RENAME_BRANCH"
 [ -n "${FAKE_ESCAPE:-}" ] && git -C "$FAKE_ESCAPE" checkout -qb escaped
 if [ -n "${FAKE_COMMIT:-}" ]; then
   printf 'mine\n' > "$FAKE_COMMIT"

@@ -466,6 +466,45 @@ fn a_branch_that_was_there_before_the_run_is_not_one_to_delete() {
 }
 
 #[test]
+fn a_run_branch_renamed_before_a_follow_up_is_not_one_to_delete() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let started = detach(&sandbox, &["neon", "--write", "--worktree", "go"]);
+    sandbox.brigade(&["wait", &started.id]);
+    let StartedWorktree { branch, path } = started.worktree.unwrap();
+    sandbox.git_in(&work, &["branch", "-m", &branch, "mine"]);
+    let follow_up = |env: &[(&str, &str)]| {
+        let args = ["run", "neon", "--write", "--cwd", path.to_str().unwrap(), "more"];
+        stdout(&sandbox.command(&args).envs(env.iter().copied()).output().unwrap())
+    };
+    // Which puts the worktree back on a run's branch.
+    follow_up(&[]);
+    let out = follow_up(&[(FAKE_SWITCH, "mine")]);
+    assert!(out.contains("the agent also switched to branch mine"), "{out}");
+}
+
+#[test]
+fn a_branch_made_while_the_run_waited_is_not_one_to_delete() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    sandbox.user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\"]\nmax_runs = 1\n");
+    let first = detach_with(&sandbox, &["neon", "hold"], &[(FAKE_HOLD, "1")]);
+    let waiting = detach_with(
+        &sandbox,
+        &["neon", "--write", "--worktree", "go"],
+        &[(FAKE_SWITCH, "develop")],
+    );
+    // git's log has whole seconds.
+    let started = now();
+    assert!(eventually(|| now() > started.saturating_add(1)));
+    sandbox.git_in(&work, &["branch", "develop"]);
+    sandbox.release("agy");
+    sandbox.brigade(&["wait", &first.id]);
+    let out = stdout(&sandbox.brigade(&["wait", &waiting.id]));
+    assert!(out.contains("the agent also switched to branch develop"), "{out}");
+}
+
+#[test]
 fn a_failed_runs_worktree_that_is_gone_is_not_said_to_be_there() {
     let sandbox = Sandbox::new();
     let work = sandbox.repo();
@@ -482,7 +521,8 @@ fn a_failed_runs_worktree_that_is_gone_is_not_said_to_be_there() {
         let failed = sandbox.brigade(&["wait", &started.id]);
         assert!(
             stderr(&failed).contains(&format!(
-                "[brigade] its worktree {} isn't there any more; brigade kept its branch, {branch}\n",
+                "[brigade] its worktree {} isn't there any more, and brigade didn't remove it; look for anything it \
+                 committed on branch {branch}, or one the agent made\n",
                 path.display()
             )),
             "{name}: {}",

@@ -88,7 +88,7 @@ pub enum WorktreeStateView<'a> {
     Removed,
     /// A failed or cancelled run's.
     Kept {
-        /// Its directory isn't there any more, though its branch wasn't removed.
+        /// Its directory isn't there any more, though brigade didn't remove it.
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         missing: bool,
     },

@@ -401,9 +401,9 @@ pub enum Finish {
 /// follow-up there starts from it. A worktree that can't go back is left where
 /// the agent left it: a finished run's changes are committed there if that's a
 /// detached HEAD, on top of the commits already on it, and otherwise nothing is
-/// committed or removed. `started` is when the run did.
-pub fn finish(worktree: &Worktree, finish: Finish, started: u64) -> WorktreeReport {
-    let (state, agent_branch) = match reclaim_branch(worktree, started) {
+/// committed or removed. `began` is when its agent did, if that's known.
+pub fn finish(worktree: &Worktree, finish: Finish, began: Option<u64>) -> WorktreeReport {
+    let (state, agent_branch) = match reclaim_branch(worktree, began) {
         Ok(agent_branch) => {
             let state = match finish {
                 Finish::Commit { message } => commit(worktree, &message),
@@ -510,7 +510,7 @@ fn is_worktree(path: &Path) -> Result<bool, String> {
 /// since the last run, is made again where HEAD is. Returns the branch the agent
 /// switched to, if it did. One the worktree was on when the run started is only
 /// returned for commits the run's branch doesn't have.
-fn reclaim_branch(worktree: &Worktree, started: u64) -> Result<Option<AgentBranch>, Unreclaimed> {
+fn reclaim_branch(worktree: &Worktree, began: Option<u64>) -> Result<Option<AgentBranch>, Unreclaimed> {
     if !is_worktree(&worktree.path)? {
         return Err("its .git no longer leads to the run's repo".to_string().into());
     }
@@ -555,16 +555,16 @@ fn reclaim_branch(worktree: &Worktree, started: u64) -> Result<Option<AgentBranc
     Ok(current
         .filter(|name| worktree.started_on.as_ref() != Some(name) || !diverged.is_empty())
         .map(|name| AgentBranch {
-            made: made_since(started, &name, worktree).unwrap_or(false),
+            made: began.is_some_and(|began| made_since(began, &name, worktree) == Ok(true)),
             name,
             diverged,
         }))
 }
 
-/// Whether the agent of a run that started at `started` made the branch `name`,
-/// as git's log of it tells: it was made since, or is the run's own, renamed.
-/// One with no log, or made in the second the run started, may be the user's.
-fn made_since(started: u64, name: &str, worktree: &Worktree) -> Result<bool, String> {
+/// Whether an agent that began at `began` made the branch `name`, as git's log
+/// of it tells: it was made since, or is the run's own, renamed since. One with
+/// no log, or made in the second the agent began, may be the user's.
+fn made_since(began: u64, name: &str, worktree: &Worktree) -> Result<bool, String> {
     let log = git(
         &worktree.path,
         &[
@@ -578,10 +578,11 @@ fn made_since(started: u64, name: &str, worktree: &Worktree) -> Result<bool, Str
     )?;
     let renamed = format!("Branch: renamed {} to ", branch_ref(&worktree.branch));
     let entries = || log.lines().filter_map(|line| line.split_once("@{")?.1.split_once("} "));
-    let is_new = entries().next_back().is_some_and(|(at, what)| {
-        what.starts_with("branch: Created from ") && at.parse::<u64>().is_ok_and(|at| at > started)
-    });
-    Ok(is_new || entries().any(|(_, what)| what.starts_with(&renamed)))
+    let is_since = |at: &str| at.parse::<u64>().is_ok_and(|at| at > began);
+    let is_new = entries()
+        .next_back()
+        .is_some_and(|(at, what)| what.starts_with("branch: Created from ") && is_since(at));
+    Ok(is_new || entries().any(|(at, what)| what.starts_with(&renamed) && is_since(at)))
 }
 
 /// Why a worktree wasn't put back on its run's branch.
@@ -840,7 +841,7 @@ mod tests {
         crate::lock::write_atomic(&worktree.path.join("left"), b"uncommitted").unwrap();
 
         let message = "the run's".into();
-        let report = finish(&worktree, Finish::Commit { message }, 0);
+        let report = finish(&worktree, Finish::Commit { message }, None);
 
         assert!(
             matches!(report.worktree, WorktreeState::Committed { .. }),
@@ -863,7 +864,7 @@ mod tests {
         let detached = git(&["rev-parse", "HEAD"]);
         let short = short_sha(&detached).to_string();
         assert!(matches!(
-            reclaim_branch(&worktree, 0),
+            reclaim_branch(&worktree, None),
             Err(Unreclaimed::OffBranch(OffBranch {
                 commit,
                 on_branch: None,

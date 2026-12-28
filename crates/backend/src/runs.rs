@@ -1063,12 +1063,8 @@ impl RunDir {
 
     /// How long ago the run's directory was made or last had a file added.
     fn age(&self) -> Duration {
-        let made = fs::metadata(&self.path)
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|made| made.duration_since(UNIX_EPOCH).ok());
-        made.map_or(Duration::ZERO, |made| {
-            Duration::from_secs(self.settings.now().saturating_sub(made.as_secs()))
+        modified(&self.path).map_or(Duration::ZERO, |made| {
+            Duration::from_secs(self.settings.now().saturating_sub(made))
         })
     }
 
@@ -1167,6 +1163,11 @@ impl RunDir {
         write_atomic(&self.file("harness.pid"), pid.to_string().as_bytes())
     }
 
+    /// When the worker last started a harness, if it's known.
+    fn began(&self) -> Option<u64> {
+        modified(&self.file("harness.pid"))
+    }
+
     /// The harness's process tree, for a reaper to stop if the worker dies.
     pub(crate) fn save_tree(&self, saved: &[(i32, String)]) -> Result<(), String> {
         write_atomic(&self.file("tree.json"), json::compact(saved).as_bytes())
@@ -1215,7 +1216,7 @@ impl RunDir {
     pub(crate) fn finish_worktree(&self, record: &RunRecord, finish: Finish) -> Warned<()> {
         Warned::gather(|warnings| {
             if let Some(worktree) = record.owned_worktree() {
-                let report = json::pretty(&worktree::finish(worktree, finish, record.started_at));
+                let report = json::pretty(&worktree::finish(worktree, finish, self.began()));
                 let recorded = write_atomic(&self.file("worktree.json"), report.as_bytes());
                 warnings.extend(recorded.err().map(Warning::WorktreeUnrecorded));
             }
@@ -1424,6 +1425,12 @@ impl RunDir {
         let recorded = fs::metadata(self.file("harness.pid")).and_then(|file| file.modified());
         Tree::kill_left(&saved.unwrap_or_default(), harness, recorded.ok())
     }
+}
+
+/// When the file or directory at `path` last changed, in epoch seconds.
+fn modified(path: &Path) -> Option<u64> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
 /// A run as `plan::plan` checked it, which is the only way to one from

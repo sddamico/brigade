@@ -312,7 +312,10 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
             format!("[brigade] it left no changes, so its worktree and branch {branch} were removed\n")
         }
         Some(WorktreeState::Kept { missing: true }) => {
-            format!("[brigade] its worktree {path} isn't there any more; brigade kept its branch, {branch}\n")
+            format!(
+                "[brigade] its worktree {path} isn't there any more, and brigade didn't remove it; look for anything it \
+                 committed on branch {branch}, or one the agent made\n"
+            )
         }
         Some(WorktreeState::Kept { missing: false }) | None => {
             format!("[brigade] its worktree {path} on branch {branch} is still there\n")

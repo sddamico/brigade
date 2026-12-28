@@ -367,7 +367,7 @@ proptest! {
                 true => Finish::Commit { message: "the run's".into() },
                 false => Finish::Tidy,
             };
-            let report = worktree::finish(&worktree, finish, 0);
+            let report = worktree::finish(&worktree, finish, None);
             left.is_kept(&worktree, &report.worktree)?;
             is_true(&report.worktree, &worktree)?;
             prop_assert_eq!(report.checkout_changed, None);
