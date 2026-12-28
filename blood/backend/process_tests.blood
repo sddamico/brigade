@@ -50,6 +50,8 @@ test "a harness its worker never saved in a tree is stopped unless its pid was r
         let now = std.sys.Clock.wall()
         assert kill_left([], pid, .Some(earlier(now, 60)))? == 0
         assert kill_left([], pid, .None)? == 0
+        // The clock has gone back since.
+        assert kill_left([], pid, .Some(earlier(now, -60)))? == 0
         assert kill_left([(pid, "another start")], pid, .Some(now))? == 0
         assert reaped(pid) is .Ok(.None)
 

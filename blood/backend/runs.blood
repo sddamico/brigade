@@ -323,8 +323,10 @@ fn RunDir.hold_worker_lock(dir: RunDir) -> FileLock needs { std.sys.Fs } fails {
     lock(dir.file("worker.lock"))?
 }
 
-/// Whether the run's start window has passed with no worker recorded.
+/// Whether a run with no worker won't get one: its start window has passed, or it ended and was deleted
+/// while someone waited on it.
 fn RunDir.never_got_a_worker(dir: RunDir) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    if (try std.sys.Fs.exists(dir.path)).ok() == .Some(false) { return true }
     let .Some(run) = (try dir.run()).ok() else { return false }
     now().saturating_sub(run.started_at) > START_WINDOW_SECS
 }

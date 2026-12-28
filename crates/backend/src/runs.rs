@@ -1294,11 +1294,13 @@ impl RunDir {
         lock(&self.file("worker.lock"))
     }
 
-    /// Whether the run's start window has passed with no worker recorded.
+    /// Whether a run with no worker won't get one: its start window has passed,
+    /// or it ended and was deleted while someone waited on it.
     fn never_got_a_worker(&self) -> bool {
-        self.record().is_ok_and(|record| {
-            Duration::from_secs(self.settings.now().saturating_sub(record.started_at)) > START_WINDOW
-        })
+        matches!(fs::exists(&self.path), Ok(false))
+            || self.record().is_ok_and(|record| {
+                Duration::from_secs(self.settings.now().saturating_sub(record.started_at)) > START_WINDOW
+            })
     }
 
     /// Does what whoever holds a run in `state` owes it each time they look:

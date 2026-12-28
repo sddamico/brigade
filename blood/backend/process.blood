@@ -112,8 +112,9 @@ pub fn Tree.saved(tree: Tree) -> Vec<(i32, str)> needs { Calendar } {
 /// belongs to a process other than the saved one (a pid isn't reused while its group has members),
 /// and a saved process if its start time no longer matches. A worker can die after starting the
 /// harness and before saving it in a tree. The harness is then known by having started by
-/// `recorded`, when the worker noted its pid, or None once the harness is known to be gone. Returns
-/// how many processes it stopped.
+/// `recorded`, when the worker noted its pid, or None once the harness is known to be gone. Once the
+/// clock has been set back to before that, as when a machine with no battery for it restarts, nothing
+/// tells it from another process. Returns how many processes it stopped.
 pub fn kill_left(
     saved: Vec<(i32, str)>, harness: i32, recorded: Option<std.time.Timestamp>,
 ) -> u64 needs { Calendar, Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.Unlisted } {
@@ -129,7 +130,7 @@ fn kill_listed(
         .None
     } else if recorded is .Some(at) {
         let since = std.sys.Clock.wall().ns.saturating_sub(at.ns)
-        .Some(if since < 0 { 0 } else { since.to_u64() })
+        if since < -START_SLACK.to_i64() { .None } else { .Some(if since < 0 { 0 } else { since.to_u64() }) }
     } else {
         .None
     }

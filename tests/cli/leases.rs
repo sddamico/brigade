@@ -3,6 +3,35 @@
 use super::*;
 
 #[test]
+fn a_wait_ends_when_its_run_is_deleted_before_it_sees_the_end() {
+    let sandbox = Sandbox::new();
+    let id = detach_with(&sandbox, &["neon", "job"], &[(FAKE_SLEEP, LONG_SLEEP)]).id;
+    let lease = sandbox.run_dir(&id).join("lease");
+    let renewed = || fs::metadata(&lease).unwrap().modified().unwrap();
+    let at_first = renewed();
+    let mut waiter = sandbox
+        .command(&["wait", &id])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    assert!(eventually(|| renewed() != at_first), "nobody is waiting on the run");
+
+    let pid = i32::try_from(waiter.id()).unwrap();
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    sandbox.brigade(&["cancel", &id]);
+    assert_eq!(pruned_runs(&sandbox), 1);
+    unsafe { libc::kill(pid, libc::SIGCONT) };
+
+    let ended = eventually(|| waiter.try_wait().unwrap().is_some());
+    waiter.kill().unwrap();
+    let waited = waiter.wait_with_output().unwrap();
+    assert!(ended, "it still waits for a run that's gone");
+    assert_eq!(waited.status.code(), Some(1));
+    assert!(stderr(&waited).contains("there's no run"), "{}", stderr(&waited));
+}
+
+#[test]
 fn cancel_stops_the_harness_and_records_why() {
     let sandbox = Sandbox::new();
     let id = detach_with(

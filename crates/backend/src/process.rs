@@ -102,6 +102,8 @@ impl Tree {
     /// A worker can die after starting the harness and before saving it in a
     /// tree. The harness is then known by having started by `recorded`, when
     /// the worker noted its pid, or None once the harness is known to be gone.
+    /// Once the clock has been set back to before that, as when a machine with
+    /// no battery for it restarts, nothing tells it from another process.
     /// Returns how many processes it stopped.
     pub(crate) fn kill_left(
         saved: &[(i32, String)],
@@ -115,9 +117,10 @@ impl Tree {
     fn kill_listed(table: &[Row], saved: &[(i32, String)], harness: i32, recorded: Option<SystemTime>) -> usize {
         let is_saved = |row: &Row| saved.iter().any(|(pid, start)| *pid == row.pid && *start == row.start);
         let in_a_tree = saved.iter().any(|(pid, _)| *pid == harness);
-        let since_recorded = recorded
-            .filter(|_| !in_a_tree)
-            .map(|at| at.elapsed().unwrap_or_default());
+        let since_recorded = recorded.filter(|_| !in_a_tree).and_then(|at| match at.elapsed() {
+            Ok(since) => Some(since),
+            Err(ahead) => (ahead.duration() <= START_SLACK).then_some(Duration::ZERO),
+        });
         let started_by_then = |row: &Row| {
             since_recorded.is_some_and(|since| row.age.is_some_and(|age| age.saturating_add(START_SLACK) >= since))
         };
@@ -589,6 +592,8 @@ mod tests {
         let long_before_it_started = now - Duration::from_secs(60);
         assert_eq!(Tree::kill_left(&[], pid, Some(long_before_it_started)), Ok(0));
         assert_eq!(Tree::kill_left(&[], pid, None), Ok(0));
+        let before_the_clock_went_back = now + Duration::from_secs(60);
+        assert_eq!(Tree::kill_left(&[], pid, Some(before_the_clock_went_back)), Ok(0));
         let another_start = (pid, "another start".to_string());
         assert_eq!(Tree::kill_left(&[another_start], pid, Some(now)), Ok(0));
         assert!(harness.try_wait().unwrap().is_none());
