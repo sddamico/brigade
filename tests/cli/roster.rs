@@ -400,3 +400,24 @@ fn a_typed_name_that_breaks_the_rule_for_names_is_answered_as_any_the_roster_lac
     );
     assert_eq!(answers("Foo Bar"), expected);
 }
+
+#[test]
+fn the_command_that_continues_a_session_works_when_its_id_starts_with_a_dash() {
+    let sandbox = Sandbox::new();
+    sandbox.user_roster(MUSE_ROSTER);
+    sandbox.stand_in(
+        "muse-code",
+        r#"printf '%s\n' "$@" > "$HOME/args"
+echo '{"result":"muse reply","session_id":"-abc"}'
+"#,
+    );
+
+    let out = stdout(&sandbox.brigade(&["run", "muse", "go"]));
+    let (_, command) = out.split_once("continue it with: brigade ").expect(&out);
+    let mut args: Vec<&str> = command.lines().next().unwrap().split(' ').collect();
+    args.push("go on");
+    let next = sandbox.brigade(&args);
+    assert!(next.status.success(), "{}", stderr(&next));
+    let given = fs::read_to_string(sandbox.root().join("args")).unwrap();
+    assert!(given.contains("--resume\n-abc\n"), "{given}");
+}

@@ -27,7 +27,13 @@ fn continue_with(follow_up: domain.FollowUp) -> str {
     if follow_up.model is .Some(model) { choices.push(" --model ${shell_quote(model)}") }
     if follow_up.effort is .Some(effort) { choices.push(" --effort $effort") }
     if follow_up.access == .Write { choices.push(" --write") }
-    "[brigade] continue it with: brigade run ${shell_quote("${follow_up.agent}")} --account ${shell_quote("${follow_up.account}")} --resume ${shell_quote(follow_up.session)} --cwd ${shell_quote(follow_up.cwd)}$choices\n"
+    "[brigade] continue it with: brigade run ${shell_quote("${follow_up.agent}")} --account ${shell_quote("${follow_up.account}")} ${resume_option(follow_up.session)} --cwd ${shell_quote(follow_up.cwd)}$choices\n"
+}
+
+/// A session that starts with a dash would read as an option in a word of its own.
+fn resume_option(session: str) -> str {
+    let joined_by = if session.starts_with("-") { "=" } else { " " }
+    "--resume$joined_by${shell_quote(session)}"
 }
 
 pub fn failed_text(

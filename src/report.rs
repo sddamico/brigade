@@ -83,12 +83,18 @@ fn continue_with(follow_up: &FollowUp) -> String {
         choices.push_str(" --write");
     }
     format!(
-        "[brigade] continue it with: brigade run {} --account {} --resume {} --cwd {}{choices}\n",
+        "[brigade] continue it with: brigade run {} --account {} {} --cwd {}{choices}\n",
         shell_quote(agent.as_str()),
         shell_quote(account.as_str()),
-        shell_quote(session),
+        resume_option(session),
         shell_quote(&cwd.to_string_lossy()),
     )
+}
+
+/// A session that starts with a dash would read as an option in a word of its own.
+fn resume_option(session: &str) -> String {
+    let joined_by = if session.starts_with('-') { '=' } else { ' ' };
+    format!("--resume{joined_by}{}", shell_quote(session))
 }
 
 pub fn failed(record: &RunRecord, error: &str, logs: &Path, worktree: Option<&WorktreeReport>) -> String {
