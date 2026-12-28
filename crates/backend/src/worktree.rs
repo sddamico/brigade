@@ -5,6 +5,7 @@ use crate::settings::Settings;
 use brigade_domain::names::{AccountName, AgentName};
 use brigade_domain::run_id::RunId;
 use serde::{Deserialize, Serialize};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -194,15 +195,24 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
         reason = "without it a reused worktree is kept rather than pruned"
     )]
     let _ = git(&root, &["config", &base_key(&branch), &base]);
-    if let Err(error) = git(&root, &["worktree", "add", "--quiet", "-b", &branch, &path_arg, &base]) {
-        // `worktree add -b` makes the branch before it makes the directory.
+    // `drops_commits` needs the log of its HEAD, which git otherwise leaves out for some users and bare repos.
+    let logged = ["-c", "core.logAllRefUpdates=true", "worktree", "add", "--quiet", "-b"];
+    if let Err(error) = git(&root, &[&logged[..], &[&branch, &path_arg, &base]].concat()) {
+        // `worktree add -b` makes the branch before it makes the directory, and
+        // leaves both when a `post-checkout` hook fails. The branch can't go
+        // before the worktree, and takes its config with it, if it was made.
         if !branch_existed {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the failure to report is the worktree's; a branch left behind does no harm"
-            )]
-            let _ = git(&root, &["branch", "--quiet", "-D", &branch])
-                .or_else(|_| git(&root, &["config", "--remove-section", &format!("branch.{branch}")]));
+            for left in [
+                &["worktree", "remove", "--force", &path_arg][..],
+                &["branch", "--quiet", "-D", &branch],
+                &["config", "--remove-section", &format!("branch.{branch}")],
+            ] {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the failure to report is the worktree's; a branch left behind does no harm"
+                )]
+                let _ = git(&root, left);
+            }
         }
         return Err(CreateError::Git(error));
     }
@@ -242,6 +252,9 @@ pub fn existing(settings: &Settings, cwd: &Path) -> Result<Option<Worktree>, Str
     let Some(made_by) = name.and_then(|name| RunId::parse(name).ok()) else {
         return Ok(None);
     };
+    if !is_worktree(&path)? {
+        return Ok(None);
+    }
     let branch = branch_of(&made_by);
     let repo = main_checkout(&path)?;
     let checkout_head = object_at(&repo, "HEAD")?;
@@ -451,6 +464,34 @@ fn has_changes(worktree: &Path) -> Result<bool, String> {
     Ok(!status.trim().is_empty())
 }
 
+/// Whether git, run in the worktree at `path`, works on that worktree. An agent
+/// may delete its `.git`, or put another there, and git then works in whichever
+/// repo that leads to or it finds further up, such as one the user keeps their
+/// home directory in. git's own record of a worktree is named after the run and
+/// says where its `.git` is, from the record's directory if it's set to keep
+/// relative paths. One whose directory was moved says where that was, and is
+/// still the run's.
+fn is_worktree(path: &Path) -> Result<bool, String> {
+    let said = git(path, &["rev-parse", "--absolute-git-dir", "--show-cdup"])?;
+    let mut said = said.lines();
+    let (record, up) = (
+        Path::new(said.next().unwrap_or_default()),
+        said.next().unwrap_or_default(),
+    );
+    let Ok(recorded) = std::fs::read_to_string(record.join("gitdir")) else {
+        return Ok(false);
+    };
+    // Not followed: a link to another worktree's `.git` isn't this one's.
+    let file = |path: PathBuf| {
+        std::fs::symlink_metadata(path)
+            .map(|file| (file.dev(), file.ino()))
+            .ok()
+    };
+    let recorded = file(record.join(recorded.trim()));
+    let is_here = recorded.is_none() || recorded == file(path.join(".git"));
+    Ok(up.is_empty() && is_here && record.file_name() == path.file_name())
+}
+
 /// An agent may switch to a branch of its own (users' instructions often name
 /// a branch convention) and leave its work there. The run's branch is
 /// fast-forwarded to that commit and checked out again, with any uncommitted
@@ -462,6 +503,9 @@ fn has_changes(worktree: &Path) -> Result<bool, String> {
 /// if it made one. A branch the worktree was on when the run started isn't the
 /// agent's, and is only returned for commits the run's branch doesn't have.
 fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaimed> {
+    if !is_worktree(&worktree.path)? {
+        return Err("its .git no longer leads to the run's repo".to_string().into());
+    }
     let current = current_branch(&worktree.path)?;
     if current.as_deref() == Some(worktree.branch.as_str()) {
         return Ok(None);
@@ -537,15 +581,17 @@ fn tidy(worktree: &Worktree) -> WorktreeState {
 /// left to remove.
 pub(crate) fn remove_if_clean(worktree: &Worktree, base: &str) -> WorktreeState {
     let there = worktree.path.exists();
-    let clean = !there || has_changes(&worktree.path).is_ok_and(|changes| !changes);
+    let path = &worktree.path;
+    let unchanged = || Ok::<_, String>(is_worktree(path)? && !has_changes(path)? && !drops_commits(worktree)?);
+    let clean = !there || unchanged() == Ok(true);
     let at_base = |dir: &Path, at: &str| git(dir, &["rev-parse", at]).is_ok_and(|commit| commit.trim() == base);
-    let moved = !at_base(&worktree.repo, &branch_ref(&worktree.branch)) || (there && !at_base(&worktree.path, "HEAD"));
+    let moved = !at_base(&worktree.repo, &branch_ref(&worktree.branch)) || (there && !at_base(path, "HEAD"));
     if !clean || moved {
         return WorktreeState::Kept;
     }
-    let path = worktree.path.to_string_lossy();
+    // One that isn't there may have been moved, so git's record of it stays, and with it the branch.
     let gone = match there {
-        true => git(&worktree.repo, &["worktree", "remove", &path]).map(|_| ()),
+        true => git(&worktree.repo, &["worktree", "remove", &path.to_string_lossy()]).map(|_| ()),
         false => Ok(()),
     };
     let removed = gone.and_then(|()| git(&worktree.repo, &["branch", "--quiet", "-D", &worktree.branch]));
@@ -553,6 +599,27 @@ pub(crate) fn remove_if_clean(worktree: &Worktree, base: &str) -> WorktreeState 
         Ok(_) => WorktreeState::Removed,
         Err(_) => WorktreeState::Kept,
     }
+}
+
+/// Whether removing the worktree would drop commits: ones its HEAD has been at,
+/// as git's log of that says, and no branch, tag or stash has. An agent can
+/// commit on a detached HEAD and then check its branch out again. Asked of the
+/// repo, so that what goes with the worktree, such as the refs of a bisect in
+/// it, doesn't count. The log starts with the worktree, so one with nothing in
+/// it was emptied, or never kept, and doesn't tell.
+fn drops_commits(worktree: &Worktree) -> Result<bool, String> {
+    let name = worktree.path.file_name().unwrap_or_default().to_string_lossy();
+    let been_at = git(
+        &worktree.repo,
+        &["rev-list", "--walk-reflogs", &format!("worktrees/{name}/HEAD")],
+    )?;
+    if been_at.is_empty() {
+        return Ok(true);
+    }
+    let mut args = vec!["rev-list", "--max-count=1"];
+    args.extend(been_at.lines());
+    args.extend(["--not", "--single-worktree", "--all"]);
+    Ok(!git(&worktree.repo, &args)?.is_empty())
 }
 
 /// Where the commit a brigade worktree started from is kept.
@@ -661,6 +728,10 @@ fn printed(args: &[&str], output: &Output) -> Result<String, String> {
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
+    let args = match args {
+        ["-c", _, args @ ..] => args,
+        args => args,
+    };
     // The subcommand only: a commit's arguments carry its whole message.
     let command: Vec<&str> = args
         .iter()
@@ -688,21 +759,24 @@ mod tests {
 
     const BRANCH: &str = "brigade/sol-0a1b2c";
 
-    /// A repo on a run's branch with one commit, standing in for its worktree.
-    fn on_a_runs_branch(path: &Path) -> Worktree {
-        run_git(path, &["init", "-q", "-b", BRANCH]);
-        run_git(path, &["commit", "-q", "--allow-empty", "-m", "start"]);
-        let base = run_git(path, &["rev-parse", "HEAD"]);
+    /// A worktree on a run's branch, in a repo with one commit.
+    fn on_a_runs_branch(dir: &Path) -> Worktree {
+        let (repo, path) = (dir.join("repo"), dir.join("worktree"));
+        std::fs::create_dir_all(&repo).unwrap();
+        run_git(&repo, &["init", "-q", "-b", "main"]);
+        run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+        run_git(&repo, &["worktree", "add", "-q", "-b", BRANCH, path.to_str().unwrap()]);
+        let base = run_git(&repo, &["rev-parse", "HEAD"]);
         Worktree {
-            path: path.to_path_buf(),
+            path,
             branch: BRANCH.into(),
-            repo: path.to_path_buf(),
             base: base.clone(),
             left_out_uncommitted: false,
             reused: false,
             off_branch: false,
             started_on: None,
-            checkout: path.to_path_buf(),
+            checkout: repo.clone(),
+            repo,
             checkout_head: Some(base),
             checkout_branch: None,
         }
@@ -712,14 +786,14 @@ mod tests {
     fn work_left_in_an_unfinished_rebase_is_committed_on_the_runs_branch() {
         let dir = tempfile::tempdir().unwrap();
         let worktree = on_a_runs_branch(dir.path());
-        let git = |args: &[&str]| run_git(dir.path(), args);
+        let git = |args: &[&str]| run_git(&worktree.path, args);
         git(&["config", "user.name", "t"]);
         git(&["config", "user.email", "t@example.com"]);
         git(&["config", "commit.gpgsign", "false"]);
         git(&["-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "HEAD"]);
         git(&["commit", "-q", "--allow-empty", "-m", "the agent's"]);
         let agents = git(&["rev-parse", "HEAD"]);
-        crate::lock::write_atomic(&dir.path().join("left"), b"uncommitted").unwrap();
+        crate::lock::write_atomic(&worktree.path.join("left"), b"uncommitted").unwrap();
 
         let message = "the run's".into();
         let report = finish(&worktree, Finish::Commit { message });
@@ -738,7 +812,7 @@ mod tests {
     fn a_detached_head_with_commits_off_the_runs_branch_is_left_where_it_is() {
         let dir = tempfile::tempdir().unwrap();
         let worktree = on_a_runs_branch(dir.path());
-        let git = |args: &[&str]| run_git(dir.path(), args);
+        let git = |args: &[&str]| run_git(&worktree.path, args);
         git(&["commit", "-q", "--allow-empty", "-m", "the run's own"]);
         git(&["checkout", "-q", "--detach", "HEAD~1"]);
         git(&["commit", "-q", "--allow-empty", "-m", "detached"]);
@@ -779,15 +853,15 @@ mod tests {
     /// runs another of these tests as its own process.
     #[test]
     fn these_tests_leave_the_repo_a_git_hook_runs_them_from_alone() {
-        let hooked = tempfile::tempdir().unwrap();
-        on_a_runs_branch(hooked.path());
+        let dir = tempfile::tempdir().unwrap();
+        let hooked = on_a_runs_branch(dir.path()).repo;
         let state = || {
             [
                 &["for-each-ref"][..],
                 &["config", "--local", "--list"],
                 &["status", "--short"],
             ]
-            .map(|args| run_git(hooked.path(), args))
+            .map(|args| run_git(&hooked, args))
         };
         let before = state();
         let tests = Command::new(std::env::current_exe().unwrap())
@@ -795,8 +869,8 @@ mod tests {
                 "--exact",
                 "worktree::tests::work_left_in_an_unfinished_rebase_is_committed_on_the_runs_branch",
             ])
-            .env("GIT_DIR", hooked.path().join(".git"))
-            .env("GIT_INDEX_FILE", hooked.path().join(".git/index"))
+            .env("GIT_DIR", hooked.join(".git"))
+            .env("GIT_INDEX_FILE", hooked.join(".git/index"))
             .output()
             .unwrap();
         assert_eq!(state(), before, "the hook's repo changed");

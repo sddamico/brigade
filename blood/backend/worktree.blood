@@ -68,10 +68,15 @@ pub fn create_worktree(
     // Set before the branch is there, so a prune can tell a worktree whose run was killed as it
     // started. Deleting the branch deletes this with it.
     let _ = (try git_in(root, ["config", base_key(branch), base.clone()])).is_ok()
-    let added = try git_in(root, ["worktree", "add", "--quiet", "-b", branch.clone(), path.clone(), base.clone()])
+    // `drops_commits` needs the log of its HEAD, which git otherwise leaves out for some users and bare repos.
+    let logged: Vec<str> = ["-c", "core.logAllRefUpdates=true", "worktree", "add", "--quiet", "-b"]
+    logged.append_cloned([branch.clone(), path.clone(), base.clone()])
+    let added = try git_in(root, logged)
     if added is .Err(error) {
         // `worktree add -b` makes the branch before it makes the directory.
         if !branch_existed {
+            // A `post-checkout` hook that fails leaves the worktree, which holds on to the branch.
+            let _ = (try git_in(root, ["worktree", "remove", "--force", path.clone()])).is_ok()
             let deleted = try git_in(root, ["branch", "--quiet", "-D", branch.clone()])
             if deleted.is_err() {
                 let _ = (try git_in(root, ["config", "--remove-section", "branch.$branch"])).is_ok()
@@ -104,11 +109,12 @@ pub fn create_worktree(
 /// starts from HEAD, and `finish_worktree` makes the branch again.
 pub fn existing_worktree(
     settings: Settings, cwd: str,
-) -> Option<domain.Worktree> needs { Environment, std.sys.Process } fails { GitError } {
+) -> Option<domain.Worktree> needs { Environment, std.sys.Fs, std.sys.Process } fails { GitError } {
     if !path_starts_with(cwd, settings.worktrees_dir()) { return .None }
     let .Some(path) = toplevel(cwd)? else { return .None }
     let .Some(name) = (try std.path.file_name(path)).ok() else { return .None }
     let .Some(made_by) = (try domain.RunId.parse(name)).ok() else { return .None }
+    if !is_worktree(path)? { return .None }
     let branch = branch_of(made_by)
     let repo = main_checkout(path)?
     let checkout_head = object_at(repo, "HEAD")?
@@ -340,6 +346,32 @@ priv fn has_changes(worktree: str) -> bool needs { Environment, std.sys.Process 
     !domain.trimmed(status).is_empty()
 }
 
+/// Whether git, run in the worktree at `path`, works on that worktree. An agent may delete its `.git`,
+/// or put another there, and git then works in whichever repo that leads to or it finds further up,
+/// such as one the user keeps their home directory in. git's own record of a worktree is named after
+/// the run and says where its `.git` is, from the record's directory if it's set to keep relative
+/// paths. One whose directory was moved says where that was, and is still the run's.
+priv fn is_worktree(
+    path: str,
+) -> bool needs { Environment, std.sys.Fs, std.sys.Process } fails { GitError } {
+    let said = git_in(path, ["rev-parse", "--absolute-git-dir", "--show-cdup"])?.lines()
+    if said.is_empty() { return false }
+    let record = said[0].clone()
+    let is_top = said.len() < 2 || said[1].is_empty()
+    let is_named = (try std.path.file_name(record)).ok() == (try std.path.file_name(path)).ok()
+    let kept: Option<str> = try std.sys.Fs.read_text(std.path.join(record, "gitdir"))
+    let .Some(recorded) = kept else { return false }
+    // Not followed: a link to another worktree's `.git` isn't this one's.
+    let at = file_id(std.path.join(record, domain.trimmed(recorded)))
+    let is_here = at.is_none() || at == file_id(std.path.join(path, ".git"))
+    is_top && is_here && is_named
+}
+
+priv fn file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.Fs.lstat(path) else { return .None }
+    file.file_id()
+}
+
 /// An agent may switch to a branch of its own (users' instructions often name a branch convention)
 /// and leave its work there. The run's branch is fast-forwarded to that commit and checked out
 /// again, with any uncommitted changes, so the branch the reply names has the work. Moving it
@@ -350,7 +382,9 @@ priv fn has_changes(worktree: str) -> bool needs { Environment, std.sys.Process 
 /// started isn't the agent's, and is only returned for commits the run's branch doesn't have.
 priv fn reclaim_branch(
     worktree: domain.Worktree,
-) -> Option<domain.AgentBranch> needs { Environment, std.sys.Process } fails { Unreclaimed } {
+) -> Option<domain.AgentBranch> needs { Environment, std.sys.Fs, std.sys.Process } fails { Unreclaimed } {
+    let is_own = is_worktree(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
+    if !is_own { fail Unreclaimed.Git("its .git no longer leads to the run's repo") }
     let current = current_branch(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
     if current == .Some(worktree.branch.clone()) { return .None }
     let run = branch_ref(worktree.branch)
@@ -427,10 +461,15 @@ pub fn remove_if_clean(
     worktree: domain.Worktree, base: str,
 ) -> domain.WorktreeState needs { Environment, std.sys.Fs, std.sys.Process } {
     let there = path_exists(worktree.path)
-    let clean = !there || (try has_changes(worktree.path)).ok() == .Some(false)
+    let clean = !there || (
+        (try is_worktree(worktree.path)).ok() == .Some(true) &&
+        (try has_changes(worktree.path)).ok() == .Some(false) &&
+        (try drops_commits(worktree)).ok() == .Some(false)
+    )
     let branch_at_base = at_commit(worktree.repo, branch_ref(worktree.branch), base)
     let head_at_base = !there || at_commit(worktree.path, "HEAD", base)
     if !clean || !branch_at_base || !head_at_base { return .Kept }
+    // One that isn't there may have been moved, so git's record of it stays, and with it the branch.
     if there {
         if (try git_in(worktree.repo, ["worktree", "remove", worktree.path.clone()])).is_err() { return .Kept }
     }
@@ -438,6 +477,23 @@ pub fn remove_if_clean(
         .Ok(_) => .Removed
         .Err(_) => .Kept
     }
+}
+
+/// Whether removing the worktree would drop commits: ones its HEAD has been at, as git's log of that
+/// says, and no branch, tag or stash has. An agent can commit on a detached HEAD and then check its
+/// branch out again. Asked of the repo, so that what goes with the worktree, such as the refs of a
+/// bisect in it, doesn't count. The log starts with the worktree, so one with nothing in it was
+/// emptied, or never kept, and doesn't tell.
+priv fn drops_commits(
+    worktree: domain.Worktree,
+) -> bool needs { Environment, std.sys.Process } fails { GitError } {
+    let name = (try std.path.file_name(worktree.path)).ok() ?? ""
+    let been_at = git_in(worktree.repo, ["rev-list", "--walk-reflogs", "worktrees/$name/HEAD"])?
+    if been_at.is_empty() { return true }
+    let args: Vec<str> = ["rev-list", "--max-count=1"]
+    args.append_cloned(been_at.lines())
+    args.append_cloned(["--not", "--single-worktree", "--all"])
+    !git_in(worktree.repo, args)?.is_empty()
 }
 
 priv fn at_commit(
@@ -548,7 +604,8 @@ priv fn printed(args: Vec<str>, output: std.sys.Output) -> str fails { GitError 
     if output.status is .Code { code: 0 } { return output.stdout.clone() }
     // The subcommand only: a commit's arguments carry its whole message.
     let sub: Vec<str> = []
-    for arg in args {
+    let from: u64 = if args.len() > 2 && args[0] == "-c" { 2 } else { 0 }
+    for arg in args.slice(from, args.len()) {
         if arg.starts_with("-") || sub.len() == 2 { break }
         sub.push(arg.clone())
     }

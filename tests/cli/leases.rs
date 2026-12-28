@@ -121,7 +121,7 @@ fn ctrl_c_while_a_run_starts_cancels_it_once_it_has() {
     sandbox.stand_in(
         "git",
         &format!(
-            "if [ \"$3\" = worktree ]; then touch '{}'; sleep 2; fi\nexec {} \"$@\"\n",
+            "case \"$*\" in *'worktree add'*) touch '{}'; sleep 2 ;; esac\nexec {} \"$@\"\n",
             adding.display(),
             real_git.trim()
         ),

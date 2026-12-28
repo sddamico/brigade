@@ -2,23 +2,26 @@ namespace backend
 
 priv const WT_BRANCH: str = "brigade/sol-0a1b2c"
 
-/// A repo on a run's branch with one commit, standing in for its worktree.
+/// A worktree on a run's branch, in a repo with one commit.
 priv fn on_runs_branch(
-    path: str,
+    dir: str,
 ) -> domain.Worktree needs { Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
-    init_repo(path, WT_BRANCH)?
-    let _ = git(path, ["commit", "-q", "--allow-empty", "-m", "start"])
-    let base = git(path, ["rev-parse", "HEAD"])
+    let repo = "$dir/repo"
+    let path = "$dir/worktree"
+    init_repo(repo, "main")?
+    let _ = git(repo, ["commit", "-q", "--allow-empty", "-m", "start"])
+    let _ = git(repo, ["worktree", "add", "-q", "-b", WT_BRANCH, path.clone()])
+    let base = git(repo, ["rev-parse", "HEAD"])
     domain.Worktree {
-        path: path.clone()
+        path
         branch: WT_BRANCH
-        repo: path.clone()
+        repo: repo.clone()
         base: base.clone()
         left_out_uncommitted: false
         reused: false
         off_branch: false
         started_on: .None
-        checkout: path.clone()
+        checkout: repo
         checkout_head: .Some(base)
         checkout_branch: .None
     }
@@ -36,8 +39,9 @@ priv fn made_worktree(
 
 test "work left in an unfinished rebase is committed on the run's branch" {
     provide { std.sys.Host, EnvironmentOf(clean_env()) } {
-        in_temp_dir({ dir =>
-            let worktree = on_runs_branch(dir)?
+        in_temp_dir({ home =>
+            let worktree = on_runs_branch(home)?
+            let dir = worktree.path.clone()
             let _ = git(dir, ["-c", "sequence.editor=echo break >", "rebase", "-q", "-i", "HEAD"])
             let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "the agent's"])
             let agents = git(dir, ["rev-parse", "HEAD"])
@@ -55,8 +59,9 @@ test "work left in an unfinished rebase is committed on the run's branch" {
 
 test "a detached HEAD with commits off the run's branch is left where it is" {
     provide { std.sys.Host, EnvironmentOf(clean_env()) } {
-        in_temp_dir({ dir =>
-            let worktree = on_runs_branch(dir)?
+        in_temp_dir({ home =>
+            let worktree = on_runs_branch(home)?
+            let dir = worktree.path.clone()
             let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "the run's own"])
             let _ = git(dir, ["checkout", "-q", "--detach", "HEAD~1"])
             let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "detached"])
@@ -261,8 +266,9 @@ test "a failed worktree add cleans up a branch it created and leaves an existing
 
 test "uncommitted changes on a detached HEAD with commits are committed there or reported with its commit" {
     provide { std.sys.Host, EnvironmentOf(clean_env()) } {
-        in_temp_dir({ dir =>
-            let worktree = on_runs_branch(dir)?
+        in_temp_dir({ home =>
+            let worktree = on_runs_branch(home)?
+            let dir = worktree.path.clone()
             let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "the run's own"])
             let _ = git(dir, ["checkout", "-q", "--detach", "HEAD~1"])
             let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "detached"])
@@ -280,7 +286,7 @@ test "uncommitted changes on a detached HEAD with commits are committed there or
             assert git(dir, ["show", "HEAD:extra"]) == "more"
 
             // If committing on detached HEAD fails, the error names where HEAD is detached.
-            refuse_commits(dir, "nope")?
+            refuse_commits(worktree.repo, "nope")?
             std.sys.write_text(std.path.join(dir, "extra"), "blocked")?
             let blocked = finish_worktree(worktree, .Commit { message: "save again" })
             let .Uncommitted { error } = blocked.worktree else { assert false }
@@ -291,8 +297,9 @@ test "uncommitted changes on a detached HEAD with commits are committed there or
 
 test "uncommitted changes in the way of the run's branch leave the worktree off branch" {
     provide { std.sys.Host, EnvironmentOf(clean_env()) } {
-        in_temp_dir({ dir =>
-            let worktree = on_runs_branch(dir)?
+        in_temp_dir({ home =>
+            let worktree = on_runs_branch(home)?
+            let dir = worktree.path.clone()
             std.sys.write_text(std.path.join(dir, "f"), "one")?
             let _ = git(dir, ["add", "--all"])
             let _ = git(dir, ["commit", "-q", "-m", "one"])

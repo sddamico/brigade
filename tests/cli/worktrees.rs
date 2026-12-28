@@ -121,6 +121,137 @@ fn a_failed_worktree_run_cleans_up_only_when_it_changed_nothing() {
     );
 }
 
+/// A `codex` that does `work`, a shell script, in its worktree before it goes on
+/// as the fake does.
+fn codex_that(sandbox: &Sandbox, work: &str) {
+    let fakes = sandbox.root().join("fakes");
+    if !fakes.exists() {
+        fs::create_dir_all(&fakes).unwrap();
+        fs::rename(sandbox.root().join("bin/codex"), fakes.join("codex")).unwrap();
+    }
+    sandbox.stand_in("codex", &format!("{work}\nexec \"$HOME/fakes/codex\" \"$@\"\n"));
+}
+
+/// The home directory is a repo too, as some people keep theirs, and has
+/// brigade's worktrees in it.
+#[test]
+fn nothing_is_committed_in_another_repo_a_worktree_was_made_to_lead_to() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let home = sandbox.root();
+    let other = home.join("other");
+    let users = home.join("users");
+    fs::create_dir_all(&other).unwrap();
+    for repo in [home, &other] {
+        sandbox.git_in(repo, &["init", "-q", "-b", "mine"]);
+        sandbox.git_in(repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    }
+    sandbox.git(&["worktree", "add", "-q", "-b", "users", users.to_str().unwrap()]);
+    for repo in [&work, &other, &users] {
+        fs::write(repo.join("staged.txt"), "the user's\n").unwrap();
+        sandbox.git_in(repo, &["add", "staged.txt"]);
+    }
+    let as_it_was = |repo: &Path| {
+        let ask = |args: &[&str]| sandbox.git_in(repo, args);
+        let not_brigades = [
+            "for-each-ref",
+            "--exclude=refs/heads/brigade",
+            "--format=%(refname) %(objectname)",
+        ];
+        [
+            ask(&["symbolic-ref", "HEAD"]),
+            ask(&not_brigades),
+            ask(&["diff", "--cached", "--stat"]),
+        ]
+    };
+    let repos = [home, &work, &other, &users];
+    let before = repos.map(as_it_was);
+
+    let cut_off = "because its .git no longer leads to the run's repo";
+    for (work, expected) in [
+        ("rm .git", cut_off),
+        ("rm .git; exit 1", "is still there"),
+        ("rm .git; git init -q", cut_off),
+        ("rm .git; git init -q; git commit -q --allow-empty -m own", cut_off),
+        (
+            "rm .git; git clone -q \"$HOME/work\" ../clone; mv ../clone/.git .git",
+            cut_off,
+        ),
+        ("echo \"gitdir: $HOME/other/.git\" > .git", cut_off),
+        ("rm .git; ln -s \"$HOME/other/.git\" .git", cut_off),
+        ("rm .git; ln -s \"$HOME/users/.git\" .git", cut_off),
+        (
+            "git checkout -q -b brigade/own; ln -f \"$HOME/users/.git\" .git",
+            cut_off,
+        ),
+        (
+            "rm .git; git -C \"$HOME/work\" worktree prune; cp \"$HOME/users/.git\" .git",
+            cut_off,
+        ),
+        (
+            "rm .git; git -C \"$HOME/work\" worktree prune; echo \"gitdir: $HOME/work/.git\" > .git",
+            cut_off,
+        ),
+        (
+            "git config extensions.worktreeConfig true; git config --worktree core.worktree \"$HOME/other\"",
+            cut_off,
+        ),
+    ] {
+        codex_that(&sandbox, &format!("echo new > new.txt; {work}"));
+        let output = sandbox.brigade(&["run", "sol", "--write", "--worktree", "go"]);
+        let said = stdout(&output) + &stderr(&output);
+        assert!(said.contains(expected), "{work}: {said}");
+        assert_eq!(repos.map(as_it_was), before, "{work}");
+
+        let worktree = PathBuf::from(sandbox.call("codex", "cwd").trim());
+        codex_that(&sandbox, "echo more > more.txt");
+        let again = sandbox.brigade(&["run", "sol", "--write", "--cwd", worktree.to_str().unwrap(), "more"]);
+        assert!(again.status.success(), "{work}: {}", stderr(&again));
+        assert!(
+            worktree.join("new.txt").exists() && worktree.join("more.txt").exists(),
+            "{work}"
+        );
+        assert_eq!(repos.map(as_it_was), before, "{work}, then a follow-up");
+    }
+}
+
+#[test]
+fn commits_an_agent_left_on_no_branch_are_kept() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let lost = "git commit -q --allow-empty -m lost";
+    let detached = &format!("git checkout -q --detach; {lost}");
+    let elsewhere = "mine=$PWD; cd /; rm -rf \"$mine\"";
+    for (logs, agent) in [
+        ("true", format!("{detached}; git checkout -q -")),
+        ("true", format!("{detached}; git checkout -q -; exit 1")),
+        ("true", format!("{lost}; git reset -q --hard HEAD~; exit 1")),
+        ("false", format!("{lost}; git reset -q --hard HEAD~; exit 1")),
+        (
+            "true",
+            format!("{lost}; git update-ref refs/bisect/bad HEAD; git reset -q --hard HEAD~; exit 1"),
+        ),
+        ("true", format!("{detached}; {elsewhere}; exit 1")),
+        ("true", format!("{detached}; git checkout -q -; {elsewhere}; exit 1")),
+    ] {
+        sandbox.git(&["config", "core.logAllRefUpdates", logs]);
+        codex_that(&sandbox, &agent);
+        let id = detach(&sandbox, &["sol", "--write", "--worktree", "go"]).id;
+        sandbox.brigade(&["wait", &id]);
+        pruned_runs(&sandbox);
+        let log = ["log", "-g", "--format=%s", &format!("worktrees/{id}/HEAD")];
+        assert!(sandbox.git(&log).contains("lost"), "{logs}, {agent}");
+    }
+    // One whose agent put its commit on a branch has nothing to lose.
+    codex_that(
+        &sandbox,
+        &format!("{detached}; git checkout -q -; git branch kept HEAD@{{1}}; exit 1"),
+    );
+    let failed = sandbox.brigade(&["run", "sol", "--write", "--worktree", "go"]);
+    assert!(stderr(&failed).contains("it left no changes"), "{}", stderr(&failed));
+    assert_eq!(sandbox.git_in(&work, &["log", "-1", "--format=%s", "kept"]), "lost\n");
+}
+
 #[test]
 fn new_files_are_kept_and_committed_where_git_is_set_to_hide_them() {
     let sandbox = Sandbox::new();
@@ -770,6 +901,51 @@ fn a_failed_worktree_leaves_no_branch_behind() {
     fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(!output.status.success());
     assert_eq!(sandbox.git_in(&work, &["branch", "--list", "brigade/*"]), "");
+
+    // git has made the worktree by the time it runs this.
+    let hook = work.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/false", &hook).unwrap();
+    let output = sandbox.brigade(&["run", "helium", "--write", "--worktree", "build"]);
+    assert!(
+        stderr(&output).contains("git worktree add failed"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(sandbox.git_in(&work, &["branch", "--list", "brigade/*"]), "");
+    assert_eq!(sandbox.git_in(&work, &["worktree", "list"]).lines().count(), 1);
+}
+
+#[test]
+fn a_worktree_whose_directory_moved_is_still_the_runs() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    codex_that(&sandbox, "echo new > new.txt; exit 1");
+    let id = detach(&sandbox, &["sol", "--write", "--worktree", "go"]).id;
+    sandbox.brigade(&["wait", &id]);
+    let worktrees = sandbox.root().join("state/brigade/worktrees");
+    fs::rename(worktrees.join("work"), worktrees.join("renamed")).unwrap();
+    let moved = worktrees.join("renamed").join(&id);
+
+    pruned_runs(&sandbox);
+    assert_eq!(
+        sandbox
+            .git_in(&work, &["branch", "--list", "brigade/*"])
+            .lines()
+            .count(),
+        1
+    );
+    codex_that(&sandbox, "");
+    let again = sandbox.brigade(&["run", "sol", "--write", "--cwd", moved.to_str().unwrap(), "more"]);
+    assert!(
+        stdout(&again).contains("its changes are committed as"),
+        "{}",
+        stdout(&again)
+    );
+    assert_eq!(
+        sandbox.git_in(&work, &["show", &format!("brigade/{id}:new.txt")]),
+        "new\n"
+    );
 }
 
 #[test]

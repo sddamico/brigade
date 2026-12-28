@@ -534,7 +534,7 @@ fn start_with(
 /// for one, or else its cwd.
 fn place_run(
     settings: Settings, new: port.NewRun, id: domain.RunId,
-) -> domain.Run needs { std.sys.Clock, Environment, std.sys.Process } fails { port.StartError } {
+) -> domain.Run needs { std.sys.Clock, Environment, std.sys.Fs, std.sys.Process } fails { port.StartError } {
     let cwd = new.cwd.clone()
     let worktree: Option<domain.Worktree> = .None
     if new.worktree {
