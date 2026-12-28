@@ -243,7 +243,7 @@ pub fn RunDir.outcome(dir: RunDir) -> Option<domain.Outcome> needs { std.sys.Fs 
 /// Commits or tidies the run's worktree, if it owns one, and records what became of it.
 fn RunDir.finish_worktree(
     dir: RunDir, run: domain.Run, finish: Finish, mut warnings: Vec<port.Warning>,
-) needs { Environment, std.sys.Fs, std.sys.Process } {
+) needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let .Some(worktree) = run.owned_worktree() else { return }
     let report = stored.write_worktree_report(finish_worktree(worktree, finish, dir.began()))
     write_atomic(dir.file("worktree.json"), report) catch {

@@ -60,6 +60,22 @@ test "a directory is locked without a file in it" {
     }
 }
 
+test "a lock on a directory is waited for only so long" {
+    provide { std.sys.Host } {
+        in_temp_dir({ dir =>
+            let held = lock_dir(dir)?
+            let refused = lock_dir_within(dir, std.time.Duration { ns: 50_000_000 })
+            let was_refused = refused.is_none()
+            end_turn(move refused)
+            FileLock.release(move held)
+            let had = lock_dir_within(dir, std.time.Duration { ns: 0 })
+            let was_had = had.is_some()
+            end_turn(move had)
+            assert was_refused && was_had
+        })?
+    }
+}
+
 test "what can't be done to a file is said with the system's words and number" {
     provide { std.sys.Host } {
         in_temp_dir({ dir =>

@@ -1,6 +1,7 @@
 //! Worktrees give each writer on a team its own checkout, on a branch of its
 //! own, so their changes can be reviewed and merged one at a time.
 
+use crate::lock::{FileLock, lock_dir_within};
 use crate::settings::Settings;
 use brigade_domain::names::{AccountName, AgentName};
 use brigade_domain::run_id::RunId;
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Worktree {
@@ -160,6 +162,18 @@ impl From<String> for CreateError {
     }
 }
 
+/// How long brigade waits for its turn at a repo's worktrees. Making one can
+/// take minutes in a large repo, or start a hook that itself waits for brigade,
+/// and going ahead anyway rarely fails.
+const TURN: Duration = Duration::from_secs(10);
+
+/// Held while brigade adds or removes one of `repo`'s worktrees, or moves a
+/// branch: git reads every worktree's files for each of those, and fails on
+/// ones another git is halfway through writing.
+fn turn_at(repo: &Path) -> Option<FileLock> {
+    lock_dir_within(repo, TURN)
+}
+
 /// The checkout containing `cwd`, when a worktree can be made from it: a git
 /// repo with a commit to branch from, which has `cwd` in it. The run runs in
 /// the same directory of the worktree, which starts from HEAD, so it has no
@@ -196,6 +210,7 @@ pub fn create(settings: &Settings, cwd: &Path, run_id: &RunId) -> Result<(Worktr
     // Read before the worktree is there to leave behind if git fails.
     let base = head(&root)?;
     let checkout_branch = current_branch(&root)?;
+    let _turn = turn_at(&repo);
     // Set before the branch is there, so a prune can tell a worktree whose run
     // was killed as it started. Deleting the branch deletes this with it.
     #[expect(
@@ -518,6 +533,7 @@ fn reclaim_branch(worktree: &Worktree, began: Option<u64>) -> Result<Option<Agen
     if current.as_deref() == Some(worktree.branch.as_str()) {
         return Ok(None);
     }
+    let _turn = turn_at(&worktree.repo);
     let run = branch_ref(&worktree.branch);
     let gone = object_at(&worktree.path, &run)?.is_none();
     let diverged = if gone || ask(&worktree.path, &["merge-base", "--is-ancestor", &run, "HEAD"])?.is_some() {
@@ -631,6 +647,7 @@ pub(crate) fn remove_if_clean(worktree: &Worktree, base: &str) -> WorktreeState 
     if !clean || moved {
         return kept(worktree);
     }
+    let _turn = turn_at(&worktree.repo);
     // One that isn't there may have been moved, so git's record of it stays, and with it the branch.
     let gone = match there {
         true => git(&worktree.repo, &["worktree", "remove", &path.to_string_lossy()]).map(|_| ()),

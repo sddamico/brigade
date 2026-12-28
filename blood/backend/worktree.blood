@@ -33,6 +33,21 @@ priv enum Unreclaimed {
     Git(str)
 }
 
+/// How long brigade waits for its turn at a repo's worktrees. Making one can take minutes in a large
+/// repo, or start a hook that itself waits for brigade, and going ahead anyway rarely fails.
+const TURN: std.time.Duration = std.time.Duration { ns: 10_000_000_000 }
+
+/// Held while brigade adds or removes one of `repo`'s worktrees, or moves a branch: git reads every
+/// worktree's files for each of those, and fails on ones another git is halfway through writing.
+fn turn_at(repo: str) -> Option<FileLock> needs { std.sys.Clock, std.sys.Fs } { lock_dir_within(repo, TURN) }
+
+fn end_turn(move turn: Option<FileLock>) needs { std.sys.Fs } {
+    match move turn {
+        .Some(held) => FileLock.release(move held)
+        .None => {}
+    }
+}
+
 /// The checkout containing `cwd`, when a worktree can be made from it: a git repo with a commit to
 /// branch from, which has `cwd` in it. The run runs in the same directory of the worktree, which
 /// starts from HEAD, so it has no directory that's empty or untracked there.
@@ -51,7 +66,7 @@ pub fn branchable(cwd: str) -> str needs { Environment, std.sys.Process } fails 
 /// `cwd` is of the repo.
 pub fn create_worktree(
     settings: Settings, cwd: str, run_id: domain.RunId,
-) -> (domain.Worktree, str) needs { Environment, std.sys.Process } fails { CreateError } {
+) -> (domain.Worktree, str) needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { CreateError } {
     let root = branchable(cwd) catch { cant => fail CreateError.CantBranch(cant) }
     let prefix = git_in(cwd, ["rev-parse", "--show-prefix"]) catch { e => fail CreateError.Git(e.why) }
     let status = git_in(root, ["status", "--porcelain"]) catch { e => fail CreateError.Git(e.why) }
@@ -65,6 +80,8 @@ pub fn create_worktree(
     // Read before the worktree is there to leave behind if git fails.
     let base = head_of(root) catch { e => fail CreateError.Git(e.why) }
     let checkout_branch = current_branch(root) catch { e => fail CreateError.Git(e.why) }
+    let turn = turn_at(repo)
+    defer end_turn(move turn)
     // Set before the branch is there, so a prune can tell a worktree whose run was killed as it
     // started. Deleting the branch deletes this with it.
     let _ = (try git_in(root, ["config", base_key(branch), base.clone()])).is_ok()
@@ -147,7 +164,7 @@ pub fn existing_worktree(
 /// One that isn't as it was made stays, and so does one that isn't `unused`.
 pub fn tidy_unrecorded(
     settings: Settings, run: domain.RunId, unused: str -> bool,
-) needs { Environment, std.sys.Fs, std.sys.Process } {
+) needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let dir = settings.worktrees_dir()
     let .Some(repos) = (try std.sys.Fs.list(dir)).ok() else { return }
     for entry in repos {
@@ -277,7 +294,7 @@ priv fn subject(task: str) -> str {
 /// committed or removed. `began` is when its agent did, if that's known.
 pub fn finish_worktree(
     worktree: domain.Worktree, finish: Finish, began: Option<u64>,
-) -> domain.WorktreeReport needs { Environment, std.sys.Fs, std.sys.Process } {
+) -> domain.WorktreeReport needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let outcome: (domain.WorktreeState, Option<domain.AgentBranch>) = match try reclaim_branch(worktree, began) {
         .Ok(agent_branch) => {
             let state: domain.WorktreeState = match finish {
@@ -382,11 +399,13 @@ priv fn file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
 /// started is only returned for commits the run's branch doesn't have.
 priv fn reclaim_branch(
     worktree: domain.Worktree, began: Option<u64>,
-) -> Option<domain.AgentBranch> needs { Environment, std.sys.Fs, std.sys.Process } fails { Unreclaimed } {
+) -> Option<domain.AgentBranch> needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unreclaimed } {
     let is_own = is_worktree(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
     if !is_own { fail Unreclaimed.Git("its .git no longer leads to the run's repo") }
     let current = current_branch(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
     if current == .Some(worktree.branch.clone()) { return .None }
+    let turn = turn_at(worktree.repo)
+    defer end_turn(move turn)
     let run = branch_ref(worktree.branch)
     let gone = (object_at(worktree.path, run) catch { e => fail Unreclaimed.Git(e.why) }).is_none()
     let is_ancestor = if gone {
@@ -472,7 +491,7 @@ priv fn made_since(
 /// to remove.
 priv fn tidy_worktree(
     worktree: domain.Worktree,
-) -> domain.WorktreeState needs { Environment, std.sys.Fs, std.sys.Process } {
+) -> domain.WorktreeState needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     if worktree.reused { return kept(worktree) }
     remove_if_clean(worktree, worktree.base)
 }
@@ -489,7 +508,7 @@ priv fn kept(worktree: domain.Worktree) -> domain.WorktreeState needs { std.sys.
 /// was, so a worktree that isn't there only has its branch left to remove.
 pub fn remove_if_clean(
     worktree: domain.Worktree, base: str,
-) -> domain.WorktreeState needs { Environment, std.sys.Fs, std.sys.Process } {
+) -> domain.WorktreeState needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let there = path_exists(worktree.path)
     let clean = !there || (
         (try is_worktree(worktree.path)).ok() == .Some(true) &&
@@ -499,6 +518,8 @@ pub fn remove_if_clean(
     let branch_at_base = at_commit(worktree.repo, branch_ref(worktree.branch), base)
     let head_at_base = !there || at_commit(worktree.path, "HEAD", base)
     if !clean || !branch_at_base || !head_at_base { return kept(worktree) }
+    let turn = turn_at(worktree.repo)
+    defer end_turn(move turn)
     // One that isn't there may have been moved, so git's record of it stays, and with it the branch.
     if there {
         if (try git_in(worktree.repo, ["worktree", "remove", worktree.path.clone()])).is_err() { return kept(worktree) }
@@ -543,7 +564,7 @@ priv fn base_key(branch: str) -> str { "branch.$branch.brigadeBase" }
 /// commit isn't known is kept.
 pub fn tidy_abandoned(
     worktree: domain.Worktree,
-) -> domain.WorktreeState needs { Environment, std.sys.Fs, std.sys.Process } {
+) -> domain.WorktreeState needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     match try git_in(worktree.path, ["config", base_key(worktree.branch)]) {
         .Ok(recorded) => remove_if_clean(worktree, domain.trimmed(recorded))
         .Err(_) if !worktree.reused => remove_if_clean(worktree, worktree.base)

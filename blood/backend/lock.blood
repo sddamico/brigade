@@ -41,6 +41,29 @@ pub fn lock_dir(dir: str) -> FileLock needs { std.sys.Fs } fails { FileFault } {
     FileLock { fd: move fd }
 }
 
+/// As `lock_dir`, or None when it can't be had within `patience`.
+pub fn lock_dir_within(
+    dir: str, patience: std.time.Duration,
+) -> Option<FileLock> needs { std.sys.Clock, std.sys.Fs } {
+    let .Some(fd) = (try std.sys.Fs.open(dir, .Read)).ok() else { return .None }
+    let started = std.sys.Clock.now()
+    loop {
+        match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+            .Ok(_) => return .Some(FileLock { fd: move fd })
+            .Err(e) => {
+                if e.kind != .WouldBlock || std.sys.Clock.now().saturating_sub(started) >= patience.ns.to_u64() {
+                    std.sys.Fs.close_quiet(move fd)
+                    return .None
+                }
+            }
+        }
+        // flock can't be given a time to stop waiting.
+        std.sys.Clock.sleep(TRY_AGAIN)
+    }
+}
+
+const TRY_AGAIN: std.time.Duration = std.time.Duration { ns: 10_000_000 }
+
 /// Does `change` while holding the lock on the file `path`.
 pub fn locked<R>(path: str, change: || -> R fails E) -> R needs { std.sys.Fs } fails { FileFault, E } {
     let held = lock(path)?

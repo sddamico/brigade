@@ -7,6 +7,7 @@ use std::os::fd::AsRawFd;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 pub(crate) struct FileLock {
     file: fs::File,
@@ -47,6 +48,23 @@ fn open(path: &Path) -> Result<fs::File, String> {
 pub(crate) fn lock_dir(dir: &Path) -> Result<FileLock, String> {
     let file = fs::File::open(dir).map_err(|e| format!("can't open {}: {e}", dir.display()))?;
     hold(file, dir)
+}
+
+/// As `lock_dir`, or None when it can't be had within `patience`.
+pub(crate) fn lock_dir_within(dir: &Path, patience: Duration) -> Option<FileLock> {
+    let file = fs::File::open(dir).ok()?;
+    let started = Instant::now();
+    loop {
+        // SAFETY: flock on a file descriptor the lock owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Some(FileLock { file });
+        }
+        if io::Error::last_os_error().kind() != io::ErrorKind::WouldBlock || started.elapsed() >= patience {
+            return None;
+        }
+        // flock can't be given a time to stop waiting.
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn hold(file: fs::File, path: &Path) -> Result<FileLock, String> {
@@ -98,6 +116,18 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lock_on_a_directory_is_waited_for_only_so_long() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = lock_dir(dir.path()).unwrap();
+        assert!(lock_dir_within(dir.path(), Duration::from_millis(50)).is_none());
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(|| lock_dir_within(dir.path(), Duration::from_secs(60)).is_some());
+            drop(held);
+            assert!(waiting.join().unwrap());
+        });
+    }
 
     #[test]
     fn concurrent_writers_never_leave_the_file_empty_or_fail() {

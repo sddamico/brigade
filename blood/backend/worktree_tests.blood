@@ -30,7 +30,7 @@ priv fn on_runs_branch(
 /// A worktree a run made, in a repo of its own.
 priv fn made_worktree(
     home: str,
-) -> (Settings, domain.Worktree) needs { Files, Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, CreateError } {
+) -> (Settings, domain.Worktree) needs { Files, Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, CreateError } {
     let settings = settings_in(home)
     let (worktree, _) = create_worktree(settings, repo_in(home)?, run_named("sol-0a1b2c"))?
     let _ = git(worktree.path, ["commit", "-q", "--allow-empty", "-m", "the run's"])

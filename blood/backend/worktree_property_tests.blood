@@ -264,7 +264,7 @@ priv fn check_prop_true(
 
 priv fn run_prop_history(
     mut t: std.Tape,
-) needs { Environment, Files, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, CreateError, GitError } {
+) needs { Environment, Files, std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed, CreateError, GitError } {
     let untracked: Option<str> = if t.bool() { .None } else { .Some("no") }
     let first = draw_prop_run(mut t)
     let stages: Vec<(Vec<PropAct>, PropRun)> = [([], first)]

@@ -1230,3 +1230,24 @@ fn a_worktree_whose_start_isnt_known_keeps_its_commits() {
         "agent's own commit\n"
     );
 }
+
+#[test]
+fn runs_started_at_once_make_their_worktrees_one_at_a_time() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    let hook = work.join(".git/hooks/post-checkout");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    // git runs this partway through making a worktree.
+    sandbox.stand_in(
+        "slow-hook",
+        "mkdir \"$HOME/making\" || exit 1\nsleep 0.2\nrmdir \"$HOME/making\"\n",
+    );
+    std::os::unix::fs::symlink(sandbox.root().join("bin/slow-hook"), &hook).unwrap();
+
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| detach(&sandbox, &["sol", "--write", "--worktree", "go"]));
+        }
+    });
+    assert_eq!(sandbox.git_in(&work, &["worktree", "list"]).lines().count(), 5);
+}
