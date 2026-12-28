@@ -966,7 +966,8 @@ fn a_failed_worktree_leaves_no_branch_behind() {
     // git has made the worktree by the time it runs this.
     let hook = work.join(".git/hooks/post-checkout");
     fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    std::os::unix::fs::symlink("/usr/bin/false", &hook).unwrap();
+    sandbox.stand_in("failing-hook", "exit 1\n");
+    std::os::unix::fs::symlink(sandbox.root().join("bin/failing-hook"), &hook).unwrap();
     let output = sandbox.brigade(&["run", "helium", "--write", "--worktree", "build"]);
     assert!(
         stderr(&output).contains("git worktree add failed: it exited with code 1\n"),
