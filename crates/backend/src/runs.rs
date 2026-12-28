@@ -1215,7 +1215,7 @@ impl RunDir {
     pub(crate) fn finish_worktree(&self, record: &RunRecord, finish: Finish) -> Warned<()> {
         Warned::gather(|warnings| {
             if let Some(worktree) = record.owned_worktree() {
-                let report = json::pretty(&worktree::finish(worktree, finish));
+                let report = json::pretty(&worktree::finish(worktree, finish, record.started_at));
                 let recorded = write_atomic(&self.file("worktree.json"), report.as_bytes());
                 warnings.extend(recorded.err().map(Warning::WorktreeUnrecorded));
             }

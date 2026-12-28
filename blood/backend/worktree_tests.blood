@@ -47,7 +47,7 @@ test "work left in an unfinished rebase is committed on the run's branch" {
             let agents = git(dir, ["rev-parse", "HEAD"])
             std.sys.write_text("$dir/left", "uncommitted")?
 
-            let report = finish_worktree(worktree, .Commit { message: "the run's" })
+            let report = finish_worktree(worktree, .Commit { message: "the run's" }, 0)
 
             assert report.worktree is .Committed { .. }
             assert git(dir, ["branch", "--show-current"]) == WT_BRANCH
@@ -67,7 +67,7 @@ test "a detached HEAD with commits off the run's branch is left where it is" {
             let _ = git(dir, ["commit", "-q", "--allow-empty", "-m", "detached"])
             let detached = git(dir, ["rev-parse", "HEAD"])
             let short = domain.short_sha(detached)
-            let reclaimed = try reclaim_branch(worktree)
+            let reclaimed = try reclaim_branch(worktree, 0)
             assert reclaimed == .Err(.OffBranch(domain.OffBranch {
                 commit: short
                 on_branch: .None
@@ -275,7 +275,7 @@ test "uncommitted changes on a detached HEAD with commits are committed there or
             let before = git(dir, ["rev-parse", "HEAD"])
             std.sys.write_text(std.path.join(dir, "extra"), "more")?
 
-            let report = finish_worktree(worktree, .Commit { message: "save detached" })
+            let report = finish_worktree(worktree, .Commit { message: "save detached" }, 0)
             let now = git(dir, ["rev-parse", "HEAD"])
             assert now != before
             assert report.worktree == .OffBranch(domain.OffBranch {
@@ -288,7 +288,7 @@ test "uncommitted changes on a detached HEAD with commits are committed there or
             // If committing on detached HEAD fails, the error names where HEAD is detached.
             refuse_commits(worktree.repo, "nope")?
             std.sys.write_text(std.path.join(dir, "extra"), "blocked")?
-            let blocked = finish_worktree(worktree, .Commit { message: "save again" })
+            let blocked = finish_worktree(worktree, .Commit { message: "save again" }, 0)
             let .Uncommitted { error } = blocked.worktree else { assert false }
             assert error.ends_with("; its HEAD is detached at ${domain.short_sha(now)}, with commits that aren't on the branch")
         })?
@@ -307,7 +307,7 @@ test "uncommitted changes in the way of the run's branch leave the worktree off 
             std.sys.write_text(std.path.join(dir, "f"), "conflict")?
             let head = git(dir, ["rev-parse", "HEAD"])
 
-            let report = finish_worktree(worktree, .Commit { message: "the run's" })
+            let report = finish_worktree(worktree, .Commit { message: "the run's" }, 0)
             assert report.worktree == .OffBranch(domain.OffBranch {
                 commit: domain.short_sha(head)
                 on_branch: .Some("other")
@@ -353,7 +353,7 @@ test "paths work through symlinks, quoted git names and sibling directories" {
 
             // An untracked file with non-ASCII and quotes is detected and committed.
             std.sys.write_text(std.path.join(run_cwd, "untracked café \"u\""), "hello")?
-            let report = finish_worktree(worktree, .Commit { message: "add quoted file" })
+            let report = finish_worktree(worktree, .Commit { message: "add quoted file" }, 0)
             assert report.worktree is .Committed { .. }
             assert git(worktree.path, ["show", "HEAD:sub café \"q\"/untracked café \"u\""]) == "hello"
         })?
@@ -367,7 +367,7 @@ test "a failing pre-commit hook stops the commit and leaves changes uncommitted"
             refuse_commits(worktree.repo, "hook blocked")?
 
             std.sys.write_text(std.path.join(worktree.path, "change"), "data")?
-            let report = finish_worktree(worktree, .Commit { message: "blocked" })
+            let report = finish_worktree(worktree, .Commit { message: "blocked" }, 0)
             let .Uncommitted { error } = report.worktree else { assert false }
             assert error.starts_with("git commit failed: ")
             assert error.contains("hook blocked")

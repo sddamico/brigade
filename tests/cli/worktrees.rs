@@ -437,6 +437,67 @@ fn an_agent_that_renames_its_branch_still_leaves_its_work_on_the_runs_branch() {
             .git_in(&work, &["show", "--name-only", "--format=", &branch])
             .contains("made.txt")
     );
+    assert!(out.contains("the agent also made branch own"), "{out}");
+}
+
+#[test]
+fn a_branch_that_was_there_before_the_run_is_not_one_to_delete() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    for (name, does, said) in [
+        ("untouched", vec![], "and committed nothing there"),
+        (
+            "worked-on",
+            vec![(FAKE_COMMIT, "self.txt")],
+            "anything it committed there is on brigade/",
+        ),
+    ] {
+        sandbox.git_in(&work, &["branch", name]);
+        let env = [vec![(FAKE_SWITCH, name)], does].concat();
+        let started = detach_with(&sandbox, &["neon", "--write", "--worktree", "go"], &env);
+        let out = stdout(&sandbox.brigade(&["wait", &started.id]));
+        assert!(
+            out.contains(&format!("the agent also switched to branch {name}")),
+            "{out}"
+        );
+        assert!(out.contains(said), "{out}");
+        assert!(!out.contains("delete"), "{out}");
+    }
+}
+
+#[test]
+fn a_failed_runs_worktree_that_is_gone_is_not_said_to_be_there() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo();
+    for (name, end) in [
+        ("deleted", "rm -rf \"$OLDPWD\""),
+        ("moved", "mv \"$OLDPWD\" \"$HOME/moved\""),
+    ] {
+        codex_that(
+            &sandbox,
+            &format!("git commit -q --allow-empty -m own; cd \"$HOME\"; {end}; exit 1"),
+        );
+        let started = detach(&sandbox, &["sol", "--write", "--worktree", "go"]);
+        let StartedWorktree { branch, path } = started.worktree.unwrap();
+        let failed = sandbox.brigade(&["wait", &started.id]);
+        assert!(
+            stderr(&failed).contains(&format!(
+                "[brigade] its worktree {} isn't there any more; brigade kept its branch, {branch}\n",
+                path.display()
+            )),
+            "{name}: {}",
+            stderr(&failed)
+        );
+        assert_eq!(
+            sandbox.git_in(&work, &["log", "-1", "--format=%s", &branch]).trim(),
+            "own"
+        );
+        let view = json_of(&sandbox.brigade(&["wait", &started.id, "--json"]));
+        assert_eq!(
+            view["worktree"],
+            serde_json::json!({ "state": "kept", "missing": true })
+        );
+    }
 }
 
 /// A worktree run whose agent switched to branch `own` and committed nothing,
@@ -908,7 +969,7 @@ fn a_failed_worktree_leaves_no_branch_behind() {
     std::os::unix::fs::symlink("/usr/bin/false", &hook).unwrap();
     let output = sandbox.brigade(&["run", "helium", "--write", "--worktree", "build"]);
     assert!(
-        stderr(&output).contains("git worktree add failed"),
+        stderr(&output).contains("git worktree add failed: it exited with code 1\n"),
         "{}",
         stderr(&output)
     );

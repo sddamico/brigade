@@ -86,8 +86,12 @@ pub enum WorktreeStateView<'a> {
     },
     /// It held no changes, so it's gone, and so is its branch.
     Removed,
-    /// A failed or cancelled run's, still there.
-    Kept,
+    /// A failed or cancelled run's.
+    Kept {
+        /// Its directory isn't there any more, though its branch wasn't removed.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        missing: bool,
+    },
     /// The run's work is at `commit`, and not on the run's branch.
     OffBranch {
         commit: &'a str,
@@ -113,7 +117,7 @@ impl<'a> WorktreeStateView<'a> {
             WorktreeState::Unchanged => WorktreeStateView::Unchanged,
             WorktreeState::Uncommitted { error } => WorktreeStateView::Uncommitted { error },
             WorktreeState::Removed => WorktreeStateView::Removed,
-            WorktreeState::Kept => WorktreeStateView::Kept,
+            WorktreeState::Kept { missing } => WorktreeStateView::Kept { missing: *missing },
             WorktreeState::OffBranch(OffBranch {
                 commit,
                 on_branch,
@@ -141,7 +145,11 @@ pub struct AgentBranchView<'a> {
 
 impl<'a> AgentBranchView<'a> {
     fn new(branch: &'a AgentBranch) -> AgentBranchView<'a> {
-        let AgentBranch { name, diverged } = branch;
+        let AgentBranch {
+            name,
+            made: _,
+            diverged,
+        } = branch;
         AgentBranchView { name, diverged }
     }
 }
@@ -937,6 +945,7 @@ mod tests {
         let agent_branch = |diverged: &[&str]| WorktreeReport {
             agent_branch: Some(AgentBranch {
                 name: "fix".into(),
+                made: true,
                 diverged: diverged.iter().map(|commit| commit.to_string()).collect(),
             }),
             ..state(WorktreeState::Unchanged)
@@ -960,7 +969,14 @@ mod tests {
                 r#""worktree":{"state":"uncommitted","error":"git commit failed"}"#,
             ),
             (state(WorktreeState::Removed), r#""worktree":{"state":"removed"}"#),
-            (state(WorktreeState::Kept), r#""worktree":{"state":"kept"}"#),
+            (
+                state(WorktreeState::Kept { missing: false }),
+                r#""worktree":{"state":"kept"}"#,
+            ),
+            (
+                state(WorktreeState::Kept { missing: true }),
+                r#""worktree":{"state":"kept","missing":true}"#,
+            ),
             (
                 off_branch(None, OffBranchReason::DetachedCommits),
                 r#""worktree":{"state":"off_branch","commit":"4d6e8f0","reason":"detached_commits"}"#,

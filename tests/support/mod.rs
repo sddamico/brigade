@@ -45,6 +45,7 @@ pub const FAKE_LIMIT: &str = "FAKE_LIMIT";
 pub const FAKE_NEW_SESSION: &str = "FAKE_NEW_SESSION";
 pub const FAKE_OTHER_COMMIT: &str = "FAKE_OTHER_COMMIT";
 pub const FAKE_RENAME_BRANCH: &str = "FAKE_RENAME_BRANCH";
+pub const FAKE_SWITCH: &str = "FAKE_SWITCH";
 pub const FAKE_RESETS_AT: &str = "FAKE_RESETS_AT";
 pub const FAKE_SLEEP: &str = "FAKE_SLEEP";
 pub const FAKE_USED_UP: &str = "FAKE_USED_UP";

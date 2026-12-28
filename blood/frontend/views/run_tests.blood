@@ -141,7 +141,7 @@ fn left_off_branch(on_branch: Option<str>, reason: domain.OffBranchReason) -> do
 
 fn left_a_branch(diverged: [str]) -> domain.WorktreeReport {
     let report = left_as(.Unchanged)
-    report.agent_branch = .Some(domain.AgentBranch { name: "fix", diverged: diverged.to_vec() })
+    report.agent_branch = .Some(domain.AgentBranch { name: "fix", made: true, diverged: diverged.to_vec() })
     report
 }
 
@@ -160,7 +160,8 @@ test "an ended run prints what became of its worktree" {
             r#""worktree":{"state":"uncommitted","error":"git commit failed"}"#,
         ),
         (left_as(.Removed), r#""worktree":{"state":"removed"}"#),
-        (left_as(.Kept), r#""worktree":{"state":"kept"}"#),
+        (left_as(.Kept { missing: false }), r#""worktree":{"state":"kept"}"#),
+        (left_as(.Kept { missing: true }), r#""worktree":{"state":"kept","missing":true}"#),
         (
             left_off_branch(.None, .DetachedCommits),
             r#""worktree":{"state":"off_branch","commit":"4d6e8f0","reason":"detached_commits"}"#,

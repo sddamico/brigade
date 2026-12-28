@@ -311,7 +311,10 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
         Some(WorktreeState::Removed) => {
             format!("[brigade] it left no changes, so its worktree and branch {branch} were removed\n")
         }
-        Some(WorktreeState::Kept) | None => {
+        Some(WorktreeState::Kept { missing: true }) => {
+            format!("[brigade] its worktree {path} isn't there any more; brigade kept its branch, {branch}\n")
+        }
+        Some(WorktreeState::Kept { missing: false }) | None => {
             format!("[brigade] its worktree {path} on branch {branch} is still there\n")
         }
         Some(WorktreeState::OffBranch(OffBranch {
@@ -330,22 +333,39 @@ fn worktree_lines(record: &RunRecord, report: Option<&WorktreeReport>) -> String
             ),
         },
     });
-    if let Some(AgentBranch { name: own, diverged }) = report.and_then(|r| r.agent_branch.as_ref()) {
-        out.push_str(&match (state, diverged.as_slice()) {
-            (_, [_, ..]) => {
-                let commits: Vec<&str> = diverged.iter().map(String::as_str).collect();
+    if let Some(AgentBranch {
+        name: own,
+        made,
+        diverged,
+    }) = report.and_then(|r| r.agent_branch.as_ref())
+    {
+        let nothing_there = matches!(state, Some(WorktreeState::Unchanged | WorktreeState::Removed));
+        // Only a branch the agent made is one to delete: another may be the user's.
+        out.push_str(&match (diverged.as_slice(), made) {
+            (commits @ [_, ..], made) => {
+                let (did, what) = match made {
+                    true => ("made", "what it committed there"),
+                    false => ("switched to", "what's on it"),
+                };
+                let commits: Vec<&str> = commits.iter().map(String::as_str).collect();
                 format!(
-                    "[brigade] the agent also made branch {own}, which went another way; {branch} doesn't have what it \
-                     committed there ({}), so merge or cherry-pick that if it's wanted\n",
+                    "[brigade] the agent also {did} branch {own}, which went another way; {branch} doesn't have {what} \
+                     ({}), so merge or cherry-pick that if it's wanted\n",
                     listing(&commits, "and")
                 )
             }
-            (Some(WorktreeState::Unchanged | WorktreeState::Removed), []) => format!(
+            ([], true) if nothing_there => format!(
                 "[brigade] the agent also made branch {own}, with nothing committed on it; delete it if it isn't needed\n"
             ),
-            (_, []) => format!(
+            ([], true) => format!(
                 "[brigade] the agent also made branch {own}; anything it committed there is on {branch} too, so delete it \
                  once {branch} is merged\n"
+            ),
+            ([], false) if nothing_there => {
+                format!("[brigade] the agent also switched to branch {own}, and committed nothing there\n")
+            }
+            ([], false) => format!(
+                "[brigade] the agent also switched to branch {own}; anything it committed there is on {branch} too\n"
             ),
         });
     }

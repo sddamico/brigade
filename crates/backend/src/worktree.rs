@@ -61,6 +61,10 @@ pub struct WorktreeReport {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentBranch {
     pub name: String,
+    /// Whether the agent made it, rather than switched to one that may be the
+    /// user's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub made: bool,
     /// Its commits that the run's branch doesn't have, oldest first: the agent
     /// went another way than the run's branch, and they stay on its own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -93,7 +97,11 @@ pub enum WorktreeState {
     Removed,
     /// A failed or cancelled run's worktree, kept because it has changes or
     /// belongs to an earlier run.
-    Kept,
+    Kept {
+        /// Its directory isn't there: the agent deleted or moved it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        missing: bool,
+    },
     /// The agent left the worktree where brigade couldn't put it back on the
     /// run's branch, so its work is there and not on that branch.
     OffBranch(OffBranch),
@@ -393,9 +401,9 @@ pub enum Finish {
 /// follow-up there starts from it. A worktree that can't go back is left where
 /// the agent left it: a finished run's changes are committed there if that's a
 /// detached HEAD, on top of the commits already on it, and otherwise nothing is
-/// committed or removed.
-pub fn finish(worktree: &Worktree, finish: Finish) -> WorktreeReport {
-    let (state, agent_branch) = match reclaim_branch(worktree) {
+/// committed or removed. `started` is when the run did.
+pub fn finish(worktree: &Worktree, finish: Finish, started: u64) -> WorktreeReport {
+    let (state, agent_branch) = match reclaim_branch(worktree, started) {
         Ok(agent_branch) => {
             let state = match finish {
                 Finish::Commit { message } => commit(worktree, &message),
@@ -499,10 +507,10 @@ fn is_worktree(path: &Path) -> Result<bool, String> {
 /// would drop the run's own commits, so when the agent's branch went another
 /// way, the run's branch is checked out as it is and the agent's commits stay
 /// on its branch. A run's branch that was renamed or deleted, by the agent or
-/// since the last run, is made again where HEAD is. Returns the agent's branch,
-/// if it made one. A branch the worktree was on when the run started isn't the
-/// agent's, and is only returned for commits the run's branch doesn't have.
-fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaimed> {
+/// since the last run, is made again where HEAD is. Returns the branch the agent
+/// switched to, if it did. One the worktree was on when the run started is only
+/// returned for commits the run's branch doesn't have.
+fn reclaim_branch(worktree: &Worktree, started: u64) -> Result<Option<AgentBranch>, Unreclaimed> {
     if !is_worktree(&worktree.path)? {
         return Err("its .git no longer leads to the run's repo".to_string().into());
     }
@@ -546,7 +554,34 @@ fn reclaim_branch(worktree: &Worktree) -> Result<Option<AgentBranch>, Unreclaime
     }
     Ok(current
         .filter(|name| worktree.started_on.as_ref() != Some(name) || !diverged.is_empty())
-        .map(|name| AgentBranch { name, diverged }))
+        .map(|name| AgentBranch {
+            made: made_since(started, &name, worktree).unwrap_or(false),
+            name,
+            diverged,
+        }))
+}
+
+/// Whether the agent of a run that started at `started` made the branch `name`,
+/// as git's log of it tells: it was made since, or is the run's own, renamed.
+/// One with no log, or made in the second the run started, may be the user's.
+fn made_since(started: u64, name: &str, worktree: &Worktree) -> Result<bool, String> {
+    let log = git(
+        &worktree.path,
+        &[
+            "reflog",
+            "show",
+            "--date=unix",
+            "--format=%gd %gs",
+            &branch_ref(name),
+            "--",
+        ],
+    )?;
+    let renamed = format!("Branch: renamed {} to ", branch_ref(&worktree.branch));
+    let entries = || log.lines().filter_map(|line| line.split_once("@{")?.1.split_once("} "));
+    let is_new = entries().next_back().is_some_and(|(at, what)| {
+        what.starts_with("branch: Created from ") && at.parse::<u64>().is_ok_and(|at| at > started)
+    });
+    Ok(is_new || entries().any(|(_, what)| what.starts_with(&renamed)))
 }
 
 /// Why a worktree wasn't put back on its run's branch.
@@ -567,9 +602,15 @@ impl From<String> for Unreclaimed {
 /// worktree an earlier run made is that run's to remove.
 fn tidy(worktree: &Worktree) -> WorktreeState {
     if worktree.reused {
-        return WorktreeState::Kept;
+        return kept(worktree);
     }
     remove_if_clean(worktree, &worktree.base)
+}
+
+fn kept(worktree: &Worktree) -> WorktreeState {
+    WorktreeState::Kept {
+        missing: !worktree.path.exists(),
+    }
 }
 
 /// Removes the worktree and its branch if it has no changes and both are still
@@ -587,7 +628,7 @@ pub(crate) fn remove_if_clean(worktree: &Worktree, base: &str) -> WorktreeState 
     let at_base = |dir: &Path, at: &str| git(dir, &["rev-parse", at]).is_ok_and(|commit| commit.trim() == base);
     let moved = !at_base(&worktree.repo, &branch_ref(&worktree.branch)) || (there && !at_base(path, "HEAD"));
     if !clean || moved {
-        return WorktreeState::Kept;
+        return kept(worktree);
     }
     // One that isn't there may have been moved, so git's record of it stays, and with it the branch.
     let gone = match there {
@@ -597,7 +638,7 @@ pub(crate) fn remove_if_clean(worktree: &Worktree, base: &str) -> WorktreeState 
     let removed = gone.and_then(|()| git(&worktree.repo, &["branch", "--quiet", "-D", &worktree.branch]));
     match removed {
         Ok(_) => WorktreeState::Removed,
-        Err(_) => WorktreeState::Kept,
+        Err(_) => kept(worktree),
     }
 }
 
@@ -635,7 +676,7 @@ pub fn tidy_abandoned(worktree: &Worktree) -> WorktreeState {
     match recorded {
         Ok(base) => remove_if_clean(worktree, &base),
         Err(_) if !worktree.reused => remove_if_clean(worktree, &worktree.base),
-        Err(_) => WorktreeState::Kept,
+        Err(_) => kept(worktree),
     }
 }
 
@@ -739,11 +780,14 @@ fn printed(args: &[&str], output: &Output) -> Result<String, String> {
         .take_while(|a| !a.starts_with('-'))
         .take(2)
         .collect();
-    Err(format!(
-        "git {} failed: {}",
-        command.join(" "),
-        String::from_utf8_lossy(&output.stderr).trim()
-    ))
+    let said = String::from_utf8_lossy(&output.stderr);
+    // A hook that fails can leave git with nothing to say.
+    let why = match (said.trim(), output.status.code()) {
+        ("", Some(code)) => format!("it exited with code {code}"),
+        ("", None) => "it was killed".to_string(),
+        (said, _) => said.to_string(),
+    };
+    Err(format!("git {} failed: {why}", command.join(" ")))
 }
 
 #[cfg(test)]
@@ -796,7 +840,7 @@ mod tests {
         crate::lock::write_atomic(&worktree.path.join("left"), b"uncommitted").unwrap();
 
         let message = "the run's".into();
-        let report = finish(&worktree, Finish::Commit { message });
+        let report = finish(&worktree, Finish::Commit { message }, 0);
 
         assert!(
             matches!(report.worktree, WorktreeState::Committed { .. }),
@@ -819,7 +863,7 @@ mod tests {
         let detached = git(&["rev-parse", "HEAD"]);
         let short = short_sha(&detached).to_string();
         assert!(matches!(
-            reclaim_branch(&worktree),
+            reclaim_branch(&worktree, 0),
             Err(Unreclaimed::OffBranch(OffBranch {
                 commit,
                 on_branch: None,

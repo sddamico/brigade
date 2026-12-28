@@ -289,7 +289,10 @@ fn is_true(state: &WorktreeState, worktree: &Worktree) -> Result<(), TestCaseErr
             prop_assert!(head.starts_with(&off.commit), "HEAD is {head}, not {}", off.commit);
             prop_assert_eq!(&on, off.on_branch.as_deref().unwrap_or_default());
         }
-        WorktreeState::Kept => prop_assert_eq!(&on, &worktree.branch),
+        WorktreeState::Kept { missing } => {
+            prop_assert!(!missing);
+            prop_assert_eq!(&on, &worktree.branch);
+        }
         WorktreeState::Uncommitted { error } => prop_assert!(false, "nothing here stops a commit: {error}"),
         WorktreeState::Removed => {}
     }
@@ -364,7 +367,7 @@ proptest! {
                 true => Finish::Commit { message: "the run's".into() },
                 false => Finish::Tidy,
             };
-            let report = worktree::finish(&worktree, finish);
+            let report = worktree::finish(&worktree, finish, 0);
             left.is_kept(&worktree, &report.worktree)?;
             is_true(&report.worktree, &worktree)?;
             prop_assert_eq!(report.checkout_changed, None);

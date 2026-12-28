@@ -68,7 +68,7 @@ fn read_worktree_state(node: wire.Node) -> domain.WorktreeState fails { wire.Mis
         "unchanged" => .Unchanged
         "uncommitted" => .Uncommitted { error: state.node.need("error", wire.read_text)? }
         "removed" => .Removed
-        "kept" => .Kept
+        "kept" => .Kept { missing: state.node.or("missing", false, wire.read_flag)? }
         _ => .OffBranch(domain.OffBranch {
             commit: state.node.need("commit", wire.read_text)?
             on_branch: state.node.maybe("on_branch", wire.read_text)?
@@ -90,7 +90,10 @@ fn write_worktree_state(state: domain.WorktreeState) -> wire.Node {
             record.put("error", wire.Node.text(error))
         }
         .Removed => record.put("state", wire.Node.text("removed"))
-        .Kept => record.put("state", wire.Node.text("kept"))
+        .Kept { missing } => {
+            record.put("state", wire.Node.text("kept"))
+            if missing { record.put("missing", wire.Node.flag(true)) }
+        }
         .OffBranch(left) => {
             record.put("state", wire.Node.text("off_branch"))
             record.put("commit", wire.Node.text(left.commit))
@@ -110,9 +113,10 @@ fn read_off_branch_reason(node: wire.Node) -> domain.OffBranchReason fails { wir
 }
 
 fn read_agent_branch(node: wire.Node) -> domain.AgentBranch fails { wire.Misfit } {
-    node.fields("struct AgentBranch", ["name", "diverged"])?
+    node.fields("struct AgentBranch", ["name", "made", "diverged"])?
     domain.AgentBranch {
         name: node.need("name", wire.read_text)?
+        made: node.or("made", false, wire.read_flag)?
         diverged: node.list_of("diverged", wire.read_text)?
     }
 }
@@ -120,6 +124,7 @@ fn read_agent_branch(node: wire.Node) -> domain.AgentBranch fails { wire.Misfit 
 fn write_agent_branch(branch: domain.AgentBranch) -> wire.Node {
     let record = wire.Record.new()
     record.put("name", wire.Node.text(branch.name))
+    if branch.made { record.put("made", wire.Node.flag(true)) }
     put_texts(mut record, "diverged", branch.diverged)
     record.node()
 }

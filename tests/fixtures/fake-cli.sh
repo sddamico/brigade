@@ -78,7 +78,11 @@ if [ -n "${FAKE_HOLD:-}" ]; then
   while [ ! -e "$log/released" ] && [ -d "$log" ]; do sleep 0.05; done
 fi
 [ -n "${FAKE_WRITE:-}" ] && printf 'changed\n' > "$FAKE_WRITE"
-[ -n "${FAKE_BRANCH:-}" ] && git checkout -qb "$FAKE_BRANCH"
+# An agent takes longer than this to make a branch, which is how brigade knows
+# one from a branch that was there when the run started.
+later="@$(($(date +%s) + 2)) +0000"
+[ -n "${FAKE_BRANCH:-}" ] && GIT_COMMITTER_DATE=$later git checkout -qb "$FAKE_BRANCH"
+[ -n "${FAKE_SWITCH:-}" ] && git checkout -q "$FAKE_SWITCH"
 [ -n "${FAKE_RENAME_BRANCH:-}" ] && git branch -m "$FAKE_RENAME_BRANCH"
 [ -n "${FAKE_ESCAPE:-}" ] && git -C "$FAKE_ESCAPE" checkout -qb escaped
 if [ -n "${FAKE_COMMIT:-}" ]; then
@@ -91,7 +95,7 @@ fi
 # its own there when FAKE_OTHER_COMMIT names a file.
 if [ -n "${FAKE_LEAVE:-}" ] || [ -n "${FAKE_DETACH:-}" ]; then
   if [ -n "${FAKE_LEAVE:-}" ]; then
-    git checkout -qb "$FAKE_LEAVE" HEAD~1
+    GIT_COMMITTER_DATE=$later git checkout -qb "$FAKE_LEAVE" HEAD~1
   else
     git checkout -q --detach HEAD~1
   fi

@@ -213,7 +213,7 @@ fn worktree_view(report: domain.WorktreeReport) -> wire.Node {
         .Unchanged => "unchanged"
         .Uncommitted { .. } => "uncommitted"
         .Removed => "removed"
-        .Kept => "kept"
+        .Kept { .. } => "kept"
         .OffBranch(_) => "off_branch"
     }
     record.put("state", wire.Node.text(state))
@@ -229,7 +229,9 @@ fn worktree_view(report: domain.WorktreeReport) -> wire.Node {
                 .UncommittedInTheWay => "uncommitted_in_the_way"
             }))
         }
-        .Unchanged | .Removed | .Kept => {}
+        // Its directory isn't there any more, though its branch wasn't removed.
+        .Kept { missing } => put_if(mut record, "missing", missing)
+        .Unchanged | .Removed => {}
     }
     record.put_some("agent_branch", report.agent_branch, agent_branch_view)
     record.node()

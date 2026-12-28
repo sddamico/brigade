@@ -42,6 +42,8 @@ pub struct WorktreeReport {
 @derive(Eq)
 pub struct AgentBranch {
     pub name: str
+    /// Whether the agent made it, rather than switched to one that may be the user's.
+    pub made: bool
     /// Its commits that the run's branch doesn't have, oldest first: the agent went another way
     /// than the run's branch, and they stay on its own.
     pub diverged: Vec<str>
@@ -66,8 +68,8 @@ pub enum WorktreeState {
     /// A failed or cancelled run that left nothing behind: worktree and branch removed.
     Removed
     /// A failed or cancelled run's worktree, kept because it has changes or belongs to an earlier
-    /// run.
-    Kept
+    /// run. `missing` is when its directory isn't there: the agent deleted or moved it.
+    Kept { missing: bool }
     /// The agent left the worktree where brigade couldn't put it back on the run's branch, so its
     /// work is there and not on that branch.
     OffBranch(OffBranch)

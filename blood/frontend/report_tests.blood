@@ -586,7 +586,7 @@ test "a run with a worktree reports its worktree, agent branch and checkout chan
     run.worktree = .Some(sample_worktree(true))
     let report = domain.WorktreeReport {
         worktree: .Committed { commit: "1111111" }
-        agent_branch: .Some(domain.AgentBranch { name: "own", diverged: ["2222222", "3333333"] })
+        agent_branch: .Some(domain.AgentBranch { name: "own", made: true, diverged: ["2222222", "3333333"] })
         checkout_changed: .Some(.Head { was: "0123456789abcdef", now: "abcdef0123456789" })
     }
     assert worktree_lines(run, .Some(report)) == std.text.join([
@@ -597,13 +597,20 @@ test "a run with a worktree reports its worktree, agent branch and checkout chan
     ], "")
 
     let removed = left_as(.Removed)
-    removed.agent_branch = .Some(domain.AgentBranch { name: "unused", diverged: [] })
+    removed.agent_branch = .Some(domain.AgentBranch { name: "unused", made: true, diverged: [] })
     assert worktree_lines(run, .Some(removed)) == std.text.join([
         "[brigade] it left no changes, so its worktree and branch brigade/neon-00000a were removed\n"
         "[brigade] the agent also made branch unused, with nothing committed on it; delete it if it isn't needed\n"
     ], "")
 
     run.worktree = .Some(sample_worktree(false))
+    assert worktree_lines(run, .Some(left_as(.Kept { missing: true }))) ==
+        "[brigade] its worktree /wt/neon-00000a isn't there any more; brigade kept its branch, brigade/neon-00000a\n"
+    let switched = left_as(.Unchanged)
+    switched.agent_branch = .Some(domain.AgentBranch { name: "develop", made: false, diverged: [] })
+    assert worktree_lines(run, .Some(switched)).ends_with(
+        "[brigade] the agent also switched to branch develop, and committed nothing there\n"
+    )
     assert worktree_lines(run, .Some(left_off_branch(.None, .DetachedCommits))) ==
         "[brigade] its changes are committed as 4d6e8f0 in worktree /wt/neon-00000a, but not on branch brigade/neon-00000a: the agent committed on a detached HEAD, which checking out brigade/neon-00000a would leave on no branch\n"
     assert worktree_lines(run, .Some(left_off_branch(.Some("fix"), .UncommittedInTheWay))) ==
