@@ -39,6 +39,7 @@ pub struct CatalogEntry {
     pub name: str
     pub description: str
     pub best_for: Option<str>
+    pub class: Option<Class>
     pub benchmark: Option<BenchmarkEntry>
     /// Harness name to the model id that harness calls it.
     pub models: std.BTreeMap<str, str>
@@ -100,6 +101,7 @@ pub struct OwnAgent {
     pub efforts: Option<Vec<Effort>>
     pub description: str
     pub best_for: Option<str>
+    pub class: Option<Class>
     pub benchmark: Option<BenchmarkEntry>
     pub env: std.BTreeMap<str, str>
     pub args: Vec<str>

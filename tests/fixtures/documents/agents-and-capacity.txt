@@ -3,11 +3,11 @@ exit 0
 --- stdout
 Scores (example): Example Index v1 (https://example.com/index), read 2026-01-02.
 
-builder: Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
+builder (standard): Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
   codex account: Codex (example-builder, the harness's default effort, from your roster): free, 0 of 1 runs going
 scout: Is it fast? Yes! Falls back to unset-agent on a usage limit. A run is refused while unset-agent on the unset account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.
   agy account: Antigravity (gemini-helium, the harness's default effort, from your roster): free
-planner: Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
+planner (deep): Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
   agy account: Antigravity (example-planner-agy, the harness's default effort, from your roster): free
 served-agent: Example Local.
   served account: Codex (example-model-30b, effort low, from your roster): free
@@ -25,6 +25,7 @@ exit 0
       "name": "builder",
       "description": "Example Builder",
       "best_for": "everyday work",
+      "class": "standard",
       "benchmark": {
         "source": {
           "key": "example",
@@ -85,6 +86,7 @@ exit 0
       "name": "planner",
       "description": "Example Planner",
       "best_for": "long plans",
+      "class": "deep",
       "benchmark": {
         "source": {
           "key": "example",
@@ -362,11 +364,11 @@ exit 0
 --- stdout
 Scores (example): Example Index v1 (https://example.com/index), read 2026-01-02.
 
-builder: Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
+builder (standard): Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
   codex account: Codex (example-builder, the harness's default effort, from your roster): full, 1 of 1 runs going
 scout: Is it fast? Yes! Falls back to unset-agent on a usage limit. A run is refused while unset-agent on the unset account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.
   agy account: Antigravity (gemini-helium, the harness's default effort, from your roster): limited, tries again after <now+30m>: Your AI credits balance is too low to continue.; Gemini Models, weekly: 42% used (read <a moment> ago)
-planner: Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
+planner (deep): Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
   agy account: Antigravity (example-planner-agy, the harness's default effort, from your roster): free
 served-agent: Example Local.
   served account: Codex (example-model-30b, effort low, from your roster): free
@@ -384,6 +386,7 @@ exit 0
       "name": "builder",
       "description": "Example Builder",
       "best_for": "everyday work",
+      "class": "standard",
       "benchmark": {
         "source": {
           "key": "example",
@@ -466,6 +469,7 @@ exit 0
       "name": "planner",
       "description": "Example Planner",
       "best_for": "long plans",
+      "class": "deep",
       "benchmark": {
         "source": {
           "key": "example",
@@ -730,11 +734,11 @@ exit 0
 --- stdout
 Scores (example): Example Index v1 (https://example.com/index), read 2026-01-02.
 
-builder: Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
+builder (standard): Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
   codex account: Codex (example-builder, the harness's default effort, from your roster): full, 1 of 1 runs going
 scout: Is it fast? Yes! Falls back to unset-agent on a usage limit. A run is refused while unset-agent on the unset account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.
   agy account: Antigravity (gemini-helium, the harness's default effort, from your roster): probing, run builder-000001 is trying it now: Your AI credits balance is too low to continue.; Gemini Models, weekly: 42% used (read <a moment> ago)
-planner: Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
+planner (deep): Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
   agy account: Antigravity (example-planner-agy, the harness's default effort, from your roster): free
 served-agent: Example Local.
   served account: Codex (example-model-30b, effort low, from your roster): free
@@ -752,6 +756,7 @@ exit 0
       "name": "builder",
       "description": "Example Builder",
       "best_for": "everyday work",
+      "class": "standard",
       "benchmark": {
         "source": {
           "key": "example",
@@ -834,6 +839,7 @@ exit 0
       "name": "planner",
       "description": "Example Planner",
       "best_for": "long plans",
+      "class": "deep",
       "benchmark": {
         "source": {
           "key": "example",
@@ -1240,11 +1246,11 @@ exit 0
 --- stdout
 Scores (example): Example Index v1 (https://example.com/index), read 2026-01-02.
 
-builder: Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
+builder (standard): Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task. Falls back to served-agent on a usage limit.
   codex account: Codex (example-builder, the harness's default effort, from your roster): limited until 2030-03-17 17:46 UTC, 0 of 1 runs going: codex, 5-hour is used up; codex, 5-hour: 100% used; codex, weekly: 40% used (read <a moment> ago)
 scout: Is it fast? Yes! Falls back to unset-agent on a usage limit. A run is refused while unset-agent on the unset account needs $LAB_MODEL, which isn't set: --no-fallback runs without it.
   agy account: Antigravity (gemini-helium, the harness's default effort, from your roster): free; Gemini Models, weekly: 42% used (read <a moment> ago)
-planner: Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
+planner (deep): Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task.
   agy account: Antigravity (example-planner-agy, the harness's default effort, from your roster): free
 served-agent: Example Model 30B. Best for private work. Scores 41 (example), 9 min a task.
   served account: Codex (example-model-30b, effort low, from your roster, serving example-model-30b): free
@@ -1265,6 +1271,7 @@ exit 0
       "name": "builder",
       "description": "Example Builder",
       "best_for": "everyday work",
+      "class": "standard",
       "benchmark": {
         "source": {
           "key": "example",
@@ -1370,6 +1377,7 @@ exit 0
       "name": "planner",
       "description": "Example Planner",
       "best_for": "long plans",
+      "class": "deep",
       "benchmark": {
         "source": {
           "key": "example",

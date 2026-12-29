@@ -10,6 +10,7 @@ use brigade_backend::settings::Settings;
 use brigade_domain::capacity::{
     AccountAvailability, AccountCapacity, AgentCapacity, ListedAgent, ListedRoute, RouteState,
 };
+use brigade_domain::class::Class;
 use brigade_domain::effort::Effort;
 use brigade_domain::limits::{
     Cause, Covers, Forgot, Lifts, LimitInEffect, Quota, Scope, Usage, UsageStatus, UsedUp, Window,
@@ -609,6 +610,9 @@ pub struct AgentView {
     pub description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub best_for: Option<String>,
+    /// Agents of one class can stand in for each other.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub class: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub benchmark: Option<BenchmarkView>,
     /// The model its first route's server has loaded, when that is what
@@ -683,6 +687,7 @@ impl AgentView {
             name,
             description,
             best_for,
+            class,
             benchmark,
             served_model,
             fallback,
@@ -694,6 +699,7 @@ impl AgentView {
             name: name.to_string(),
             description: description.to_string(),
             best_for: best_for.map(String::from),
+            class: class.map(Class::as_str),
             benchmark: benchmark.map(BenchmarkView::new),
             served_model: served_model.map(String::from),
             fallback: fallback.map(AgentName::to_string),

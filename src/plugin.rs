@@ -22,6 +22,7 @@ use brigade_backend::roster_file;
 use brigade_backend::runs::KEEP_RUNS;
 use brigade_backend::settings::{DEFAULT_LEASE_SECS, MAX_DEPTH, PASSED_VARS};
 use brigade_backend::time::DAY_SECS;
+use brigade_domain::class::Class;
 use brigade_domain::harness::{BuiltIn, Host};
 use brigade_domain::roster::{FORWARD, Roster};
 use brigade_domain::words::listing;
@@ -392,6 +393,7 @@ fn brigade_skill_values(agents: &[Listed]) -> Vec<(String, String)> {
 fn orchestrate_skill_values() -> Vec<(String, String)> {
     [
         ("agents_report_fields", described_report_fields(&AgentsReport::FIELDS)),
+        ("classes", classes()),
         ("route_states", described_states(&RouteStateView::described())),
     ]
     .into_iter()
@@ -433,10 +435,16 @@ fn model_choice(models: &[&str]) -> String {
     }
 }
 
+/// The classes an agent can be, most capable first.
+fn classes() -> String {
+    let names = Class::ALL.map(|class| format!("`{}`", class.as_str()));
+    listing(&names.each_ref().map(String::as_str), "or")
+}
+
 fn roster_table(agents: &[Listed]) -> String {
     let mut rows = vec![
-        "| Agent | Runs in | Model | What it is |".to_string(),
-        "|---|---|---|---|".to_string(),
+        "| Agent | Class | Runs in | Model | What it is |".to_string(),
+        "|---|---|---|---|---|".to_string(),
     ];
     for agent in agents {
         let models: Vec<String> = distinct(agent.agent.routes.iter().map(|route| route.model.as_str()))
@@ -445,8 +453,9 @@ fn roster_table(agents: &[Listed]) -> String {
             .collect();
         let models: Vec<&str> = models.iter().map(String::as_str).collect();
         rows.push(format!(
-            "| `{}` | {} | {} | {} |",
+            "| `{}` | {} | {} | {} | {} |",
             agent.name(),
+            agent.agent.class.map(Class::as_str).unwrap_or_default(),
             agent.products(),
             listing(&models, "or"),
             agent.agent.description,
@@ -837,7 +846,7 @@ efforts = ["high"]
         assert!(forwarder.contains("when it names one of: low, high."), "{forwarder}");
         let skill = file(&files, "plugin/skills/brigade/SKILL.md");
         assert!(
-            skill.contains("| `lab` | Claude Code or Antigravity | `lab-claude` or `lab-agy` | Test agent |"),
+            skill.contains("| `lab` |  | Claude Code or Antigravity | `lab-claude` or `lab-agy` | Test agent |"),
             "{skill}"
         );
     }

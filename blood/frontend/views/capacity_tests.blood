@@ -179,6 +179,7 @@ test "an agent shows its routes, but never their args" {
         name: agent_named("reader")
         description: "A lab agent"
         best_for: .Some("reading")
+        class: .Some(.Deep)
         benchmark: .None
         served_model: .Some("example-model-30b")
         fallback: .Some(agent_named("opus"))
@@ -196,7 +197,7 @@ test "an agent shows its routes, but never their args" {
         })
     }
     assert agent_view(agent).compact() == std.text.join([
-        r#"{"name":"reader","description":"A lab agent","best_for":"reading","served_model":"example-model-30b","#
+        r#"{"name":"reader","description":"A lab agent","best_for":"reading","class":"deep","served_model":"example-model-30b","#
         r#""fallback":"opus","free":true,"routes":[{"account":"lab","harness":"claude","product":"Claude Code","#
         r#""model":"example-model-30b","effort":"high","efforts":["low","high"],"source":"built-in","state":"free","#
         r#""running":1,"max_runs":2,"serving":["example-model-30b"]}]}"#

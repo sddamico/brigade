@@ -907,6 +907,14 @@ fn a_request_for_another_protocol_version_is_refused_with_the_one_supported() {
 #[test]
 fn a_tool_error_names_its_kind() {
     let sandbox = Sandbox::new();
+    sandbox.user_roster(
+        r#"
+        [[catalog]]
+        name = "spare"
+        description = "A test agent"
+        models = { claude = "example-model-30b" }
+        "#,
+    );
     let mut mcp = Mcp::start(sandbox.command(&[]));
     mcp.request(
         "initialize",
@@ -914,15 +922,15 @@ fn a_tool_error_names_its_kind() {
     );
     let (not_offered, failed) = mcp.call(
         "run",
-        serde_json::json!({ "agent": "haiku", "cwd": sandbox.work(), "task": "go" }),
+        serde_json::json!({ "agent": "spare", "cwd": sandbox.work(), "task": "go" }),
     );
     assert!(failed, "{not_offered}");
     assert_eq!(
         not_offered["error"],
         serde_json::json!({
             "kind": "not_offered",
-            "message": "no account offers `haiku`; the catalog has it for claude, so declare an account in your \
-                        roster with `harness = \"claude\"` and `agents = [\"haiku\"]`",
+            "message": "no account offers `spare`; the catalog has it for claude, so declare an account in your \
+                        roster with `harness = \"claude\"` and `agents = [\"spare\"]`",
         })
     );
     let (unknown, failed) = mcp.call(

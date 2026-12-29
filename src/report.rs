@@ -524,8 +524,8 @@ pub fn lost(record: &RunRecord, logs: &Path) -> String {
     )
 }
 
-/// One line per agent (what it is, what it's best for, its score, its
-/// fallback), then one per route: the account, product and model it runs on
+/// One line per agent (its class, what it is, what it's best for, its score,
+/// its fallback), then one per route: the account, product and model it runs on
 /// there, and whether it would take a run now.
 pub fn agents(agents: &[AgentView], now: u64) -> String {
     let mut sources: Vec<&BenchmarkSourceView> = Vec::new();
@@ -550,6 +550,7 @@ pub fn agents(agents: &[AgentView], now: u64) -> String {
             .as_deref()
             .map(|b| format!(" Best for {b}."))
             .unwrap_or_default();
+        let class = agent.class.map(|class| format!(" ({class})")).unwrap_or_default();
         let score = agent.benchmark.as_ref().map(score).unwrap_or_default();
         let fallback = match &agent.fallback {
             Some(fallback) => format!(" Falls back to {fallback} on a usage limit."),
@@ -562,7 +563,7 @@ pub fn agents(agents: &[AgentView], now: u64) -> String {
             "."
         };
         out.push_str(&format!(
-            "{}: {}{stop}{best_for}{score}{fallback}{}\n",
+            "{}{class}: {}{stop}{best_for}{score}{fallback}{}\n",
             agent.name,
             agent.description,
             agent
@@ -1008,6 +1009,7 @@ mod tests {
                 name: "reader".into(),
                 description: description.into(),
                 best_for: best_for.map(String::from),
+                class: None,
                 benchmark: None,
                 served_model: None,
                 fallback: None,
@@ -1244,6 +1246,7 @@ mod tests {
             name: "reader".into(),
             description: "A test agent".into(),
             best_for: None,
+            class: None,
             benchmark: Some(BenchmarkView {
                 source: BenchmarkSourceView {
                     key: "mine".into(),

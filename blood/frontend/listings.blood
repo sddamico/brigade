@@ -24,6 +24,10 @@ pub fn agents_text(agents: Vec<domain.ListedAgent>, now: u64) -> str needs { por
             .Some(b) => " Best for $b."
             .None => ""
         }
+        let class = match agent.class {
+            .Some(c) => " (${c.name()})"
+            .None => ""
+        }
         let score = match agent.benchmark {
             .Some(b) => score_text(b)
             .None => ""
@@ -40,7 +44,7 @@ pub fn agents_text(agents: Vec<domain.ListedAgent>, now: u64) -> str needs { por
             .Some(r) => refused_text(agent, r)
             .None => ""
         }
-        out.push("${agent.name}: ${agent.description}$stop$best_for$score$fallback$why\n")
+        out.push("${agent.name}$class: ${agent.description}$stop$best_for$score$fallback$why\n")
         for route in agent.routes.all() { out.push("  ${route_line(route, now)}\n") }
     }
     out

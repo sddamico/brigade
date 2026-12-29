@@ -1,0 +1,22 @@
+namespace domain
+
+/// How much agent a task gets, from the most capable to the quickest and cheapest. Agents of one class
+/// can stand in for each other.
+@derive(Copy, Eq)
+pub enum Class { Deep, Standard, Light, Fast }
+
+pub const CLASSES: [Class; 4] = [.Deep, .Standard, .Light, .Fast]
+
+pub fn Class.name(c: Class) -> str {
+    match c {
+        .Deep => "deep"
+        .Standard => "standard"
+        .Light => "light"
+        .Fast => "fast"
+    }
+}
+
+pub fn Class.parse(name: str) -> Option<Class> {
+    for c in CLASSES { if c.name() == name { return .Some(c) } }
+    .None
+}

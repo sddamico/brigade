@@ -69,10 +69,12 @@ fn call_tool(request: Request) -> wire.Node needs { ToolServices } fails { Failu
     }
 }
 
+/// The answer is on one line, since a host may cut a long one short or keep it from its model: agy puts one
+/// of about 10 KB in a file instead.
 fn tool_result(value: wire.Node, is_error: bool) -> wire.Node {
     let content = wire.Node.table([
         ("type", wire.Node.text("text"))
-        ("text", wire.Node.text(value.in_key_order().pretty()))
+        ("text", wire.Node.text(value.in_key_order().compact()))
     ])
     wire.Node.table([("content", wire.Node.of(.List { items: [content] })), ("isError", wire.Node.flag(is_error))])
 }

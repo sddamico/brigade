@@ -81,15 +81,23 @@ fn a_doubled_dollar_reaches_the_harness_as_one_literal_dollar() {
 #[test]
 fn a_catalog_agent_no_account_offers_is_refused_with_how_to_offer_it() {
     let sandbox = Sandbox::new();
-    let refused = sandbox.brigade(&["run", "haiku", "x"]);
+    sandbox.user_roster(
+        r#"
+        [[catalog]]
+        name = "spare"
+        description = "A test agent"
+        models = { claude = "example-model-30b" }
+        "#,
+    );
+    let refused = sandbox.brigade(&["run", "spare", "x"]);
     assert_eq!(
         stderr(&refused),
-        "brigade: no account offers `haiku`; the catalog has it for claude, so declare an account in your roster \
-         with `harness = \"claude\"` and `agents = [\"haiku\"]`\n"
+        "brigade: no account offers `spare`; the catalog has it for claude, so declare an account in your roster \
+         with `harness = \"claude\"` and `agents = [\"spare\"]`\n"
     );
-    let fallback = stderr(&sandbox.brigade(&["run", "sol", "--fallback", "haiku", "x"]));
+    let fallback = stderr(&sandbox.brigade(&["run", "sol", "--fallback", "spare", "x"]));
     assert!(
-        fallback.contains("sol can't fall back to `haiku`, which isn't offered by any account; the catalog has it"),
+        fallback.contains("sol can't fall back to `spare`, which isn't offered by any account; the catalog has it"),
         "{fallback}"
     );
     assert_eq!(calls(&sandbox, "codex"), 0);

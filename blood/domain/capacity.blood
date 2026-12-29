@@ -204,6 +204,7 @@ pub struct ListedAgent {
     /// What it is, as the roster writes it, or as the served model's entry does.
     pub description: str
     pub best_for: Option<str>
+    pub class: Option<Class>
     pub benchmark: Option<Benchmark>
     /// The model the server of its first route's account reports serving, when the roster knows that
     /// model, which then gives the best-for and benchmark, and the description when its entry has
@@ -310,6 +311,7 @@ pub fn Roster.listed_agents(r: Roster, env: Env, offers: Vec<Offer>) -> Vec<List
             name: agent.name.clone()
             description: agent.description.clone()
             best_for: agent.best_for.clone()
+            class: agent.class
             benchmark: agent.benchmark.clone()
             served_model: .None
             fallback: agent.fallback.clone()

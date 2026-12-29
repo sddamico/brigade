@@ -3,6 +3,7 @@
 //! field that may be missing needs `default` beside it, even an `Option`.
 
 use brigade_domain::access::Access;
+use brigade_domain::class::Class;
 use brigade_domain::effort::Effort;
 use brigade_domain::harness::BuiltIn;
 use brigade_domain::names;
@@ -67,6 +68,17 @@ impl Text for Effort {
     fn read<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Effort, D::Error> {
         static NAMES: LazyLock<[&str; Effort::ALL.len()]> = LazyLock::new(|| Effort::ALL.map(Effort::as_str));
         named(deserializer, &*NAMES, Effort::parse)
+    }
+}
+
+impl Text for Class {
+    fn write<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+
+    fn read<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Class, D::Error> {
+        static NAMES: LazyLock<[&str; Class::ALL.len()]> = LazyLock::new(|| Class::ALL.map(Class::as_str));
+        named(deserializer, &*NAMES, Class::parse)
     }
 }
 
@@ -205,6 +217,7 @@ mod tests {
             kept(&RunStatus::ALL.to_vec()),
             json!(["waiting", "running", "done", "failed", "limited", "cancelled", "lost"])
         );
+        assert_eq!(kept(&Class::ALL.to_vec()), json!(["deep", "standard", "light", "fast"]));
         assert_eq!(kept(&BuiltIn::ALL.to_vec()), json!(["claude", "codex", "agy"]));
         assert_eq!(kept(&RunId::parse("sol-0a1b2c").unwrap()), json!("sol-0a1b2c"));
     }

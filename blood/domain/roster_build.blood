@@ -432,6 +432,7 @@ priv fn catalog_offer(
         name: agent.name.clone()
         description: entry.description.clone()
         best_for: entry.best_for.clone()
+        class: entry.class
         benchmark: agent.benchmark.clone()
         fallback: .None
         defined_by: .Catalog
@@ -484,6 +485,7 @@ priv fn own_offer(
         name: name.clone()
         description: own.description.clone()
         best_for: own.best_for.clone()
+        class: own.class
         benchmark
         fallback: .None
         defined_by: .Account

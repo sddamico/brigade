@@ -25,6 +25,12 @@ fn read_effort(node: wire.Node) -> domain.Effort fails { wire.Misfit } {
 
 fn read_efforts(node: wire.Node) -> Vec<domain.Effort> fails { wire.Misfit } { node.items(read_effort)? }
 
+fn read_class(node: wire.Node) -> domain.Class fails { wire.Misfit } {
+    let names: Vec<str> = []
+    for class in domain.CLASSES { names.push(class.name()) }
+    node.named(names, domain.Class.parse)?
+}
+
 fn read_access(node: wire.Node) -> domain.Access fails { wire.Misfit } {
     let names: Vec<str> = []
     for access in domain.ACCESS_MODES { names.push(access.name()) }

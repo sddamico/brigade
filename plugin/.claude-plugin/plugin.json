@@ -3,6 +3,7 @@
     "./claude/agents/sol.md",
     "./claude/agents/astra.md",
     "./claude/agents/terra.md",
+    "./claude/agents/luna.md",
     "./claude/agents/neon.md",
     "./claude/agents/helium.md",
     "./claude/agents/carbon.md",

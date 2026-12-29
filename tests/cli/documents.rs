@@ -27,6 +27,7 @@ read = "2026-01-02"
 name = "planner"
 description = "Example Planner"
 best_for = "long plans"
+class = "deep"
 benchmark = { source = "example", intelligence = 62, cost_per_task = 3.5, minutes_per_task = 20.4, effort = "max" }
 models = { claude = "example-planner", agy = "example-planner-agy" }
 efforts = { agy = ["low", "medium", "high"] }
@@ -35,6 +36,7 @@ efforts = { agy = ["low", "medium", "high"] }
 name = "builder"
 description = "Example Builder"
 best_for = "everyday work"
+class = "standard"
 benchmark = { source = "example", intelligence = 54.5, cost_per_task = 1.14 }
 models = { codex = "example-builder" }
 
@@ -385,8 +387,9 @@ impl Drop for Server {
     }
 }
 
-/// A line of JSON with a member or element to a line, and each string that
-/// has lines of its own, as a tool's result does, set out below its name.
+/// A line of JSON with a member or element to a line, and each string that has
+/// lines of its own, or has an object, as a tool's result does, set out below its
+/// name.
 /// Nothing is parsed, so the order and the spelling of everything stay.
 fn laid_out(line: &str) -> String {
     let mut out = String::new();
@@ -406,9 +409,11 @@ fn laid_out(line: &str) -> String {
         let (token, after) = rest.split_at(length);
         rest = after;
         match next {
-            '"' if token.contains(r"\n") => {
+            '"' if token.contains(r"\n") || token.contains(r#"{\""#) => {
                 let text: String = serde_json::from_str(token).unwrap();
                 assert_eq!(serde_json::to_string(&text).unwrap(), token, "spelled another way");
+                let json = text.starts_with("{\"") || text.starts_with("[{\"");
+                let text = if json { laid_out(&text) } else { text };
                 out.push_str("|||");
                 for line in text.split('\n') {
                     new_line(&mut out, depth + 1);

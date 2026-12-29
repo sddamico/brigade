@@ -284,7 +284,7 @@ efforts = ["high"]
         assert forwarder.contains("which runs in Claude Code or Antigravity")
         assert forwarder.contains("when it names one of: low, high.")
         let skill = file_contents(files, "plugin/skills/brigade/SKILL.md")
-        assert skill.contains("| `lab` | Claude Code or Antigravity | `lab-claude` or `lab-agy` | Test agent |")
+        assert skill.contains("| `lab` |  | Claude Code or Antigravity | `lab-claude` or `lab-agy` | Test agent |")
     }
 }
 

@@ -4,6 +4,8 @@
 
 **Catalog**: the agents any account can opt into: each one's model id in every harness that has it, the efforts it takes there, and what it's best for.
 
+**Class**: how much agent a task gets: deep, standard, light or fast, from the most capable to the quickest and cheapest. Agents of one class can stand in for each other. The roster gives it with `class`, on a catalog entry or an account's own agent, and `brigade agents` shows it; an agent needn't have one, and brigade picks nothing by it.
+
 **Benchmark**: how an agent's model scored on a benchmark source (the Artificial Analysis Intelligence Index by default): its index score, and where known the cost and minutes of one index task and the effort measured at. It's for comparing agents when picking one for a task, and goes stale, so its source names when it was read.
 
 **Benchmark source**: where benchmark figures come from and when they were read, under a key that each benchmark names (`aa` for the built-in Artificial Analysis figures).

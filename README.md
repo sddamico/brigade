@@ -6,11 +6,13 @@ The same roster of agents works from every configured harness. By default it ass
 
 | Account | Agents | Models |
 |---|---|---|
-| `claude` (Claude Code) | `fable`, `opus`, `sonnet` | Claude Fable, Opus, Sonnet |
-| `codex` (Codex) | `sol`, `astra`, `terra` | `gpt-6.2-sol`, `gpt-6.3-astra`, `gpt-6.1-terra` |
+| `claude` (Claude Code) | `fable`, `opus`, `sonnet`, `haiku` | Claude Fable, Opus, Sonnet, Haiku |
+| `codex` (Codex) | `sol`, `astra`, `terra`, `luna` | `gpt-6.2-sol`, `gpt-6.3-astra`, `gpt-6.1-terra`, `gpt-6-luna` |
 | `agy` (Antigravity) | `neon`, `helium`, `carbon` | Gemini Neon, Gemini Helium, Gemini Carbon |
 
-You can change these in your own `~/.config/brigade/roster.toml`, e.g. add haiku to the claude account, or turn off agents your plan doesn't include:
+Each has a class, and agents of one class can stand in for each other: deep (`fable`, `astra`, `carbon`), standard (`opus`, `sol`, `neon`), light (`sonnet`, `terra`, `helium`) and fast (`haiku`, `luna`).
+
+You can change these in your own `~/.config/brigade/roster.toml`, e.g. turn off agents your plan doesn't include:
 
 ```toml
 [[account]]
@@ -117,6 +119,7 @@ harness = "claude"
 model = "$MY_MODEL"
 description = "The model on my own server"
 best_for = "private work that mustn't leave the machine"
+class = "light"            # deep, standard, light or fast; optional
 env = { ANTHROPIC_BASE_URL = "$MY_MODEL_SERVER" }
 ```
 

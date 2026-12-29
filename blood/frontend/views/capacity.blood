@@ -127,6 +127,7 @@ pub fn agent_view(agent: domain.ListedAgent) -> wire.Node {
     record.put("name", wire.Node.text("${agent.name}"))
     record.put("description", wire.Node.text(agent.description))
     record.put_some("best_for", agent.best_for, wire.Node.text)
+    record.put_some("class", agent.class, { class => wire.Node.text(class.name()) })
     record.put_some("benchmark", agent.benchmark, benchmark_view)
     record.put_some("served_model", agent.served_model, wire.Node.text)
     record.put_some("fallback", agent.fallback, { name => wire.Node.text("$name") })

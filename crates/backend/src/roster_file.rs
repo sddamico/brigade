@@ -86,6 +86,7 @@ fn parse(text: &str, origin: Origin) -> Result<RosterFile, LoadError> {
 mod tests {
     use super::*;
     use crate::fixtures::named;
+    use brigade_domain::class::Class;
     use brigade_domain::effort::Effort;
     use brigade_domain::harness::{BuiltIn, Harness, Host};
     use brigade_domain::names::NAME_RULE;
@@ -156,6 +157,7 @@ mod tests {
             model = "example-model-30b"
             description = "The first account's words"
             best_for = "reading"
+            class = "light"
 
             [[account]]
             name = "second"
@@ -165,6 +167,7 @@ mod tests {
             model = "example-model-70b"
             description = "The second account's words"
             best_for = "writing"
+            class = "deep"
             "#,
             None,
         )
@@ -172,6 +175,7 @@ mod tests {
         let [reader] = roster.agents() else { panic!("one agent") };
         assert_eq!(reader.description, "The first account's words");
         assert_eq!(reader.best_for.as_deref(), Some("reading"));
+        assert_eq!(reader.class, Some(Class::Light));
         let models: Vec<&str> = routes(&roster, "reader").iter().map(|r| r.model.as_str()).collect();
         assert_eq!(
             models,
@@ -747,8 +751,14 @@ mod tests {
                 catalog,
                 "model = \"m\"",
                 "model",
-                "unknown field `model`, expected one of `name`, `description`, `best_for`, `benchmark`, `models`, \
-                 `efforts`",
+                "unknown field `model`, expected one of `name`, `description`, `best_for`, `class`, `benchmark`, \
+                 `models`, `efforts`",
+            ),
+            (
+                catalog,
+                "class = \"huge\"",
+                "\"huge\"",
+                "unknown variant `huge`, expected one of `deep`, `standard`, `light`, `fast`",
             ),
             (
                 catalog,
@@ -799,7 +809,7 @@ mod tests {
                 "fallback = \"sol\"",
                 "fallback",
                 "unknown field `fallback`, expected one of `name`, `harness`, `model`, `effort`, `efforts`, \
-                 `description`, `best_for`, `benchmark`, `env`, `args`",
+                 `description`, `best_for`, `class`, `benchmark`, `env`, `args`",
             ),
             (
                 &own,
@@ -1240,8 +1250,8 @@ mod tests {
     fn a_fallback_is_between_two_agents_of_the_roster() {
         let built_in = built_in();
         let known = built_in.names();
-        let offer_haiku = "the catalog has it for claude, so declare an account in your roster with `harness = \"claude\"` and \
-             `agents = [\"haiku\"]`";
+        let offer_spare = "the catalog has it for claude, so declare an account in your roster with `harness = \"claude\"` and \
+             `agents = [\"spare\"]`";
         for (fallbacks, problem) in [
             ("sol = \"sol\"", FallbackError::ItSelf.to_string()),
             (
@@ -1260,15 +1270,18 @@ mod tests {
                 ),
             ),
             (
-                "sol = \"haiku\"",
-                format!("can't fall back to `haiku`, which isn't offered by any account; {offer_haiku}"),
+                "sol = \"spare\"",
+                format!("can't fall back to `spare`, which isn't offered by any account; {offer_spare}"),
             ),
             (
-                "haiku = \"sol\"",
-                format!("has a fallback, but isn't offered by any account; {offer_haiku}"),
+                "spare = \"sol\"",
+                format!("has a fallback, but isn't offered by any account; {offer_spare}"),
             ),
         ] {
-            let (subject, found) = invalid(&format!("[fallbacks]\n{fallbacks}\n"));
+            let (subject, found) = invalid(&format!(
+                "[[catalog]]\nname = \"spare\"\ndescription = \"A test agent\"\nmodels = {{ claude = \"m\" }}\n\n\
+                 [fallbacks]\n{fallbacks}\n"
+            ));
             let agent = fallbacks.split(' ').next().unwrap();
             assert_eq!((subject, found), (Subject::Agent(agent.into()), problem));
         }

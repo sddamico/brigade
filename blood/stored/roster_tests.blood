@@ -105,6 +105,7 @@ test "an agent two accounts define is what the first says it is" {
         model = "example-model-30b"
         description = "The first account's words"
         best_for = "reading"
+        class = "light"
 
         [[account]]
         name = "second"
@@ -114,11 +115,13 @@ test "an agent two accounts define is what the first says it is" {
         model = "example-model-70b"
         description = "The second account's words"
         best_for = "writing"
+        class = "deep"
     "#)?
     assert names_of(roster.names()) == ["reader"]
     let reader = roster.find_agent("reader")?
     assert reader.description == "The first account's words"
     assert reader.best_for == .Some("reading")
+    assert reader.class == .Some(.Light)
     // Each route keeps its own model.
     assert routes_of(roster, "reader")?.map({ route => route.model.clone() }) == ["example-model-30b", "example-model-70b"]
 }
@@ -472,17 +475,18 @@ test "a catalog agent no account offers is told apart from a name the roster doe
 
 test "a fallback is between two agents of the roster" {
     let known = std.text.join(names_of(built_in()?.names()), ", ")
-    let offer_haiku = "the catalog has it for claude, so declare an account in your roster with `harness = \"claude\"` and `agents = [\"haiku\"]`"
+    let offer_spare = "the catalog has it for claude, so declare an account in your roster with `harness = \"claude\"` and `agents = [\"spare\"]`"
+    let spare = "[[catalog]]\nname = \"spare\"\ndescription = \"A test agent\"\nmodels = { claude = \"m\" }\n"
     is_invalid("[fallbacks]\nsol = \"sol\"", .Agent("sol"), "${domain.FallbackError.ItSelf}")
     let nope = domain.NoAgent.Unknown { name: "nope", known: built_in()?.names() }
     is_invalid("[fallbacks]\nsol = \"nope\"", .Agent("sol"), "${domain.FallbackError.NoAgent(nope)}")
     is_invalid("[fallbacks]\nnope = \"sol\"", .Agent("nope"), "has a fallback, but isn't in the roster; try one of: $known")
     is_invalid(
-        "[fallbacks]\nsol = \"haiku\"",
+        "$spare[fallbacks]\nsol = \"spare\"",
         .Agent("sol"),
-        "can't fall back to `haiku`, which isn't offered by any account; $offer_haiku"
+        "can't fall back to `spare`, which isn't offered by any account; $offer_spare"
     )
-    is_invalid("[fallbacks]\nhaiku = \"sol\"", .Agent("haiku"), "has a fallback, but isn't offered by any account; $offer_haiku")
+    is_invalid("$spare[fallbacks]\nspare = \"sol\"", .Agent("spare"), "has a fallback, but isn't offered by any account; $offer_spare")
 }
 
 test "a fallback to or from a turned-off agent says where it was turned off, and names the file once" {

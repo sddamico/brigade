@@ -4,8 +4,9 @@
 # entries and [[account]]s replace these by name and add the rest.
 #
 # [[catalog]]   an agent: its model id in each harness that has it, the efforts
-#               it takes there where fewer than the harness's, and what it's
-#               best for
+#               it takes there where fewer than the harness's, what it's best
+#               for, and its class: deep, standard, light or fast. Agents of
+#               one class can stand in for each other
 # [[account]]   credentials runs draw on and share usage limits with: the
 #               harness its catalog agents run in, which catalog agents it
 #               offers, agents of its own ([[account.agent]]), max_runs, and
@@ -38,6 +39,7 @@ read = "2026-12-21"
 name = "fable"
 description = "Claude Fable"
 best_for = "the most ambitious, open-ended technical work"
+class = "deep"
 benchmark = { source = "aa", intelligence = 62, cost_per_task = 32.63, minutes_per_task = 50.6, effort = "max" }
 models = { claude = "fable" }
 
@@ -45,6 +47,7 @@ models = { claude = "fable" }
 name = "opus"
 description = "Claude Opus"
 best_for = "agentic coding, computer use and knowledge work; Anthropic's daily driver"
+class = "standard"
 benchmark = { source = "aa", intelligence = 65, cost_per_task = 11.37, effort = "max" }
 models = { claude = "opus", agy = "claude-opus-5-5" }
 efforts = { agy = ["low", "medium", "high"] }
@@ -53,6 +56,7 @@ efforts = { agy = ["low", "medium", "high"] }
 name = "sonnet"
 description = "Claude Sonnet"
 best_for = "well-scoped everyday tasks, bug fixes and documents"
+class = "light"
 benchmark = { source = "aa", intelligence = 59, cost_per_task = 7.82, effort = "max" }
 models = { claude = "sonnet", agy = "claude-sonnet-5-5" }
 efforts = { agy = ["low", "medium", "high"] }
@@ -61,6 +65,7 @@ efforts = { agy = ["low", "medium", "high"] }
 name = "haiku"
 description = "Claude Haiku"
 best_for = "high-volume, cheap tasks: summaries, classification, subagent work"
+class = "fast"
 benchmark = { source = "aa", intelligence = 34, cost_per_task = 2.28, minutes_per_task = 18.0, effort = "max" }
 models = { claude = "haiku" }
 
@@ -68,6 +73,7 @@ models = { claude = "haiku" }
 name = "sol"
 description = "GPT-6.2 Sol"
 best_for = "efficient everyday work"
+class = "standard"
 benchmark = { source = "aa", intelligence = 54, cost_per_task = 1.14, minutes_per_task = 11.1, effort = "max" }
 models = { codex = "gpt-6.2-sol" }
 
@@ -75,6 +81,7 @@ models = { codex = "gpt-6.2-sol" }
 name = "astra"
 description = "GPT-6.3 Astra"
 best_for = "the hardest projects and scientific work"
+class = "deep"
 benchmark = { source = "aa", intelligence = 61, cost_per_task = 8.06, minutes_per_task = 16.0, effort = "max" }
 models = { codex = "gpt-6.3-astra" }
 
@@ -82,13 +89,24 @@ models = { codex = "gpt-6.3-astra" }
 name = "terra"
 description = "GPT-6.1 Terra"
 best_for = "routine work at low cost"
+class = "light"
 benchmark = { source = "aa", intelligence = 47, cost_per_task = 1.08, minutes_per_task = 18.4, effort = "max" }
 models = { codex = "gpt-6.1-terra" }
+
+[[catalog]]
+name = "luna"
+description = "GPT-6 Luna"
+best_for = "easy tasks that should come back quickly and cost little"
+class = "fast"
+benchmark = { source = "aa", intelligence = 24, cost_per_task = 0.27, minutes_per_task = 10.8, effort = "max" }
+models = { codex = "gpt-6-luna" }
+efforts = { codex = ["low", "medium", "high", "xhigh", "max"] }
 
 [[catalog]]
 name = "neon"
 description = "Gemini Neon"
 best_for = "frontier-level work, balancing depth and speed; strong on legal and finance"
+class = "standard"
 benchmark = { source = "aa", intelligence = 59, cost_per_task = 7.52, minutes_per_task = 20.0, effort = "xhigh" }
 models = { agy = "gemini-4-neon" }
 
@@ -96,6 +114,7 @@ models = { agy = "gemini-4-neon" }
 name = "helium"
 description = "Gemini Helium"
 best_for = "fast, cheap, high-volume coding and agent workflows"
+class = "light"
 benchmark = { source = "aa", intelligence = 55, cost_per_task = 3.80, minutes_per_task = 11.4, effort = "xhigh" }
 models = { agy = "gemini-helium" }
 
@@ -103,6 +122,7 @@ models = { agy = "gemini-helium" }
 name = "carbon"
 description = "Gemini Carbon"
 best_for = "the hardest long-horizon work, and security"
+class = "deep"
 benchmark = { source = "aa", intelligence = 55, cost_per_task = 8.80, minutes_per_task = 23.9, effort = "high" }
 models = { agy = "gemini-4-carbon" }
 efforts = { agy = ["low", "medium", "high"] }
@@ -110,12 +130,12 @@ efforts = { agy = ["low", "medium", "high"] }
 [[account]]
 name = "claude"
 harness = "claude"
-agents = ["fable", "opus", "sonnet"]
+agents = ["fable", "opus", "sonnet", "haiku"]
 
 [[account]]
 name = "codex"
 harness = "codex"
-agents = ["sol", "astra", "terra"]
+agents = ["sol", "astra", "terra", "luna"]
 
 [[account]]
 name = "agy"

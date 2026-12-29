@@ -554,7 +554,7 @@ fn a_full_account_holds_runs_until_a_slot_frees() {
     let route = &sol.routes.first;
     assert!(
         agents.contains(&format!(
-            "sol: {}. Best for {}.",
+            "sol (standard): {}. Best for {}.",
             sol.description,
             sol.best_for.as_deref().unwrap()
         )) && agents.contains(&format!(

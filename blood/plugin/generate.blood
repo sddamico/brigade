@@ -405,6 +405,7 @@ fn brigade_skill_values(agents: Vec<frontend.Listed>) -> Vec<(str, str)> {
 fn orchestrate_skill_values() -> Vec<(str, str)> {
     [
         ("agents_report_fields", described_report_fields("agents", frontend.report_companions()))
+        ("classes", classes())
         ("route_states", described_states(frontend.route_states()))
     ]
 }
@@ -434,15 +435,23 @@ fn model_choice(models: Vec<str>) -> str {
     "`model: \"$first\"` (or ${std.text.join(rest, ", ")})"
 }
 
+/// The classes an agent can be, most capable first.
+fn classes() -> str {
+    let names: Vec<str> = []
+    for c in domain.CLASSES { names.push("`${c.name()}`") }
+    domain.listing(names, "or")
+}
+
 fn roster_table(agents: Vec<frontend.Listed>) -> str {
     let rows: Vec<str> = [
-        "| Agent | Runs in | Model | What it is |"
-        "|---|---|---|---|"
+        "| Agent | Class | Runs in | Model | What it is |"
+        "|---|---|---|---|---|"
     ]
     for agent in agents {
         let models = frontend.distinct(agent.agent.routes.all().map { route => route.model.clone() })
             .map { model => "`$model`" }
-        rows.push("| `${agent.name()}` | ${agent.products()} | ${domain.listing(models, "or")} | ${agent.agent.description} |")
+        let class = match agent.agent.class { .Some(c) => c.name(), .None => "" }
+        rows.push("| `${agent.name()}` | $class | ${agent.products()} | ${domain.listing(models, "or")} | ${agent.agent.description} |")
     }
     std.text.join(rows, "\n")
 }

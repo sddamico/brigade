@@ -1,5 +1,6 @@
 //! A roster file's entries, as the file writes them.
 
+use crate::class::Class;
 use crate::custom::CustomHarness;
 use crate::effort::Effort;
 use crate::prelude::*;
@@ -42,6 +43,7 @@ pub struct CatalogEntry {
     pub name: String,
     pub description: String,
     pub best_for: Option<String>,
+    pub class: Option<Class>,
     pub benchmark: Option<BenchmarkEntry>,
     /// Harness name to the model id that harness calls it.
     pub models: BTreeMap<String, String>,
@@ -117,6 +119,7 @@ pub struct OwnAgent {
     pub efforts: Option<Vec<Effort>>,
     pub description: String,
     pub best_for: Option<String>,
+    pub class: Option<Class>,
     pub benchmark: Option<BenchmarkEntry>,
     pub env: BTreeMap<String, String>,
     pub args: Vec<String>,

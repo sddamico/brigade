@@ -1,23 +1,25 @@
 ---
 name: brigade
-description: Tag in a named agent from the brigade roster (fable, opus, sonnet, sol, astra, terra, neon, helium, carbon, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of sonnet subagents") or asks which agents brigade has. Also how to start, follow up and stop the agents the orchestrate skill picks.
+description: Tag in a named agent from the brigade roster (fable, opus, sonnet, haiku, sol, astra, terra, luna, neon, helium, carbon, or one from the user's own roster), each running in its own CLI (Claude Code, Codex or Antigravity), alone or as a team. Use when the user asks to spin up, ask, tag in or send a named agent ("spin up a sol subagent", "have opus review this", "use a team of sonnet subagents") or asks which agents brigade has. Also how to start, follow up and stop the agents the orchestrate skill picks.
 ---
 
 # brigade
 
 A brigade agent is a named worker that runs in one harness's CLI on one model. You hand it a task and get back its reply. `brigade agents` prints the whole roster, including agents the user added in `~/.config/brigade/roster.toml`: what each agent is best for, how it scored on a benchmark, and whether it would take a run now.
 
-| Agent | Runs in | Model | What it is |
-|---|---|---|---|
-| `fable` | Claude Code | `fable` | Claude Fable |
-| `opus` | Claude Code | `opus` | Claude Opus |
-| `sonnet` | Claude Code | `sonnet` | Claude Sonnet |
-| `sol` | Codex | `gpt-6.2-sol` | GPT-6.2 Sol |
-| `astra` | Codex | `gpt-6.3-astra` | GPT-6.3 Astra |
-| `terra` | Codex | `gpt-6.1-terra` | GPT-6.1 Terra |
-| `neon` | Antigravity | `gemini-4-neon` | Gemini Neon |
-| `helium` | Antigravity | `gemini-helium` | Gemini Helium |
-| `carbon` | Antigravity | `gemini-4-carbon` | Gemini Carbon |
+| Agent | Class | Runs in | Model | What it is |
+|---|---|---|---|---|
+| `fable` | deep | Claude Code | `fable` | Claude Fable |
+| `opus` | standard | Claude Code | `opus` | Claude Opus |
+| `sonnet` | light | Claude Code | `sonnet` | Claude Sonnet |
+| `haiku` | fast | Claude Code | `haiku` | Claude Haiku |
+| `sol` | standard | Codex | `gpt-6.2-sol` | GPT-6.2 Sol |
+| `astra` | deep | Codex | `gpt-6.3-astra` | GPT-6.3 Astra |
+| `terra` | light | Codex | `gpt-6.1-terra` | GPT-6.1 Terra |
+| `luna` | fast | Codex | `gpt-6-luna` | GPT-6 Luna |
+| `neon` | standard | Antigravity | `gemini-4-neon` | Gemini Neon |
+| `helium` | light | Antigravity | `gemini-helium` | Gemini Helium |
+| `carbon` | deep | Antigravity | `gemini-4-carbon` | Gemini Carbon |
 
 ## Briefing an agent
 
@@ -33,14 +35,14 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
 
 ### In Claude Code
 
-- fable, opus and sonnet: use the Agent tool as usual, with `model: "fable"` (or `opus`, `sonnet`) and `effort` if one was asked for
-- sol, astra, terra, neon, helium and carbon: `Agent(subagent_type: "brigade:<name>")`, a forwarder that runs the agent's own CLI. Put the routing in the prompt in plain words: "this is a write run", "use model `<id>`", "use effort high", "use your own worktree", or "continue session `<id>` in `<dir>`". Don't set `isolation` on a forwarder's Agent call: ask for a worktree in the prompt and brigade makes it
+- fable, opus, sonnet and haiku: use the Agent tool as usual, with `model: "fable"` (or `opus`, `sonnet`, `haiku`) and `effort` if one was asked for
+- sol, astra, terra, luna, neon, helium and carbon: `Agent(subagent_type: "brigade:<name>")`, a forwarder that runs the agent's own CLI. Put the routing in the prompt in plain words: "this is a write run", "use model `<id>`", "use effort high", "use your own worktree", or "continue session `<id>` in `<dir>`". Don't set `isolation` on a forwarder's Agent call: ask for a worktree in the prompt and brigade makes it
 - An agent from the user's roster: its own subagent, `Agent(subagent_type: "<name>")`, once the user has run `brigade install-agents`. Otherwise `brigade:forward`, with `agent: <name>` as the first line of the prompt
 
 ### In Codex
 
-- sol, astra and terra: `spawn_agent` with `model: "gpt-6.2-sol"` (or `gpt-6.3-astra`, `gpt-6.1-terra`) and `reasoning_effort` if one was asked for
-- fable, opus, sonnet, neon, helium and carbon: `spawn_agent` with `agent_type: "<name>"`, a forwarder role, with routing in the message as above
+- sol, astra, terra and luna: `spawn_agent` with `model: "gpt-6.2-sol"` (or `gpt-6.3-astra`, `gpt-6.1-terra`, `gpt-6-luna`) and `reasoning_effort` if one was asked for
+- fable, opus, sonnet, haiku, neon, helium and carbon: `spawn_agent` with `agent_type: "<name>"`, a forwarder role, with routing in the message as above
 - An agent from the user's roster: `agent_type: "<name>"` once the user has run `brigade install-agents`, otherwise `agent_type: "forward"`, with `agent: <name>` as the first line of the message
 - Collect replies with `wait_agent`
 - Codex runs only a few subagents at once (`[agents] max_concurrent_threads_per_session` in config.toml). Team members beyond the free slots can run from the shell with `brigade run --detach` and `brigade wait`
@@ -52,7 +54,7 @@ An agent from your own harness's family runs on your ordinary subagents; brigade
   1. When `invoke_subagent`'s `Model` parameter lists the agent's model: `TypeName: "self"` with that `Model`. It lists models by name and effort (`Gemini Neon (Low)` is neon at low effort) and refuses ids; `agy models` shows the name of each id. Pick the effort that was asked for, otherwise the roster's, otherwise the session's own, or the closest one listed. agy lists them only in a session on a Gemini model with a personal Google account
   2. When the session is on the agent's model, at any effort (`gemini-4-neon-low` is neon's), and no other effort was asked for: `TypeName: "self"` with `Model: "inherit"`
   3. Otherwise `TypeName: "forward"`, with `agent: <name>` (neon, helium or carbon, or the roster agent's name) at the top of the prompt. Don't use the tiers (`flash`, `pro`): they don't say which model runs
-- fable, opus, sonnet, sol, astra and terra: `invoke_subagent` with `TypeName: "<name>"`, a forwarder, with routing in the prompt as above
+- fable, opus, sonnet, haiku, sol, astra, terra and luna: `invoke_subagent` with `TypeName: "<name>"`, a forwarder, with routing in the prompt as above
 - Any other agent from the user's roster: `TypeName: "<name>"` once the user has run `brigade install-agents`, which also gives one to an agent in Antigravity whose env or args, on it or its account, set it apart; otherwise `TypeName: "forward"`, with `agent: <name>` at the top of the prompt. When you can't tell, `forward` runs any agent on its own account
 - When agy's terminal sandbox is on, run brigade from the shell with `BypassSandbox: true`: it starts other agents' CLIs, which need the network and config outside the sandbox. With the sandbox off, `run_command` has no such parameter. In print mode under strict permissions, agy denies brigade's commands and the forwarder stops without a reply: tell the user brigade can't run under strict permissions in print mode
 
@@ -72,7 +74,7 @@ That waits for the reply. `--detach` returns a run id at once instead; `brigade 
 
 A team is several runs of one agent at once, one task each. Split the work into pieces that don't depend on each other, start every member in the same turn, then collect the replies and combine them yourself. Check with the user before starting more than five.
 
-Read-only members can share the checkout. Write members each need their own worktree: `isolation: "worktree"` on Claude Code's Agent tool for Claude's own subagents, `Workspace: "branch"` on agy's `invoke_subagent`, and "use your own worktree" in a forwarder's prompt, which then runs `brigade run --write --worktree`. Codex subagents have no worktree option, so in Codex a write team of sol, astra or terra runs from the shell: `brigade run <agent> --write --worktree --detach` for each member, then `brigade wait` on each run id.
+Read-only members can share the checkout. Write members each need their own worktree: `isolation: "worktree"` on Claude Code's Agent tool for Claude's own subagents, `Workspace: "branch"` on agy's `invoke_subagent`, and "use your own worktree" in a forwarder's prompt, which then runs `brigade run --write --worktree`. Codex subagents have no worktree option, so in Codex a write team of sol, astra, terra or luna runs from the shell: `brigade run <agent> --write --worktree --detach` for each member, then `brigade wait` on each run id.
 
 In a worktree member's brief, give paths relative to the repo root, not the checkout's absolute path: brigade tells the agent where its worktree is, and an agent handed the checkout's path may work there instead.
 

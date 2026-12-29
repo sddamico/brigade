@@ -12,6 +12,7 @@ priv fn account_of(name: str, agents: Vec<(str, str)>) -> AccountEntry {
             efforts: .None
             description: "A test agent"
             best_for: .None
+            class: .None
             benchmark: .None
             env: std.BTreeMap.new()
             args: []

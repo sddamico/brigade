@@ -5,6 +5,7 @@
 
 pub mod entries;
 
+use crate::class::Class;
 use crate::custom::CustomHarness;
 use crate::effort::{self, Effort};
 use crate::harness::{self, BuiltIn, Harness, Host};
@@ -30,6 +31,8 @@ pub struct Agent {
     pub description: String,
     /// What the agent is best at, for whoever picks agents for tasks.
     pub best_for: Option<String>,
+    /// Agents of one class can stand in for each other.
+    pub class: Option<Class>,
     pub benchmark: Option<Benchmark>,
     /// The agent a run switches to when every route of this one is limited.
     pub fallback: Option<AgentName>,
@@ -1236,6 +1239,7 @@ fn catalog_offer(
         name: name.clone(),
         description: entry.description.clone(),
         best_for: entry.best_for.clone(),
+        class: entry.class,
         benchmark: benchmark.clone(),
         fallback: None,
         defined_by: DefinedBy::Catalog,
@@ -1299,6 +1303,7 @@ fn own_offer(
         name: name.clone(),
         description: own.description.clone(),
         best_for: own.best_for.clone(),
+        class: own.class,
         benchmark,
         fallback: None,
         defined_by: DefinedBy::Account,

@@ -2,6 +2,7 @@
 //! choose between them: decided from the roster, each account's state and the
 //! runs on it, which the backend reads. It gives facts; the frontends say them.
 
+use crate::class::Class;
 use crate::limits::{AccountState, At, Availability, LimitInEffect, Quota, Scope, Usage};
 use crate::names::{AccountName, AgentName};
 use crate::plan::{self, Unset};
@@ -239,6 +240,7 @@ pub struct ListedAgent<'a> {
     /// does.
     pub description: &'a str,
     pub best_for: Option<&'a str>,
+    pub class: Option<Class>,
     pub benchmark: Option<&'a Benchmark>,
     /// The model the server of its first route's account reports serving,
     /// when the roster knows that model, which then gives the best-for and
@@ -338,6 +340,7 @@ pub fn agents<'a>(
                 name: &agent.name,
                 description,
                 best_for: best_for.as_deref(),
+                class: agent.class,
                 benchmark: benchmark.as_ref(),
                 served_model: served.map(|m| m.id.as_str()),
                 fallback: agent.fallback.as_ref(),
@@ -420,6 +423,7 @@ mod tests {
             efforts: None,
             description: "A test agent".into(),
             best_for: None,
+            class: None,
             benchmark: None,
             env: BTreeMap::new(),
             args: Vec::new(),

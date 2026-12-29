@@ -2,6 +2,7 @@
 
 use super::harness::customs;
 use super::text;
+use brigade_domain::class::Class;
 use brigade_domain::custom::CustomHarness;
 use brigade_domain::effort::Effort;
 use brigade_domain::roster::entries::{
@@ -68,6 +69,8 @@ struct StoredCatalogEntry {
     description: String,
     #[serde(default)]
     best_for: Option<String>,
+    #[serde(default, with = "text")]
+    class: Option<Class>,
     #[serde(default, deserialize_with = "option")]
     benchmark: Option<BenchmarkEntry>,
     models: BTreeMap<String, String>,
@@ -117,6 +120,8 @@ struct StoredOwnAgent {
     description: String,
     #[serde(default)]
     best_for: Option<String>,
+    #[serde(default, with = "text")]
+    class: Option<Class>,
     #[serde(default, deserialize_with = "option")]
     benchmark: Option<BenchmarkEntry>,
     #[serde(default)]

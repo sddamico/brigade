@@ -191,7 +191,13 @@ test "an entry that isn't written as one is refused by its place in the file" {
             CATALOG,
             "model = \"m\"",
             "model",
-            "unknown field `model`, expected one of `name`, `description`, `best_for`, `benchmark`, `models`, `efforts`"
+            "unknown field `model`, expected one of `name`, `description`, `best_for`, `class`, `benchmark`, `models`, `efforts`"
+        )
+        (
+            CATALOG,
+            "class = \"huge\"",
+            "\"huge\"",
+            "unknown variant `huge`, expected one of `deep`, `standard`, `light`, `fast`"
         )
         (CATALOG, "models = \"m\"", "\"m\"", "invalid type: string \"m\", expected a map")
         ("", "account = [\"x\"]", "\"x\"", "invalid type: string \"x\", expected struct AccountEntry")
@@ -215,7 +221,7 @@ test "an entry that isn't written as one is refused by its place in the file" {
             own.clone(),
             "fallback = \"sol\"",
             "fallback",
-            "unknown field `fallback`, expected one of `name`, `harness`, `model`, `effort`, `efforts`, `description`, `best_for`, `benchmark`, `env`, `args`"
+            "unknown field `fallback`, expected one of `name`, `harness`, `model`, `effort`, `efforts`, `description`, `best_for`, `class`, `benchmark`, `env`, `args`"
         )
         (own.clone(), "env = { A = 1 }", "1", "invalid type: integer `1`, expected a string")
     ]

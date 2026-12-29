@@ -3,10 +3,10 @@ exit 0
 --- stdout
 Scores (example): Example Index v1 (https://example.com/index), read 2026-01-02.
 
-planner: Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task. A run is refused while its route on the claude account needs $LAB_HOME, which isn't set.
+planner (deep): Example Planner. Best for long plans. Scores 62 (example) at effort max, $3.50 and 20 min a task. A run is refused while its route on the claude account needs $LAB_HOME, which isn't set.
   claude account: Claude Code (example-planner, the harness's default effort, from your roster): needs $LAB_HOME, which isn't set
   agy account: Antigravity (example-planner-agy, the harness's default effort, from your roster): free
-builder: Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task.
+builder (standard): Example Builder. Best for everyday work. Scores 54.5 (example), $1.14 a task.
   codex account: Codex (example-builder, the harness's default effort, from your roster): limited until 2030-03-17 17:46 UTC, 0 of 1 runs going: codex, 5-hour is used up; codex, 5-hour: 100% used; codex, weekly: 40% used (read <a moment> ago)
 scout: Is it fast? Yes!
   agy account: Antigravity (gemini-helium, the harness's default effort, from your roster): free
@@ -24,6 +24,7 @@ exit 0
       "name": "planner",
       "description": "Example Planner",
       "best_for": "long plans",
+      "class": "deep",
       "benchmark": {
         "source": {
           "key": "example",
@@ -75,6 +76,7 @@ exit 0
       "name": "builder",
       "description": "Example Builder",
       "best_for": "everyday work",
+      "class": "standard",
       "benchmark": {
         "source": {
           "key": "example",
@@ -206,6 +208,7 @@ exit 0
                   }
                 },
                 "best_for": "long plans",
+                "class": "deep",
                 "description": "Example Planner",
                 "free": false,
                 "name": "planner",
@@ -255,6 +258,7 @@ exit 0
                   }
                 },
                 "best_for": "everyday work",
+                "class": "standard",
                 "description": "Example Builder",
                 "free": false,
                 "name": "builder",

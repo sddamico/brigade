@@ -94,6 +94,7 @@
                   }
                 },
                 "best_for": "long plans",
+                "class": "deep",
                 "description": "Example Planner",
                 "free": true,
                 "name": "planner",
@@ -142,6 +143,7 @@
                   }
                 },
                 "best_for": "everyday work",
+                "class": "standard",
                 "description": "Example Builder",
                 "free": true,
                 "name": "builder",

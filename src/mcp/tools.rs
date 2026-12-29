@@ -480,8 +480,10 @@ impl Call<'_> {
     }
 }
 
+/// The answer is on one line, since a host may cut a long one short or keep it
+/// from its model: agy puts one of about 10 KB in a file instead.
 fn tool_result(value: Value, is_error: bool) -> Value {
-    let text = json::pretty(&value);
+    let text = json::compact(&value);
     json!({ "content": [{ "type": "text", "text": text }], "isError": is_error })
 }
 

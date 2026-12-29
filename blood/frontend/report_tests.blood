@@ -58,6 +58,7 @@ fn sample_agent(description: str, best_for: Option<str>) -> domain.ListedAgent {
         name: agent_named("reader")
         description: description.clone()
         best_for: best_for.clone()
+        class: .None
         benchmark: .None
         served_model: .None
         fallback: .None
