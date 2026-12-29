@@ -46,6 +46,7 @@ fn neon_run() -> domain.Run {
         asked_effort: .None
         access: .ReadOnly
         cwd: "/"
+        started_in: .None
         worktree: .None
         resume: .None
         depth: 1

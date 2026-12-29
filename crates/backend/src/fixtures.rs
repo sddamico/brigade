@@ -88,6 +88,7 @@ pub(crate) fn record(id: &str, routes: Vec<StoredRoute>) -> RunRecord {
         asked_effort: None,
         access: Access::ReadOnly,
         cwd: PathBuf::from("/"),
+        started_in: None,
         worktree: None,
         resume: None,
         depth: 1,

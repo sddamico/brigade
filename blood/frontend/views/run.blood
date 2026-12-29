@@ -316,5 +316,7 @@ fn listed_view(listed: port.Listed) -> wire.Node {
     record.put("state", wire.Node.text(listed.state.status().name()))
     record.put("started_at", wire.Node.whole(listed.run.started_at))
     record.put("cwd", wire.Node.text(listed.run.cwd))
+    // Its cwd is another when brigade made it a worktree. Left out when brigade doesn't know.
+    record.put_some("started_in", listed.run.started_in, wire.Node.text)
     record.node()
 }

@@ -1552,6 +1552,7 @@ mod tests {
             state,
             started_at,
             cwd: Path::new("/work"),
+            started_in: None,
         };
         let rows = [
             row(short, "neon", "agy", RunStatus::Done.as_str(), 940),

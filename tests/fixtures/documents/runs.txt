@@ -124,7 +124,8 @@ exit 0
     "account": "claude",
     "state": "done",
     "started_at": <now-5d>,
-    "cwd": "<root>/work"
+    "cwd": "<root>/work",
+    "started_in": "<root>/work"
   },
   {
     "id": "scout-000002",
@@ -132,7 +133,8 @@ exit 0
     "account": "agy",
     "state": "failed",
     "started_at": <now-4d>,
-    "cwd": "<root>/work"
+    "cwd": "<root>/work",
+    "started_in": "<root>/work"
   },
   {
     "id": "scout-000003",
@@ -140,7 +142,8 @@ exit 0
     "account": "agy",
     "state": "cancelled",
     "started_at": <now-3d>,
-    "cwd": "<root>/work"
+    "cwd": "<root>/work",
+    "started_in": "<root>/work"
   },
   {
     "id": "builder-000004",
@@ -148,7 +151,8 @@ exit 0
     "account": "codex",
     "state": "limited",
     "started_at": <now-2d>,
-    "cwd": "<root>/work"
+    "cwd": "<root>/work",
+    "started_in": "<root>/work"
   },
   {
     "id": "builder-000005",
@@ -156,7 +160,8 @@ exit 0
     "account": "codex",
     "state": "waiting",
     "started_at": <now>,
-    "cwd": "<root>/work"
+    "cwd": "<root>/work",
+    "started_in": "<root>/work"
   },
   {
     "id": "planner-000006",
@@ -164,7 +169,8 @@ exit 0
     "account": "claude",
     "state": "running",
     "started_at": <now>,
-    "cwd": "<root>/work"
+    "cwd": "<root>/work",
+    "started_in": "<root>/work"
   }
 ]
 
@@ -184,7 +190,8 @@ exit 0
     "account": "agy",
     "state": "failed",
     "started_at": <now-4d>,
-    "cwd": "<root>/work"
+    "cwd": "<root>/work",
+    "started_in": "<root>/work"
   }
 ]
 

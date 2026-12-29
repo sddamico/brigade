@@ -29,6 +29,7 @@ pub fn write_run(run: domain.Run) -> str {
     record.put_some("asked_effort", run.asked_effort, write_effort)
     record.put("access", write_access(run.access))
     record.put("cwd", wire.Node.text(run.cwd))
+    record.put_some("started_in", run.started_in, wire.Node.text)
     record.put_some("worktree", run.worktree, write_worktree)
     record.put_some("resume", run.resume, wire.Node.text)
     record.put("depth", wire.Node.whole(run.depth.to_u64()))
@@ -44,8 +45,8 @@ pub fn write_run(run: domain.Run) -> str {
 
 fn run_of(node: wire.Node) -> domain.Run fails { wire.Misfit } {
     node.fields("struct RunRecord", [
-        "version", "id", "routes", "current", "asked_model", "asked_effort", "access", "cwd", "worktree", "resume"
-        "depth", "started_at", "fell_back_from", "waited", "harness_session", "wait"
+        "version", "id", "routes", "current", "asked_model", "asked_effort", "access", "cwd", "started_in"
+        "worktree", "resume", "depth", "started_at", "fell_back_from", "waited", "harness_session", "wait"
     ])?
     domain.Run {
         id: node.need("id", read_run_id)?
@@ -55,6 +56,7 @@ fn run_of(node: wire.Node) -> domain.Run fails { wire.Misfit } {
         asked_effort: node.maybe("asked_effort", read_effort)?
         access: node.need("access", read_access)?
         cwd: node.need("cwd", wire.read_path)?
+        started_in: node.maybe("started_in", wire.read_path)?
         worktree: node.maybe("worktree", read_worktree)?
         resume: node.maybe("resume", wire.read_text)?
         depth: node.need("depth", wire.read_u32)?

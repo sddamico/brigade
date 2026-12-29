@@ -516,10 +516,12 @@ fn start_with(
     spawn: |domain.Run, RunDir, move FileLock| -> Result<i32, FileFault>,
     mut warnings: Vec<port.Warning>,
 ) -> Started needs { Machine } fails { port.StartError } {
+    // Before the prune, which can delete the record that says.
+    let from = started_in(settings, new.cwd)
     let _ = prune_runs(settings, port.KEEP_RUNS_SECS, .Some(new.cwd.clone()), mut warnings)
     let allocated = allocate_run(settings, new.agent) catch { FileFault { why } => fail port.StartError.RunDir(why) }
     let dir = allocated.1.clone()
-    let run = place_run(settings, new, allocated.0) catch {
+    let run = place_run(settings, new, allocated.0, from) catch {
         e => {
             // Why it didn't start is the error to report, so a directory that can't be removed is left
             // for a prune.
@@ -538,9 +540,9 @@ fn start_with(
 }
 
 /// The run `new` is once it has its id and a directory to run in: a worktree of its own if it asked
-/// for one, or else its cwd.
+/// for one, or else its cwd. `started_in` is the run's.
 fn place_run(
-    settings: Settings, new: port.NewRun, id: domain.RunId,
+    settings: Settings, new: port.NewRun, id: domain.RunId, started_in: Option<str>,
 ) -> domain.Run needs { std.sys.Clock, Environment, std.sys.Fs, std.sys.Process } fails { port.StartError } {
     let cwd = new.cwd.clone()
     let worktree: Option<domain.Worktree> = .None
@@ -562,6 +564,7 @@ fn place_run(
         asked_effort: new.asked_effort
         access: new.access
         cwd
+        started_in: started_in.clone()
         worktree
         resume: new.resume.clone()
         depth: settings.depth.saturating_add(1)
@@ -571,6 +574,19 @@ fn place_run(
         harness_session: .None
         wait: new.wait
     }
+}
+
+/// The `started_in` of a run asked to start in `cwd`.
+fn started_in(
+    settings: Settings, cwd: str,
+) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    if !path_starts_with(cwd, settings.worktrees_dir()) { return .Some(cwd.clone()) }
+    for found in list_runs(settings) {
+        if found.run.worktree is .Some(made) {
+            if path_starts_with(cwd, made.path) && found.run.started_in.is_some() { return found.run.started_in.clone() }
+        }
+    }
+    .None
 }
 
 /// Writes the run's request, and starts its worker with `spawn`.

@@ -550,6 +550,10 @@ pub struct RunRow<'a> {
     pub state: &'static str,
     pub started_at: u64,
     pub cwd: &'a Path,
+    /// The directory it was asked to start in, which isn't its cwd when brigade
+    /// made it a worktree. Left out when brigade doesn't know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_in: Option<&'a Path>,
 }
 
 impl<'a> RunView<'a> {
@@ -629,6 +633,7 @@ impl<'a> RunSummary<'a> {
             asked_effort: _,
             access,
             cwd,
+            started_in: _,
             worktree,
             resume: _,
             depth: _,
@@ -715,6 +720,7 @@ impl<'a> RunRow<'a> {
             state: state.status().as_str(),
             started_at: record.started_at,
             cwd: &record.cwd,
+            started_in: record.started_in.as_deref(),
         }
     }
 }

@@ -62,6 +62,7 @@ fn run_on(id: domain.RunId, routes: Vec<domain.RunRoute>) -> domain.Run {
         asked_effort: .None
         access: .ReadOnly
         cwd: "/"
+        started_in: .None
         worktree: .None
         resume: .None
         depth: 1

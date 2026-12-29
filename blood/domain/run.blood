@@ -18,6 +18,10 @@ pub struct Run {
     pub asked_effort: Option<Effort>
     pub access: Access
     pub cwd: str
+    /// The directory the run was asked to start in, before brigade made it a worktree. A run started
+    /// inside a worktree brigade made has that worktree's first run's. None when no record of the
+    /// worktree's says.
+    pub started_in: Option<str>
     pub worktree: Option<Worktree>
     pub resume: Option<str>
     /// The depth the worker runs at, one more than whoever started it.

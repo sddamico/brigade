@@ -1251,3 +1251,54 @@ fn runs_started_at_once_make_their_worktrees_one_at_a_time() {
     });
     assert_eq!(sandbox.git_in(&work, &["worktree", "list"]).lines().count(), 5);
 }
+
+#[test]
+fn a_listing_says_where_a_run_in_a_worktree_was_started() {
+    let sandbox = Sandbox::new();
+    let work = sandbox.repo().canonicalize().unwrap();
+    let from = work.join("pkg");
+    let start = |cwd: &Path, more: &[&str]| {
+        let args = [&["neon", "--cwd", cwd.to_str().unwrap()], more, &["go"]].concat();
+        let started = detach(&sandbox, &args);
+        assert!(sandbox.brigade(&["wait", &started.id]).status.success());
+        started
+    };
+    let listed = |id: &str| {
+        let rows = json_of(&sandbox.brigade(&["runs", "--json"]));
+        let row = rows.as_array().unwrap().iter().find(|row| row["id"] == id).cloned();
+        row.unwrap()
+    };
+
+    let first = start(&from, &["--write", "--worktree"]);
+    let made = first.worktree.unwrap().path;
+    let row = listed(&first.id);
+    assert_eq!(row["cwd"], made.join("pkg").to_str().unwrap());
+    assert_eq!(row["started_in"], from.to_str().unwrap());
+
+    let plain = listed(&start(&from, &[]).id);
+    assert_eq!(plain["started_in"], plain["cwd"]);
+
+    // A follow-up in the worktree, and a run that gets a worktree of its own from there.
+    let second = start(&made, &["--write", "--resume", "agy-session"]);
+    assert_eq!(listed(&second.id)["cwd"], made.to_str().unwrap());
+    assert_eq!(listed(&second.id)["started_in"], from.to_str().unwrap());
+    let nested = start(&made.join("pkg"), &["--write", "--worktree"]);
+    assert_eq!(listed(&nested.id)["started_in"], from.to_str().unwrap());
+
+    // The first run's record isn't the only one that says.
+    std::fs::remove_dir_all(sandbox.root().join("state/brigade/runs").join(&first.id)).unwrap();
+    assert_eq!(
+        listed(&start(&made, &["--write"]).id)["started_in"],
+        from.to_str().unwrap()
+    );
+
+    // A worktree whose runs an older brigade recorded doesn't say, so neither does a run in it.
+    for run in std::fs::read_dir(sandbox.root().join("state/brigade/runs")).unwrap() {
+        let file = run.unwrap().path().join("run.json");
+        let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        record.as_object_mut().unwrap().remove("started_in").unwrap();
+        std::fs::write(&file, record.to_string()).unwrap();
+    }
+    let unknown = start(&made, &["--write"]);
+    assert_eq!(listed(&unknown.id).get("started_in"), None);
+}

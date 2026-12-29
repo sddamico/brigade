@@ -391,6 +391,7 @@
               "cwd": "<root>/work",
               "id": "builder-000002",
               "started_at": <now-1d>,
+              "started_in": "<root>/work",
               "state": "cancelled"
             },
             {
@@ -399,6 +400,7 @@
               "cwd": "<root>/work",
               "id": "builder-000001",
               "started_at": <now>,
+              "started_in": "<root>/work",
               "state": "done"
             }
           ]
@@ -426,6 +428,7 @@
               "cwd": "<root>/work",
               "id": "builder-000002",
               "started_at": <now-1d>,
+              "started_in": "<root>/work",
               "state": "cancelled"
             }
           ]

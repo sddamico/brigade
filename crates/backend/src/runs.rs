@@ -85,6 +85,11 @@ pub struct RunRecord {
     #[serde(with = "text")]
     pub access: Access,
     pub cwd: PathBuf,
+    /// The directory the run was asked to start in, before brigade made it a
+    /// worktree. A run started inside a worktree brigade made has that
+    /// worktree's first run's. None when no record of the worktree's says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_in: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<Worktree>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1502,6 +1507,8 @@ fn start_with(
     spawn: &dyn Fn(&RunRecord, &RunDir, FileLock) -> Result<Child, String>,
     warnings: &mut Vec<Warning>,
 ) -> Result<(RunRecord, RunDir, Child), StartError> {
+    // Before the prune, which can delete the record that says.
+    let started_in = started_in(settings, &run.cwd);
     warnings.extend(prune(settings, KEEP_RUNS, Some(&run.cwd)).warnings);
     let (id, dir) = RunDir::allocate(settings, &run.agent).map_err(StartError::RunDir)?;
     let made_worktree = run.worktree;
@@ -1533,6 +1540,7 @@ fn start_with(
         asked_effort: run.asked_effort,
         access: run.access,
         cwd,
+        started_in,
         worktree,
         resume: run.resume,
         depth: settings.depth.saturating_add(1),
@@ -1570,6 +1578,22 @@ fn start_with(
             Err(error)
         }
     }
+}
+
+/// The `started_in` of a run asked to start in `cwd`.
+fn started_in(settings: &Settings, cwd: &Path) -> Option<PathBuf> {
+    if !cwd.starts_with(settings.worktrees_dir()) {
+        return Some(cwd.to_path_buf());
+    }
+    list(settings)
+        .into_iter()
+        .filter(|run| {
+            run.record
+                .worktree
+                .as_ref()
+                .is_some_and(|made| cwd.starts_with(&made.path))
+        })
+        .find_map(|run| run.record.started_in)
 }
 
 /// Starts the worker for a run in a session of its own, so it outlives the
