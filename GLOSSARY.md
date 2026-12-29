@@ -40,6 +40,8 @@
 
 **Write run**: a run started with `--write`, in which the agent may change files.
 
+**Opened CLI**: an agent's harness as its own interactive CLI, in the terminal `brigade open` was run in: on the agent's account, model and effort, with the route's env and args. It takes brigade's place as the same process, and it isn't a run: it has no id, lease or record and doesn't count against `max_runs`. It opens on a limited account too, when that is the one asked for or every one is limited. A custom harness can't be opened, since the roster only says how it runs a task.
+
 **Session**: the harness's own conversation id (Claude Code session, Codex thread, agy conversation). Resuming a session continues that conversation.
 
 **Follow-up**: a run that continues an earlier run's session. The session keeps the conversation and nothing else, so a follow-up asks again for the agent and account that have it (the fallback's, once a run fell back), the directory (inside the worktree, for a worktree run), write access, and the model and effort where the run chose them over the roster's. A run that is done and has a session says how: its reply has a `continue it with` command, and `--json` and the MCP tools give the same as `follow_up`, named as the `run` tool's arguments. A failed, limited or cancelled run only names its session.

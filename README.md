@@ -80,6 +80,13 @@ brigade wait "$id"
 brigade cancel "$id"
 ```
 
+To work in an agent's CLI yourself, open it. It's the harness's own interactive CLI, on the account, model and effort from the roster, and anything after `--` goes to it:
+
+```sh
+brigade open sol
+brigade open opus --account claude-work --effort high -- --resume <session>
+```
+
 Each reply ends with `[brigade]` lines saying which agent ran where, the session to continue, and for a worktree run where its changes were committed. A run that hits a usage limit says when it lifts and exits with 4. The commands take `--json` for scripts and orchestrators.
 
 A run lives only while something waits on it. A detached run that nothing waits on for 90 seconds is cancelled, and stopping a forwarder, or the session it ran in, stops its run.

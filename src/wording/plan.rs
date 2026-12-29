@@ -52,6 +52,7 @@ impl Kinded for Refusal {
             Refusal::ResumeNeedsAccount { .. } => "resume_needs_account",
             Refusal::EffortNotTaken { .. } => "effort_not_taken",
             Refusal::CantResume { .. } => "cant_resume",
+            Refusal::CantOpen { .. } => "cant_open",
             Refusal::Fallback {
                 error: FallbackError::ItSelf,
                 ..
@@ -134,6 +135,9 @@ impl Kinded for Refusal {
             }
             Refusal::CantResume { agent, harness } => {
                 format!("{agent} runs in {harness}, which can't continue a session: its harness has no resume_args")
+            }
+            Refusal::CantOpen { agent, harness } => {
+                format!("{agent} runs in {harness}, which can't be opened: the roster only says how it runs a task")
             }
             Refusal::Fallback { agent, error } => format!("{agent} {error}"),
             Refusal::UnsetVar(unset) => self::unset(unset, reader),
@@ -369,7 +373,7 @@ mod tests {
 
     #[test]
     fn a_refusal_for_an_mcp_host_names_the_tools_arguments_not_the_commands_flags() {
-        let refusals: [&dyn Kinded; 24] = [
+        let refusals: [&dyn Kinded; 25] = [
             &PlanError::InCodexSandbox,
             &PlanError::TooDeep { depth: MAX_DEPTH },
             &Refusal::NoAgent(NoAgent::Unknown {
@@ -403,6 +407,10 @@ mod tests {
                 }],
             },
             &Refusal::CantResume {
+                agent: named("reader"),
+                harness: BuiltIn::Agy.into(),
+            },
+            &Refusal::CantOpen {
                 agent: named("reader"),
                 harness: BuiltIn::Agy.into(),
             },

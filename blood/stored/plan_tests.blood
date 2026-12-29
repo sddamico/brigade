@@ -343,7 +343,7 @@ test "a route that needs an unset variable is refused with what it is to the run
     // The run keeps the models its harnesses get.
     let alone = call("lab")
     alone.fallback = .None
-    let models = roster.plan(set(own), alone)?.routes.map { planned => planned.model.clone() }
+    let models = roster.plan(set(own), alone)?.routes.map { planned => planned.resolved.model.clone() }
     assert models == ["example-model-30b", "example-model-30b"]
 }
 

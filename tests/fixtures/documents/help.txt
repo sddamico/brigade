@@ -16,6 +16,9 @@ Commands:
                   routes would take a run now. The built-in agents plus your own from your roster
                   file ($XDG_CONFIG_HOME/brigade/roster.toml, or ~/.config/brigade/roster.toml)
   run             Hand a task to a roster agent and print its reply
+  open            Open an agent's own interactive CLI in this terminal, on its account, model and
+                  effort. It isn't a run: brigade doesn't track it, count it against max_runs or
+                  stop it
   wait            Wait for a detached run and print its reply
   cancel          Stop a run and everything its harness started
   capacity        Show which accounts can take runs now: limits and when they reset, and runs going
@@ -81,6 +84,26 @@ Options:
       --detach             Start the run in the background, print its id and return. It's cancelled
                            if nobody waits on it for 90s ($BRIGADE_LEASE_SECS)
       --json               Print the result as JSON
+  -h, --help               Print help
+
+$ brigade open --help
+exit 0
+--- stdout
+Open an agent's own interactive CLI in this terminal, on its account, model and effort. It isn't a
+run: brigade doesn't track it, count it against max_runs or stop it
+
+Usage: brigade open [OPTIONS] <AGENT> [-- <ARGS>...]
+
+Arguments:
+  <AGENT>    A roster agent, e.g. sol or opus (see `brigade agents`)
+  [ARGS]...  Arguments for the CLI itself, such as a prompt, a session to resume or its permission
+             options
+
+Options:
+      --account <ACCOUNT>  Open it on this account, when more than one offers the agent; defaults to
+                           the first that isn't limited
+      --effort <EFFORT>    Reasoning effort; defaults to the agent's roster effort, or else the
+                           CLI's own default [possible values: low, medium, high, xhigh, max, ultra]
   -h, --help               Print help
 
 $ brigade wait --help

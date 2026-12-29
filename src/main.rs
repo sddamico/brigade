@@ -21,6 +21,7 @@ use crate::views::run::{CancelStatus, CancelView, RunView};
 use crate::wording::{Kinded, Reader};
 use brigade_backend::capacity::{self, RefreshFailure};
 use brigade_backend::install::{self, Change, Failed, Installed};
+use brigade_backend::interactive;
 use brigade_backend::json;
 use brigade_backend::plan::{self, RunRequest, plan};
 use brigade_backend::process::{self, Lineage, SignalTrap};
@@ -32,6 +33,7 @@ use brigade_backend::time::{DAY_SECS, SystemClock, settle_zone, system_zone};
 use brigade_backend::worker;
 use brigade_domain::access::Access;
 use brigade_domain::effort::Effort;
+use brigade_domain::plan::InteractiveRequest;
 use brigade_domain::roster::Roster;
 use brigade_domain::run_id::RunId;
 use brigade_domain::run_status::RunStatus;
@@ -70,6 +72,9 @@ enum Command {
     },
     /// Hand a task to a roster agent and print its reply
     Run(RunArgs),
+    /// Open an agent's own interactive CLI in this terminal, on its account, model and effort. It isn't a run:
+    /// brigade doesn't track it, count it against max_runs or stop it
+    Open(OpenArgs),
     /// Wait for a detached run and print its reply
     Wait {
         /// The run's id, as `brigade run --detach` or `brigade runs` printed it
@@ -125,6 +130,21 @@ enum Command {
         #[arg(value_parser = run_id)]
         run: RunId,
     },
+}
+
+#[derive(Args)]
+struct OpenArgs {
+    /// A roster agent, e.g. sol or opus (see `brigade agents`)
+    agent: String,
+    /// Open it on this account, when more than one offers the agent; defaults to the first that isn't limited
+    #[arg(long, value_name = "ACCOUNT")]
+    account: Option<String>,
+    /// Reasoning effort; defaults to the agent's roster effort, or else the CLI's own default
+    #[arg(long, value_parser = named(Effort::ALL.map(Effort::as_str), Effort::parse))]
+    effort: Option<Effort>,
+    /// Arguments for the CLI itself, such as a prompt, a session to resume or its permission options
+    #[arg(last = true)]
+    args: Vec<String>,
 }
 
 #[derive(Args)]
@@ -254,6 +274,22 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Run(args) => run(&settings, args),
+        Command::Open(OpenArgs {
+            agent,
+            account,
+            effort,
+            args,
+        }) => {
+            let roster = load_roster(&settings)?;
+            let request = InteractiveRequest {
+                agent: &agent,
+                account: account.as_deref(),
+                effort,
+            };
+            match interactive::open(&roster, &settings, &request, &args) {
+                Err(cant) => Err(message(cant)),
+            }
+        }
         Command::Mcp => {
             mcp::serve(settings)?;
             Ok(ExitCode::SUCCESS)

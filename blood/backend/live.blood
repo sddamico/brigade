@@ -135,3 +135,13 @@ pub layer LauncherOfHarness: port.Launcher needs { Environment, Native, std.sys.
         launch(worker, fault, path, argv)?
     }
 }
+
+pub layer OpenerOnMachine(settings: Settings): port.Opener needs {
+    Environment, std.sys.Clock, std.sys.Fs, std.sys.ProcSys
+} {
+    fn open(
+        roster: domain.Roster, request: domain.InteractiveRequest, args: Vec<str>,
+    ) fails { port.CantOpen } {
+        open_cli(settings, roster, request, args)?
+    }
+}

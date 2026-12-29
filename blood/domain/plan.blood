@@ -43,6 +43,8 @@ pub enum Refusal {
     /// None of the routes the run could take takes the effort asked for.
     EffortNotTaken { agent: AgentName, routes: Vec<RouteEfforts> }
     CantResume { agent: AgentName, harness: Harness }
+    /// A custom harness says how it runs a task, not how it opens.
+    CantOpen { agent: AgentName, harness: Harness }
     Fallback { agent: AgentName, error: FallbackError }
     UnsetVar(UnsetRoute)
     /// The call gives an option whose value says nothing.
@@ -95,9 +97,9 @@ pub enum NamedBy {
 @derive(Eq)
 pub struct PlannedRoute {
     pub route: Route
-    /// The route's, with its variables expanded, so a missing one is reported before anything
-    /// starts and the run names the model its harness really gets.
-    pub model: str
+    /// The route's model, env and args, with their variables expanded, so a missing one is reported
+    /// before anything starts and the run names the model its harness really gets.
+    pub resolved: Resolved<str>
 }
 
 /// The agent of a run, and the routes the run may take, in the order it tries them.
@@ -138,6 +140,67 @@ pub fn Roster.plan_bare(r: Roster, agent: Agent, env: Env) -> Vec<PlannedRoute> 
     routes
 }
 
+/// What a call to open an agent's own interactive CLI asks for.
+@derive(Eq)
+pub struct InteractiveRequest {
+    /// As the caller typed it, like `account`.
+    pub agent: str
+    pub account: Option<str>
+    pub effort: Option<Effort>
+}
+
+/// A route whose harness can open as its own interactive CLI.
+@derive(Eq)
+pub struct InteractiveRoute {
+    pub route: Route
+    pub harness: BuiltIn
+    pub resolved: Resolved<str>
+    /// None leaves the effort to the harness's own default.
+    pub effort: Option<Effort>
+}
+
+/// The model the route's account keeps limits by.
+pub fn InteractiveRoute.limit_model(on: InteractiveRoute) -> str {
+    ModelId.parse(on.route.harness, on.resolved.model).model
+}
+
+/// The routes an agent's CLI may open on, in account order: at least one. It's refused as a run with
+/// the same options is.
+pub fn Roster.interactive_routes(
+    r: Roster, env: Env, request: InteractiveRequest,
+) -> Vec<InteractiveRoute> fails { Refusal } {
+    let plan = r.plan(env, Request {
+        agent: request.agent.clone()
+        model: .None
+        effort: request.effort
+        access: .Write
+        worktree: false
+        resume: .None
+        account: request.account.clone()
+        fallback: .None
+    })?
+    let open: Vec<InteractiveRoute> = []
+    let refused: Option<Refusal> = .None
+    for planned in plan.routes {
+        let route = planned.route
+        match route.harness {
+            .BuiltIn(harness) => open.push(InteractiveRoute {
+                route: route.clone()
+                harness
+                resolved: planned.resolved.clone()
+                effort: if request.effort is .Some(_) { request.effort } else { route.effort }
+            })
+            .Custom(_) => {
+                if refused is .None {
+                    refused = .Some(.CantOpen { agent: plan.agent.name.clone(), harness: route.harness.clone() })
+                }
+            }
+        }
+    }
+    if open.is_empty() && refused is .Some(refusal) { fail refusal.clone() }
+    open
+}
+
 priv fn says_nothing(value: Option<str>) -> bool {
     match value {
         .Some(text) => is_blank(text)
@@ -175,7 +238,7 @@ priv fn plan_route(route: Route, env: Env, role: RouteRole) -> PlannedRoute fail
             role: role.clone()
         }
     }
-    PlannedRoute { route: route.clone(), model: resolved.model.clone() }
+    PlannedRoute { route: route.clone(), resolved }
 }
 
 priv fn roster_fallback(roster: Roster, agent: Agent) -> Option<NamedFallback> {

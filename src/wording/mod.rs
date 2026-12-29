@@ -4,6 +4,7 @@
 mod accounts;
 mod capacity;
 mod events;
+mod interactive;
 mod plan;
 mod roster;
 pub mod run_id;

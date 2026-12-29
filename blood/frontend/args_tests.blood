@@ -78,7 +78,7 @@ priv fn words_of_text(text: str) -> str {
 test "every help and version entry says what help.txt does in 80 columns, and every error entry is refused" {
     provide { std.sys.Host } {
         let cases = read_help_fixture()?
-        assert cases.len() == 18
+        assert cases.len() == 19
         let checked_prints: u64 = 0
         let checked_errors: u64 = 0
         for item in cases {
@@ -95,7 +95,7 @@ test "every help and version entry says what help.txt does in 80 columns, and ev
                 checked_errors += 1
             }
         }
-        assert checked_prints == 10
+        assert checked_prints == 11
         assert checked_errors == 8
     }
 }
@@ -108,7 +108,7 @@ test "short -h, long --help, and help subcommand match clap, including runs -h v
     assert expect_misused([]) == root
     assert expect_misused(["--"]) == root
 
-    for cmd in ["agents", "run", "wait", "cancel", "capacity", "mcp", "install-agents", "__exec", "__mind"] {
+    for cmd in ["agents", "run", "open", "wait", "cancel", "capacity", "mcp", "install-agents", "__exec", "__mind"] {
         let long_text = expect_print([cmd.clone(), "--help"])
         assert expect_print([cmd.clone(), "-h"]) == long_text
         assert expect_print(["help", cmd.clone()]) == long_text
@@ -463,4 +463,18 @@ test "__launch passes every word past the path untouched without reading brigade
     assert expect_misused(["__launch", "7", "f"]).contains("<PATH>")
     assert expect_misused(["__launch", "7", "f", "p"]).contains("<NAME>")
     assert expect_misused(["__launch", "f", "f", "p", "cli"]).contains("invalid value 'f' for '<WORKER>'")
+}
+
+test "what follows -- goes to the CLI that opens, as it was given" {
+    let request = domain.InteractiveRequest { agent: "sol", account: .Some("codex"), effort: .Some(.High) }
+    let asked: Vec<str> = [
+        "open", "sol", "--account", "codex", "--effort=high", "--", "resume", "--effort", "--", "-x",
+    ]
+    assert read_args(asked)? == .Open { request, args: ["resume", "--effort", "--", "-x"] }
+    let bare = domain.InteractiveRequest { agent: "sol", account: .None, effort: .None }
+    assert read_args(["open", "sol", "--"])? == .Open { request: bare, args: [] }
+    let usage = "\n\nUsage: brigade open [OPTIONS] <AGENT> [-- <ARGS>...]\n\nFor more information, try '--help'.\n"
+    assert expect_misused(["open", "sol", "fix it"]) == "error: unexpected argument 'fix it' found$usage"
+    assert expect_misused(["open", "--", "sol"]) ==
+        "error: the following required arguments were not provided:\n  <AGENT>$usage"
 }

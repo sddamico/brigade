@@ -7,13 +7,20 @@ priv const CLAUDE_EDIT_TOOLS: str = "Edit,Write,NotebookEdit"
 /// one it has had since 2.1.339 or before.
 priv const CLAUDE_LIMIT_ERRORS: [str; 2] = ["rate_limit", "usage_limit_reached"]
 
+/// The options for a model and an effort.
+fn claude_on_model(model: str, effort: Option<domain.Effort>) -> Vec<str> {
+    let args: Vec<str> = ["--model", model.clone()]
+    if effort is .Some(e) {
+        args.push("--effort")
+        args.push(e.name())
+    }
+    args
+}
+
 /// The command line for a run. The prompt goes on stdin.
 priv fn claude_args(req: Request) -> Vec<str> {
-    let args: Vec<str> = ["-p", "--model", req.resolved.model.clone()]
-    if req.effort is .Some(effort) {
-        args.push("--effort")
-        args.push(effort.name())
-    }
+    let args: Vec<str> = ["-p"]
+    args.append_cloned(claude_on_model(req.resolved.model, req.effort))
     for flag in ["--output-format", "stream-json", "--verbose", "--dangerously-skip-permissions"] {
         args.push(flag.clone())
     }

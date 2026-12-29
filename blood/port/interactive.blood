@@ -1,0 +1,17 @@
+// An agent's own interactive CLI, as a frontend opens it.
+namespace port
+
+pub service Opener {
+    /// Becomes the CLI `request` asks for, given `args` after brigade's own. It returns only when it can't.
+    fn open(roster: domain.Roster, request: domain.InteractiveRequest, args: Vec<str>) fails { CantOpen };
+}
+
+/// Why an agent's CLI didn't open.
+@derive(std.Eq)
+pub enum CantOpen {
+    Refused(domain.Refusal),
+    /// The state of an account that decides which route it opens on.
+    Unreadable(domain.UnreadableState),
+    NotOnPath { program: str },
+    Start { program: str, error: str },
+}

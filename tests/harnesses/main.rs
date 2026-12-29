@@ -25,6 +25,7 @@ use mock::{Mock, RESETS_IN, Step, TASK, now};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -199,6 +200,8 @@ struct Case {
     /// Has the model write `written` to this file.
     write: fn(&Path) -> Step,
     asked: fn(&Value) -> Asked,
+    /// How its interactive CLI takes a first prompt.
+    prompt: &'static [&'static str],
 }
 
 fn string(value: &Value) -> String {
@@ -212,6 +215,7 @@ const CLAUDE: Case = Case {
         model: string(&request["model"]),
         effort: string(&request["output_config"]["effort"]),
     },
+    prompt: &[TASK],
 };
 
 const CODEX: Case = Case {
@@ -224,6 +228,7 @@ const CODEX: Case = Case {
         model: string(&request["model"]),
         effort: string(&request["reasoning"]["effort"]),
     },
+    prompt: &[TASK],
 };
 
 const AGY: Case = Case {
@@ -233,6 +238,7 @@ const AGY: Case = Case {
         model: string(&request["model"]),
         effort: string(&request["generationConfig"]["thinkingConfig"]["thinkingLevel"]),
     },
+    prompt: &["-i", TASK],
 };
 
 fn replies_and_resumes(case: &Case) {
@@ -280,6 +286,96 @@ fn reports_a_refused_request(case: &Case) {
     assert!(error.contains("the mock refused this"), "{run:#}");
 }
 
+/// Runs its arguments in a terminal of their own until its stdin ends, and
+/// then prints what they showed. Codex asks the terminal where its cursor is.
+const TERMINAL: &str = r#"
+import fcntl, os, pty, select, signal, struct, sys, termios
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+shown = b""
+while True:
+    ready = select.select([terminal, 0], [], [])[0]
+    if 0 in ready:
+        break
+    try:
+        new = os.read(terminal, 65536)
+    except OSError:
+        break
+    if not new:
+        break
+    shown += new
+    if b"\x1b[6n" in new:
+        os.write(terminal, b"\x1b[1;1R")
+os.kill(pid, signal.SIGKILL)
+os.waitpid(pid, 0)
+sys.stdout.buffer.write(shown)
+"#;
+
+fn opens_its_own_cli(case: &Case) {
+    let sandbox = Sandbox::new(vec![Step::Say("an answer")]);
+    // What each asks about a new home or directory before anything else.
+    let work = sandbox.work();
+    let trusted = json!({
+        "hasCompletedOnboarding": true,
+        "projects": { work.to_str().unwrap(): { "hasTrustDialogAccepted": true } },
+    });
+    fs::write(sandbox.root.join(".claude.json"), trusted.to_string()).unwrap();
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(sandbox.root.join(".codex/config.toml"))
+        .unwrap();
+    writeln!(config, "[projects.\"{}\"]\ntrust_level = \"trusted\"", work.display()).unwrap();
+    fs::write(
+        sandbox.root.join(".gemini/antigravity-cli/settings.json"),
+        json!({ "modelProvider": "gemini", "trustedWorkspaces": [work] }).to_string(),
+    )
+    .unwrap();
+
+    fs::create_dir_all(sandbox.root.join(".gemini/antigravity-cli/cache")).unwrap();
+    fs::write(
+        sandbox.root.join(".gemini/antigravity-cli/cache/onboarding.json"),
+        json!({ "onboardingComplete": true, "consumerOnboardingComplete": true }).to_string(),
+    )
+    .unwrap();
+
+    let mut opened = sandbox
+        .command("brigade")
+        .env("TERM", "xterm-256color")
+        .get_envs()
+        .fold(Command::new("python3"), |mut terminal, (name, value)| {
+            terminal.env(name, value.unwrap_or_default());
+            terminal
+        })
+        .env_remove("CLAUDECODE")
+        .current_dir(&work)
+        .args(["-c", TERMINAL])
+        .arg(sandbox.root.join("bin/brigade"))
+        .args(["open", case.agent, "--effort", "low", "--"])
+        .args(case.prompt)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Claude Code asks for more than the task, such as a name for the session,
+    // and picks the effort of that itself.
+    let asked = || {
+        let requests = sandbox.mock.requests();
+        requests.iter().any(|request| {
+            let Asked { model, effort } = (case.asked)(request);
+            request.to_string().contains(TASK) && model.contains(case.agent) && effort == "low"
+        })
+    };
+    let deadline = Instant::now() + TIMEOUT;
+    while !asked() && Instant::now() < deadline && opened.try_wait().unwrap().is_none() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(opened.stdin.take());
+    let output = opened.wait_with_output().unwrap();
+    assert!(asked(), "it never asked its model for the task: {}", text(&output));
+}
+
 /// What a harness's limit tells brigade.
 struct LimitFacts {
     /// It holds back every agent on the account, not just the run's model.
@@ -310,6 +406,12 @@ macro_rules! harness_tests {
             #[ignore = "runs the real CLI"]
             fn replies_and_resumes() {
                 super::replies_and_resumes(&$case);
+            }
+
+            #[test]
+            #[ignore = "runs the real CLI"]
+            fn opens_its_own_cli() {
+                super::opens_its_own_cli(&$case);
             }
 
             #[test]

@@ -725,6 +725,7 @@ fn help_and_usage_errors() {
     for command in [
         "agents",
         "run",
+        "open",
         "wait",
         "cancel",
         "capacity",

@@ -49,7 +49,7 @@ allow domain
 allow stored
 allow port
 # The frontends' own services hold what an MCP session knows while it lasts.
-allow frontend port.Accounts port.Caller port.Clock port.Events port.Installer port.Launcher port.Runs \
+allow frontend port.Accounts port.Caller port.Clock port.Events port.Installer port.Launcher port.Opener port.Runs \
   port.Worker std.sys.Stdio std.tasks.Tasks Client Client.OnStdio Held Held.InMemory Host Host.AsHeard \
   LimitEvents LimitEvents.OfAccounts
 allow plugin std.sys.Env std.sys.Fs std.sys.Stdio

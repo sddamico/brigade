@@ -67,7 +67,7 @@ pub fn RunRoute.of(planned: PlannedRoute, account: Account) -> RunRoute {
         account: account.name.clone()
         max_runs: account.max_runs
         harness: route.harness.clone()
-        model: planned.model.clone()
+        model: planned.resolved.model.clone()
         effort: route.effort
         efforts: route.efforts.clone()
         env: route.env.clone()

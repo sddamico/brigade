@@ -11,6 +11,7 @@ pub mod events;
 #[cfg(test)]
 mod fixtures;
 pub mod install;
+pub mod interactive;
 pub mod invocation;
 pub mod json;
 pub mod lock;

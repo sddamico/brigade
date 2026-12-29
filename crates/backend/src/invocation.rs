@@ -82,6 +82,18 @@ pub fn build(req: Request, run_dir: &Path) -> Invocation {
     }
 }
 
+/// The arguments that open a harness as its own interactive CLI on a route.
+/// The route's own come first: one of them may take every word up to the next
+/// option, and would take the caller's prompt for its own if it came last.
+pub(crate) fn interactive_args(harness: BuiltIn, resolved: &Resolved, effort: Option<Effort>) -> Vec<String> {
+    let on_route = match harness {
+        BuiltIn::Claude => claude::on_model(&resolved.model, effort),
+        BuiltIn::Codex => codex::on_model(&resolved.model, effort),
+        BuiltIn::Agy => agy::on_model(&resolved.model, effort),
+    };
+    resolved.args.iter().cloned().chain(on_route).collect()
+}
+
 /// Briefs often give paths in the user's checkout, and an agent that follows
 /// them changes the checkout instead of its worktree.
 fn worktree_note(worktree: &Worktree) -> String {

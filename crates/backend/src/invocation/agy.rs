@@ -3,18 +3,25 @@
 use super::{HarnessLimit, LimitScope, Output, ParseFailure, Read, Reply, Request, session_id, strings};
 use crate::json;
 use brigade_domain::access::Access;
+use brigade_domain::effort::Effort;
 use serde_json::Value;
 
 const READ_ONLY_SETTINGS: &str = r#"{"permissions":{"deny":["write_file(*)","edit_file(*)"]}}"#;
+
+/// The options for a model and an effort.
+pub(super) fn on_model(model: &str, effort: Option<Effort>) -> Vec<String> {
+    let mut args = strings(&["--model", model]);
+    if let Some(effort) = effort {
+        args.extend(strings(&["--effort", effort.as_str()]));
+    }
+    args
+}
 
 /// The command line for a run, with the prompt in it: agy has no stdin prompt,
 /// and a bare `-p <prompt>` is rejected when the prompt starts with a dash.
 pub(super) fn args(req: &Request, prompt: &str) -> Vec<String> {
     let mut args = vec![format!("--print={prompt}")];
-    args.extend(strings(&["--model", &req.resolved.model]));
-    if let Some(effort) = req.effort {
-        args.extend(strings(&["--effort", effort.as_str()]));
-    }
+    args.extend(on_model(&req.resolved.model, req.effort));
     args.extend(strings(&["--output-format", "json", "--dangerously-skip-permissions"]));
     if req.access == Access::ReadOnly {
         args.extend(strings(&["--settings", READ_ONLY_SETTINGS]));

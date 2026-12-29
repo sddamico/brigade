@@ -8,14 +8,21 @@ priv const AGY_LIMIT_SIGNS: [str; 3] = [
     "RESOURCE_EXHAUSTED", "Resource has been exhausted", "exhausted your quota"
 ]
 
+/// The options for a model and an effort.
+fn agy_on_model(model: str, effort: Option<domain.Effort>) -> Vec<str> {
+    let args: Vec<str> = ["--model", model.clone()]
+    if effort is .Some(e) {
+        args.push("--effort")
+        args.push(e.name())
+    }
+    args
+}
+
 /// The command line for a run, with the prompt in it: agy has no stdin prompt, and a bare
 /// `-p <prompt>` is rejected when the prompt starts with a dash.
 priv fn agy_args(req: Request, prompt: str) -> Vec<str> {
-    let args: Vec<str> = ["--print=$prompt", "--model", req.resolved.model.clone()]
-    if req.effort is .Some(effort) {
-        args.push("--effort")
-        args.push(effort.name())
-    }
+    let args: Vec<str> = ["--print=$prompt"]
+    args.append_cloned(agy_on_model(req.resolved.model, req.effort))
     for flag in ["--output-format", "json", "--dangerously-skip-permissions"] {
         args.push(flag.clone())
     }

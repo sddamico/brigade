@@ -234,3 +234,23 @@ pub fn failure(error: domain.RunError, reader: Reader) -> str {
 pub layer CommandLineWording: port.Wording {
     fn unchanged(error: port.ChangeError) -> str { error.message(.CommandLine) }
 }
+
+impl Kinded for port.CantOpen {
+    fn kind(x: port.CantOpen) -> str {
+        match x {
+            .Refused(refusal) => refusal.kind()
+            .Unreadable(unreadable) => unreadable.kind()
+            .NotOnPath { .. } => "not_on_path"
+            .Start { .. } => "cant_start"
+        }
+    }
+
+    fn message(x: port.CantOpen, reader: Reader) -> str {
+        match x {
+            .Refused(refusal) => refusal.message(reader)
+            .Unreadable(unreadable) => unreadable.message(reader)
+            .NotOnPath { program } => "`$program` isn't on PATH"
+            .Start { program, error } => "can't start `$program`: $error"
+        }
+    }
+}

@@ -9,7 +9,7 @@ const EXIT_NOT_LAUNCHED: u8 = 127
 
 /// What the commands use.
 pub bundle CommandServices = {
-    ToolServices, port.Caller, port.Installer, port.Worker, std.tasks.Tasks
+    ToolServices, port.Caller, port.Installer, port.Opener, port.Worker, std.tasks.Tasks
 }
 
 /// Does what `command` asks and gives its exit status, if that takes nothing of brigade's own: no
@@ -54,6 +54,7 @@ fn dispatch(command: Command) -> u8 needs { CommandServices } fails { Failed } {
         .Print(text) => print(text)?
         .Agents { refresh, json } => return print_agents(refresh, json)?
         .Run(asked) => return run_agent(asked)?
+        .Open { request, args } => open_agent(request, args)?
         .Wait { run, timeout, json } => return wait_for_run(run, timeout, json)?
         .Cancel { run, json } => return cancel_run(run, json)?
         .Capacity { clear: .Some(account), json, .. } => clear_account(account, json)?
@@ -153,6 +154,14 @@ fn print_runs(
 ) needs { port.Clock, port.Runs, std.sys.Stdio } fails { Failed } {
     let runs = port.Runs.listed(status) catch { e => fail failed(e) }
     if json { print_json(runs_view(runs))? } else { print(runs_text(runs, status, port.Clock.now()))? }
+}
+
+/// It returns only when it can't become the agent's CLI.
+fn open_agent(
+    request: domain.InteractiveRequest, args: Vec<str>,
+) needs { port.Accounts, port.Opener, std.sys.Stdio } fails { Failed } {
+    let roster = read_roster()?
+    port.Opener.open(roster, request, args) catch { e => fail failed(e) }
 }
 
 fn install_agents() needs { port.Accounts, port.Installer, std.sys.Stdio } fails { Failed } {

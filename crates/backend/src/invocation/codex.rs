@@ -7,15 +7,23 @@ use super::{
 use crate::json;
 use crate::time::{local_epoch, next_local};
 use brigade_domain::access::Access;
+use brigade_domain::effort::Effort;
 use std::path::Path;
+
+/// The options for a model and an effort.
+pub(super) fn on_model(model: &str, effort: Option<Effort>) -> Vec<String> {
+    let mut args = strings(&["-m", model]);
+    if let Some(effort) = effort {
+        args.extend(["-c".to_string(), format!("model_reasoning_effort={effort}")]);
+    }
+    args
+}
 
 /// The command line for a run, which writes its final message to
 /// `last_message`. The prompt goes on stdin.
 pub(super) fn args(req: &Request, last_message: &Path) -> Vec<String> {
-    let mut args = strings(&["exec", "-m", &req.resolved.model]);
-    if let Some(effort) = req.effort {
-        args.extend(["-c".to_string(), format!("model_reasoning_effort={effort}")]);
-    }
+    let mut args = strings(&["exec"]);
+    args.extend(on_model(&req.resolved.model, req.effort));
     args.extend(strings(&[
         "-C",
         &req.cwd.to_string_lossy(),

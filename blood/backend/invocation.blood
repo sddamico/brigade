@@ -77,6 +77,19 @@ pub fn build(req: Request, run_dir: str) -> Invocation {
     }
 }
 
+/// The arguments that open a harness as its own interactive CLI on a route. The route's own come first:
+/// one of them may take every word up to the next option, and would take the caller's prompt for its own
+/// if it came last.
+fn interactive_args(on: domain.InteractiveRoute) -> Vec<str> {
+    let args = on.resolved.args.clone()
+    args.append_cloned(match on.harness {
+        .Claude => claude_on_model(on.resolved.model, on.effort)
+        .Codex => codex_on_model(on.resolved.model, on.effort)
+        .Agy => agy_on_model(on.resolved.model, on.effort)
+    })
+    args
+}
+
 /// Briefs often give paths in the user's checkout, and an agent that follows them changes the
 /// checkout instead of its worktree.
 priv fn worktree_note(worktree: domain.Worktree) -> str {

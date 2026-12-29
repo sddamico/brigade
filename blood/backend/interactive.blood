@@ -1,0 +1,41 @@
+// Opening an agent's harness as its own interactive CLI, for a person to work in: on the agent's route,
+// and otherwise as if they had started it. It isn't a run, so it has no record, lease or slot.
+namespace backend
+
+/// Becomes the CLI `request` asks for, given `args` after brigade's own, so whoever started this process
+/// has the CLI itself for a child. It returns only when it can't.
+fn open_cli(
+    settings: Settings, roster: domain.Roster, request: domain.InteractiveRequest, args: Vec<str>,
+) needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.CantOpen } {
+    let routes = roster.interactive_routes(settings.env, request) catch { e => fail port.CantOpen.Refused(e) }
+    let on = first_unlimited(settings, routes) catch { e => fail port.CantOpen.Unreadable(e) }
+    let program = on.route.harness.program()
+    let env = Environment.variables().with(on.resolved.env).assignments()
+    let argv: Vec<str> = [program.clone()]
+    argv.append_cloned(interactive_args(on))
+    argv.append_cloned(args)
+    let path = program_file(program, env, ".") catch { e => fail cant_open(program, e) }
+    let _ = std.sys.ProcSys.execve(path, argv, env) catch {
+        std.os.Errno { code } => fail cant_open(program, std.sys.io_of(code, path))
+    }
+}
+
+fn cant_open(program: str, e: std.sys.IoError) -> port.CantOpen {
+    if e.kind == .NotFound { return .NotOnPath { program: program.clone() } }
+    .Start { program: program.clone(), error: port.in_words(e) }
+}
+
+/// The first route no limit holds back, or the first of all when one holds back each. A person may still
+/// want a limited agent's CLI, as to read a session, so a limit decides only between routes. A full
+/// account doesn't: its `max_runs` is for runs.
+fn first_unlimited(
+    settings: Settings, routes: Vec<domain.InteractiveRoute>,
+) -> domain.InteractiveRoute needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
+    if routes.len() == 1 { return routes[0].clone() }
+    let at = now()
+    for on in routes {
+        let state = load_account(settings, on.route.account)?
+        if state.holding(on.limit_model(), .None, at, { id => is_run_going(settings, id) }) is .None { return on.clone() }
+    }
+    routes[0].clone()
+}

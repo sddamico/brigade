@@ -3,11 +3,11 @@
 
 use crate::access::Access;
 use crate::effort::Effort;
-use crate::harness::Harness;
+use crate::harness::{self, BuiltIn, Harness};
 use crate::names::{AccountName, AgentName};
 use crate::prelude::*;
 use crate::roster::{Agent, FallbackError, NoAccount, NoAgent, Roster, Route, Routes, TurnOff};
-use crate::vars::{Env, UnsetVar, is_blank};
+use crate::vars::{Env, Resolved, UnsetVar, is_blank};
 use alloc::vec;
 
 /// The options of a call that decide which routes its run may take, or that
@@ -57,6 +57,11 @@ pub enum Refusal {
         routes: Vec<RouteEfforts>,
     },
     CantResume {
+        agent: AgentName,
+        harness: Harness,
+    },
+    /// A custom harness says how it runs a task, not how it opens.
+    CantOpen {
         agent: AgentName,
         harness: Harness,
     },
@@ -129,10 +134,10 @@ pub enum NamedBy {
 #[derive(Debug, PartialEq)]
 pub struct PlannedRoute<'a> {
     pub route: &'a Route,
-    /// The route's, with its variables expanded, so a missing one is reported
-    /// before anything starts and the run names the model its harness really
-    /// gets.
-    pub model: String,
+    /// The route's model, env and args, with their variables expanded, so a
+    /// missing one is reported before anything starts and the run names the
+    /// model its harness really gets.
+    pub resolved: Resolved,
 }
 
 impl<'a> PlannedRoute<'a> {
@@ -143,10 +148,7 @@ impl<'a> PlannedRoute<'a> {
             var,
             role,
         })?;
-        Ok(PlannedRoute {
-            route,
-            model: resolved.model,
-        })
+        Ok(PlannedRoute { route, resolved })
     }
 }
 
@@ -186,6 +188,76 @@ pub fn routes<'a>(
         asked_fallback(roster, agent, request)
     })?;
     Ok((agent, routes))
+}
+
+/// What a call to open an agent's own interactive CLI asks for.
+pub struct InteractiveRequest<'a> {
+    /// As the caller typed it, like `account`.
+    pub agent: &'a str,
+    pub account: Option<&'a str>,
+    pub effort: Option<Effort>,
+}
+
+/// A route whose harness can open as its own interactive CLI.
+#[derive(Debug, PartialEq)]
+pub struct InteractiveRoute<'a> {
+    pub route: &'a Route,
+    pub harness: BuiltIn,
+    pub resolved: Resolved,
+    /// None leaves the effort to the harness's own default.
+    pub effort: Option<Effort>,
+}
+
+impl InteractiveRoute<'_> {
+    /// The model the route's account keeps limits by.
+    pub fn limit_model(&self) -> &str {
+        harness::model_id(&self.route.harness, &self.resolved.model).model
+    }
+}
+
+/// The routes an agent's CLI may open on, in account order: at least one. It's
+/// refused as a run with the same options is.
+pub fn interactive_routes<'a>(
+    roster: &'a Roster,
+    env: &Env,
+    request: &InteractiveRequest<'_>,
+) -> Result<Vec<InteractiveRoute<'a>>, Refusal> {
+    let InteractiveRequest { agent, account, effort } = *request;
+    let (agent, planned) = routes(
+        roster,
+        env,
+        &Request {
+            agent,
+            model: None,
+            effort,
+            access: Access::Write,
+            worktree: false,
+            resume: None,
+            account,
+            fallback: &FallbackChoice::None,
+        },
+    )?;
+    let headless = |route: &Route| Refusal::CantOpen {
+        agent: agent.name.clone(),
+        harness: route.harness.clone(),
+    };
+    let mut refused = None;
+    let mut open = Vec::new();
+    for PlannedRoute { route, resolved } in planned {
+        match route.harness {
+            Harness::BuiltIn(harness) => open.push(InteractiveRoute {
+                route,
+                harness,
+                resolved,
+                effort: effort.or(route.effort),
+            }),
+            Harness::Custom(_) => refused = refused.or_else(|| Some(headless(route))),
+        }
+    }
+    match refused {
+        Some(refusal) if open.is_empty() => Err(refusal),
+        Some(_) | None => Ok(open),
+    }
 }
 
 /// The routes a run of `agent`, one of the roster's, tries when the call gives

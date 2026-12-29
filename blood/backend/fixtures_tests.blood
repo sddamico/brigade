@@ -49,7 +49,7 @@ fn neon() -> domain.RunRoute {
     let agent = roster.find_agent("neon") catch { _ => assert false }
     let route = agent.routes.first
     let .Some(account) = roster.account(route.account) else { assert false }
-    domain.RunRoute.of(domain.PlannedRoute { model: route.model.clone(), route }, account)
+    domain.RunRoute.of(domain.PlannedRoute { resolved: domain.Resolved { model: route.model.clone(), env: [], args: [] }, route }, account)
 }
 
 /// A read-only run `id` on `routes`, that hasn't run yet.

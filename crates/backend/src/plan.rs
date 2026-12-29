@@ -122,9 +122,9 @@ pub fn plan(roster: &Roster, settings: &Settings, request: RunRequest) -> Result
 
 /// The route as the run keeps it. Only its model's variables are expanded, so
 /// a credential its env or args take from one is never written to run.json.
-fn stored(roster: &Roster, PlannedRoute { route, model }: PlannedRoute<'_>) -> StoredRoute {
+fn stored(roster: &Roster, PlannedRoute { route, resolved }: PlannedRoute<'_>) -> StoredRoute {
     StoredRoute {
-        model,
+        model: resolved.model,
         ..StoredRoute::from((route, roster.account_of(route)))
     }
 }

@@ -1,14 +1,21 @@
 // How Codex runs, and how its JSON events are read.
 namespace backend
 
+/// The options for a model and an effort.
+fn codex_on_model(model: str, effort: Option<domain.Effort>) -> Vec<str> {
+    let args: Vec<str> = ["-m", model.clone()]
+    if effort is .Some(e) {
+        args.push("-c")
+        args.push("model_reasoning_effort=${e.name()}")
+    }
+    args
+}
+
 /// The command line for a run, which writes its final message to `last_message`. The prompt goes on
 /// stdin.
 priv fn codex_args(req: Request, last_message: str) -> Vec<str> {
-    let args: Vec<str> = ["exec", "-m", req.resolved.model.clone()]
-    if req.effort is .Some(effort) {
-        args.push("-c")
-        args.push("model_reasoning_effort=${effort.name()}")
-    }
+    let args: Vec<str> = ["exec"]
+    args.append_cloned(codex_on_model(req.resolved.model, req.effort))
     for item in ["-C", req.cwd.clone(), "--skip-git-repo-check", "--json", "-o", last_message.clone()] {
         args.push(item.clone())
     }

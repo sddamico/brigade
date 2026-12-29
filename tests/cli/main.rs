@@ -39,6 +39,7 @@ mod install;
 mod leases;
 mod limits;
 mod mcp;
+mod open;
 mod results;
 mod roster;
 mod runs;

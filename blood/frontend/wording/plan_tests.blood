@@ -97,6 +97,7 @@ test "a refusal for an MCP host names the tool's arguments, not the command's fl
         doesnt_offer(["work"], .None)
         .ResumeNeedsAccount { agent: reader.clone(), accounts: [account_named("work"), account_named("home")] }
         .CantResume { agent: reader.clone(), harness: .BuiltIn(.Agy) }
+        .CantOpen { agent: reader.clone(), harness: .BuiltIn(.Agy) }
         .Fallback { agent: reader, error: .ItSelf }
         unset_route(.First)
         unset_route(.Later { first_account: account_named("first") })

@@ -8,6 +8,8 @@ pub enum Command {
     Print(str),
     Agents { refresh: bool, json: bool },
     Run(RunCommand),
+    /// `args` are for the CLI that opens.
+    Open { request: domain.InteractiveRequest, args: Vec<str> },
     Wait { run: domain.RunId, timeout: Option<u64>, json: bool },
     Cancel { run: domain.RunId, json: bool },
     Capacity { clear: Option<str>, refresh: bool, json: bool },
@@ -50,13 +52,17 @@ priv const ROOT_USAGE: str = "Usage: brigade <COMMAND>"
 priv const TRY_HELP: str = "For more information, try '--help'."
 
 @derive(Copy, std.Eq)
-priv enum CommandKind { Agents, Run, Wait, Cancel, Capacity, Runs, Mcp, InstallAgents, Execute, Mind }
+priv enum CommandKind { Agents, Run, Open, Wait, Cancel, Capacity, Runs, Mcp, InstallAgents, Execute, Mind }
 
 @derive(Copy, std.Eq)
 priv enum ValueKind { Flag, Text, NonEmpty, U64, Effort, RunStatus }
 
 @derive(Copy, std.Eq)
-priv enum PositionalKind { None, RunId, AgentAndTask }
+priv enum PositionalKind {
+    None, RunId, AgentAndTask,
+    /// An agent, and what it's given after `--`.
+    AgentAndRest,
+}
 
 priv struct OptionSpec {
     name: str,
@@ -129,6 +135,15 @@ priv fn command_specs() -> Vec<CommandSpec> {
                 flag_spec("json")
             ]
             positionals: .AgentAndTask
+        }
+        CommandSpec {
+            kind: .Open
+            name: "open"
+            usage: "Usage: brigade open [OPTIONS] <AGENT> [-- <ARGS>...]"
+            short_help: OPEN_HELP.clone()
+            long_help: OPEN_HELP.clone()
+            options: [value_spec("account", "<ACCOUNT>", .Text), value_spec("effort", "<EFFORT>", .Effort)]
+            positionals: .AgentAndRest
         }
         CommandSpec {
             kind: .Wait
@@ -316,6 +331,10 @@ priv fn parse_command(spec: CommandSpec, rest: Vec<str>) -> Command fails { Misu
             continue
         }
         if tok == "--" {
+            if spec.positionals == .AgentAndRest {
+                pos_task = rest.slice(i, rest.len())
+                break
+            }
             positional_only = true
             continue
         }
@@ -420,6 +439,10 @@ priv fn take_positional(
             }
             pos_run = .Some(id)
         }
+        .AgentAndRest => {
+            if pos_agent.is_some() { fail usage_error("unexpected argument '$tok' found", spec.usage) }
+            pos_agent = .Some(tok.clone())
+        }
         .AgentAndTask => {
             if pos_agent.is_none() {
                 pos_agent = .Some(tok.clone())
@@ -484,6 +507,17 @@ priv fn build_command(
                 json: flag_set(spec, vals, "json")
                 task: pos_task.clone()
             })
+        }
+        .Open => {
+            let .Some(agent) = pos_agent else { fail missing_required("<AGENT>", spec.usage) }
+            .Open {
+                request: domain.InteractiveRequest {
+                    agent: agent.clone()
+                    account: text_opt(spec, vals, "account")
+                    effort: effort_opt(spec, vals, "effort")
+                }
+                args: pos_task.clone()
+            }
         }
         .Wait => {
             let .Some(run) = pos_run else { fail missing_required("<RUN>", spec.usage) }

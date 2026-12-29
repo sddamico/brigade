@@ -32,7 +32,7 @@ fn run_of(
 ) -> RunDir needs { std.sys.Clock, std.sys.Fs } fails { FileFault, domain.NoAgent } {
     let route = roster.find_agent(agent)?.routes.first
     let .Some(account) = roster.account(route.account) else { assert false }
-    let planned = domain.PlannedRoute { model: route.model.clone(), route: route.clone() }
+    let planned = domain.PlannedRoute { resolved: domain.Resolved { model: route.model.clone(), env: [], args: [] }, route: route.clone() }
     waiting_run_on(settings, [domain.RunRoute.of(planned, account)])?.1.clone()
 }
 

@@ -7,17 +7,25 @@ use super::{
 use crate::json;
 use crate::time::{local_date, local_epoch, next_local};
 use brigade_domain::access::Access;
+use brigade_domain::effort::Effort;
 use brigade_domain::limits::UsageStatus;
 use serde_json::Value;
 
 const EDIT_TOOLS: &str = "Edit,Write,NotebookEdit";
 
-/// The command line for a run. The prompt goes on stdin.
-pub(super) fn args(req: &Request) -> Vec<String> {
-    let mut args = strings(&["-p", "--model", &req.resolved.model]);
-    if let Some(effort) = req.effort {
+/// The options for a model and an effort.
+pub(super) fn on_model(model: &str, effort: Option<Effort>) -> Vec<String> {
+    let mut args = strings(&["--model", model]);
+    if let Some(effort) = effort {
         args.extend(strings(&["--effort", effort.as_str()]));
     }
+    args
+}
+
+/// The command line for a run. The prompt goes on stdin.
+pub(super) fn args(req: &Request) -> Vec<String> {
+    let mut args = strings(&["-p"]);
+    args.extend(on_model(&req.resolved.model, req.effort));
     args.extend(strings(&[
         "--output-format",
         "stream-json",

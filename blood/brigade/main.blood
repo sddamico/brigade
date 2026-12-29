@@ -24,7 +24,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
         }
         provide {
             backend.RunsOnDisk(settings), backend.WorkerOfRun(settings), backend.AccountsOnDisk(settings)
-            backend.EventsOnDisk(settings), backend.InstallerOnDisk(settings), frontend.McpSession
+            backend.EventsOnDisk(settings), backend.InstallerOnDisk(settings)
+            backend.OpenerOnMachine(settings), frontend.McpSession
         } { frontend.run(command) }
     }
 }
