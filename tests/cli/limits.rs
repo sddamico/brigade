@@ -1370,11 +1370,14 @@ fn an_interrupted_refresh_stops_what_it_started_and_changes_nothing() {
         let pids = [await_pid(&harness), await_pid(&started)];
         unsafe { libc::kill(refresh.id() as i32, signal) };
         let output = refresh.wait_with_output().unwrap();
-        let left: Vec<i32> = pids.into_iter().filter(|pid| is_alive(*pid)).collect();
-        for pid in &left {
-            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        // One that's killed is there until the system has reaped it.
+        let gone = eventually(|| !pids.into_iter().any(is_alive));
+        if !gone {
+            for pid in pids {
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
         }
-        assert!(left.is_empty(), "{command} left them running after signal {signal}");
+        assert!(gone, "{command} left them running after signal {signal}");
         assert_eq!(output.status.code(), Some(code), "{command}: {}", stderr(&output));
         assert_eq!((stdout(&output), stderr(&output)), Default::default());
         assert_eq!(json_of(&sandbox.brigade(&["capacity", "--json"])), read);
