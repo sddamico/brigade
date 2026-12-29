@@ -298,15 +298,17 @@ pub enum Ended<T> {
     /// It exited without that line, having printed this.
     Exited { success: bool, stdout: str, stderr: str },
     TimedOut,
+    /// Its caller said to stop.
+    Stopped,
 }
 
-/// Runs `command` until it exits, prints a line on stdout that `answer` makes something of, or
-/// `timeout` nanoseconds run out. Whichever it is, everything it started is killed then, in sessions
+/// Runs `command` until it exits, prints a line on stdout that `answer` makes something of, `timeout`
+/// nanoseconds run out or `stopped` says so. Whichever it is, everything it started is killed then, in sessions
 /// of their own too. Two things get past that: a session begun less than `RELIST` before the program
 /// exits, and any session of its own when the processes can't be listed. The program gets `input` on its stdin,
 /// which stays open while it runs. It fails when the program can't start.
 pub fn run_until<T>(
-    command: std.sys.Command, input: Option<str>, answer: str -> Option<T>, timeout: u64,
+    command: std.sys.Command, input: Option<str>, answer: str -> Option<T>, timeout: u64, stopped: || -> bool,
 ) -> Ended<T> needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
     let started = std.sys.Clock.now()
     let deadline = started.saturating_add(timeout)
@@ -326,6 +328,7 @@ pub fn run_until<T>(
     let printed = Printed { lines: "", rest: std.bytes.Bytes.new() }
     let found: Option<T> = .None
     let exited = false
+    let stopping = false
     while true {
         let read = try child.read_stdout_within(mut printed.rest, EXIT_POLL.ns.to_u64())
         // Its stdout can be closed while it runs on.
@@ -338,6 +341,10 @@ pub fn run_until<T>(
         }
         let now = std.sys.Clock.now()
         if now >= deadline { break }
+        if stopped() {
+            stopping = true
+            break
+        }
         if now - listed_at >= RELIST {
             tree = tree.relisted(root) ?? tree
             listed_at = std.sys.Clock.now()
@@ -349,6 +356,7 @@ pub fn run_until<T>(
     left.signal(std.sys.SIGKILL)
     if !exited {
         std.sys.IoChild.abort(move child)
+        if stopping { return .Stopped }
         return if found is .Some(told) { .Answered(told) } else { .TimedOut }
     }
     let success = (try child.try_wait()).ok() is .Some(.Some(.Code { code: 0 }))

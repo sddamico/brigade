@@ -52,12 +52,12 @@ fn failed<K: Kinded>(error: K) -> Failed { Failed { why: error.message(.CommandL
 fn dispatch(command: Command) -> u8 needs { CommandServices } fails { Failed } {
     match command {
         .Print(text) => print(text)?
-        .Agents { refresh, json } => print_agents(refresh, json)?
+        .Agents { refresh, json } => return print_agents(refresh, json)?
         .Run(asked) => return run_agent(asked)?
         .Wait { run, timeout, json } => return wait_for_run(run, timeout, json)?
         .Cancel { run, json } => return cancel_run(run, json)?
         .Capacity { clear: .Some(account), json, .. } => clear_account(account, json)?
-        .Capacity { clear: .None, refresh, json } => print_capacity(refresh, json)?
+        .Capacity { clear: .None, refresh, json } => return print_capacity(refresh, json)?
         .Runs { state, json } => print_runs(state, json)?
         .Prune => {
             let warnings: Vec<port.Warning> = []
@@ -86,22 +86,58 @@ fn say_failures(failures: Vec<port.RefreshFailure>) needs { std.sys.Stdio } {
     for failure in failures { say("brigade: ${failure.message(.CommandLine)}\n") }
 }
 
-priv fn print_agents(refresh: bool, json: bool) needs { port.Accounts, port.Clock, std.sys.Stdio } fails { Failed } {
-    let roster = read_roster()?
-    let failures = if refresh { port.Accounts.refresh(roster) } else { [] }
-    let agents = port.Accounts.agents(roster) catch { e => fail failed(e) }
-    if json { return print_json(agents_view(agents, failures, roster, .CommandLine))? }
-    say_failures(failures)
-    print(agents_text(agents, port.Clock.now()))?
+/// How a refresh ended.
+priv enum Refresh {
+    /// With what it couldn't read.
+    Read(Vec<port.RefreshFailure>),
+    /// On this signal.
+    Interrupted(i32),
 }
 
-priv fn print_capacity(refresh: bool, json: bool) needs { port.Accounts, port.Clock, std.sys.Stdio } fails { Failed } {
+/// Refreshes, if `refresh` asks for it. A signal ends that once what it started is stopped: each program
+/// it runs is in a process group of its own, out of a terminal's reach.
+priv fn refreshed(
+    roster: domain.Roster, refresh: bool,
+) -> Refresh needs { port.Accounts, port.Caller } fails { Failed } {
+    if !refresh { return .Read([]) }
+    let trap = port.Caller.trap_signals() catch { e => fail untrapped(e) }
+    let failures = port.Accounts.refresh(roster, { => port.Caller.signal(mut trap).is_some() })
+    let signal = port.Caller.signal(mut trap)
+    port.Caller.release(move trap)
+    if signal is .Some(number) { return .Interrupted(number) }
+    .Read(failures ?? [])
+}
+
+priv fn print_agents(refresh: bool, json: bool) -> u8 needs { port.Accounts, port.Caller, port.Clock, std.sys.Stdio } fails { Failed } {
     let roster = read_roster()?
-    let failures = if refresh { port.Accounts.refresh(roster) } else { [] }
+    let failures = match refreshed(roster, refresh)? {
+        .Read(failures) => failures
+        .Interrupted(signal) => return status_of_signal(signal)
+    }
+    let agents = port.Accounts.agents(roster) catch { e => fail failed(e) }
+    if json {
+        print_json(agents_view(agents, failures, roster, .CommandLine))?
+        return 0
+    }
+    say_failures(failures)
+    print(agents_text(agents, port.Clock.now()))?
+    0
+}
+
+priv fn print_capacity(refresh: bool, json: bool) -> u8 needs { port.Accounts, port.Caller, port.Clock, std.sys.Stdio } fails { Failed } {
+    let roster = read_roster()?
+    let failures = match refreshed(roster, refresh)? {
+        .Read(failures) => failures
+        .Interrupted(signal) => return status_of_signal(signal)
+    }
     let accounts = port.Accounts.capacity(roster) catch { e => fail failed(e) }
-    if json { return print_json(capacity_view(accounts, failures, roster, .CommandLine))? }
+    if json {
+        print_json(capacity_view(accounts, failures, roster, .CommandLine))?
+        return 0
+    }
     say_failures(failures)
     print(capacity_text(accounts, port.Clock.now()))?
+    0
 }
 
 fn clear_account(account: str, json: bool) needs { port.Accounts, std.sys.Stdio } fails { Failed } {

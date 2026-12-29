@@ -256,7 +256,7 @@ pub(crate) fn read_quotas(settings: &Settings, account: &AccountName, now: u64, 
         })
         .ok()?;
     let account = roster.account(account)?;
-    usage::read(settings, &roster, account, now)?
+    usage::read(settings, &roster, account, now, &|| false)?
         .map_err(|error| log.note(&format!("couldn't read the {} account's usage: {error}", account.name)))
         .ok()
 }

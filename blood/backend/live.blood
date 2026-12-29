@@ -81,7 +81,9 @@ pub layer AccountsOnDisk(settings: Settings): port.Accounts needs { Machine, std
     fn agents(roster: domain.Roster) -> Vec<domain.ListedAgent> fails { domain.UnreadableState } {
         listed_agents(settings, roster)?
     }
-    fn refresh(roster: domain.Roster) -> Vec<port.RefreshFailure> { refresh_accounts(settings, roster) }
+    fn refresh(roster: domain.Roster, stopped: || -> bool) -> Option<Vec<port.RefreshFailure>> {
+        refresh_accounts(settings, roster, stopped)
+    }
     fn clear(roster: domain.Roster, account: str) -> port.Cleared fails { port.ClearError } {
         clear_named(settings, roster, account)?
     }

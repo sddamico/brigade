@@ -123,19 +123,26 @@ fn read_call(tool: Tool, given: wire.Node, reader: Reader) -> Call fails { ToolE
     }
 }
 
+/// What a refresh, if `refresh` asks for one, couldn't read. It's let finish even once the session closes,
+/// as a request that was read is answered.
+fn refreshed_for_host(roster: domain.Roster, refresh: bool) -> Vec<port.RefreshFailure> needs { port.Accounts } {
+    if !refresh { return [] }
+    port.Accounts.refresh(roster, { => false }) ?? []
+}
+
 fn use_tool(
     tool: Tool, given: wire.Node, reader: Reader, request: Request,
 ) -> wire.Node needs { ToolServices } fails { ToolError } {
     match read_call(tool, given, reader)? {
         .Agents { refresh } => {
             let roster = loaded_roster(reader)?
-            let failures = if refresh { port.Accounts.refresh(roster) } else { [] }
+            let failures = refreshed_for_host(roster, refresh)
             let agents = port.Accounts.agents(roster) catch { e => fail ToolError.of(e, reader) }
             agents_view(agents, failures, roster, reader)
         }
         .Capacity { refresh } => {
             let roster = loaded_roster(reader)?
-            let failures = if refresh { port.Accounts.refresh(roster) } else { [] }
+            let failures = refreshed_for_host(roster, refresh)
             let accounts = port.Accounts.capacity(roster) catch { e => fail ToolError.of(e, reader) }
             capacity_view(accounts, failures, roster, reader)
         }

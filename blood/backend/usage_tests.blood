@@ -69,7 +69,7 @@ test "a usage read that times out stops the harness's whole group" {
             let child = "$dir/child"
             let cmd = sh(r#"sleep 30 & echo $! > "$0"; wait"#)
             cmd.args.push(child.clone())
-            let read = try usage_output(cmd, .Harness("sh"), SECOND)
+            let read = try usage_output(cmd, .Harness("sh"), SECOND, { => false })
             let .Err(err) = read else { assert false }
             assert "$err" == "`sh` didn't report usage within 1s"
             assert pid_file_gone(child)
@@ -87,7 +87,7 @@ test "a usage read is over when the harness exits and leaves nothing running" {
                 let cmd = sh("echo usage; $left & echo $$! > \"$$0\"")
                 cmd.args.push(child.clone())
                 let started = std.sys.Clock.now()
-                let read = usage_output(cmd, .Harness("sh"), timeout)?
+                let read = usage_output(cmd, .Harness("sh"), timeout, { => false })?
                 assert read == "usage\n"
                 assert std.sys.Clock.now() - started < timeout
                 assert pid_file_gone(child)
@@ -109,7 +109,7 @@ test "a Codex server that gives no rate limits says why" {
             )
         ]
         for (server, timeout, why) in cases {
-            let read = try codex_rate_limits(sh(server), timeout)
+            let read = try codex_rate_limits(sh(server), timeout, { => false })
             let .Err(err) = read else { assert false }
             assert "$err" == why
         }
@@ -134,7 +134,7 @@ test "reading Codex's rate limits stops everything the app server started" {
             let child = "$dir/child"
             let server = sh(r#"sleep 30 & echo $! > "$0"; head -n 3 > /dev/null; echo '{"id":2,"result":{}}'; wait"#)
             server.args.push(child.clone())
-            let reply = codex_rate_limits(server, READ_TIMEOUT)?
+            let reply = codex_rate_limits(server, READ_TIMEOUT, { => false })?
             assert reply.in_key_order().compact() == "{}"
             assert pid_file_gone(child)
         })?
@@ -155,7 +155,7 @@ test "a models URL that answers with an error status says so" {
             while !std.sys.Fs.exists(port_file)? { pause(20) }
             let port = std.sys.Fs.read_text(port_file)?.trim()
             let url = "http://127.0.0.1:$port/v1/models"
-            let read = try listed_models(url)
+            let read = try listed_models(url, { => false })
             finish(pid)
             let .Err(err) = read else { assert false }
             let said = "$err"
@@ -210,7 +210,7 @@ test "a usage read gives up at its timeout" {
         let started = std.sys.Clock.now()
         let cmd = std.sys.command("sleep")
         cmd.args = ["60"]
-        assert (try usage_output(cmd, .Harness("sleep"), SECOND)).is_err()
+        assert (try usage_output(cmd, .Harness("sleep"), SECOND, { => false })).is_err()
         assert std.sys.Clock.now() - started < 30 * SECOND
     }
 }

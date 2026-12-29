@@ -1342,6 +1342,46 @@ fn agys_quotas_are_read_with_its_usage_command_or_in_print_mode_before_it_had_on
 }
 
 #[test]
+fn an_interrupted_refresh_stops_what_it_started_and_changes_nothing() {
+    for (command, signal, code) in [
+        ("capacity", libc::SIGINT, 130),
+        ("capacity", libc::SIGTERM, 143),
+        ("agents", libc::SIGHUP, 129),
+    ] {
+        let sandbox = Sandbox::new();
+        assert!(sandbox.brigade(&["capacity", "--refresh"]).status.success());
+        let read = json_of(&sandbox.brigade(&["capacity", "--json"]));
+        // A harness that hangs, and a command of its own.
+        let (harness, started) = (sandbox.root().join("harness"), sandbox.root().join("started"));
+        sandbox.stand_in(
+            "claude",
+            &format!(
+                "sleep {LONG_SLEEP} &\necho $! > '{}'\necho $$ > '{}'\nwait\n",
+                started.display(),
+                harness.display()
+            ),
+        );
+        let refresh = sandbox
+            .command(&[command, "--refresh"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pids = [await_pid(&harness), await_pid(&started)];
+        unsafe { libc::kill(refresh.id() as i32, signal) };
+        let output = refresh.wait_with_output().unwrap();
+        let left: Vec<i32> = pids.into_iter().filter(|pid| is_alive(*pid)).collect();
+        for pid in &left {
+            unsafe { libc::kill(*pid, libc::SIGKILL) };
+        }
+        assert!(left.is_empty(), "{command} left them running after signal {signal}");
+        assert_eq!(output.status.code(), Some(code), "{command}: {}", stderr(&output));
+        assert_eq!((stdout(&output), stderr(&output)), Default::default());
+        assert_eq!(json_of(&sandbox.brigade(&["capacity", "--json"])), read);
+    }
+}
+
+#[test]
 fn refresh_reads_quotas_and_a_used_up_one_holds_runs_back() {
     let sandbox = Sandbox::new();
     sandbox.user_roster(

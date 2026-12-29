@@ -76,6 +76,10 @@ pub enum ReadError {
     NoModels {
         url: String,
     },
+    /// Its caller said to stop.
+    Stopped {
+        asked: Asked,
+    },
 }
 
 impl fmt::Display for ReadError {
@@ -107,6 +111,7 @@ impl fmt::Display for ReadError {
             ReadError::NoCodexLimits => f.write_str("the Codex app server's reply has no rate limits"),
             ReadError::ModelsNotJson { url } => write!(f, "{url} didn't list models as JSON"),
             ReadError::NoModels { url } => write!(f, "{url} listed no models"),
+            ReadError::Stopped { asked } => write!(f, "{asked} was stopped before it answered"),
         }
     }
 }
@@ -123,12 +128,14 @@ fn readable(account: &Account) -> Option<BuiltIn> {
 /// The account's quotas as its harness reports them now, or None for an
 /// account whose harness reports none. The models they cover are named as the
 /// roster's runs on the account name them, where one is the same model. Reset
-/// times are read in the machine's zone.
+/// times are read in the machine's zone. The harness is stopped once `stopped`
+/// says so.
 pub(crate) fn read(
     settings: &Settings,
     roster: &Roster,
     account: &Account,
     now: u64,
+    stopped: &dyn Fn() -> bool,
 ) -> Option<Result<Vec<Quota>, ReadError>> {
     let harness = readable(account)?;
     let own_zone = settings
@@ -139,7 +146,7 @@ pub(crate) fn read(
         .map_err(ReadError::Unset)
         .and_then(|Resolved { env, args, .. }| {
             let env = own_zone.into_iter().chain(env).collect();
-            harness_quotas(harness, env, args, settings.local_zone.as_deref(), now)
+            harness_quotas(harness, env, args, settings.local_zone.as_deref(), now, stopped)
         });
     let model_ids = roster.model_ids(account, &settings.env);
     Some(quotas.map(|quotas| {
@@ -156,6 +163,7 @@ fn harness_quotas(
     args: Vec<String>,
     local_zone: Option<&str>,
     now: u64,
+    stopped: &dyn Fn() -> bool,
 ) -> Result<Vec<Quota>, ReadError> {
     let program = harness.name();
     let asked = Asked::Harness(program);
@@ -163,7 +171,7 @@ fn harness_quotas(
         BuiltIn::Claude => {
             let mut command = Command::new(program);
             command.args(["-p", "/usage"]).args(&args).envs(env);
-            let quotas = claude_quotas(&output(&mut command, asked, READ_TIMEOUT)?, local_zone, now);
+            let quotas = claude_quotas(&output(&mut command, asked, READ_TIMEOUT, stopped)?, local_zone, now);
             if quotas.is_empty() {
                 return Err(ReadError::NoWindows);
             }
@@ -175,6 +183,7 @@ fn harness_quotas(
                     Command::new(program).args(how).args(&args).envs(env.clone()),
                     asked.clone(),
                     READ_TIMEOUT,
+                    stopped,
                 )
             };
             let out = match read(&["usage", "--output-format", "json"]) {
@@ -190,25 +199,31 @@ fn harness_quotas(
         BuiltIn::Codex => {
             let mut server = Command::new(program);
             server.arg("app-server").args(&args).envs(env);
-            codex_quotas(&codex_rate_limits(&mut server, READ_TIMEOUT)?)
+            codex_quotas(&codex_rate_limits(&mut server, READ_TIMEOUT, stopped)?)
         }
     }
 }
 
 /// The models an OpenAI-compatible server lists at `url` (`/v1/models`), which
 /// for a local server is what it has loaded.
-pub(crate) fn served_models(account: &AccountName, url: &str, env: &Env) -> Result<Vec<String>, ReadError> {
+pub(crate) fn served_models(
+    account: &AccountName,
+    url: &str,
+    env: &Env,
+    stopped: &dyn Fn() -> bool,
+) -> Result<Vec<String>, ReadError> {
     let url = NeededBy::ModelsUrl(account.clone())
         .expand(url, env)
         .map_err(ReadError::Unset)?;
-    listed_models(url)
+    listed_models(url, stopped)
 }
 
-fn listed_models(url: String) -> Result<Vec<String>, ReadError> {
+fn listed_models(url: String, stopped: &dyn Fn() -> bool) -> Result<Vec<String>, ReadError> {
     let out = output(
         Command::new("curl").args(["--silent", "--show-error", "--fail", "--max-time", "10", &url]),
         Asked::ModelServer(url.clone()),
         READ_TIMEOUT,
+        stopped,
     )?;
     let Ok(v) = serde_json::from_str::<Value>(out.trim()) else {
         return Err(ReadError::ModelsNotJson { url });
@@ -227,8 +242,13 @@ fn listed_models(url: String) -> Result<Vec<String>, ReadError> {
 
 /// What `command` printed by the time it exited. One that failed may still
 /// have printed what it was asked for.
-fn output(command: &mut Command, asked: Asked, timeout: Duration) -> Result<String, ReadError> {
-    match run_until(command, None, |_| None::<Infallible>, timeout) {
+fn output(
+    command: &mut Command,
+    asked: Asked,
+    timeout: Duration,
+    stopped: &dyn Fn() -> bool,
+) -> Result<String, ReadError> {
+    match run_until(command, None, |_| None::<Infallible>, timeout, stopped) {
         Ok(Ended::Answered(never)) => match never {},
         Ok(Ended::Exited {
             success,
@@ -239,6 +259,7 @@ fn output(command: &mut Command, asked: Asked, timeout: Duration) -> Result<Stri
             false => Err(ReadError::Failed { asked, stderr }),
         },
         Ok(Ended::TimedOut) => Err(ReadError::TimedOut { asked, after: timeout }),
+        Ok(Ended::Stopped) => Err(ReadError::Stopped { asked }),
         Err(error) => Err(ReadError::NotStarted { asked, error }),
     }
 }
@@ -324,7 +345,7 @@ fn agy_quotas(text: &str) -> Result<Vec<Quota>, ReadError> {
 }
 
 /// Asks the Codex app server `server` starts for the account's rate limits.
-fn codex_rate_limits(server: &mut Command, timeout: Duration) -> Result<Value, ReadError> {
+fn codex_rate_limits(server: &mut Command, timeout: Duration, stopped: &dyn Fn() -> bool) -> Result<Value, ReadError> {
     let requests = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
                "params": {"clientInfo": {"name": "brigade", "version": env!("CARGO_PKG_VERSION")}}}),
@@ -338,7 +359,7 @@ fn codex_rate_limits(server: &mut Command, timeout: Duration) -> Result<Value, R
             .filter(|reply| json::at(reply, &["id"]) == 2)
     };
     let asked = Asked::Harness(BuiltIn::Codex.name());
-    match run_until(server, Some(input), reply, timeout) {
+    match run_until(server, Some(input), reply, timeout, stopped) {
         Ok(Ended::Answered(reply)) => match reply.get("result") {
             Some(result) => Ok(result.clone()),
             None => Err(ReadError::CodexRefused(json::at(&reply, &["error"]).clone())),
@@ -348,6 +369,7 @@ fn codex_rate_limits(server: &mut Command, timeout: Duration) -> Result<Value, R
             false => ReadError::Failed { asked, stderr },
         }),
         Ok(Ended::TimedOut) => Err(ReadError::TimedOut { asked, after: timeout }),
+        Ok(Ended::Stopped) => Err(ReadError::Stopped { asked }),
         Err(error) => Err(ReadError::NotStarted { asked, error }),
     }
 }
@@ -482,7 +504,7 @@ mod tests {
         let child = dir.path().join("child");
         let mut harness = Command::new("sh");
         harness.args(["-c", r#"sleep 30 & echo $! > "$0"; wait"#]).arg(&child);
-        let read = output(&mut harness, Asked::Harness("sh"), Duration::from_secs(1));
+        let read = output(&mut harness, Asked::Harness("sh"), Duration::from_secs(1), &|| false);
         assert_eq!(read.unwrap_err().to_string(), "`sh` didn't report usage within 1s");
         assert!(gone(&child), "the harness's child is still running");
     }
@@ -499,7 +521,7 @@ mod tests {
                 .args(["-c", &format!(r#"echo usage; {left} & echo $! > "$0""#)])
                 .arg(&child);
             let started = Instant::now();
-            let read = output(&mut harness, Asked::Harness("sh"), timeout);
+            let read = output(&mut harness, Asked::Harness("sh"), timeout, &|| false);
             assert_eq!(read.unwrap(), "usage\n", "{left}");
             assert!(
                 started.elapsed() < timeout,
@@ -529,7 +551,7 @@ mod tests {
                 r#"the Codex app server said: {"message":"signed out"}"#,
             ),
         ] {
-            let read = codex_rate_limits(Command::new("sh").args(["-c", server]), timeout);
+            let read = codex_rate_limits(Command::new("sh").args(["-c", server]), timeout, &|| false);
             assert_eq!(read.unwrap_err().to_string(), why, "{server}");
         }
     }
@@ -563,7 +585,10 @@ mod tests {
                 r#"sleep 30 & echo $! > "$0"; head -n 3 > /dev/null; echo '{"id":2,"result":{}}'; wait"#,
             ])
             .arg(&child);
-        assert_eq!(codex_rate_limits(&mut server, READ_TIMEOUT).unwrap(), json!({}));
+        assert_eq!(
+            codex_rate_limits(&mut server, READ_TIMEOUT, &|| false).unwrap(),
+            json!({})
+        );
         assert!(gone(&child), "the app server's child is still running");
     }
 
@@ -578,7 +603,7 @@ mod tests {
                 .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found")
                 .unwrap();
         });
-        let read = listed_models(url.clone()).unwrap_err().to_string();
+        let read = listed_models(url.clone(), &|| false).unwrap_err().to_string();
         assert!(
             read.starts_with(&format!("`curl {url}` failed: ")) && read.contains("404"),
             "{read}"
@@ -628,7 +653,8 @@ mod tests {
             output(
                 Command::new("sleep").arg("60"),
                 Asked::Harness("sleep"),
-                Duration::from_secs(1)
+                Duration::from_secs(1),
+                &|| false
             )
             .is_err()
         );

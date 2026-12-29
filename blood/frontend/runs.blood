@@ -72,16 +72,18 @@ fn run_agent(asked: RunCommand) -> u8 needs { RunServices } fails { Failed } {
     // The worker sits in a session of its own, so the foreground run passes these signals on by cancelling
     // it. Trapped before it starts, so one that comes while it starts cancels it once it has, rather than
     // killing brigade and leaving the worker unwatched.
-    let trap = port.Caller.trap_signals() catch {
-        e => fail Failed { why: "can't trap signals: ${port.in_words(e)}" }
-    }
+    let trap = port.Caller.trap_signals() catch { e => fail untrapped(e) }
     let ended = try wait_in_foreground(new, task, asked.json, mut trap)
     let signal = port.Caller.signal(mut trap)
     port.Caller.release(move trap)
     let status = ended?
-    // A shell's own convention: 128 plus the signal's number.
-    if signal is .Some(number) { (128 + number).to_u8() } else { status }
+    if signal is .Some(number) { status_of_signal(number) } else { status }
 }
+
+fn untrapped(error: std.sys.IoError) -> Failed { Failed { why: "can't trap signals: ${port.in_words(error)}" } }
+
+/// A shell's own convention: 128 plus the signal's number.
+fn status_of_signal(signal: i32) -> u8 { (128 + signal).to_u8() }
 
 fn run_request(asked: RunCommand) -> port.RunRequest needs { port.Caller } fails { Failed } {
     let fallback = fallback_choice(asked.fallback, asked.no_fallback) catch { e => fail failed(e) }

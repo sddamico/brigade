@@ -996,36 +996,34 @@ pub enum ClearOutcomeView {
     Replaced { file: PathBuf, error: String },
 }
 
-/// Every agent as it stands now, after reading every account's quotas when
-/// `refresh` asks.
+/// Every agent as it stands now, with what the refresh before it, if there was
+/// one, couldn't read.
 pub fn agents_report(
     settings: &Settings,
     roster: &Roster,
-    refresh: bool,
+    failures: Vec<RefreshFailure>,
     reader: Reader<'_>,
 ) -> Result<AgentsReport, Unreadable> {
-    let refresh_failures = refreshed(settings, roster, refresh, reader);
     let agents = capacity::agents(settings, roster, settings.now())?;
     Ok(AgentsReport {
         agents: agents.into_iter().map(AgentView::new).collect(),
-        refresh_failures,
+        refresh_failures: refresh_failures(failures, reader),
         roster_warnings: roster_warnings(roster, reader),
     })
 }
 
-/// Every account as it stands now, after reading its quotas when `refresh`
-/// asks.
+/// Every account as it stands now, with what the refresh before it, if there
+/// was one, couldn't read.
 pub fn capacity_report(
     settings: &Settings,
     roster: &Roster,
-    refresh: bool,
+    failures: Vec<RefreshFailure>,
     reader: Reader<'_>,
 ) -> Result<CapacityReport, Unreadable> {
-    let refresh_failures = refreshed(settings, roster, refresh, reader);
     let accounts = capacity::capacity(settings, roster, settings.now())?;
     Ok(CapacityReport {
         accounts: accounts.into_iter().map(AccountView::new).collect(),
-        refresh_failures,
+        refresh_failures: refresh_failures(failures, reader),
         roster_warnings: roster_warnings(roster, reader),
     })
 }
@@ -1039,16 +1037,13 @@ pub fn cleared_report(
     reader: Reader<'_>,
 ) -> Result<ClearedReport, Unreadable> {
     Ok(ClearedReport {
-        report: capacity_report(settings, roster, false, reader)?,
+        report: capacity_report(settings, roster, Vec::new(), reader)?,
         cleared: ClearedView::new(account, cleared),
     })
 }
 
-fn refreshed(settings: &Settings, roster: &Roster, refresh: bool, reader: Reader<'_>) -> Vec<RefreshFailureView> {
-    if !refresh {
-        return Vec::new();
-    }
-    capacity::refresh(settings, roster, settings.now())
+fn refresh_failures(failures: Vec<RefreshFailure>, reader: Reader<'_>) -> Vec<RefreshFailureView> {
+    failures
         .into_iter()
         .map(|failure| RefreshFailureView::new(failure, reader))
         .collect()
@@ -1130,11 +1125,11 @@ mod tests {
         .unwrap();
         let used = |quotas: &[QuotaView]| -> Vec<f64> { quotas.iter().map(|quota| quota.used).collect() };
 
-        let lab = &capacity_report(&settings, &roster, false, Reader::CommandLine)
+        let lab = &capacity_report(&settings, &roster, Vec::new(), Reader::CommandLine)
             .unwrap()
             .accounts[0];
         assert_eq!(used(&lab.quotas), [0.07, 0.9999, 1.0]);
-        let reader = &agents_report(&settings, &roster, false, Reader::CommandLine)
+        let reader = &agents_report(&settings, &roster, Vec::new(), Reader::CommandLine)
             .unwrap()
             .agents[0];
         assert_eq!(used(&reader.routes[0].quotas), [0.07, 0.9999, 1.0]);
@@ -1155,7 +1150,7 @@ mod tests {
         })
         .saved()
         .unwrap();
-        let lab = &capacity_report(&settings, &roster, false, Reader::CommandLine)
+        let lab = &capacity_report(&settings, &roster, Vec::new(), Reader::CommandLine)
             .unwrap()
             .accounts[0];
         assert_eq!(

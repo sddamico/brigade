@@ -1177,7 +1177,7 @@ mod tests {
         .saved()
         .unwrap();
         let roster = roster_file::from_toml(roster, None).unwrap();
-        let report = agents_report(&settings, &roster, false, Reader::CommandLine).unwrap();
+        let report = agents_report(&settings, &roster, Vec::new(), Reader::CommandLine).unwrap();
         agents(&report.agents, 1_000).lines().next().unwrap().to_string()
     }
 

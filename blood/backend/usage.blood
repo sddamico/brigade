@@ -16,16 +16,17 @@ priv fn readable_harness(account: domain.Account) -> Option<domain.BuiltIn> {
 
 /// The account's quotas as its harness reports them now, or None for an account whose harness
 /// reports none. The models they cover are named as the roster's runs on the account name them,
-/// where one is the same model. Reset times are read in the machine's zone.
+/// where one is the same model. Reset times are read in the machine's zone. The harness is stopped once
+/// `stopped` says so.
 pub fn read_usage(
-    settings: Settings, roster: domain.Roster, account: domain.Account, now: u64,
+    settings: Settings, roster: domain.Roster, account: domain.Account, now: u64, stopped: || -> bool,
 ) -> Option<Result<Vec<domain.Quota>, port.ReadError>> needs { Calendar, std.sys.Clock, Environment, Native, std.sys.ProcSys, std.sys.Process } {
     let harness = readable_harness(account)?
     let resolved = match try account.resolve(settings.env) {
         .Ok(r) => r
         .Err(e) => return .Some(.Err(.Unset(e)))
     }
-    let quotas = match try harness_quotas(harness, resolved.env, resolved.args, settings.local_zone, now) {
+    let quotas = match try harness_quotas(harness, resolved.env, resolved.args, settings.local_zone, now, stopped) {
         .Ok(qs) => qs
         .Err(e) => return .Some(.Err(e))
     }
@@ -46,7 +47,7 @@ priv fn command_with_env(
 }
 
 priv fn harness_quotas(
-    harness: domain.BuiltIn, env: Vec<(str, str)>, args: Vec<str>, local_zone: Option<str>, now: u64,
+    harness: domain.BuiltIn, env: Vec<(str, str)>, args: Vec<str>, local_zone: Option<str>, now: u64, stopped: || -> bool,
 ) -> Vec<domain.Quota> needs { Calendar, std.sys.Clock, Environment, Native, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
     let program = harness.name()
     let asked = port.Asked.Harness(program.clone())
@@ -55,7 +56,7 @@ priv fn harness_quotas(
             let full_args: Vec<str> = ["-p", "/usage"]
             full_args.append_cloned(args)
             let command = command_with_env(program, full_args, env)
-            let quotas = claude_quotas(usage_output(command, asked, READ_TIMEOUT)?, local_zone, now)
+            let quotas = claude_quotas(usage_output(command, asked, READ_TIMEOUT, stopped)?, local_zone, now)
             if quotas.is_empty() { fail port.ReadError.NoWindows }
             quotas
         }
@@ -63,14 +64,14 @@ priv fn harness_quotas(
             let first_args: Vec<str> = ["usage", "--output-format", "json"]
             first_args.append_cloned(args)
             let first = command_with_env(program, first_args, env)
-            let out = match try usage_output(first, asked, READ_TIMEOUT) {
+            let out = match try usage_output(first, asked, READ_TIMEOUT, stopped) {
                 // agy before 1.5.22 has no usage subcommand, only the /usage command in print mode,
                 // which prints the same.
                 .Err(.Failed { stderr, .. }) if stderr.contains("unexpected argument \"usage\"") => {
                     let fallback_args: Vec<str> = ["--print=/usage", "--output-format", "json"]
                     fallback_args.append_cloned(args)
                     let fallback = command_with_env(program, fallback_args, env)
-                    usage_output(fallback, asked, READ_TIMEOUT)?
+                    usage_output(fallback, asked, READ_TIMEOUT, stopped)?
                 }
                 .Err(e) => fail e
                 .Ok(text) => text
@@ -81,7 +82,7 @@ priv fn harness_quotas(
             let full_args: Vec<str> = ["app-server"]
             full_args.append_cloned(args)
             let server = command_with_env(program, full_args, env)
-            codex_quotas(codex_rate_limits(server, READ_TIMEOUT)?)?
+            codex_quotas(codex_rate_limits(server, READ_TIMEOUT, stopped)?)?
         }
     }
 }
@@ -89,20 +90,20 @@ priv fn harness_quotas(
 /// The models an OpenAI-compatible server lists at `url` (`/v1/models`), which for a local server
 /// is what it has loaded.
 pub fn served_models(
-    account: domain.AccountName, url: str, env: domain.Env,
+    account: domain.AccountName, url: str, env: domain.Env, stopped: || -> bool,
 ) -> Vec<str> needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
     let expanded = domain.NeededBy.ModelsUrl(account.clone()).expand(url, env) catch {
         e => fail port.ReadError.Unset(e)
     }
-    listed_models(expanded)?
+    listed_models(expanded, stopped)?
 }
 
 priv fn listed_models(
-    url: str,
+    url: str, stopped: || -> bool,
 ) -> Vec<str> needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
     let command = std.sys.command("curl")
     command.args = ["--silent", "--show-error", "--fail", "--max-time", "10", url.clone()]
-    let out = usage_output(command, .ModelServer(url.clone()), READ_TIMEOUT)?
+    let out = usage_output(command, .ModelServer(url.clone()), READ_TIMEOUT, stopped)?
     let .Some(v) = (try wire.parse_json(domain.trimmed(out))).ok() else {
         fail port.ReadError.ModelsNotJson { url: url.clone() }
     }
@@ -119,9 +120,9 @@ priv fn listed_models(
 /// What `command` printed by the time it exited. One that failed may still have printed what it was
 /// asked for.
 priv fn usage_output(
-    command: std.sys.Command, asked: port.Asked, timeout: u64,
+    command: std.sys.Command, asked: port.Asked, timeout: u64, stopped: || -> bool,
 ) -> str needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
-    let ended = run_until<u8>(command, .None, { _ => .None }, timeout) catch {
+    let ended = run_until<u8>(command, .None, { _ => .None }, timeout, stopped) catch {
         e => fail port.ReadError.NotStarted { asked: asked.clone(), error: port.in_words(e) }
     }
     match ended {
@@ -134,6 +135,7 @@ priv fn usage_output(
             }
         }
         .TimedOut => fail port.ReadError.TimedOut { asked: asked.clone(), after_secs: timeout / SECOND }
+        .Stopped => fail port.ReadError.Stopped { asked: asked.clone() }
     }
 }
 
@@ -228,14 +230,14 @@ priv fn agy_quotas(text: str) -> Vec<domain.Quota> needs { Calendar } fails { po
 
 /// Asks the Codex app server `server` starts for the account's rate limits.
 priv fn codex_rate_limits(
-    server: std.sys.Command, timeout: u64,
+    server: std.sys.Command, timeout: u64, stopped: || -> bool,
 ) -> wire.Node needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { port.ReadError } {
     let init = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"brigade\",\"version\":\"${port.VERSION}\"}}}\n"
     let initialized = "{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}\n"
     let read = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"account/rateLimits/read\"}\n"
     let input = "$init$initialized$read"
     let asked = port.Asked.Harness(domain.BuiltIn.Codex.name())
-    let ended = run_until<wire.Node>(server, .Some(input), codex_rate_limit_reply, timeout) catch {
+    let ended = run_until<wire.Node>(server, .Some(input), codex_rate_limit_reply, timeout, stopped) catch {
         e => fail port.ReadError.NotStarted { asked: asked.clone(), error: port.in_words(e) }
     }
     match ended {
@@ -254,6 +256,7 @@ priv fn codex_rate_limits(
             }
         }
         .TimedOut => fail port.ReadError.TimedOut { asked, after_secs: timeout / SECOND }
+        .Stopped => fail port.ReadError.Stopped { asked }
     }
 }
 

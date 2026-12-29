@@ -19,7 +19,7 @@ use crate::report::{EXIT_LIMITED, EXIT_STILL_RUNNING};
 use crate::views::capacity::RefreshFailureView;
 use crate::views::run::{CancelStatus, CancelView, RunView};
 use crate::wording::{Kinded, Reader};
-use brigade_backend::capacity;
+use brigade_backend::capacity::{self, RefreshFailure};
 use brigade_backend::install::{self, Change, Failed, Installed};
 use brigade_backend::json;
 use brigade_backend::plan::{self, RunRequest, plan};
@@ -238,8 +238,12 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
     match command {
         Command::Agents { refresh, json } => {
             let roster = load_roster(&settings)?;
+            let failures = match refreshed(&settings, &roster, refresh) {
+                Ok(failures) => failures,
+                Err(Interrupted { signal }) => return Ok(exit_code_of_signal(signal)),
+            };
             let report =
-                views::capacity::agents_report(&settings, &roster, refresh, Reader::CommandLine).map_err(message)?;
+                views::capacity::agents_report(&settings, &roster, failures, Reader::CommandLine).map_err(message)?;
             if json {
                 print_json(&report)?;
             } else {
@@ -301,8 +305,12 @@ fn dispatch(command: Command) -> Result<ExitCode, String> {
                 }
                 return Ok(ExitCode::SUCCESS);
             }
+            let failures = match refreshed(&settings, &roster, refresh) {
+                Ok(failures) => failures,
+                Err(Interrupted { signal }) => return Ok(exit_code_of_signal(signal)),
+            };
             let report =
-                views::capacity::capacity_report(&settings, &roster, refresh, Reader::CommandLine).map_err(message)?;
+                views::capacity::capacity_report(&settings, &roster, failures, Reader::CommandLine).map_err(message)?;
             if json {
                 print_json(&report)?;
             } else {
@@ -437,14 +445,35 @@ fn run(settings: &Settings, args: RunArgs) -> Result<ExitCode, String> {
     let run = standing(settings, &dir).map_err(message)?;
     print_standing(&run, args.json, started.elapsed().as_secs())?;
     let code = exit_code(&run.state);
-    // A shell's own convention: 128 plus the signal's number.
-    Ok(match signals.signal() {
-        None => code,
-        Some(signal) => u8::try_from(signal)
-            .ok()
-            .and_then(|signal| signal.checked_add(128))
-            .map_or(ExitCode::FAILURE, ExitCode::from),
-    })
+    Ok(signals.signal().map_or(code, exit_code_of_signal))
+}
+
+/// A shell's own convention: 128 plus the signal's number.
+fn exit_code_of_signal(signal: i32) -> ExitCode {
+    u8::try_from(signal)
+        .ok()
+        .and_then(|signal| signal.checked_add(128))
+        .map_or(ExitCode::FAILURE, ExitCode::from)
+}
+
+/// The signal that stopped a refresh.
+struct Interrupted {
+    signal: i32,
+}
+
+/// What a refresh couldn't read, if `refresh` asks for one. A signal ends it once
+/// what it started is stopped: each program it runs is in a process group of its
+/// own, out of a terminal's reach.
+fn refreshed(settings: &Settings, roster: &Roster, refresh: bool) -> Result<Vec<RefreshFailure>, Interrupted> {
+    if !refresh {
+        return Ok(Vec::new());
+    }
+    let signals = SignalTrap::install(&[libc::SIGINT, libc::SIGTERM, libc::SIGHUP]);
+    let failures = capacity::refresh(settings, roster, settings.now(), &|| signals.signal().is_some());
+    match signals.signal() {
+        Some(signal) => Err(Interrupted { signal }),
+        None => Ok(failures.unwrap_or_default()),
+    }
 }
 
 fn message(error: impl Kinded) -> String {

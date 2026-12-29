@@ -79,8 +79,15 @@ pub enum RefreshError {
 
 /// Reads every account's quotas from its harness, and the models each model
 /// server lists, all at once since each read takes a few seconds, and records
-/// them. Returns what it couldn't read or record.
-pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFailure> {
+/// them. Returns what it couldn't read or record, or None when `stopped` said to
+/// stop before it had read them all: whatever was reading is stopped then, and
+/// nothing is recorded.
+pub fn refresh(
+    settings: &Settings,
+    roster: &Roster,
+    now: u64,
+    stopped: &(dyn Fn() -> bool + Sync),
+) -> Option<Vec<RefreshFailure>> {
     let (served, quotas) = std::thread::scope(|scope| {
         let served: Vec<_> = roster
             .accounts()
@@ -88,14 +95,17 @@ pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFai
             .map(|account| {
                 scope.spawn(move || {
                     let url = account.models_url.as_deref()?;
-                    Some((account, usage::served_models(&account.name, url, &settings.env)))
+                    Some((
+                        account,
+                        usage::served_models(&account.name, url, &settings.env, stopped),
+                    ))
                 })
             })
             .collect();
         let quotas: Vec<_> = roster
             .accounts()
             .iter()
-            .map(|account| scope.spawn(move || Some((account, usage::read(settings, roster, account, now)?))))
+            .map(|account| scope.spawn(move || Some((account, usage::read(settings, roster, account, now, stopped)?))))
             .collect();
         (
             served
@@ -108,6 +118,9 @@ pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFai
                 .collect::<Vec<_>>(),
         )
     });
+    if stopped() {
+        return None;
+    }
     let record = |account: &AccountName, change: &dyn Fn(&mut AccountState)| {
         accounts::update(settings, account, change)
             .saved()
@@ -138,7 +151,7 @@ pub fn refresh(settings: &Settings, roster: &Roster, now: u64) -> Vec<RefreshFai
             });
         }
     }
-    failures
+    Some(failures)
 }
 
 /// Why `clear` changed nothing.

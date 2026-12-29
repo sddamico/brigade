@@ -13,7 +13,7 @@ use crate::views::capacity::{
 };
 use crate::views::run::{CancelStatus, CancelView, RunView};
 use crate::wording::{Kinded, Reader};
-use brigade_backend::capacity;
+use brigade_backend::capacity::{self, RefreshFailure};
 use brigade_backend::events;
 use brigade_backend::json;
 use brigade_backend::plan::{self, RunRequest};
@@ -331,12 +331,22 @@ impl Call<'_> {
         roster_file::load(&self.settings.roster_file)
     }
 
+    /// What a refresh, if the call asks for one, couldn't read. It's let finish
+    /// even once the session closes, as a request that was read is answered.
+    fn refreshed(&self, roster: &Roster, args: RefreshToolArgs) -> Vec<RefreshFailure> {
+        args.refresh
+            .then(|| capacity::refresh(self.settings, roster, self.settings.now(), &|| false))
+            .flatten()
+            .unwrap_or_default()
+    }
+
     fn agents(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host.name();
+        let roster = self.roster()?;
         let report = views::capacity::agents_report(
             self.settings,
-            &self.roster()?,
-            args.refresh,
+            &roster,
+            self.refreshed(&roster, args),
             Reader::Session { host: &host },
         )?;
         Ok(json::value(&report))
@@ -344,10 +354,11 @@ impl Call<'_> {
 
     fn capacity(&self, args: RefreshToolArgs) -> Result<Value, ToolError> {
         let host = self.host.name();
+        let roster = self.roster()?;
         let report = views::capacity::capacity_report(
             self.settings,
-            &self.roster()?,
-            args.refresh,
+            &roster,
+            self.refreshed(&roster, args),
             Reader::Session { host: &host },
         )?;
         Ok(json::value(&report))

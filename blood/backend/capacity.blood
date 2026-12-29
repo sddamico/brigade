@@ -63,15 +63,34 @@ enum Fresh {
 }
 
 /// Reads every account's quotas from its harness, and the models each model server lists, all at once
-/// since each read takes a few seconds, and records them. Returns what it couldn't read or record.
+/// since each read takes a few seconds, and records them. Returns what it couldn't read or record, or None
+/// when `stopped` said to stop before it had read them all: whatever was reading is stopped then, and
+/// nothing is recorded.
 fn refresh_accounts(
-    settings: Settings, roster: domain.Roster,
-) -> Vec<port.RefreshFailure> needs { Machine, std.tasks.Tasks } {
+    settings: Settings, roster: domain.Roster, stopped: || -> bool,
+) -> Option<Vec<port.RefreshFailure>> needs { Machine, std.tasks.Tasks } {
     let at = now()
     let reads: Vec<(domain.Account, port.Refreshed)> = []
     for account in roster.accounts() { reads.push((account.clone(), .ServedModels)) }
     for account in roster.accounts() { reads.push((account.clone(), .Usage)) }
-    let read = std.tasks.par_map(reads, { read => read_afresh(settings, roster, read.0, read.1, at) })
+    // Only this task may ask `stopped`, so the others go by what it leaves here.
+    let stopping = std.sync.Atomic.new(false)
+    let over = std.sync.WaitFlag.new()
+    let read = scope {
+        let reading = fork {
+            let read = std.tasks.par_map(reads, { read =>
+                read_afresh(settings, roster, read.0, read.1, at, { => stopping.load(.Acquire) })
+            })
+            over.notify_all()
+            read
+        }
+        while !over.wait_timeout(EXIT_POLL.ns.to_u64()) {
+            if stopped() { stopping.store(true, .Release) }
+        }
+        std.tasks.Task.join_ok(move reading)
+    }
+    std.sync.WaitFlag.close(move over)
+    if stopping.load(.Acquire) { return .None }
     let failures: Vec<port.RefreshFailure> = []
     for i in 0..reads.len() {
         let account = reads[i].0.name.clone()
@@ -80,18 +99,19 @@ fn refresh_accounts(
             failures.push(port.RefreshFailure { account, what, error })
         }
     }
-    failures
+    .Some(failures)
 }
 
 fn read_afresh(
     settings: Settings, roster: domain.Roster, account: domain.Account, what: port.Refreshed, at: u64,
+    stopped: || -> bool,
 ) -> Fresh needs { Machine } {
     match what {
         .ServedModels => match account.models_url {
-            .Some(url) => .Served(try served_models(account.name, url, settings.env))
+            .Some(url) => .Served(try served_models(account.name, url, settings.env, stopped))
             .None => .Nothing
         }
-        .Usage => match read_usage(settings, roster, account, at) {
+        .Usage => match read_usage(settings, roster, account, at, stopped) {
             .Some(quotas) => .Quotas(quotas)
             .None => .Nothing
         }

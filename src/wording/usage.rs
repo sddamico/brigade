@@ -16,7 +16,8 @@ impl Kinded for ReadError {
             | ReadError::CodexRefused(_)
             | ReadError::NoCodexLimits
             | ReadError::ModelsNotJson { .. }
-            | ReadError::NoModels { .. } => "unread",
+            | ReadError::NoModels { .. }
+            | ReadError::Stopped { .. } => "unread",
         }
     }
 
@@ -34,7 +35,8 @@ impl Kinded for ReadError {
             | ReadError::CodexRefused(_)
             | ReadError::NoCodexLimits
             | ReadError::ModelsNotJson { .. }
-            | ReadError::NoModels { .. } => self.to_string(),
+            | ReadError::NoModels { .. }
+            | ReadError::Stopped { .. } => self.to_string(),
         }
     }
 }

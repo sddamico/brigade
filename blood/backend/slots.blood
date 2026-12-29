@@ -209,7 +209,7 @@ fn read_quotas(
             return .None
         }
     }
-    match read_usage(settings, roster, roster.account(account)?, at)? {
+    match read_usage(settings, roster, roster.account(account)?, at, { => false })? {
         .Ok(quotas) => .Some(quotas)
         .Err(e) => {
             WorkerLog.note("couldn't read the $account account's usage: $e")

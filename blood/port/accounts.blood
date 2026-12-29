@@ -12,8 +12,9 @@ pub shareable service Accounts {
     /// Every agent, in roster order, with its routes in account order.
     fn agents(roster: domain.Roster) -> Vec<domain.ListedAgent> fails { domain.UnreadableState };
     /// Reads every account's quotas from its harness, and the models each model server lists, and
-    /// records them. Gives what couldn't be read or recorded.
-    fn refresh(roster: domain.Roster) -> Vec<RefreshFailure>;
+    /// records them. Gives what couldn't be read or recorded, or None when `stopped` said to stop before
+    /// it had read them all: whatever was reading is stopped then, and nothing is recorded.
+    fn refresh(roster: domain.Roster, stopped: || -> bool) -> Option<Vec<RefreshFailure>>;
     /// Forgets every limit and used-up quota on the account a caller names, one of the roster's.
     fn clear(roster: domain.Roster, account: str) -> Cleared fails { ClearError };
 }
@@ -128,6 +129,8 @@ pub enum ReadError {
     NoCodexLimits,
     ModelsNotJson { url: str },
     NoModels { url: str },
+    /// Its caller said to stop.
+    Stopped { asked: Asked },
 }
 
 impl std.Show for ReadError {
@@ -159,6 +162,7 @@ impl std.Show for ReadError {
             .NoCodexLimits => out.push("the Codex app server's reply has no rate limits")
             .ModelsNotJson { url } => out.push("$url didn't list models as JSON")
             .NoModels { url } => out.push("$url listed no models")
+            .Stopped { asked } => out.push("$asked was stopped before it answered")
         }
     }
 }

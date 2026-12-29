@@ -221,23 +221,23 @@ test "a program is stopped at the line that answers, with its stdin open until t
         // It would exit without answering if its stdin closed after the question.
         let script = r#"exec 3<&0; read question; echo noise; (read more <&3; kill $$) &
                         sleep 1; echo "$question"; wait"#
-        assert run_until(sh(script), .Some("42\n"), number, SOON)? == .Answered(42)
+        assert run_until(sh(script), .Some("42\n"), number, SOON, { => false })? == .Answered(42)
     }
 }
 
 test "an answer a program exits right after still counts" {
     provide { OnMachine } {
         for script in ["echo 7", "printf 7"] {
-            assert run_until(sh(script), .None, number, SOON)? == .Answered(7)
+            assert run_until(sh(script), .None, number, SOON, { => false })? == .Answered(7)
         }
     }
 }
 
 test "a program that exits without an answer gives all it printed" {
     provide { OnMachine } {
-        let ended = run_until(sh("echo one; echo two; echo why >&2; exit 3"), .None, nothing, SOON)?
+        let ended = run_until(sh("echo one; echo two; echo why >&2; exit 3"), .None, nothing, SOON, { => false })?
         assert ended == .Exited { success: false, stdout: "one\ntwo\n", stderr: "why\n" }
-        let long = run_until(sh("seq 1 200000; echo done >&2"), .None, nothing, SOON)?
+        let long = run_until(sh("seq 1 200000; echo done >&2"), .None, nothing, SOON, { => false })?
         let .Exited { success, stdout, stderr } = long else { assert false }
         assert success
         assert stdout.len() == 1_288_895
@@ -250,7 +250,7 @@ test "a program that says nothing runs out of time, whether or not it closed its
     provide { OnMachine } {
         for script in ["exec sleep 30", "exec >&- 2>&-; exec sleep 30"] {
             let from = std.sys.Clock.now()
-            assert run_until(sh(script), .None, nothing, SECOND)? == .TimedOut
+            assert run_until(sh(script), .None, nothing, SECOND, { => false })? == .TimedOut
             assert std.sys.Clock.now() - from < 20 * SECOND
         }
     }
@@ -258,7 +258,7 @@ test "a program that says nothing runs out of time, whether or not it closed its
 
 test "a program that can't start says so" {
     provide { OnMachine } {
-        let started = try run_until(std.sys.command("no-such-program"), .None, nothing, SECOND)
+        let started = try run_until(std.sys.command("no-such-program"), .None, nothing, SECOND, { => false })
         let .Err(e) = started else { assert false }
         assert e.kind == .NotFound
     }
@@ -269,7 +269,7 @@ test "a program is stopped with what it started in a session of its own" {
         let program = std.sys.command("python3")
         program.args.push("-c")
         program.args.push("import os, time\nif os.fork() == 0:\n    os.setsid()\n    print(os.getpid(), flush=True)\ntime.sleep(60)")
-        let .Answered(away) = run_until(program, .None, number, SOON)? else { assert false }
+        let .Answered(away) = run_until(program, .None, number, SOON, { => false })? else { assert false }
         assert wait_until_gone(away.to_i32())
     }
 }

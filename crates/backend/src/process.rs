@@ -239,10 +239,12 @@ pub(crate) enum Ended<T> {
         stderr: String,
     },
     TimedOut,
+    /// Its caller said to stop.
+    Stopped,
 }
 
 /// Runs `command` until it exits, prints a line on stdout that `answer` makes
-/// something of, or `timeout` runs out. Whichever it is, everything it started
+/// something of, `timeout` runs out or `stopped` says so. Whichever it is, everything it started
 /// is killed then, in sessions of their own too. Two things get past that: a
 /// session begun less than `RELIST` before the program exits, and any session
 /// of its own when `ps` can't be read. The program gets `input` on its stdin,
@@ -252,11 +254,13 @@ pub(crate) fn run_until<T>(
     input: Option<String>,
     answer: impl Fn(&str) -> Option<T>,
     timeout: Duration,
+    stopped: &dyn Fn() -> bool,
 ) -> io::Result<Ended<T>> {
     enum End<T> {
         Answered(T),
         Exited,
         TimedOut,
+        Stopped,
     }
 
     let started = Instant::now();
@@ -305,6 +309,9 @@ pub(crate) fn run_until<T>(
         if left().is_zero() {
             break End::TimedOut;
         }
+        if stopped() {
+            break End::Stopped;
+        }
         if listed_at.elapsed() >= RELIST {
             tree = tree.relisted(root).unwrap_or(tree);
             listed_at = Instant::now();
@@ -321,6 +328,7 @@ pub(crate) fn run_until<T>(
     match end {
         End::Answered(answer) => Ok(Ended::Answered(answer)),
         End::TimedOut => Ok(Ended::TimedOut),
+        End::Stopped => Ok(Ended::Stopped),
         End::Exited => {
             let (Some(rest), Some(stderr)) = (rest_of(&stdout, left), rest_of(&stderr, left)) else {
                 return Ok(Ended::TimedOut);
@@ -736,7 +744,14 @@ mod tests {
         let script = "exec 3<&0; read question; echo noise; (read more <&3; kill $$) &
                       sleep 1; echo \"to $question\"; wait";
         let answer = |line: &str| line.trim_end().strip_prefix("to ").map(str::to_string);
-        let ended = run_until(&mut sh(script), Some("ping\n".into()), answer, Duration::from_secs(60)).unwrap();
+        let ended = run_until(
+            &mut sh(script),
+            Some("ping\n".into()),
+            answer,
+            Duration::from_secs(60),
+            &|| false,
+        )
+        .unwrap();
         assert!(
             matches!(&ended, Ended::Answered(answer) if answer == "ping"),
             "{ended:?}"
@@ -747,7 +762,7 @@ mod tests {
     fn an_answer_a_program_exits_right_after_still_counts() {
         let answer = |line: &str| line.trim_end().parse::<u32>().ok();
         for script in ["echo 7", "printf 7"] {
-            let ended = run_until(&mut sh(script), None, answer, Duration::from_secs(60)).unwrap();
+            let ended = run_until(&mut sh(script), None, answer, Duration::from_secs(60), &|| false).unwrap();
             assert!(matches!(ended, Ended::Answered(7)), "{script}: {ended:?}");
         }
     }
@@ -755,7 +770,7 @@ mod tests {
     #[test]
     fn a_program_that_exits_without_an_answer_gives_all_it_printed() {
         let mut program = sh("echo one; echo two; echo why >&2; exit 3");
-        let ended = run_until(&mut program, None, |_| None::<()>, Duration::from_secs(60)).unwrap();
+        let ended = run_until(&mut program, None, |_| None::<()>, Duration::from_secs(60), &|| false).unwrap();
         let Ended::Exited {
             success,
             stdout,
@@ -778,7 +793,7 @@ mod tests {
             "import os, time\nif os.fork() == 0:\n    os.setsid()\n    print(os.getpid(), flush=True)\ntime.sleep(60)",
         ]);
         let away = |line: &str| line.trim_end().parse::<i32>().ok();
-        let ended = run_until(&mut program, None, away, Duration::from_secs(60)).unwrap();
+        let ended = run_until(&mut program, None, away, Duration::from_secs(60), &|| false).unwrap();
         let Ended::Answered(away) = ended else {
             panic!("{ended:?}");
         };
