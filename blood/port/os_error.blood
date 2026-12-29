@@ -34,6 +34,7 @@ fn code_of(kind: std.sys.IoKind) -> Option<i32> {
     match kind {
         .NotFound => .Some(std.os.ENOENT)
         .Denied => .Some(std.os.EACCES)
+        .NotPermitted => .Some(std.os.EPERM)
         .Exists => .Some(std.os.EEXIST)
         .NotDir => .Some(std.os.ENOTDIR)
         .IsDir => .Some(std.os.EISDIR)

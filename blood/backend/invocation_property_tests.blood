@@ -617,7 +617,10 @@ test "a template expands to what its author wrote with each variable's value" (s
 
 test "a route's model is never blank" (seed: u64, mut t: std.Tape) {
     let template = if t.bool() { draw_tpl_value(mut t) } else { tpl_written(draw_tpl_parts(mut t)) }
-    t.assume(!domain.is_blank(template))
+    if domain.is_blank(template) {
+        t.reject()
+        return
+    }
     let vars = draw_tpl_vars(mut t)
     let agent = domain.AgentName.parse("reader") catch { _ => assert false }
     let account = domain.AccountName.parse("lab") catch { _ => assert false }

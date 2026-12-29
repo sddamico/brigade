@@ -341,7 +341,7 @@ priv fn commit_worktree(
     match try commit_changes(worktree, message) {
         .Ok(now) if now == worktree.base => .Unchanged
         .Ok(now) => .Committed { commit: domain.short_sha(now) }
-        .Err(error) => .Uncommitted { error: error.why }
+        .Err(error) => .Uncommitted { error: error.why.clone() }
     }
 }
 
@@ -455,7 +455,7 @@ priv fn reclaim_branch(
     match current {
         .Some(name) if worktree.started_on != .Some(name.clone()) || !diverged.is_empty() => {
             let made = match began {
-                .Some(began) => (try made_since(began, name, worktree)).ok() == .Some(true)
+                .Some(at) => (try made_since(at, name, worktree)).ok() == .Some(true)
                 .None => false
             }
             .Some(domain.AgentBranch { name, made, diverged })

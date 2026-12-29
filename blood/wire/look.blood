@@ -51,8 +51,8 @@ pub fn Node.table_at(node: Node, path: [str]) -> Option<std.BTreeMap<str, Node>>
 /// its own.
 pub fn Node.in_key_order(node: Node) -> Node {
     match node.value {
-        .List { items } => Node.list(items, Node.in_key_order)
-        .Table { entries } => Node.map(by_key(entries), Node.in_key_order)
+        .List { items } => Node.list(items, { item => item.in_key_order() })
+        .Table { entries } => Node.map(by_key(entries), { value => value.in_key_order() })
         _ => node.clone()
     }
 }

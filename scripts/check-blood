@@ -25,7 +25,7 @@ wait $!
 needs() {
   local map bundles bundle
   map=$(blood map --sig --all --in "$1")
-  bundles=$(sed -nE 's/^ *(pub )?bundle ([A-Za-z]+)$/\2/p' <<< "$map")
+  bundles=$(sed -nE "s/^ *(pub )?bundle $1\.([A-Za-z]+)\$/\\2/p" <<< "$map")
   {
     grep -oE 'needs \{[^}]*\}' <<< "$map" || true
     for bundle in $bundles; do blood show "$1.$bundle" | sed 's/^ *[0-9]* | *//' | tr '\n' ' ' | grep -oE '= \{[^}]*\}'; done

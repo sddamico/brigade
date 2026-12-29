@@ -268,8 +268,8 @@ fn waited_on(last: Vec<domain.Held>, route: u64) -> domain.WaitedOn {
 fn why_left(held: domain.Held) -> domain.Why {
     match held {
         .Full { .. } => .Full
-        .Limited(limit) => .Limited(limit.cause)
-        .TurnedOff(turn_off) => .TurnedOff { by: turn_off.by, origin: turn_off.origin }
+        .Limited(limit) => .Limited(limit.cause.clone())
+        .TurnedOff(turn_off) => .TurnedOff { by: turn_off.by, origin: turn_off.origin.clone() }
     }
 }
 

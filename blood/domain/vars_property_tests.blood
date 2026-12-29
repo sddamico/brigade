@@ -84,7 +84,10 @@ test "a template expands to what its author wrote with each variable's value" (s
 test "a route's model is never blank" (seed: u64, mut t: std.Tape) {
     let template = if t.bool() { draw_value(mut t) } else { template_of(draw_parts(mut t)) }
     // The roster refuses a model that's blank as written.
-    t.assume(!is_blank(template))
+    if is_blank(template) {
+        t.reject()
+        return
+    }
     let vars = draw_vars(mut t)
     t.show("template", template)
     let route: NeededBy = .Route { agent: agent_named("reader"), account: account_named("lab") }

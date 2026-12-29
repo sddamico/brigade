@@ -249,7 +249,7 @@ fn not_started(e: CantStart, invocation: Invocation) -> domain.RunError {
     match e {
         .NoCwd => .CwdGone { cwd: invocation.cwd.clone() }
         .NotOnPath => .NotOnPath { program }
-        .Refused(fault) => .CantStart { program, error: fault.why }
+        .Refused(fault) => .CantStart { program, error: fault.why.clone() }
     }
 }
 

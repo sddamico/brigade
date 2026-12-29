@@ -69,7 +69,7 @@ fn put_window(mut record: wire.Record, window: domain.Window) {
 }
 
 fn window_in(record: wire.Node) -> domain.Window fails { wire.Misfit } {
-    record.or("window", .Unnamed, read_window)?
+    record.or("window", domain.Window.Unnamed, read_window)?
 }
 
 fn read_window(node: wire.Node) -> domain.Window fails { wire.Misfit } {

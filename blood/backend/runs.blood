@@ -766,7 +766,7 @@ pub fn prune_runs(
             }
             ended.push(finished(found.run, outcome))
         }
-        if found.run.worktree is .Some(worktree) { worktrees.push(worktree.path) }
+        if found.run.worktree is .Some(worktree) { worktrees.push(worktree.path.clone()) }
     }
     // A worker can record its outcome and die before logging it, and then nobody else may have.
     runs_finished(settings.event_store(), ended) catch { e => warnings.push(.RunsUnlogged(e)) }
