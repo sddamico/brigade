@@ -1,0 +1,89 @@
+// What brigade is doing when it's killed.
+namespace crash_suite
+
+@derive(Copy, std.Eq)
+enum Scenario {
+    /// A run starting in a worktree of its own.
+    Start,
+    /// A worker that probes a limit, hits it again, falls back to another agent and commits what that one
+    /// wrote.
+    Work,
+    /// The parent of a worker whose harness kills it, leaving a process behind. Only a binary that gives a
+    /// worker a minder has one.
+    Mind,
+    /// Whoever finds a run whose worker was killed.
+    Reap,
+    /// A prune of two runs that finished: one changed nothing, one did.
+    Prune,
+}
+
+/// The subcommand whose process is crashed; a run's worker is `__exec`.
+fn Scenario.process(s: Scenario) -> str {
+    match s {
+        .Start => "run"
+        .Work => "__exec"
+        .Mind => "__mind"
+        .Reap => "wait"
+        .Prune => "runs"
+    }
+}
+
+fn Scenario.prepare(s: Scenario, box: sandbox.Sandbox) needs { sandbox.Machine } fails { std.sys.IoError } {
+    match s {
+        .Start => {}
+        .Work => {
+            let since = sandbox.now() - 3600
+            box.edit_account("codex", { mut state =>
+                state.limit = .Some(domain.Limit {
+                    since
+                    last_hit: since
+                    message: "out of usage"
+                    reset: .Backoff { retry_at: since + 1800, secs: 1800, probe: .None }
+                })
+            })?
+        }
+        .Mind => {
+            // A reaper needs the harness's pid too.
+            box.stand_in("agy", """
+            sleep 60 > /dev/null 2>&1 &
+            until cat '${box.state()}/runs'/*/harness.pid; do sleep 0.02; done > /dev/null 2>&1
+            kill -9 $$PPID
+            sleep 60
+            """)?
+        }
+        .Reap => {
+            let _ = started("astra", box).with("FAKE_SLEEP", "60").prints()?
+            let run = recorded_runs(box)?[0].clone()
+            let noted = if box.minder(run)? is .Some(_) { "harness.pid" } else { "tree.json" }
+            assert sandbox.eventually({ =>
+                std.sys.Fs.exists("${box.run_dir(run)}/$noted")? && std.sys.Fs.exists("${box.root}/calls/codex/sleep")?
+            })?
+            // The worker leads their group, or its minder does.
+            sandbox.send_group(sandbox.await_pid("${box.run_dir(run)}/pid"), std.sys.SIGKILL)
+        }
+        .Prune => {
+            for wrote in ["", "new.txt"] {
+                let run = box.brigade(["run", "--write", "--worktree", "astra", "job"])
+                let _ = run.with("FAKE_WRITE", wrote).prints()?
+            }
+        }
+    }
+}
+
+/// The command that is, or starts, the process to crash.
+fn Scenario.command(
+    s: Scenario, box: sandbox.Sandbox,
+) -> sandbox.Call needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    match s {
+        .Start => started("astra", box)
+        .Work => started("sol", box).with("FAKE_LIMIT", "codex").with("FAKE_WRITE", "new.txt")
+        .Mind => started("helium", box)
+        .Reap => box.brigade(["wait", recorded_runs(box)?[0].clone()])
+        .Prune => box.brigade(["runs", "--prune"])
+    }
+}
+
+/// The start of a run of `agent` that goes on by itself, in a worktree of its own.
+fn started(agent: str, box: sandbox.Sandbox) -> sandbox.Call needs { std.sys.Env } {
+    box.brigade(["run", "--detach", "--write", "--worktree", agent.clone(), "job"])
+}

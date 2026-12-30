@@ -19,7 +19,7 @@ pub struct Sandbox {
 }
 
 /// Does `check` in a sandbox of its own.
-pub fn in_sandbox<R>(check: Sandbox -> R fails E) -> R needs { Machine } fails { std.os.Errno, std.sys.IoError, E } {
+pub fn in_sandbox<R>(check: |Sandbox| -> R from {} fails E) -> R needs { Machine } fails { std.os.Errno, std.sys.IoError, E } {
     let dir = std.r#test.TempDir.with_prefix("brigade")?
     defer std.r#test.TempDir.close_quiet(move dir)
     let root = dir.path()

@@ -1,0 +1,172 @@
+// Kills brigade before each thing it does to the world, then judges what's left by the commands a user would
+// run next. `shim.c` does the killing, in the binary as it ships. The steps come from a trace of the scenario
+// running untouched, so a write added to brigade is covered without a word here.
+namespace crash_suite
+
+/// Most of a case is waiting on brigade's polls, so more run at once than there are cores.
+const AT_ONCE: u64 = 12
+
+/// What one crash left: the steps up to it, and what was wrong with what the next commands made of it.
+struct Case {
+    steps: Vec<str>,
+    problems: Vec<str>,
+}
+
+/// Runs a scenario whose process has something happen to it at the step `at`.
+fn run_case(
+    scenario: Scenario, at: u64, how: str,
+) -> Case needs { sandbox.Machine } fails { std.Malformed, std.os.Errno, std.sys.IoError } {
+    let .Some(shim) = std.sys.Env.var("CRASH_SHIM") else {
+        return sandbox.fail_with("scripts/blood-suite builds the shim and names it in $$CRASH_SHIM")
+    }
+    in_crash_box({ box =>
+        scenario.prepare(box)?
+        let trace = "${box.root}/trace"
+        let _ = scenario.command(box)?
+            .with("LD_PRELOAD", shim)
+            .with("CRASH_IN", scenario.process())
+            .with("CRASH_AT", "$at")
+            .with("CRASH_HOW", how)
+            .with("CRASH_TRACE", trace)
+            .output()?
+        let problems = judged(box)?
+        let steps = if std.sys.Fs.exists(trace)? { std.sys.Fs.read_text(trace)?.lines() } else { [] }
+        Case { steps, problems }
+    })?
+}
+
+/// Which steps of a scenario to crash it at.
+@derive(Copy, std.Eq)
+enum Picked {
+    Every,
+    /// Those a kill before can leave something at that the one before it couldn't. The next command sees
+    /// none of a file on its way to its name, and the directories are there from the first run on.
+    ThatMatter,
+    /// Those that change a file, rather than do something to a process.
+    OnFiles,
+}
+
+fn Picked.has(p: Picked, step: str) -> bool {
+    let words = step.split(" ")
+    let on = words[2]
+    match p {
+        .Every => true
+        .ThatMatter => match words[1] {
+            "mkdir" => false
+            "open" => !on.ends_with(".tmp") && !on.ends_with(".lock")
+            "write" => !on.ends_with(".tmp")
+            _ => true
+        }
+        .OnFiles => match words[1] {
+            "spawn" => false
+            "fork" => false
+            "kill" => false
+            "killpg" => false
+            _ => true
+        }
+    }
+}
+
+/// What doing `how` at `step` left wrong, if anything. A task can't read the environment, so this is given it.
+fn what_went_wrong(
+    env: std.sys.EnvMap, scenario: Scenario, how: str, step: str, picked: Picked,
+) -> Option<str> needs {
+    std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.ProcSys, std.sys.Process
+} {
+    let .Some(at) = (try std.text.parse_u64(step.split(" ")[0])).ok() else { return .Some("no number: $step") }
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        let case = run_case(scenario, at, how) catch {
+            std.sys.IoError { kind, path, .. } => return .Some("$how at step $step: $kind, $path")
+            std.Malformed { .. } => return .Some("$how at step $step: a file that isn't text")
+            std.os.Errno { code } => return .Some("$how at step $step: error $code")
+        }
+        if case.problems.is_empty() { return .None }
+        // Runs come in no set order, so this may be another step than the trace had there.
+        for there in case.steps {
+            if there.starts_with("$at ") && picked.has(there) {
+                return .Some("$how at step $there: ${std.text.join(case.problems, "; ")}")
+            }
+        }
+        .None
+    }
+}
+
+/// Does `how` at each step of the scenario that `picked` takes, and refuses what any of them left wrong.
+fn crash_at_each_step(
+    scenario: Scenario, how: str, picked: Picked,
+) needs { sandbox.Machine, std.tasks.Tasks } fails { std.Malformed, std.os.Errno, std.sys.IoError } {
+    let untouched = run_case(scenario, 0, how)?
+    if !untouched.problems.is_empty() { return sandbox.fail_with("with nothing crashed: ${untouched.problems}") }
+    let steps = untouched.steps.filter { step => picked.has(step) }
+    // Or the shim saw brigade do nothing: is it preloaded?
+    assert !steps.is_empty()
+    let env = std.sys.Env.snapshot()
+    let failed = std.tasks.for_n_bounded(steps.len(), AT_ONCE, { i => what_went_wrong(env, scenario, how, steps[i], picked) })
+    let wrong: Vec<str> = []
+    for failure in failed { if failure is .Some(why) { wrong.push(why.clone()) } }
+    if !wrong.is_empty() { sandbox.fail_with("${wrong.len()} steps:\n${std.text.join(wrong, "\n")}") }
+}
+
+/// Whether the binary under test gives a worker a minder.
+fn has_minders() -> bool needs { sandbox.Machine } fails { std.os.Errno, std.sys.IoError } {
+    in_crash_box({ box =>
+        let _ = box.brigade(["run", "--detach", "astra", "job"]).with("FAKE_SLEEP", "60").prints()?
+        box.minder(recorded_runs(box)?[0])? is .Some(_)
+    })?
+}
+
+@target(os: "linux")
+test "a run killed as it starts leaves nothing going or behind" {
+    provide { sandbox.OnMachine, std.tasks.PoolTasks } { crash_at_each_step(.Start, "kill", .ThatMatter)? }
+}
+
+@target(os: "linux")
+test "a worker killed at any step loses no outcome event or work" {
+    provide { sandbox.OnMachine, std.tasks.PoolTasks } {
+        // Or the worker doesn't probe the limit it's given.
+        in_crash_box({ box =>
+            Scenario.Work.prepare(box)?
+            let .Some(given) = box.account("codex")?.limit else { assert false }
+            let _ = Scenario.Work.command(box)?.prints()?
+            await_no_worker(box)?
+            let .Some(hit_again) = box.account("codex")?.limit else { assert false }
+            assert hit_again.since == given.since
+        })?
+        crash_at_each_step(.Work, "kill", .ThatMatter)?
+    }
+}
+
+@target(os: "linux")
+test "a minder killed at any step leaves a run that ends with nothing going" {
+    provide { sandbox.OnMachine, std.tasks.PoolTasks } {
+        if has_minders()? { crash_at_each_step(.Mind, "kill", .ThatMatter)? }
+    }
+}
+
+@target(os: "linux")
+test "a reaper killed at any step leaves a run the next one can reap" {
+    provide { sandbox.OnMachine, std.tasks.PoolTasks } { crash_at_each_step(.Reap, "kill", .ThatMatter)? }
+}
+
+@target(os: "linux")
+test "a prune killed at any step changes no run's outcome" {
+    provide { sandbox.OnMachine, std.tasks.PoolTasks } { crash_at_each_step(.Prune, "kill", .ThatMatter)? }
+}
+
+/// Every step, those nothing can see among them, and each change to a file failing as on a full disk too.
+/// Worth running after a change to how runs start, end or are pruned. A git or `ps` that can't start is left
+/// out: a prune then leaves a worktree behind, and a reaper says it couldn't stop what the harness left
+/// running.
+@target(os: "linux")
+@tag("slow")
+@timeout(ms: 1_200_000)
+test "every step of every scenario" {
+    provide { sandbox.OnMachine, std.tasks.PoolTasks } {
+        let scenarios: Vec<Scenario> = [.Start, .Work, .Reap, .Prune]
+        if has_minders()? { scenarios.push(.Mind) }
+        for scenario in scenarios {
+            crash_at_each_step(scenario, "kill", .Every)?
+            for how in ["fail", "torn"] { crash_at_each_step(scenario, how, .OnFiles)? }
+        }
+    }
+}
