@@ -6,6 +6,8 @@ pub struct Call {
     pub args: Vec<str>,
     pub cwd: str,
     stdin: std.sys.StdinMode,
+    /// The file its stderr goes to while it's going, if not to whoever reads its output.
+    log: Option<str>,
     env: std.BTreeMap<str, str>,
 }
 
@@ -28,7 +30,7 @@ pub fn Sandbox.program(s: Sandbox, program: str, args: Vec<str>) -> Call needs {
         ("FAKE_LOG", "${s.root}/calls")
         ("FAKE_FIXTURES", "${s.repo}/tests/fixtures")
     ] { env.insert(name.clone(), value.clone()) }
-    Call { program: program.clone(), args: args.clone(), cwd: s.work.clone(), stdin: .Null, env }
+    Call { program: program.clone(), args: args.clone(), cwd: s.work.clone(), stdin: .Null, log: .None, env }
 }
 
 /// brigade, as a user would start it.
@@ -43,6 +45,20 @@ pub fn Call.with(move call: Call, name: str, value: str) -> Call {
 /// The call with each of `env` set too.
 pub fn Call.with_all(move call: Call, env: Vec<(str, str)>) -> Call {
     for (name, value) in env { call.env.insert(name.clone(), value.clone()) }
+    call
+}
+
+/// Has what it says on stderr go to the file `path`, for a test to read while it's going.
+pub fn Call.logging_to(move call: Call, path: str) -> Call {
+    call.log = .Some(path.clone())
+    call
+}
+
+/// Only those of the call's variables that `keep` picks by name.
+pub fn Call.with_only(move call: Call, keep: str -> bool) -> Call {
+    let env: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for (name, value) in call.env.entries_cloned() { if keep(name) { env.insert(name.clone(), value.clone()) } }
+    call.env = env
     call
 }
 

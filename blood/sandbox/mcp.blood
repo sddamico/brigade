@@ -50,6 +50,8 @@ fn Mcp.stop(move mcp: Mcp) needs { std.sys.Process } {
 /// The server, for what isn't a message.
 pub fn Mcp.pid(mcp: Mcp) -> i32 { mcp.server.pid() }
 
+pub fn Mcp.is_going(mut mcp: Mcp) -> bool fails { std.sys.IoError } { mcp.server.is_going()? }
+
 /// Closes the server's stdin, as a host does when its session ends, and gives what came of it.
 pub fn Mcp.close(mut mcp: Mcp) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     mcp.server.close_stdin()
@@ -106,6 +108,20 @@ pub fn Mcp.call(
     mut mcp: Mcp, tool: str, arguments: str,
 ) -> Told needs { std.sys.Clock } fails { std.sys.IoError } {
     told(mcp.request("tools/call", "{\"name\": \"$tool\", \"arguments\": $arguments}")?)
+}
+
+/// What `tool` gives for `arguments`, which it has to be able to do.
+pub fn Mcp.gives(mut mcp: Mcp, tool: str, arguments: str) -> wire.Node needs { std.sys.Clock } fails { std.sys.IoError } {
+    let told = mcp.call(tool, arguments)?
+    if told.is_error { return fail_with("$tool: ${told.result.compact()}") }
+    told.result.clone()
+}
+
+/// The error `tool` gives for `arguments`, which it has to refuse.
+pub fn Mcp.refuses(mut mcp: Mcp, tool: str, arguments: str) -> wire.Node needs { std.sys.Clock } fails { std.sys.IoError } {
+    let told = mcp.call(tool, arguments)?
+    if !told.is_error { return fail_with("$tool didn't refuse: ${told.result.compact()}") }
+    json(at(told.result, "error"))
 }
 
 pub fn told(reply: wire.Node) -> Told {

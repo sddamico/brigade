@@ -19,3 +19,11 @@ pub fn Sandbox.edit_account(
     std.sys.Fs.make_dir_all("${s.state()}/accounts")?
     std.sys.write_text(path, stored.write_account(state))?
 }
+
+/// The roster brigade has without a user's.
+pub fn built_in_roster() -> domain.Roster {
+    let .Some(roster) = (try stored.read_roster(stored.BUILT_IN_ROSTER, .None)).ok() else {
+        return fail_with("the built-in roster can't be read")
+    }
+    roster
+}

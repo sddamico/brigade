@@ -30,6 +30,8 @@ pub linear struct Going {
     priv child: std.sys.IoChild,
     /// What it printed that nobody has asked for yet.
     priv unread: std.bytes.Bytes,
+    /// Whether what it says on stderr comes here, and not to a file.
+    priv has_stderr: bool,
 }
 
 /// Starts the call and does `check` while it's going. What's left of it at the end is killed.
@@ -42,14 +44,17 @@ pub fn Call.while_going<R>(
 }
 
 fn Call.start(call: Call) -> Going needs { std.sys.Process } fails { std.sys.IoError } {
-    let child = std.sys.spawn_io(call.command(), std.sys.SpawnOptions {
+    let command = call.command()
+    let stderr: std.sys.Stream = if call.log is .Some(path) { .File { path: path.clone(), append: true } } else { .Capture }
+    command.stderr = stderr.clone()
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
         stdin: call.stdin
         stdout: .Capture
-        stderr: .Capture
+        stderr
         own_group: false
         reset_sigpipe: true
     })?
-    Going { child: move child, unread: std.bytes.Bytes.new() }
+    Going { child: move child, unread: std.bytes.Bytes.new(), has_stderr: call.log is .None }
 }
 
 fn Going.stop(move going: Going) needs { std.sys.Process } {
@@ -68,7 +73,7 @@ pub fn Going.output(mut going: Going) -> std.sys.Output fails { std.sys.IoError 
     let out = std.bytes.Bytes.new()
     while going.child.read_stdout_some(mut out)? > 0 {}
     let err = std.bytes.Bytes.new()
-    while going.child.read_stderr_some(mut err)? > 0 {}
+    if going.has_stderr { while going.child.read_stderr_some(mut err)? > 0 {} }
     std.sys.Output { status, stdout: std.text.from_utf8_lossy(out.view_of()), stderr: std.text.from_utf8_lossy(err.view_of()) }
 }
 

@@ -1,0 +1,717 @@
+// `brigade mcp`: server lifecycle, roots, tool options, errors and protocol versions.
+namespace cli_suite
+
+/// The arguments of the `run` tool that have `agent` work in the sandbox's work directory, with `more` after
+/// them, such as `, "write": true`.
+fn run_call(box: sandbox.Sandbox, agent: str, more: str) -> str {
+    "{\"agent\": \"$agent\", \"task\": \"go\", \"cwd\": \"${box.work}\"$more}"
+}
+
+/// The id of the run that `run` said it started.
+fn started_run(started: wire.Node) -> str { sandbox.text_at(started, "run.id") }
+
+/// Opens the session as Codex, before 2026-07-28.
+fn initialize_as_codex(mut mcp: sandbox.Mcp) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let _ = mcp.request("initialize",
+        "{\"protocolVersion\": \"2025-06-18\", \"clientInfo\": {\"name\": \"codex-mcp-client\", \"title\": \"Codex\"}}")?
+}
+
+test "an mcp server given only the passed variables still refuses a run at the depth cap" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let manifest = sandbox.json(std.sys.Fs.read_text("../plugin/.codex-plugin/plugin.json")?)
+            let passed = sandbox.list_at(manifest, "mcpServers.brigade.env_vars").map { name => sandbox.text_at(name, "") }
+            // Codex starts an MCP server with HOME, PATH and the variables the plugin names, from the environment
+            // of the run that started Codex.
+            let server = box.brigade([]).with("BRIGADE_DEPTH", "2").with_only({ name =>
+                name == "HOME" || name == "PATH" || name.starts_with("FAKE_") || passed.contains(name)
+            })
+            sandbox.in_session(server, { mut mcp =>
+                let refused = mcp.refuses("run", run_call(box, "sol", ""))?
+                assert sandbox.at(refused, "kind") == "\"too_deep\""
+            })?
+        })?
+    }
+}
+
+test "the mcp clear_limits tool is the way out of a state file brigade can't read" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let file = "${box.state()}/accounts/agy.json"
+            std.sys.Fs.make_dir_all("${box.state()}/accounts")?
+            std.sys.write_text(file, unparseable_state())?
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                initialize_as_codex(mut mcp)?
+
+                let unreadable = mcp.refuses("agents", "{}")?
+                assert sandbox.at(unreadable, "kind") == "\"state\""
+                let message = sandbox.text_at(unreadable, "message")
+                // The error names the way out a tool call can take.
+                assert message.ends_with("The `clear_limits` tool with `\"account\": \"agy\"` replaces it, forgetting the account's limits")
+                let run = started_run(mcp.gives("run", run_call(box, "neon", ""))?)
+                let ended = mcp.gives("wait", "{\"run\": \"$run\"}")?
+                assert sandbox.at(ended, "status") == "\"failed\""
+                // So does the error of a run it stopped.
+                assert sandbox.text_at(ended, "error") == message
+                // The same run read on the command line names the command.
+                let by_command = waited(box, run)?
+                assert sandbox.text_at(by_command, "error") ==
+                    message.replace("The `clear_limits` tool with `\"account\": \"agy\"`", "`brigade capacity --clear agy`")
+                // How the run's directory keeps the cause isn't part of the reply.
+                assert sandbox.at(by_command, "unreadable") == "nothing"
+
+                // The tool refuses an unknown account as the command does.
+                let unknown = mcp.refuses("clear_limits", "{\"account\": \"nope\"}")?
+                assert sandbox.at(unknown, "kind") == "\"no_such_account\""
+                assert box.brigade(["capacity", "--clear", "nope"]).output()?.stderr ==
+                    "brigade: ${sandbox.text_at(unknown, "message")}\n"
+
+                let cleared = mcp.gives("clear_limits", "{\"account\": \"agy\"}")?
+                assert sandbox.at(cleared, "cleared.outcome") == "\"replaced\""
+                assert sandbox.text_at(cleared, "cleared.file") == file
+                let _ = mcp.gives("agents", "{}")?
+
+                // The command's --json is what the tool returns.
+                std.sys.write_text(file, unparseable_state())?
+                let said = box.brigade(["capacity", "--clear", "agy", "--json"]).json()?
+                assert sandbox.at(said, "") == sandbox.at(cleared, "")
+            })?
+        })?
+    }
+}
+
+test "no mcp result or event carries a route's env or args" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(SECRET_ROSTER)?
+            sandbox.in_session(box.brigade([]).with("FAKE_LIMIT", "codex").with("FAKE_HOLD", "1"), { mut mcp =>
+                let started = mcp.gives("run", run_call(box, "sol", ""))?
+                assert sandbox.at(started, "run.agent") == "\"sol\""
+                assert sandbox.at(started, "status") == "\"running\""
+                check_carries_no_secret("the run tool", started.compact())
+                let fell_back = started_run(started)
+                let cursor = sandbox.at(started, "cursor")
+
+                box.release("codex")?
+                box.release("claude")?
+                let reply = mcp.gives("wait", "{\"run\": \"$fell_back\", \"timeout\": 30}")?
+                assert sandbox.text_at(reply, "run.id") == fell_back
+                assert sandbox.at(reply, "status") == "\"done\""
+                // It took the fallback.
+                assert sandbox.at(reply, "run.agent") == "\"local-claude\""
+                check_carries_no_secret("the wait tool", reply.compact())
+                box.hold_again("codex")?
+                box.hold_again("claude")?
+
+                let stopped = started_run(mcp.gives("run", run_call(box, "sol", ""))?)
+                let cancelled = mcp.gives("cancel", "{\"run\": \"$stopped\"}")?
+                assert sandbox.text_at(cancelled, "run.id") == stopped
+                assert sandbox.at(cancelled, "status") == "\"cancelled\""
+                assert sandbox.at(cancelled, "cancel") == "\"stopped\""
+                check_carries_no_secret("the cancel tool", cancelled.compact())
+
+                let rows = mcp.gives("runs", "{}")?
+                let ids = sandbox.list_at(rows, "").map { row => sandbox.text_at(row, "id") }
+                assert ids.len() == 2 && ids.contains(fell_back) && ids.contains(stopped)
+                check_carries_no_secret("the runs tool", rows.compact())
+
+                let finished: Vec<(str, str)> = []
+                let deadline = std.sys.Clock.now() + sandbox.SOON_SECS * 1_000_000_000
+                while finished.len() < 2 && std.sys.Clock.now() < deadline {
+                    let next = mcp.gives("next_event", "{\"cursor\": $cursor, \"timeout\": 10}")?
+                    for event in sandbox.list_at(next, "events") {
+                        if sandbox.at(event, "name") == "\"run_finished\"" {
+                            check_carries_no_secret("a run_finished event", event.compact())
+                            finished.push((sandbox.text_at(event, "data.run"), sandbox.text_at(event, "data.state")))
+                        }
+                    }
+                    cursor = sandbox.at(next, "cursor")
+                }
+                assert finished == [(fell_back, "done"), (stopped, "cancelled")]
+            })?
+        })?
+    }
+}
+
+test "a roster that stops loading is logged by the server" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("")?
+            let said = sandbox.in_session(box.brigade([]), { mut mcp =>
+                let _ = mcp.gives("agents", "{}")?
+
+                box.user_roster("[[broken")?
+                // next_event reconciles on each poll until its timeout.
+                let _ = mcp.gives("next_event", "{\"cursor\": \"0\", \"timeout\": 2}")?
+                mcp.close()?.stderr.clone()
+            })?
+            assert said.split("config/brigade/roster.toml").len() == 2
+        })?
+    }
+}
+
+test "an mcp run lives while its server does and its end comes as an event" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let server = box.brigade([]).with("BRIGADE_LEASE_SECS", MCP_LEASE_SECS).with("FAKE_HOLD", "1")
+            let later = sandbox.in_session(server, { mut mcp =>
+                let discovered = mcp.request("server/discover",
+                    "{\"_meta\": {\"io.modelcontextprotocol/protocolVersion\": \"2026-07-28\"}}")?
+                let extensions = sandbox.json(sandbox.at(discovered, "result.capabilities.extensions"))
+                let .Some(events) = extensions.get("io.modelcontextprotocol/events") else {
+                    return sandbox.fail_with(discovered.compact())
+                }
+                assert events.compact() == "{}"
+
+                let started = mcp.gives("run", run_call(box, "sol", ""))?
+                let run = started_run(started)
+                // Nobody waits on the run, so it's the server that holds it.
+                box.await_renewals(run, 2)
+                box.release("codex")?
+                let next = mcp.gives("next_event", "{\"cursor\": ${sandbox.at(started, "cursor")}, \"timeout\": 50}")?
+                assert sandbox.at(next, "events.0.name") == "\"run_finished\""
+                assert sandbox.text_at(next, "events.0.data.run") == run
+                assert sandbox.at(next, "events.0.data.state") == "\"done\""
+                assert sandbox.text_at(next, "events.0.timestamp").ends_with("Z")
+                let reply = mcp.gives("wait", "{\"run\": \"$run\"}")?
+                assert sandbox.at(reply, "status") == "\"done\""
+                assert sandbox.at(reply, "message") == "\"codex reply\""
+
+                box.hold_again("codex")?
+                let later = started_run(mcp.gives("run", run_call(box, "sol", ""))?)
+                assert sandbox.eventually({ => run_state(box, later)? == "running" })?
+                let _ = mcp.close()?
+                later
+            })?
+            box.lapse_lease(later)?
+            assert sandbox.eventually({ => run_state(box, later)? == "cancelled" })?
+        })?
+    }
+}
+
+/// As when a host is interrupted or killed, rather than ending its session.
+test "an mcp run ends with its server whatever ended that" {
+    provide { sandbox.OnMachine } {
+        for signal in [std.os.SIGINT, std.os.SIGTERM, std.sys.SIGKILL] {
+            sandbox.in_sandbox({ box =>
+                // A shell has its background jobs ignore SIGINT, and so would a server of tests that run in one.
+                let heeding = """
+                import os, signal, sys
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
+                os.execv(sys.argv[1], sys.argv[1:])
+                """
+                let server = box.program("python3", ["-c", heeding, sandbox.brigade_binary()])
+                    .with("FAKE_SLEEP", sandbox.LONG_SLEEP)
+                let run = sandbox.in_session(server, { mut mcp =>
+                    let run = started_run(mcp.gives("run", run_call(box, "astra", ""))?)
+                    let _ = box.harness_pid("codex")
+                    sandbox.send(mcp.pid(), signal)
+                    assert sandbox.eventually({ => !mcp.is_going()? })?
+                    run
+                })?
+                let harness = box.harness_pid("codex")
+                box.lapse_lease(run)?
+                assert sandbox.eventually({ => run_state(box, run)? == "cancelled" })?
+                assert !sandbox.is_alive(harness)
+            })?
+        }
+    }
+}
+
+/// As when its worker is killed between recording the outcome and logging it.
+test "an mcp server logs the end of a run its worker didn't log" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let server = box.brigade([]).with("BRIGADE_LEASE_SECS", MCP_LEASE_SECS).with("FAKE_HOLD", "1")
+            sandbox.in_session(server, { mut mcp =>
+                let started = mcp.gives("run", run_call(box, "astra", ""))?
+                let run = started_run(started)
+                let _ = box.harness_pid("codex")
+                std.sys.write_text("${box.run_dir(run)}/result.json", "{\"status\": \"done\", \"message\": \"all done\"}")?
+
+                let next = mcp.gives("next_event", "{\"cursor\": ${sandbox.at(started, "cursor")}, \"timeout\": 50}")?
+                assert sandbox.at(next, "events.0.name") == "\"run_finished\""
+                assert sandbox.text_at(next, "events.0.data.run") == run
+                assert sandbox.at(next, "events.0.data.state") == "\"done\""
+                box.release("codex")?
+            })?
+        })?
+    }
+}
+
+test "a cancel that can't reach the run says why and leaves it going" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let run = detached(box, ["astra", "job"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+            let dir = box.run_dir(run)
+            let _ = sandbox.await_pid("$dir/harness.pid")
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                box.chmod(dir, "500")?
+                let told = mcp.call("cancel", "{\"run\": \"$run\"}")?
+                let by_command = box.brigade(["cancel", run.clone()]).output()?
+                box.chmod(dir, "700")?
+
+                assert told.is_error
+                assert sandbox.at(told.result, "error.kind") == "\"state\""
+                let message = sandbox.text_at(told.result, "error.message")
+                assert message.contains("$dir/cancel")
+                assert by_command.status is .Code { code: 1 }
+                assert by_command.stderr == "brigade: $message\n"
+                assert run_state(box, run)? == "running"
+                let _ = box.brigade(["cancel", run.clone()]).prints()?
+            })?
+        })?
+    }
+}
+
+test "an mcp run without a cwd starts in the one root its host offers" {
+    provide { sandbox.OnMachine } {
+        for offer in [sandbox.RootsOffer.Initialize, sandbox.RootsOffer.Meta] {
+            sandbox.in_sandbox({ box =>
+                std.sys.Fs.make_dir_all("${box.root}/plugin")?
+                sandbox.in_session(box.brigade([]).in_dir("${box.root}/plugin"), { mut mcp =>
+                    mcp.offer_roots(offer)?
+
+                    let go = "{\"agent\": \"sol\", \"task\": \"go\"}"
+                    let (started, asked) = mcp.run_in_roots(go, .Roots { paths: [box.work.clone()] })?
+                    assert !started.is_error && asked
+                    let ended = mcp.gives("wait", "{\"run\": \"${started_run(started.result)}\"}")?
+                    assert sandbox.at(ended, "status") == "\"done\""
+                    assert box.call_file("codex", "cwd")? == "${box.work}\n"
+
+                    let other = "${box.root}/other"
+                    let (refused, _) = mcp.run_in_roots(go, .Roots { paths: [box.work.clone(), other.clone()] })?
+                    assert refused.is_error
+                    assert sandbox.at(refused.result, "error.kind") == "\"invalid_arguments\""
+                    let message = sandbox.text_at(refused.result, "error.message")
+                    assert message.starts_with("`cwd`: ") && message.contains(other)
+                })?
+            })?
+        }
+    }
+}
+
+test "an absolute cwd wins over the host's roots and a relative one is refused" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                mcp.offer_roots(.Meta)?
+                let elsewhere = "${box.root}/elsewhere"
+                std.sys.Fs.make_dir_all(elsewhere)?
+
+                let given = "{\"agent\": \"sol\", \"task\": \"go\", \"cwd\": \"$elsewhere\"}"
+                let (started, asked) = mcp.run_in_roots(given, .Roots { paths: [box.work.clone()] })?
+                assert !started.is_error
+                assert !asked
+                let ended = mcp.gives("wait", "{\"run\": \"${started_run(started.result)}\"}")?
+                assert sandbox.at(ended, "status") == "\"done\""
+                assert box.call_file("codex", "cwd")? == "$elsewhere\n"
+
+                let relative = "{\"agent\": \"sol\", \"task\": \"go\", \"cwd\": \"work\"}"
+                let (refused, asked_again) = mcp.run_in_roots(relative, .Roots { paths: [box.work.clone()] })?
+                assert refused.is_error && !asked_again
+                assert sandbox.at(refused.result, "error.kind") == "\"invalid_arguments\""
+                assert sandbox.text_at(refused.result, "error.message")
+                    .starts_with("`cwd`: `work` isn't an absolute path")
+            })?
+        })?
+    }
+}
+
+test "an mcp run without a cwd is refused when its host offers no roots" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                for arguments in ["{\"agent\": \"sol\", \"task\": \"go\"}", "{\"agent\": \"sol\", \"task\": \"go\", \"cwd\": \"\"}"] {
+                    let refused = mcp.refuses("run", arguments)?
+                    assert sandbox.at(refused, "kind") == "\"invalid_arguments\""
+                    assert sandbox.text_at(refused, "message") == std.text.join([
+                        "`cwd`: give the absolute path of the directory to run in; without one, brigade runs in the"
+                        "one directory the MCP host names as an MCP root, and it doesn't offer roots"
+                    ], " ")
+                }
+                assert run_rows(box)?.is_empty()
+            })?
+        })?
+    }
+}
+
+test "a host that offers roots and doesn't list them is told to pass a cwd" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                mcp.offer_roots(.Meta)?
+                let answers: Vec<sandbox.RootsAnswer> = [.Error, .Silence]
+                for answer in answers {
+                    let (refused, asked) = mcp.run_in_roots("{\"agent\": \"sol\", \"task\": \"go\"}", answer)?
+                    assert refused.is_error && asked
+                    assert sandbox.text_at(refused.result, "error.message") == std.text.join([
+                        "`cwd`: give the absolute path of the directory to run in; without one, brigade runs in the"
+                        "one directory example-host names as an MCP root, and it didn't list them when asked"
+                    ], " ")
+                }
+                assert run_rows(box)?.is_empty()
+            })?
+        })?
+    }
+}
+
+test "a variable an mcp host held back is named as missing from its environment" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "lab"
+            models_url = "$$LAB_SERVER/v1/models"
+
+            [[account.agent]]
+            name = "lab-codex"
+            harness = "codex"
+            model = "$$LAB_MODEL"
+            description = "Codex on a lab model"
+            """)?
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                initialize_as_codex(mut mcp)?
+                let refused = mcp.refuses("run", run_call(box, "lab-codex", ""))?
+                assert sandbox.at(refused, "kind") == "\"unset_var\""
+                assert sandbox.text_at(refused, "message") == std.text.join([
+                    "`lab-codex` on the lab account needs $$LAB_MODEL, which isn't set in the environment Codex"
+                    "gave brigade's MCP server, so write the value into the roster"
+                ], " ")
+                assert refused.keys().len() == 2
+
+                let agents = mcp.gives("agents", "{\"refresh\": true}")?
+                let failures = sandbox.list_at(agents, "refresh_failures")
+                assert failures.len() == 1 && failures[0].keys().len() == 4
+                assert sandbox.at(failures[0], "account") == "\"lab\""
+                assert sandbox.at(failures[0], "what") == "\"served_models\""
+                assert sandbox.at(failures[0], "kind") == "\"unset_var\""
+                assert sandbox.text_at(failures[0], "message") == std.text.join([
+                    "couldn't read which models the lab account serves: the lab account's models_url needs"
+                    "$$LAB_SERVER, which isn't set in the environment Codex gave brigade's MCP server, so write the"
+                    "value into the roster"
+                ], " ")
+            })?
+        })?
+    }
+}
+
+/// The agent and account of each route in a run's record.
+fn recorded_routes(record: wire.Node) -> Vec<(str, str)> {
+    sandbox.list_at(record, "routes").map { route => (sandbox.text_at(route, "agent"), sandbox.text_at(route, "account")) }
+}
+
+test "an mcp run takes every option the command does" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "agy"
+            harness = "agy"
+            agents = ["neon", "opus"]
+
+            [fallbacks]
+            opus = "neon"
+            """)?
+            box.make_repo()?
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let first = started_run(mcp.gives("run", """
+                {
+                    "agent": "opus", "task": "  apply the fix\\n", "cwd": "${box.work}", "write": true,
+                    "worktree": true, "model": "example-model-30b", "effort": "high", "account": "agy",
+                    "fallback": "sol", "wait": true
+                }
+                """)?)
+                let kept = sandbox.json(std.sys.Fs.read_text("${box.run_dir(first)}/run.json")?)
+                assert sandbox.at(kept, "asked_model") == "\"example-model-30b\""
+                assert sandbox.at(kept, "asked_effort") == "\"high\""
+                assert sandbox.at(kept, "access") == "\"write\""
+                assert sandbox.at(kept, "wait") == "true"
+                assert sandbox.at(kept, "worktree.branch") == "\"brigade/$first\""
+                // The run is in its worktree.
+                assert sandbox.text_at(kept, "cwd").ends_with("/$first")
+                // The account the call named, not opus's first, then the call's fallback, not the roster's.
+                assert recorded_routes(kept) == [("opus", "agy"), ("sol", "codex")]
+                assert std.sys.Fs.read_text("${box.run_dir(first)}/task.txt")? == "apply the fix"
+
+                // The options that can't go with the ones above.
+                let resumed = started_run(mcp.gives("run",
+                    run_call(box, "opus", ", \"account\": \"claude\", \"resume\": \"claude-session\", \"no_fallback\": true"))?)
+                let record = sandbox.json(std.sys.Fs.read_text("${box.run_dir(resumed)}/run.json")?)
+                assert sandbox.at(record, "resume") == "\"claude-session\""
+                assert recorded_routes(record) == [("opus", "claude")]
+                assert sandbox.text_at(record, "cwd") == box.work
+
+                for run in [first, resumed] {
+                    assert sandbox.at(mcp.gives("wait", "{\"run\": \"$run\"}")?, "status") == "\"done\""
+                }
+            })?
+        })?
+    }
+}
+
+test "a tool argument the tool can't take is refused in its result" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                for (extra, named) in [
+                    (", \"write\": \"yes\"", "invalid type: string \"yes\", expected a boolean")
+                    (", \"bogus_key\": 1", "unknown field `bogus_key`")
+                    (", \"effort\": \"extreme\"", "unknown variant `extreme`")
+                ] {
+                    let refused = mcp.refuses("run", run_call(box, "sol", extra))?
+                    assert sandbox.at(refused, "kind") == "\"invalid_arguments\""
+                    assert sandbox.text_at(refused, "message").contains(named)
+                }
+                let refused = mcp.refuses("next_event", "{\"cursor\": \"soon\"}")?
+                assert sandbox.at(refused, "kind") == "\"invalid_arguments\""
+
+                // Arguments that aren't an object aren't a tool call.
+                for arguments in ["[\"sol\", \"go\", null, true]", "\"sol\""] {
+                    let reply = mcp.request("tools/call", "{\"name\": \"run\", \"arguments\": $arguments}")?
+                    assert sandbox.at(reply, "error.code") == "-32602"
+                }
+                assert run_rows(box)?.is_empty()
+
+                // An empty string is an option left out.
+                let run = started_run(mcp.gives("run", run_call(box, "sol", ", \"model\": \"\", \"effort\": \"\""))?)
+                let kept = sandbox.json(std.sys.Fs.read_text("${box.run_dir(run)}/run.json")?)
+                assert sandbox.at(kept, "asked_model") == "nothing"
+                assert sandbox.at(kept, "asked_effort") == "nothing"
+                assert sandbox.at(mcp.gives("wait", "{\"run\": \"$run\"}")?, "status") == "\"done\""
+            })?
+        })?
+    }
+}
+
+/// A server whose runs' harnesses are busy for longer than any test, and that has to renew their leases often.
+fn busy_server(box: sandbox.Sandbox) -> sandbox.Call needs { std.sys.Env } {
+    box.brigade([]).with("FAKE_SLEEP", sandbox.LONG_SLEEP).with("BRIGADE_LEASE_SECS", MCP_LEASE_SECS)
+}
+
+test "a worker the mcp server started reads as gone once it dies" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]).with("FAKE_SLEEP", sandbox.LONG_SLEEP), { mut mcp =>
+                let run = started_run(mcp.gives("run", run_call(box, "astra", ""))?)
+                let harness = box.harness_pid("codex")
+                let worker = sandbox.await_pid("${box.run_dir(run)}/pid")
+                let _ = sandbox.await_pid("${box.run_dir(run)}/harness.pid")
+                sandbox.send_group(worker, std.sys.SIGKILL)
+
+                // The server is the worker's parent, so it's the one to reap it.
+                let ended = mcp.call("wait", "{\"run\": \"$run\", \"timeout\": 10}")?.result.clone()
+                assert sandbox.at(ended, "status") == "\"failed\""
+                assert sandbox.text_at(ended, "error").contains("brigade's worker process died before the run finished")
+                assert sandbox.eventually({ => sandbox.group_is_gone(harness) })
+            })?
+        })?
+    }
+}
+
+test "a cancelled run's worker leaves no zombie in a long session" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(busy_server(box), { mut mcp =>
+                let run = started_run(mcp.gives("run", run_call(box, "astra", ""))?)
+                let worker = sandbox.await_pid("${box.run_dir(run)}/pid")
+                let _ = mcp.gives("cancel", "{\"run\": \"$run\"}")?
+
+                // A zombie can still be signalled, so this tells that its parent has reaped it.
+                assert sandbox.eventually({ => !sandbox.is_alive(worker) })
+            })?
+        })?
+    }
+}
+
+test "an mcp server reaps a lost run and logs its end without a wait" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(busy_server(box), { mut mcp =>
+                let started = mcp.gives("run", run_call(box, "astra", ""))?
+                let run = started_run(started)
+                let harness = box.harness_pid("codex")
+                kill_worker(box, run)
+
+                let next = mcp.gives("next_event", "{\"cursor\": ${sandbox.at(started, "cursor")}, \"timeout\": 50}")?
+                let ends = sandbox.list_at(next, "events").filter { event => sandbox.at(event, "name") == "\"run_finished\"" }
+                assert !ends.is_empty()
+                assert sandbox.text_at(ends[0], "data.run") == run
+                assert sandbox.at(ends[0], "data.state") == "\"failed\""
+                assert sandbox.eventually({ => sandbox.group_is_gone(harness) })
+            })?
+        })?
+    }
+}
+
+test "an mcp server keeps a run whose lease it couldn't write once" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let log = "${box.root}/server.stderr"
+            sandbox.in_session(busy_server(box).logging_to(log), { mut mcp =>
+                let run = started_run(mcp.gives("run", run_call(box, "astra", ""))?)
+                let dir = box.run_dir(run)
+                let _ = sandbox.await_pid("$dir/harness.pid")
+
+                // Just renewed, so the lease outlasts the renewal that fails.
+                box.await_renewals(run, 1)
+                box.chmod(dir, "500")?
+                let failed_to_renew = sandbox.eventually({ => std.sys.Fs.read_text(log)?.contains("couldn't renew run") })?
+                box.chmod(dir, "700")?
+                assert failed_to_renew
+                box.await_renewals(run, 1)
+                let view = mcp.gives("wait", "{\"run\": \"$run\", \"timeout\": 1}")?
+                assert sandbox.at(view, "status") == "\"running\""
+            })?
+        })?
+    }
+}
+
+test "a slow reap doesn't keep the server from renewing its other runs" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(busy_server(box), { mut mcp =>
+                let lost = started_run(mcp.gives("run", run_call(box, "sol", ""))?)
+                let kept = started_run(mcp.gives("run", run_call(box, "astra", ""))?)
+                for run in [lost.clone(), kept.clone()] { let _ = sandbox.await_pid("${box.run_dir(run)}/harness.pid") }
+
+                // Another reaper holds the lost run's lock meanwhile.
+                sandbox.while_dir_locked(box.run_dir(lost), { =>
+                    kill_worker(box, lost)
+                    // The first may come before the server finds the other run lost.
+                    box.await_renewals(kept, 2)
+                })?
+                assert sandbox.eventually({ => run_state(box, lost)? == "failed" })?
+                let _ = mcp.call("cancel", "{\"run\": \"$kept\"}")?
+            })?
+        })?
+    }
+}
+
+test "a run outlives its lease however many calls wait on its server" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let server = box.brigade([]).with("BRIGADE_LEASE_SECS", MCP_LEASE_SECS).with("FAKE_HOLD", "1")
+            sandbox.in_session(server, { mut mcp =>
+                let started = mcp.gives("run", run_call(box, "sol", ""))?
+                let wait = "{\"name\": \"next_event\", \"arguments\": {\"cursor\": ${sandbox.at(started, "cursor")}, \"timeout\": 50}}"
+                // More than the server has threads for.
+                for _ in 0..300 { let _ = mcp.ask("tools/call", wait)? }
+                box.await_renewals(started_run(started), 2)
+            })?
+        })?
+    }
+}
+
+test "an mcp run a full account holds starts out waiting with what holds it" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(sandbox.ONE_SLOT_CODEX)?
+            sandbox.in_session(box.brigade([]).with("FAKE_SLEEP", sandbox.LONG_SLEEP), { mut mcp =>
+                let first = mcp.gives("run", run_call(box, "sol", ""))?
+                assert sandbox.at(first, "status") == "\"running\""
+                let _ = box.harness_pid("codex")
+
+                let second = mcp.gives("run", run_call(box, "astra", ""))?
+                assert sandbox.at(second, "status") == "\"waiting\""
+                assert sandbox.at(second, "waiting_for") == sandbox.same("""
+                {
+                    "agent": "astra", "account": "codex", "model": ${sandbox.at(second, "run.model")},
+                    "state": "full", "max_runs": 1
+                }
+                """)
+                for started in [first, second] { let _ = mcp.call("cancel", "{\"run\": \"${started_run(started)}\"}")? }
+            })?
+        })?
+    }
+}
+
+test "every request read before stdin closes is answered" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let started = std.sys.Clock.now()
+            let out = sandbox.in_session(box.brigade([]), { mut mcp =>
+                let _ = mcp.ask("ping", "{}")?
+                let _ = mcp.ask("ping", "{}")?
+                // Would wait 50 seconds, but a closed session ends the wait.
+                let _ = mcp.ask("tools/call", "{\"name\": \"next_event\", \"arguments\": {\"cursor\": \"0\", \"timeout\": 50}}")?
+                mcp.close()?.stdout.clone()
+            })?
+            assert std.sys.Clock.now() - started < 20_000_000_000
+            let answered = out.lines().map { line => sandbox.number_at(sandbox.json(line), "id") }
+            answered.sort()
+            assert answered == [1, 2, 3]
+        })?
+    }
+}
+
+test "a request for another protocol version is refused with the one supported" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let refused = mcp.request("tools/list",
+                    "{\"_meta\": {\"io.modelcontextprotocol/protocolVersion\": \"2027-01-01\"}}")?
+                assert sandbox.at(refused, "error.code") == "-32022"
+                assert sandbox.at(refused, "error.data") ==
+                    sandbox.same("{\"supported\": [\"2026-07-28\"], \"requested\": \"2027-01-01\"}")
+                let listed = mcp.request("tools/list",
+                    "{\"_meta\": {\"io.modelcontextprotocol/protocolVersion\": \"2026-07-28\"}}")?
+                assert sandbox.at(listed, "result.tools").starts_with("[")
+            })?
+        })?
+    }
+}
+
+test "a tool error names its kind" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[catalog]]
+            name = "spare"
+            description = "A test agent"
+            models = { claude = "example-model-30b" }
+            """)?
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let _ = mcp.request("initialize",
+                    "{\"protocolVersion\": \"2025-06-18\", \"clientInfo\": {\"name\": \"example-host\"}}")?
+                let not_offered = mcp.refuses("run", run_call(box, "spare", ""))?
+                assert not_offered.keys().len() == 2
+                assert sandbox.at(not_offered, "kind") == "\"not_offered\""
+                assert sandbox.text_at(not_offered, "message") == std.text.join([
+                    "no account offers `spare`; the catalog has it for claude, so declare an account in your"
+                    "roster with `harness = \"claude\"` and `agents = [\"spare\"]`"
+                ], " ")
+                let unknown = mcp.refuses("run", run_call(box, "gpt", ""))?
+                assert sandbox.at(unknown, "kind") == "\"no_such_agent\""
+                let names = std.text.join(sandbox.built_in_roster().names().map { name => "$name" }, ", ")
+                assert sandbox.text_at(unknown, "message") == "no agent `gpt` in the roster; try one of: $names"
+
+                let no_run = mcp.refuses("wait", "{\"run\": \"sol-000000\"}")?
+                assert no_run.keys().len() == 2
+                assert sandbox.at(no_run, "kind") == "\"no_such_run\""
+                assert sandbox.text_at(no_run, "message") ==
+                    "there's no run `sol-000000`; the `runs` tool lists them, and finished runs are deleted after 7 days"
+                assert box.brigade(["wait", "sol-000000"]).output()?.stderr ==
+                    "brigade: there's no run `sol-000000`; `brigade runs` lists them, and finished runs are deleted after 7 days\n"
+
+                // Not one an account could offer.
+                box.user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\"]\n")?
+                assert sandbox.at(mcp.refuses("run", run_call(box, "carbon", ""))?, "kind") == "\"turned_off\""
+
+                box.user_roster("[[broken")?
+                assert sandbox.at(mcp.refuses("agents", "{}")?, "kind") == "\"roster_not_toml\""
+            })?
+        })?
+    }
+}
+
+test "the server speaks the version its host asked for" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let reply = mcp.request("initialize", "{\"protocolVersion\": \"2025-06-18\"}")?
+                assert sandbox.at(reply, "result.protocolVersion") == "\"2025-06-18\""
+            })?
+        })?
+    }
+}
