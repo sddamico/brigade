@@ -50,10 +50,11 @@ fn Case.asks_for(case: Case, request: wire.Node) -> (str, str) {
 /// The model requests that have taken a step.
 fn so_far(asked: Mutex<Vec<wire.Node>>) -> Vec<wire.Node> { asked.with({ mut asked => asked.clone() }) }
 
-/// The last of them, as JSON.
+/// The last of them, as JSON. There has to be one.
 fn last_asked(asked: Mutex<Vec<wire.Node>>) -> str {
     let requests = so_far(asked)
-    if requests.is_empty() { "nothing" } else { requests[requests.len() - 1].compact() }
+    if requests.is_empty() { return sandbox.fail_with("the harness asked its model for nothing") }
+    requests[requests.len() - 1].compact()
 }
 
 fn check_replies_and_resumes(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
@@ -88,10 +89,9 @@ fn check_writes_only_when_let(case: Case) needs { Machine } fails { std.os.Errno
             let options = ["--cwd", cwd.clone()].to_vec()
             if writes { options.push("--write") }
             home.run(case.agent, options)?.gives("message", "\"finished\"")
-            let written = if std.sys.Fs.exists(file)? { text_of(file)? } else { "nothing" }
-            if written != (if writes { "written" } else { "nothing" }) {
-                return sandbox.fail_with("a run that writes ($writes) wrote $written, after: ${last_asked(asked)}")
-            }
+            let last = last_asked(asked)
+            let is_right = if writes { text_of(file)? == "written" } else { !std.sys.Fs.exists(file)? }
+            if !is_right { return sandbox.fail_with("a run that writes ($writes) didn't leave the right file, after: $last") }
         } })?
     }
 }
@@ -100,7 +100,7 @@ fn check_reports_a_refused_request(case: Case) needs { Machine } fails { std.os.
     at_home([.Refuse { why: "the mock refused this" }], { home, _ => try {
         let ran = home.run(case.agent, [])?
         ran.gives("status", "\"failed\"")
-        if !sandbox.at(ran.result, "error").contains("the mock refused this") { return sandbox.fail_with(ran.said) }
+        if !sandbox.text_at(ran.result, "error").contains("the mock refused this") { return sandbox.fail_with(ran.said) }
     } })?
 }
 
@@ -108,7 +108,9 @@ fn check_reports_a_usage_limit(case: Case) needs { Machine } fails { std.os.Errn
     at_home([.Limit], { home, _ => try {
         let ran = home.run(case.agent, ["--no-fallback"])?
         ran.gives("status", "\"limited\"")
-        if (ran.result.text_at(["model"]) is .None) != case.limits_whole_account { return sandbox.fail_with(ran.said) }
+        // Left out when it's the whole account that's limited.
+        let limited = sandbox.at(ran.result, "model")
+        if (limited == "nothing" || limited == "null") != case.limits_whole_account { return sandbox.fail_with(ran.said) }
         if case.gives_reset {
             let until = sandbox.number_at(ran.result, "until")
             let expected = sandbox.now() + RESETS_IN

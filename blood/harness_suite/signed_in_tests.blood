@@ -27,7 +27,7 @@ test "every account's usage is read" {
 test "agy offers the roster's models" {
     provide { OnMachine } {
         sandbox.in_sandbox({ box =>
-            let ran = signed_in(box, installed("agy"), ["models"]).finish(TIMEOUT_SECS)?
+            let ran = signed_in(box, "agy", ["models"]).finish(TIMEOUT_SECS)?
             let listed = "${ran.stdout}\n${ran.stderr}"
             let roster = sandbox.built_in_roster()
             let account = roster.find_account("agy")?

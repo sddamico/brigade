@@ -37,10 +37,11 @@ static atomic_uint steps;
 // The libc function that this file's `name` stands in for.
 #define REAL(name)                                                                                           \
     ({                                                                                                       \
-        static __typeof__(&name) real;                                                                       \
-        if (!real) real = (__typeof__(&name))dlsym(RTLD_NEXT, #name);                                        \
+        static _Atomic(void *) found;                                                                        \
+        void *real = atomic_load(&found);                                                                    \
+        if (!real) atomic_store(&found, real = dlsym(RTLD_NEXT, #name));                                     \
         if (!real) abort();                                                                                  \
-        real;                                                                                                \
+        (__typeof__(&name))real;                                                                             \
     })
 
 __attribute__((constructor)) static void read_plan(int argc, char **argv) {

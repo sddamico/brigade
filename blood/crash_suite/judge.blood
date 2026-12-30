@@ -15,7 +15,8 @@ fn in_crash_box<R>(
 }
 
 fn kill_left(box: sandbox.Sandbox) needs { std.sys.Fs, std.sys.ProcSys } {
-    for (pid, _) in processes(box) { sandbox.send(pid, std.sys.SIGKILL) }
+    // One can end by itself meanwhile.
+    for (pid, _) in processes(box) { let _ = std.sys.ProcSys.kill(pid, std.sys.SIGKILL) }
 }
 
 /// Every run directory, with a record or without.
@@ -50,7 +51,8 @@ fn outcome(box: sandbox.Sandbox, run: str) -> Option<(str, str)> needs { std.sys
 fn processes(box: sandbox.Sandbox) -> Vec<(i32, str)> needs { std.sys.Fs } {
     let home = "HOME=${box.root}\0"
     let found: Vec<(i32, str)> = []
-    for entry in (try std.sys.Fs.list("/proc")).ok() ?? [] {
+    let .Some(entries) = (try std.sys.Fs.list("/proc")).ok() else { return sandbox.fail_with("can't list /proc") }
+    for entry in entries {
         let .Some(pid) = (try std.text.parse_u64(entry.name)).ok() else { continue }
         // A zombie's reads as empty, and one that's gone doesn't read.
         if !proc_text(pid, "environ").contains(home) { continue }
@@ -112,11 +114,9 @@ fn check_events(
 ) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let events: Vec<wire.Node> = []
     for line in std.sys.Fs.read_text("${box.state()}/events.jsonl")?.lines() {
-        if (try wire.parse_json(std.bytes.of_str(line))).ok() is .Some(event) {
-            events.push(event)
-        } else {
-            problems.push("an event no one can read: $line")
-        }
+        let event = (try wire.parse_json(std.bytes.of_str(line))).ok() ?? wire.Node.table([])
+        if event.get("data").is_none() { problems.push("an event no one can read: $line") }
+        events.push(event)
     }
     for run in recorded_runs(box)? {
         let .Some(ended) = outcome(box, run)? else {

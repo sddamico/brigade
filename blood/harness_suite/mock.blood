@@ -99,7 +99,7 @@ fn answer(
     if at_model.len() == 2 { request = request.with("model", wire.Node.text(at_model[1].split(":")[0])) }
 
     let reply = if api_at(path) is .Some(api) {
-        let step: Step = if body.contains(TASK) {
+        let step: Step = if request.compact().contains(TASK) {
             asked.with({ mut asked =>
                 asked.push(request.clone())
                 mock.script[std.num.min(asked.len(), mock.script.len()) - 1].clone()

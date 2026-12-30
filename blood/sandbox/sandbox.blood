@@ -32,8 +32,11 @@ pub fn in_sandbox<R>(
     std.sys.Fs.make_dir_all("$root/work")?
     // Linked, since a fake written per sandbox could still be open for writing in a process another test
     // forks, and then wouldn't run.
+    let fake = "$repo/tests/fixtures/fake-cli.sh"
+    // Without that, whatever real CLI is on PATH would run in its place.
+    if std.sys.Fs.stat(fake)?.mode & 0o111 == 0 { return fail_with("$fake has to be executable") }
     for name in ["claude", "codex", "agy", "muse-code"] {
-        std.os.symlink("$repo/tests/fixtures/fake-cli.sh", "$root/bin/$name")?
+        std.os.symlink(fake, "$root/bin/$name")?
     }
     check(Sandbox { root, work: "$root/work", repo })?
 }
