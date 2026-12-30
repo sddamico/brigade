@@ -29,5 +29,6 @@ if [[ $suite == crash_suite* ]]; then
   export CRASH_SHIM=$made/shim.so
   "${CC:-cc}" -std=gnu17 -O2 -Wall -Wextra -Werror -shared -fPIC crash_suite/shim.c -o "$CRASH_SHIM"
 fi
-# Without this, tests that take over a second go one at a time.
-BLOOD_TEST_COHORT=1 blood test "$suite" "$@"
+# Without the first, tests that take over a second go one at a time. The second is the limit for a test that
+# doesn't set its own: some start two dozen runs, which takes a slow machine longer than the usual 30 seconds.
+BLOOD_TEST_COHORT=1 BLOOD_TEST_TIMEOUT_MS=180000 blood test "$suite" "$@"

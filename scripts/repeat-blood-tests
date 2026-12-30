@@ -20,7 +20,8 @@ for round in $(seq "$rounds"); do
   started=$SECONDS
   running=()
   for copy in 1 2; do
-    BLOOD_TEST_COHORT=1 blood test backend cli_suite > "$logs/$round-$copy" 2>&1 &
+    # As scripts/blood-suite has them.
+    BLOOD_TEST_COHORT=1 BLOOD_TEST_TIMEOUT_MS=180000 blood test backend cli_suite > "$logs/$round-$copy" 2>&1 &
     running+=($!)
   done
   for copy in 1 2; do
