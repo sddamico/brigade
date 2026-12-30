@@ -1,0 +1,38 @@
+namespace cli_suite
+
+test "only what the clock ids and places explain is written another way" {
+    let varying = Varying {
+        root: "/tmp/sandbox"
+        binary: "brigade"
+        began: 1_800_000_000
+        ended: 1_800_000_010
+        runs: ["scout-0a1b2c", "builder-ffffff"]
+        commits: ["abcdef0123456789abcdef0123456789abcdef01"]
+    }
+    for (printed, settled) in [
+        ("/tmp/sandbox/work, /tmp/other", "<root>/work, /tmp/other")
+        ("builder-ffffff scout-0a1b2c scout-0a1b2d", "builder-000001 scout-000002 scout-0a1b2d")
+        ("abcdef0 abcdef0123 abcdef1", "1111111 1111111111 abcdef1")
+        ("1800000005 1800001805 1800001865", "<now> <now+30m> 1800001865")
+        ("1799989205 1799740800 1900000000", "<now-3h> <now-3d> 1900000000")
+        ("2027-01-15T08:00:09Z 2027-01-15T08:00:11Z", "<now> 2027-01-15T08:00:11Z")
+        ("2027-01-15 08:30 UTC 2027-01-15 08:31 UTC", "<now+30m> 2027-01-15 08:31 UTC")
+        ("2027-01-15 08:00:07 couldn't", "<now> couldn't")
+        ("it waited 10s for, it waited 2 min for", "it waited <a moment> for, it waited 2 min for")
+        ("read 3s ago, 50s ago, 3d ago", "read <a moment> ago, 50s ago, 3d ago")
+        ("\"waited\": {\n  \"secs\": 3", "\"waited\": {\n  \"secs\": <a moment>")
+        (
+            "\"waited\": {\n  \"on\": \"slot\",\n  \"secs\": 3",
+            "\"waited\": {\n  \"on\": \"slot\",\n  \"secs\": <a moment>"
+        )
+        ("\"reason\": {\n  \"secs\": 3", "\"reason\": {\n  \"secs\": 3")
+        ("nobody waited on it for 3s", "nobody waited on it for 3s")
+    ] { assert varying.settled(printed) == settled }
+}
+
+test "a message is laid out with everything as it was spelled" {
+    assert laid_out(r#"{"b":[],"a":{"text":"{\n  \"n\": 1\n}","n":1.50,"s":"a,\"b\":{"}}"#) == std.text.join([
+        "{", "  \"b\": [],", "  \"a\": {", "    \"text\": |||", "      {", "        \"n\": 1", "      }", "    |||,"
+        "    \"n\": 1.50,", "    \"s\": \"a,\\\"b\\\":{\"", "  }", "}"
+    ], "\n")
+}

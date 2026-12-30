@@ -58,7 +58,18 @@ pub fn Mcp.close(mut mcp: Mcp) -> std.sys.Output needs { std.sys.Process } fails
     mcp.server.output()?
 }
 
-pub fn Mcp.send(mut mcp: Mcp, message: wire.Node) fails { std.sys.IoError } { mcp.server.write("${message.compact()}\n")? }
+pub fn Mcp.send(mut mcp: Mcp, message: wire.Node) fails { std.sys.IoError } { mcp.send_line(message.compact())? }
+
+/// Sends `line` as it is, whether or not it's a message.
+pub fn Mcp.send_line(mut mcp: Mcp, line: str) fails { std.sys.IoError } { mcp.server.write("$line\n")? }
+
+/// The next line the server sends, as it spelled it, past any that `next` has read.
+pub fn Mcp.line(mut mcp: Mcp) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(line) = mcp.server.line_until(std.sys.Clock.now() + 70 * NS)? else {
+        return fail_with("the server sent nothing")
+    }
+    line
+}
 
 /// The first unread message `wanted` picks, waiting up to `secs`.
 pub fn Mcp.next(

@@ -1,0 +1,960 @@
+// What brigade prints, whole, compared with the documents checked in (see `Document`).
+namespace cli_suite
+
+/// The agents these documents name. The built-in roster's own would change them with every new model or
+/// score.
+const CATALOG: str = r#"
+[benchmark_sources.example]
+name = "Example Index v1"
+url = "https://example.com/index"
+read = "2026-01-02"
+
+[[catalog]]
+name = "planner"
+description = "Example Planner"
+best_for = "long plans"
+class = "deep"
+benchmark = { source = "example", intelligence = 62, cost_per_task = 3.5, minutes_per_task = 20.4, effort = "max" }
+models = { claude = "example-planner", agy = "example-planner-agy" }
+efforts = { agy = ["low", "medium", "high"] }
+
+[[catalog]]
+name = "builder"
+description = "Example Builder"
+best_for = "everyday work"
+class = "standard"
+benchmark = { source = "example", intelligence = 54.5, cost_per_task = 1.14 }
+models = { codex = "example-builder" }
+
+[[catalog]]
+name = "scout"
+description = "Is it fast? Yes!"
+models = { agy = "gemini-helium" }
+
+[[catalog]]
+name = "spare"
+description = "Example Spare"
+models = { claude = "example-spare" }
+"#
+
+const CLAUDE: str = r#"
+[[account]]
+name = "claude"
+harness = "claude"
+agents = ["planner"]
+"#
+
+const CODEX: str = r#"
+[[account]]
+name = "codex"
+harness = "codex"
+agents = ["builder"]
+max_runs = 1
+"#
+
+const AGY: str = r#"
+[[account]]
+name = "agy"
+harness = "agy"
+agents = ["scout", "planner"]
+"#
+
+const ONE_RUN_AT_A_TIME: str = "max_runs = 1\n"
+
+const TURNED_OFF: str = "enabled = false\n"
+
+/// A time after which these documents' limits and quotas reset.
+const YEARS_AHEAD: u64 = 1_900_000_000
+
+/// planner in Claude Code, then in agy; builder in Codex, one run at a time; scout in agy.
+fn usual_roster() -> Vec<str> { [CATALOG.clone(), CLAUDE.clone(), CODEX.clone(), AGY.clone()] }
+
+fn limit_until_years_ahead(message: str) -> domain.Limit needs { std.sys.Clock } {
+    let now = sandbox.now()
+    domain.Limit { since: now, last_hit: now, message: message.clone(), reset: .At(YEARS_AHEAD) }
+}
+
+fn weekly_quota_used_up(window: domain.Window) -> domain.Quota {
+    domain.Quota { name: "Weekly", window: window.clone(), used: 1.0, resets_at: .Some(YEARS_AHEAD), covers: .All }
+}
+
+/// The arguments of a tool that takes a run alone.
+fn of_run(run: str) -> str { "{\"run\": \"$run\"}" }
+
+test "a run that is done" {
+    provide { sandbox.OnMachine } {
+        check_document("run-done.txt", usual_roster(), { box, mut document =>
+            document.brigade(["run", "builder", "fix", "it"])?
+            let run = document.last_run()
+            document.wait_json(run)?
+            document.brigade(["cancel", run.clone()])?
+            document.brigade(["cancel", run, "--json"])?
+            // What a follow-up has to repeat.
+            document.brigade(["run", "scout", "--effort", "high", "--write", "--model", "$$MY_MODEL", "go"])?
+            document.brigade(["run", "planner", "--account", "agy", "--resume", "agy-conversation", "--json", "go on"])?
+
+            document.forget_pid("codex")?
+            document.brigade_with([("FAKE_HOLD", "1")], ["run", "--detach", "builder", "go"])?
+            let held = document.last_run()
+            let _ = box.harness_pid("codex")
+            document.stands(held)?
+            box.release("codex")?
+            document.wait(held)?
+        })?
+    }
+}
+
+test "a run that failed" {
+    provide { sandbox.OnMachine } {
+        check_document("run-failed.txt", usual_roster(), { _, mut document =>
+            document.brigade_with([("FAKE_FAIL", "disk full")], ["run", "builder", "go"])?
+            let run = document.last_run()
+            document.wait_json(run)?
+            document.brigade(["cancel", run])?
+            // One that named its session first, one with an answer of its own, one with none.
+            document.brigade_with([("FAKE_FIRST", "cut-short"), ("FAKE_FAIL", "disk full")], ["run", "planner", "go"])?
+            document.wait_json(document.last_run())?
+            document.brigade_with([("FAKE_CASE", "error")], ["run", "planner", "go"])?
+            document.brigade_with([("FAKE_CASE", "no-reply")], ["run", "scout", "go"])?
+            document.brigade_with([("FAKE_NEW_SESSION", "1")], ["run", "builder", "--resume", "codex-thread", "go on"])?
+        })?
+    }
+}
+
+test "a run whose worker died is lost" {
+    provide { sandbox.OnMachine } {
+        check_document("run-lost.txt", usual_roster(), { box, mut document =>
+            let run = document.detached([("FAKE_SLEEP", "60")], ["builder", "go"])?
+            let harness = box.harness_pid("codex")
+            let sleep = sandbox.await_pid("${box.root}/calls/codex/sleep")
+            kill_worker(box, run)
+            // With nothing left to stop, the reaper's count of it is always the same.
+            sandbox.send(sleep, std.sys.SIGKILL)
+            assert sandbox.eventually({ => !sandbox.is_alive(sleep) && !sandbox.is_alive(harness) })
+            document.brigade(["runs"])?
+            document.wait(run)?
+            document.wait_json(run)?
+        })?
+    }
+}
+
+test "a run that hit a limit" {
+    provide { sandbox.OnMachine } {
+        check_document("run-limited.txt", usual_roster(), { box, mut document =>
+            // One with a reset time, on its whole account.
+            document.brigade_with([("FAKE_LIMIT", "codex")], ["run", "builder", "go"])?
+            let on_account = document.last_run()
+            document.wait_json(on_account)?
+            document.brigade(["cancel", on_account])?
+            document.run_and_wait([], ["builder", "go"])?
+
+            // One without, on its model alone, and then with its account limited too.
+            document.brigade_with([("FAKE_LIMIT", "agy")], ["run", "scout", "go"])?
+            let on_model = document.last_run()
+            document.wait_json(on_model)?
+            let limit = limit_until_years_ahead("You're out of credits")
+            box.edit_account("agy", { mut state => state.limit = .Some(limit.clone()) })?
+            document.wait(on_model)?
+            document.wait_json(on_model)?
+            box.edit_account("agy", { mut state => state.limit = .None })?
+
+            // One whose backoff ran out, while another run tries it.
+            run_out_backoffs(box, "agy", .None)?
+            let _ = document.held("agy", ["scout", "go"])?
+            document.run_and_wait([], ["scout", "go"])?
+            let held = document.detached([], ["scout", "--wait", "go"])?
+            document.stands(held)?
+            box.await_look(held)
+            box.release("agy")?
+            document.wait(held)?
+            document.wait_json(held)?
+        })?
+    }
+}
+
+test "a run that fell back" {
+    provide { sandbox.OnMachine } {
+        let roster = joined(usual_roster(), ["\n[fallbacks]\nplanner = \"builder\"\n"])
+        check_document("run-fell-back.txt", roster, { box, mut document =>
+            document.brigade_with([("FAKE_LIMIT", "claude agy")], ["run", "planner", "go"])?
+            document.wait_json(document.last_run())?
+            document.run_and_wait([("FAKE_LIMIT", "codex")], ["planner", "go"])?
+            // A session on a route the run has left.
+            for account in ["codex", "claude"] {
+                box.edit_account(account, { mut state => state = domain.AccountState.new() })?
+            }
+            box.stand_in("codex", "cat > /dev/null\necho 'disk full' >&2\nexit 1\n")?
+            document.brigade_with([("FAKE_LIMIT", "claude")], ["run", "planner", "go"])?
+            document.wait_json(document.last_run())?
+        })?
+    }
+}
+
+test "a run that passed routes over" {
+    provide { sandbox.OnMachine } {
+        let roster = [CATALOG, CLAUDE, ONE_RUN_AT_A_TIME, CODEX, AGY, ONE_RUN_AT_A_TIME].to_vec()
+        check_document("run-passed-over.txt", roster, { box, mut document =>
+            let on_claude = document.held("claude", ["planner", "--account", "claude", "go"])?
+            document.brigade(["run", "planner", "go"])?
+            document.wait_json(document.last_run())?
+
+            let on_agy = document.held("agy", ["scout", "go"])?
+            let run = document.detached([], ["planner", "go"])?
+            document.brigade(["wait", run.clone(), "--timeout", "0"])?
+            box.await_look(run)
+            box.user_roster(std.text.join(
+                [CATALOG, CLAUDE, ONE_RUN_AT_A_TIME, TURNED_OFF, CODEX, AGY, ONE_RUN_AT_A_TIME], ""))?
+            box.release("agy")?
+            document.wait(run)?
+            document.wait_json(run)?
+            for filler in [on_claude, on_agy] { let _ = box.brigade(["cancel", filler.clone()]).output()? }
+        })?
+    }
+}
+
+test "a run that waits" {
+    provide { sandbox.OnMachine } {
+        check_document("run-waiting.txt", usual_roster(), { box, mut document =>
+            let filler = document.held("codex", ["builder", "go"])?
+            document.brigade(["run", "--detach", "builder", "go"])?
+            let cancelled = document.last_run()
+            document.stands(cancelled)?
+            document.brigade(["cancel", cancelled])?
+            let waiting = document.detached([], ["builder", "go"])?
+            box.await_look(waiting)
+
+            box.release("codex")?
+            document.wait(filler)?
+            document.wait(waiting)?
+            document.wait_json(waiting)?
+
+            // One in the foreground says what holds it before it runs.
+            box.hold_again("codex")?
+            let _ = document.held("codex", ["builder", "go"])?
+            let log = "${box.root}/said"
+            let args = ["run", "builder", "go"].to_vec()
+            let output = document.command([], args).logging_to(log).while_going({ mut going =>
+                assert sandbox.eventually({ => ((try std.sys.Fs.read_text(log)).ok() ?? "").contains("\n") })
+                document.note_runs()?
+                box.await_look(document.last_run())
+                box.release("codex")?
+                going.output()?
+            })?
+            output.stderr = std.sys.Fs.read_text(log)?
+            document.printed([], args, output)?
+
+            // And one that waits for a limit to reset.
+            document.brigade_with([("FAKE_LIMIT", "codex")], ["run", "builder", "go"])?
+            document.brigade(["run", "--detach", "builder", "--wait", "go"])?
+            let for_reset = document.last_run()
+            document.stands(for_reset)?
+            box.await_look(for_reset)
+            pass_reset(box, "codex")?
+            document.wait(for_reset)?
+            document.wait_json(for_reset)?
+        })?
+    }
+}
+
+test "a run that was cancelled" {
+    provide { sandbox.OnMachine } {
+        check_document("run-cancelled.txt", usual_roster(), { box, mut document =>
+            let cut_short = document.detached([("FAKE_FIRST", "cut-short"), ("FAKE_HOLD", "1")], ["planner", "go"])?
+            let log = "${box.run_dir(cut_short)}/stdout.log"
+            assert sandbox.eventually({ => ((try std.sys.Fs.read_text(log)).ok() ?? "").contains("session_id") })
+            document.brigade(["cancel", cut_short.clone()])?
+            document.wait(cut_short)?
+            document.wait_json(cut_short)?
+            let held = document.held("agy", ["scout", "go"])?
+            document.brigade(["cancel", held, "--json"])?
+
+            for signal in [std.os.SIGINT, std.os.SIGTERM, std.os.SIGHUP] {
+                document.forget_pid("codex")?
+                let env = [("FAKE_HOLD", "1")].to_vec()
+                let args = ["run", "builder", "go"].to_vec()
+                let output = document.command(env, args).while_going({ mut going =>
+                    let _ = box.harness_pid("codex")
+                    sandbox.send(going.pid(), signal)
+                    going.output()?
+                })?
+                document.printed(env, args, output)?
+            }
+            document.wait_json(document.last_run())?
+
+            let unwaited = document.detached([("FAKE_HOLD", "1"), ("BRIGADE_LEASE_SECS", "1")], ["builder", "go"])?
+            assert sandbox.eventually({ => std.sys.Fs.exists("${box.run_dir(unwaited)}/result.json")? })?
+            document.wait(unwaited)?
+            document.wait_json(unwaited)?
+
+            // One the roster turned off while it waited.
+            let filler = document.held("agy", ["scout", "go"])?
+            let roster = std.text.join(joined(usual_roster(), [ONE_RUN_AT_A_TIME]), "")
+            box.user_roster(roster)?
+            let turned_off = document.detached([], ["scout", "go"])?
+            box.user_roster("${roster}disabled_agents = [\"scout\"]\n")?
+            document.wait(turned_off)?
+            document.wait_json(turned_off)?
+            let _ = box.brigade(["cancel", filler]).output()?
+        })?
+    }
+}
+
+test "a run in a worktree" {
+    provide { sandbox.OnMachine } {
+        check_document("run-worktree.txt", usual_roster(), { box, mut document =>
+            box.make_repo()?
+            // Each commits files of other names, or two made in the same second would be one commit.
+            let ends: Vec<Vec<(str, str)>> = [
+                []
+                [("FAKE_WRITE", "a.txt")]
+                [("FAKE_FAIL", "disk full")]
+                [("FAKE_FAIL", "disk full"), ("FAKE_WRITE", "b.txt")]
+                [("FAKE_BRANCH", "own"), ("FAKE_COMMIT", "c.txt")]
+                [("FAKE_BRANCH", "own-unused")]
+                [("FAKE_COMMIT", "d.txt"), ("FAKE_LEAVE", "elsewhere"), ("FAKE_OTHER_COMMIT", "e.txt")]
+                [
+                    ("FAKE_COMMIT", "f.txt"), ("FAKE_LEAVE", "in-the-way"), ("FAKE_OTHER_COMMIT", "g.txt")
+                    ("FAKE_DIRTY", "f.txt")
+                ]
+                [("FAKE_COMMIT", "h.txt"), ("FAKE_DETACH", "1"), ("FAKE_OTHER_COMMIT", "i.txt")]
+                [("FAKE_WRITE", "j.txt"), ("FAKE_ESCAPE", box.work.clone())]
+            ]
+            for env in ends {
+                if env.contains(("FAKE_WRITE", "j.txt")) { std.sys.write_text("${box.work}/draft.txt", "draft\n")? }
+                document.brigade_with(env, ["run", "builder", "--write", "--worktree", "go"])?
+                document.wait_json(document.last_run())?
+            }
+            document.wait(document.detached([], ["builder", "--write", "--worktree", "go"])?)?
+            document.brigade(["run", "--detach", "builder", "--write", "--worktree", "go"])?
+            document.wait(document.last_run())?
+        })?
+    }
+}
+
+test "the list of runs" {
+    provide { sandbox.OnMachine } {
+        check_document("runs.txt", usual_roster(), { box, mut document =>
+            document.brigade(["runs"])?
+            document.brigade(["runs", "--json"])?
+            document.done_days_ago([], ["run", "planner", "go"], 5)?
+            document.done_days_ago([("FAKE_FAIL", "disk full")], ["run", "scout", "go"], 4)?
+            let cancelled = document.held("agy", ["scout", "go"])?
+            document.brigade(["cancel", cancelled.clone()])?
+            age_run(box, cancelled, 3)?
+            document.done_days_ago([("FAKE_LIMIT", "codex")], ["run", "builder", "go"], 2)?
+            let _ = document.detached([], ["builder", "--wait", "go"])?
+            // Runs are listed by the second they started in.
+            let started = sandbox.now()
+            assert sandbox.eventually({ => sandbox.now() > started })
+            let going = document.held("claude", ["planner", "go"])?
+            document.brigade(["runs"])?
+            document.brigade(["runs", "--json"])?
+            document.brigade(["runs", "--state", "failed"])?
+            document.brigade(["runs", "--state", "failed", "--json"])?
+            document.brigade(["runs", "--state", "lost"])?
+            document.brigade(["runs", "--prune"])?
+            document.brigade(["cancel", going])?
+            document.brigade(["runs", "--prune"])?
+        })?
+    }
+}
+
+/// An account with one agent of its own, on a model server.
+fn local_account(name: str, url: str, model: str) -> str {
+    """
+    [[account]]
+    name = "$name"
+    models_url = "$url"
+    [[account.agent]]
+    name = "$name-agent"
+    harness = "codex"
+    model = "$model"
+    effort = "low"
+    description = "Example Local"
+
+
+    """
+}
+
+/// Every account as it can stand: free, full, limited, with a limit on some models, unable to start, turned
+/// off, and without agents. `of_codex` is more of its codex account, and `fallbacks` more fallbacks.
+fn accounts_of_every_kind(box: sandbox.Sandbox, of_codex: str, fallbacks: str) -> str {
+    std.text.join([
+        // Its usage names a reset only by its hour, so it'd differ from day to day.
+        CATALOG, CLAUDE, TURNED_OFF, CODEX, of_codex.clone(), AGY
+        "\n[[account]]\nname = \"empty\"\nharness = \"codex\"\nagents = []\n\n"
+        local_account("served", "file://${box.root}/models.json", "example-model-30b")
+        local_account("broken", "file://${box.root}/not-models.json", "example-model-9b")
+        local_account("unset", "$$LAB_SERVER/v1/models", "$$LAB_MODEL")
+        r#"
+[[served_model]]
+id = "example-model-30b"
+description = "Example Model 30B"
+best_for = "private work"
+benchmark = { source = "example", intelligence = 41, minutes_per_task = 9 }
+
+[fallbacks]
+scout = "unset-agent"
+"#
+        fallbacks.clone()
+    ], "")
+}
+
+/// Writes down both listings, as text and `--json`.
+fn Document.listings(mut d: Document) needs { sandbox.Machine } fails { std.sys.IoError } {
+    for command in ["agents", "capacity"] {
+        d.brigade([command.clone()])?
+        d.brigade([command.clone(), "--json"])?
+    }
+}
+
+test "agents and capacity" {
+    provide { sandbox.OnMachine } {
+        check_document("agents-and-capacity.txt", [], { box, mut document =>
+            std.sys.write_text("${box.root}/models.json", "{ \"data\": [{ \"id\": \"example-model-30b\" }] }")?
+            std.sys.write_text("${box.root}/not-models.json", "nothing here")?
+            let usual = accounts_of_every_kind(box, "", "builder = \"served-agent\"\n")
+            box.user_roster(usual)?
+            document.listings()?
+
+            // builder's account is full, with a run waiting on it, and scout's limited.
+            let filler = document.held("codex", ["builder", "go"])?
+            let waiting = document.detached([], ["builder", "go"])?
+            document.brigade_with([("FAKE_LIMIT", "agy")], ["run", "scout", "--no-fallback", "go"])?
+            document.brigade_with([("FAKE_LIMIT", "agy")],
+                ["run", "scout", "--no-fallback", "--model", "example-model", "go"])?
+            document.listings()?
+            // Its reset time has passed, and a run tries scout's limit.
+            run_out_backoffs(box, "agy", .Some(filler.clone()))?
+            document.listings()?
+            // The waiting run would fall back to served-agent on its worker's next look.
+            let worker = box.worker(waiting)?
+            sandbox.send(worker, std.os.SIGSTOP)
+            box.user_roster(accounts_of_every_kind(box, TURNED_OFF, ""))?
+            document.brigade(["capacity"])?
+            document.brigade(["capacity", "--json"])?
+            box.user_roster(usual)?
+            sandbox.send(worker, std.os.SIGCONT)
+            for run in [waiting, filler] { let _ = box.brigade(["cancel", run.clone()]).output()? }
+
+            // With every quota read, codex's is used up.
+            box.edit_account("agy", { mut state => state = domain.AccountState.new() })?
+            document.brigade(["agents", "--refresh"])?
+            document.brigade(["agents", "--refresh", "--json"])?
+            document.brigade(["capacity", "--refresh"])?
+            document.brigade(["capacity", "--refresh", "--json"])?
+        })?
+    }
+}
+
+/// An agent of the account above it.
+fn own_agent(name: str, model: str) -> str {
+    "[[account.agent]]\nname = \"$name\"\nmodel = \"$model\"\ndescription = \"Example $name\"\n"
+}
+
+/// A run with no options is refused when any route it would try needs an unset variable: its agent's first, a
+/// later one, or its fallback's. The listings and the refusal name the same route.
+test "agents whose runs need a variable" {
+    provide { sandbox.OnMachine } {
+        let roster = [
+            // The built-in accounts, whose agents would change this with every new model.
+            "[[account]]\nname = \"claude\"\n$TURNED_OFF"
+            "[[account]]\nname = \"codex\"\n$TURNED_OFF"
+            "[[account]]\nname = \"agy\"\n$TURNED_OFF"
+            "[[account]]\nname = \"home\"\nharness = \"claude\"\n"
+            own_agent("on-first", "$$LAB_MODEL")
+            own_agent("on-later", "example-model-30b")
+            own_agent("on-fallback", "example-model-30b")
+            own_agent("on-fallbacks-later", "example-model-30b")
+            own_agent("on-both", "example-model-30b")
+            own_agent("on-every", "$$LAB_MODEL")
+            own_agent("on-none", "example-model-30b")
+            "[[account]]\nname = \"lab\"\nharness = \"codex\"\n"
+            own_agent("on-first", "example-model-70b")
+            own_agent("on-later", "$$LAB_MODEL")
+            own_agent("on-both", "$$LAB_MODEL")
+            own_agent("on-only", "$$LAB_MODEL")
+            "[[account]]\nname = \"proxy\"\nharness = \"claude\"\nenv = { ANTHROPIC_BASE_URL = \"$$LAB_SERVER\" }\n"
+            own_agent("on-every", "$$LAB_MODEL")
+            r#"[fallbacks]
+on-fallback = "on-only"
+on-fallbacks-later = "on-later"
+on-both = "on-only"
+on-only = "on-first"
+on-none = "on-fallback"
+"#
+        ].to_vec()
+        check_document("agents-unset-variable.txt", roster, { box, mut document =>
+            serve(box, [], { mut mcp =>
+                document.brigade(["agents"])?
+                document.brigade(["agents", "--json"])?
+                document.brigade(["capacity"])?
+                let _ = document.call(mut mcp, "agents", "{}")?
+                for agent in [
+                    "on-first", "on-later", "on-fallback", "on-fallbacks-later", "on-both", "on-every", "on-only"
+                ] { document.refused(mut mcp, [], "{\"agent\": \"$agent\", \"task\": \"go\"}")? }
+                document.brigade_with([("LAB_MODEL", " ")], ["agents"])?
+                document.brigade_with([("LAB_MODEL", "example-model-9b")], ["agents"])?
+                // A refused run doesn't start.
+                assert document.runs.is_empty()
+            })?
+        })?
+    }
+}
+
+test "an account's usage and limits until they are cleared" {
+    provide { sandbox.OnMachine } {
+        check_document("capacity-clear.txt", usual_roster(), { box, mut document =>
+            document.brigade(["run", "planner", "go"])?
+            document.brigade(["capacity"])?
+            document.brigade(["capacity", "--json"])?
+            let limit = limit_until_years_ahead("You've hit your weekly limit")
+            box.edit_account("claude", { mut state =>
+                state.limit = .Some(limit.clone())
+                state.record_quotas([weekly_quota_used_up(.Minutes(10_080))], limit.since)
+            })?
+            document.brigade(["capacity"])?
+            document.brigade(["capacity", "--clear", "claude"])?
+            document.brigade(["capacity", "--clear", "claude"])?
+            document.brigade_with([("FAKE_LIMIT", "agy")], ["run", "scout", "go"])?
+            document.brigade(["capacity", "--clear", "agy", "--json"])?
+            let state = "${box.state()}/accounts/agy.json"
+            std.sys.write_text(state, "not json")?
+            document.brigade(["capacity", "--clear", "agy"])?
+            std.sys.write_text(state, "not json")?
+            document.brigade(["capacity", "--clear", "agy", "--json"])?
+            document.brigade(["capacity", "--clear", "home"])?
+            box.user_roster("[[account]]\nname = \"agy\"\nenabled = false\n")?
+            document.brigade(["capacity", "--clear", "agy"])?
+        })?
+    }
+}
+
+/// What a refresh can't read or record, and a clear that can't save, as each command and tool says it.
+test "a refresh or a clear that fails" {
+    provide { sandbox.OnMachine } {
+        check_document("refresh-problems.txt", [], { box, mut document =>
+            std.sys.write_text("${box.root}/models.json", "{ \"data\": [{ \"id\": \"example-model-30b\" }] }")?
+            box.user_roster(std.text.join([
+                CATALOG, CLAUDE, "env = { LAB_HOME = \"$$LAB_HOME\" }\n", CODEX, AGY
+                "models_url = \"file://${box.root}/models.json\"\n"
+            ], ""))?
+            // A directory in the place of its lock keeps the account from changing.
+            std.sys.Fs.make_dir_all("${box.state()}/accounts/agy.lock")?
+            serve(box, [], { mut mcp =>
+                for listing in ["agents", "capacity"] {
+                    document.brigade([listing.clone(), "--refresh"])?
+                    document.brigade([listing.clone(), "--refresh", "--json"])?
+                    let _ = document.call(mut mcp, listing, "{\"refresh\": true}")?
+                }
+                document.brigade(["capacity", "--clear", "agy"])?
+                document.brigade(["capacity", "--clear", "agy", "--json"])?
+                let _ = document.call(mut mcp, "clear_limits", "{\"account\": \"agy\"}")?
+            })?
+        })?
+    }
+}
+
+/// Runs of these are refused for every reason there is.
+const REFUSING: str = r#"
+[[catalog]]
+name = "sleeper"
+description = "Turned off"
+models = { agy = "example-sleeper" }
+
+[[catalog]]
+name = "twin"
+description = "Turned off on one of its accounts"
+models = { claude = "example-twin", agy = "example-twin" }
+
+[[catalog]]
+name = "steady"
+description = "Takes one effort"
+models = { claude = "example-steady", agy = "example-steady" }
+efforts = { claude = ["low"], agy = ["low"] }
+
+[[catalog]]
+name = "roamer"
+description = "Runs on a server of its own too"
+models = { claude = "example-roamer", codex = "example-roamer" }
+
+[[harness]]
+name = "plain"
+program = "muse-code"
+args = ["--model", "{model}"]
+[harness.output]
+format = "text"
+
+[[account]]
+name = "claude"
+harness = "claude"
+agents = ["planner", "twin", "steady", "roamer"]
+
+[[account]]
+name = "codex"
+harness = "codex"
+agents = ["builder"]
+
+[[account]]
+name = "agy"
+harness = "agy"
+agents = ["scout", "planner", "sleeper", "twin", "steady"]
+disabled_agents = ["sleeper", "twin"]
+
+[[account]]
+name = "home"
+harness = "claude"
+agents = ["planner"]
+enabled = false
+
+[[account]]
+name = "lab"
+harness = "codex"
+agents = ["roamer"]
+env = { OPENAI_BASE_URL = "$LAB_SERVER" }
+[[account.agent]]
+name = "lab-agent"
+model = "example-model-30b"
+description = "On a server"
+
+[[account]]
+name = "plain"
+harness = "plain"
+[[account.agent]]
+name = "plain"
+model = "plain-1"
+description = "A CLI that prints only its reply"
+
+[fallbacks]
+scout = "lab-agent"
+"#
+
+/// Every reason a run is refused for before it starts, as the command line and as the `run` tool say it.
+test "refused runs" {
+    provide { sandbox.OnMachine } {
+        check_document("run-refused.txt", [CATALOG, REFUSING], { box, mut document =>
+            std.sys.write_text("${box.root}/file", "")?
+            let new_repo = "${box.root}/new-repo"
+            std.sys.Fs.make_dir_all(new_repo)?
+            let _ = box.git_in(new_repo, ["init", "-q", "-b", "main"])?
+            serve(box, [], { mut mcp =>
+                for arguments in [
+                    r#"{"agent": "gpt", "task": "go"}"#
+                    r#"{"agent": "spare", "task": "go"}"#
+                    r#"{"agent": "sleeper", "task": "go"}"#
+                    r#"{"agent": "builder", "task": "go", "account": "work"}"#
+                    r#"{"agent": "planner", "task": "go", "account": "home"}"#
+                    r#"{"agent": "planner", "task": "go", "account": "codex"}"#
+                    r#"{"agent": "twin", "task": "go", "account": "agy"}"#
+                    r#"{"agent": "planner", "task": "go", "resume": "a-session"}"#
+                    r#"{"agent": "scout", "task": "go", "effort": "ultra"}"#
+                    r#"{"agent": "steady", "task": "go", "effort": "high"}"#
+                    r#"{"agent": "plain", "task": "go", "effort": "high"}"#
+                    r#"{"agent": "plain", "task": "go", "resume": "a-session"}"#
+                    r#"{"agent": "builder", "task": "go", "fallback": "builder"}"#
+                    r#"{"agent": "builder", "task": "go", "fallback": "gpt"}"#
+                    r#"{"agent": "builder", "task": "go", "fallback": "spare"}"#
+                    r#"{"agent": "builder", "task": "go", "fallback": "sleeper"}"#
+                    r#"{"agent": "lab-agent", "task": "go"}"#
+                    r#"{"agent": "roamer", "task": "go"}"#
+                    r#"{"agent": "builder", "task": "go", "fallback": "lab-agent"}"#
+                    r#"{"agent": "scout", "task": "go"}"#
+                    r#"{"agent": "builder", "task": "go", "model": " "}"#
+                    r#"{"agent": "builder", "task": "go", "resume": " "}"#
+                    r#"{"agent": "builder", "task": "go", "worktree": true}"#
+                    r#"{"agent": "builder", "task": "go", "worktree": true, "write": true, "resume": "a-session"}"#
+                    r#"{"agent": "builder", "task": "go", "fallback": "planner", "resume": "a-session"}"#
+                    r#"{"agent": "builder", "task": "go", "fallback": "planner", "no_fallback": true}"#
+                    r#"{"agent": "builder", "task": " "}"#
+                    "{\"agent\": \"builder\", \"task\": \"go\", \"cwd\": \"${box.root}/missing\"}"
+                    "{\"agent\": \"builder\", \"task\": \"go\", \"cwd\": \"${box.root}/file\"}"
+                    r#"{"agent": "builder", "task": "go", "worktree": true, "write": true}"#
+                    "{\"agent\": \"builder\", \"task\": \"go\", \"worktree\": true, \"write\": true, \"cwd\": \"$new_repo\"}"
+                ] { document.refused(mut mcp, [], arguments)? }
+                box.make_repo()?
+                let uncommitted = "${box.work}/uncommitted"
+                std.sys.Fs.make_dir_all(uncommitted)?
+                document.refused(mut mcp, [],
+                    "{\"agent\": \"builder\", \"task\": \"go\", \"worktree\": true, \"write\": true, \"cwd\": \"$uncommitted\"}")?
+                std.sys.Fs.make_dir_all(box.state())?
+                std.sys.write_text("${box.state()}/runs", "")?
+                document.refused(mut mcp, [], r#"{"agent": "builder", "task": "go"}"#)?
+                std.sys.Fs.remove("${box.state()}/runs")?
+            })?
+
+            for (env, arguments) in [
+                (("BRIGADE_DEPTH", "2"), r#"{"agent": "builder", "task": "go"}"#)
+                (("CODEX_SANDBOX", "seatbelt"), r#"{"agent": "builder", "task": "go"}"#)
+                // Where there's no git.
+                (("PATH", "${box.root}/bin"), r#"{"agent": "builder", "task": "go", "worktree": true, "write": true}"#)
+            ] { serve(box, [env.clone()], { mut mcp => document.refused(mut mcp, [env.clone()], arguments)? })? }
+            // A refused run doesn't start.
+            assert document.runs.is_empty()
+        })?
+    }
+}
+
+/// Writes down what comes of listing the agents with `roster`, as a command and as a tool.
+fn Document.listed_with(
+    mut d: Document, mut mcp: sandbox.Mcp, roster: str,
+) needs { sandbox.Machine } fails { std.sys.IoError } {
+    d.box.user_roster(roster)?
+    d.brigade(["agents"])?
+    let _ = d.call(mut mcp, "agents", "{}")?
+}
+
+test "rosters with something wrong" {
+    provide { sandbox.OnMachine } {
+        check_document("roster-problems.txt", usual_roster(), { box, mut document =>
+            serve(box, [], { mut mcp =>
+                document.listed_with(mut mcp, "[[broken")?
+                document.listed_with(mut mcp, "[[account]]\nname = \"agy\"\nmax_run = 1\n")?
+                document.listed_with(mut mcp, "$CATALOG$CLAUDE[[account]]\nname = \"claude\"\n")?
+                let file = "${box.root}/config/brigade/roster.toml"
+                std.sys.Fs.remove(file)?
+                std.sys.Fs.make_dir_all(file)?
+                document.brigade(["agents"])?
+                let _ = document.call(mut mcp, "agents", "{}")?
+                std.sys.Fs.remove_tree(file)?
+
+                // Ones that load, with what does nothing in them.
+                box.user_roster("[[account]]\nname = \"claude\"\n")?
+                document.brigade(["capacity", "--clear", "claude"])?
+                box.user_roster("${std.text.join(usual_roster(), "")}disabled_agents = [\"planer\"]\n")?
+                document.brigade(["run", "scout", "go"])?
+                document.brigade(["capacity"])?
+                document.brigade(["capacity", "--json"])?
+            })?
+        })?
+    }
+}
+
+/// State brigade can't read, as each command and tool that needs it says so.
+test "state that can't be read" {
+    provide { sandbox.OnMachine } {
+        check_document("state-problems.txt", usual_roster(), { box, mut document =>
+            serve(box, [], { mut mcp =>
+                document.brigade(["wait", "builder-000000"])?
+                document.brigade(["cancel", "builder-000000"])?
+                for tool in ["wait", "cancel"] {
+                    let _ = document.call(mut mcp, tool, of_run("builder-000000"))?
+                    let _ = document.call(mut mcp, tool, of_run("../builder"))?
+                }
+
+                document.brigade(["run", "builder", "go"])?
+                let run = document.last_run()
+                let record = "${box.run_dir(run)}/run.json"
+                let kept = std.sys.Fs.read_text(record)?
+                let other = sandbox.replaced(sandbox.json(kept), "version", wire.Node.whole(1)).compact()
+                for unreadable in [other, "not json"] {
+                    std.sys.write_text(record, unreadable)?
+                    document.wait(run)?
+                    let _ = document.call(mut mcp, "wait", of_run(run))?
+                }
+                std.sys.write_text(record, kept)?
+                std.sys.write_text("${box.run_dir(run)}/result.json", "not json")?
+                document.wait(run)?
+                let _ = document.call(mut mcp, "wait", of_run(run))?
+
+                std.sys.write_text("${box.state()}/accounts/codex.json", "not json")?
+                for listing in ["agents", "capacity"] {
+                    document.brigade([listing.clone()])?
+                    let _ = document.call(mut mcp, listing, "{}")?
+                }
+                document.brigade(["run", "builder", "go"])?
+                let stopped = document.last_run()
+                document.wait_json(stopped)?
+                let _ = document.call(mut mcp, "wait", of_run(stopped))?
+                let _ = document.call(mut mcp, "clear_limits", "{\"account\": \"codex\"}")?
+
+                await_ends_logged(box, 2)
+                let events = "${box.state()}/events.jsonl"
+                std.sys.Fs.remove(events)?
+                std.sys.Fs.make_dir_all(events)?
+                document.brigade(["run", "builder", "go"])?
+                let _ = document.call(mut mcp, "next_event", "{}")?
+                let _ = document.request(mut mcp, "events/poll", "{\"name\": \"run_finished\", \"cursor\": \"0\"}")?
+            })?
+        })?
+    }
+}
+
+/// An account with an agent of its own, with `more` said of it.
+fn account_with_agent(more: str) -> str {
+    """
+    [[account]]
+    name = "local"
+    harness = "codex"
+    $more
+    [[account.agent]]
+    name = "lab-agent"
+    model = "example-model-30b"
+    description = "Example Local"
+    """
+}
+
+test "installing subagents" {
+    provide { sandbox.OnMachine } {
+        // Each host gets one at most: brigade removes several in the order the file system lists them.
+        check_document("install-agents.txt", [CATALOG, CODEX], { box, mut document =>
+            document.brigade(["install-agents"])?
+            box.user_roster(account_with_agent("enabled = false"))?
+            document.brigade(["install-agents"])?
+            std.sys.Fs.make_dir_all("${box.root}/.codex/agents")?
+            std.sys.write_text("${box.root}/.codex/agents/lab-agent.toml", "name = \"mine\"\n")?
+            box.user_roster(account_with_agent(""))?
+            document.brigade(["install-agents"])?
+            document.brigade(["install-agents"])?
+            box.user_roster("")?
+            document.brigade(["install-agents"])?
+            std.sys.Fs.make_dir_all("${box.root}/.claude/agents/lab-agent.md")?
+            box.user_roster(account_with_agent(""))?
+            document.brigade(["install-agents"])?
+        })?
+    }
+}
+
+/// How a session opens in each protocol, and requests that aren't ones brigade takes.
+test "an mcp session" {
+    provide { sandbox.OnMachine } {
+        check_document("mcp-session.txt", usual_roster(), { box, mut document =>
+            serve(box, [], { mut mcp =>
+                for (method, params) in [
+                    ("ping", "{}")
+                    ("initialize", r#"{"protocolVersion": "2025-06-18", "clientInfo": {"name": "example-host"}}"#)
+                    ("initialize", r#"{"protocolVersion": "2020-01-01", "clientInfo": {"name": "example-host"}}"#)
+                    ("server/discover", "{}")
+                    ("ping", r#"{"_meta": {"io.modelcontextprotocol/protocolVersion": "2027-01-01"}}"#)
+                    ("tools/find", "{}")
+                    ("tools/call", r#"{"name": "stroll", "arguments": {}}"#)
+                    ("tools/call", r#"{"name": "runs", "arguments": ["done"]}"#)
+                    ("events/poll", r#"{"name": "lunch", "cursor": null}"#)
+                    ("events/poll", r#"{"name": "limit_hit", "cursor": "soon"}"#)
+                    ("events/poll", r#"{"name": "limit_hit", "arguments": {"account": "agy"}}"#)
+                ] { let _ = document.request(mut mcp, method, params)? }
+                document.send(mut mcp, "{\"jsonrpc\"")?
+                let _ = document.receive(mut mcp)?
+            })?
+        })?
+    }
+}
+
+test "what the mcp server offers" {
+    provide { sandbox.OnMachine } {
+        check_document("mcp-tools.txt", usual_roster(), { box, mut document =>
+            serve(box, [], { mut mcp =>
+                let _ = document.request(mut mcp, "tools/list", "{}")?
+                let _ = document.request(mut mcp, "events/list", "{}")?
+            })?
+        })?
+    }
+}
+
+test "arguments an mcp tool can't take" {
+    provide { sandbox.OnMachine } {
+        check_document("mcp-refused.txt", usual_roster(), { box, mut document =>
+            serve(box, [], { mut mcp =>
+                let in_work = "{\"agent\": \"builder\", \"task\": \"go\", \"cwd\": \"${box.work}\""
+                for (tool, arguments) in [
+                    ("run", r#"{"agent": "builder"}"#)
+                    ("run", "$in_work, \"write\": \"yes\"}")
+                    ("run", "$in_work, \"effort\": \"extreme\"}")
+                    ("run", "$in_work, \"bogus\": 1}")
+                    ("run", r#"{"agent": "builder", "task": "go", "cwd": "work"}"#)
+                    ("run", r#"{"agent": "builder", "task": "go"}"#)
+                    ("runs", r#"{"state": "over"}"#)
+                    ("wait", r#"{"run": "builder-000000", "timeout": -1}"#)
+                    ("wait", r#"{"run": "builder-000000", "timeout": "soon"}"#)
+                    ("agents", r#"{"refresh": "now"}"#)
+                    ("next_event", r#"{"cursor": "soon"}"#)
+                    ("clear_limits", "{}")
+                    ("clear_limits", r#"{"account": "home"}"#)
+                ] { let _ = document.call(mut mcp, tool, arguments)? }
+
+                // A host that offers its roots, and answers with an error, none and two.
+                let _ = document.request(mut mcp, "initialize", """
+                {
+                    "protocolVersion": "2025-06-18", "capabilities": {"roots": {}},
+                    "clientInfo": {"name": "example-host", "title": "Example Host"}
+                }
+                """)?
+                for answer in [
+                    "\"error\": {\"code\": -32603, \"message\": \"no\"}"
+                    "\"result\": {\"roots\": []}"
+                    "\"result\": {\"roots\": [{\"uri\": \"file://${box.work}\"}, {\"uri\": \"file://${box.root}/bin\"}]}"
+                ] {
+                    let asked = document.request(mut mcp, "tools/call",
+                        r#"{"name": "run", "arguments": {"agent": "builder", "task": "go"}}"#)?
+                    assert sandbox.at(asked, "method") == "\"roots/list\""
+                    let reply = sandbox.json("{\"jsonrpc\": \"2.0\", \"id\": ${sandbox.at(asked, "id")}, $answer}")
+                    document.send(mut mcp, reply.in_key_order().compact())?
+                    let _ = document.receive(mut mcp)?
+                }
+            })?
+        })?
+    }
+}
+
+test "runs over mcp" {
+    provide { sandbox.OnMachine } {
+        check_document("mcp-runs.txt", usual_roster(), { box, mut document =>
+            serve(box, [("FAKE_HOLD", "1")], { mut mcp =>
+                let go = run_call(box, "builder", "")
+                let _ = document.call(mut mcp, "next_event", "{}")?
+                let started = document.call(mut mcp, "run", go)?
+                let first = started_run(started)
+                let _ = box.harness_pid("codex")
+                let _ = document.call(mut mcp, "wait", "{\"run\": \"$first\", \"timeout\": 0}")?
+                let second = started_run(document.call(mut mcp, "run", go)?)
+                let _ = document.call(mut mcp, "wait", "{\"run\": \"$second\", \"timeout\": 0}")?
+                let _ = document.call(mut mcp, "cancel", of_run(second))?
+                let _ = document.call(mut mcp, "cancel", of_run(second))?
+                await_ends_logged(box, 1)
+                box.release("codex")?
+                let _ = document.call(mut mcp, "wait", of_run(first))?
+                await_ends_logged(box, 2)
+                let _ = document.call(mut mcp, "next_event",
+                    "{\"cursor\": ${sandbox.at(started, "cursor")}, \"timeout\": 0}")?
+                let _ = document.call(mut mcp, "next_event", r#"{"cursor": "2", "timeout": 0}"#)?
+                let _ = document.request(mut mcp, "events/poll",
+                    r#"{"name": "run_finished", "cursor": "0", "maxEvents": 1}"#)?
+                let _ = document.request(mut mcp, "events/poll", r#"{"name": "run_finished", "cursor": null}"#)?
+                age_run(box, second, 1)?
+                for arguments in ["{}", r#"{"state": "cancelled"}"#, r#"{"state": "waiting"}"#] {
+                    let _ = document.call(mut mcp, "runs", arguments)?
+                }
+
+                document.ask(mut mcp, "events/stream", r#"{"name": "run_finished", "cursor": "0"}"#)?
+                // That it's active, and both events.
+                for _ in 0..3 { let _ = document.receive(mut mcp)? }
+            })?
+        })?
+    }
+}
+
+test "limits over mcp" {
+    provide { sandbox.OnMachine } {
+        check_document("mcp-limits.txt", usual_roster(), { box, mut document =>
+            serve(box, [("FAKE_LIMIT", "agy")], { mut mcp =>
+                let limited = document.call(mut mcp, "run", run_call(box, "scout", ""))?
+                let _ = document.call(mut mcp, "wait", of_run(started_run(limited)))?
+                await_ends_logged(box, 1)
+                let _ = document.call(mut mcp, "agents", "{}")?
+                let _ = document.call(mut mcp, "capacity", "{}")?
+                let hit = document.call(mut mcp, "next_event", r#"{"cursor": "0", "timeout": 0}"#)?
+                let _ = document.call(mut mcp, "clear_limits", "{\"account\": \"agy\"}")?
+                let _ = document.call(mut mcp, "next_event",
+                    "{\"cursor\": ${sandbox.at(hit, "cursor")}, \"timeout\": 0}")?
+                let _ = document.request(mut mcp, "events/poll", r#"{"name": "limit_hit", "cursor": "0"}"#)?
+
+                // A used-up quota, and an account's limit with a reset time.
+                let limit = limit_until_years_ahead("You've hit your weekly limit")
+                box.edit_account("codex", { mut state =>
+                    state.record_quotas([weekly_quota_used_up(.Named("weekly"))], limit.since)
+                })?
+                box.edit_account("claude", { mut state => state.limit = .Some(limit.clone()) })?
+                let _ = document.call(mut mcp, "next_event", r#"{"cursor": "3", "timeout": 0}"#)?
+            })?
+        })?
+    }
+}

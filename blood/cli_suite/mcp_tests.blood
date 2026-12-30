@@ -227,7 +227,9 @@ test "an mcp server logs the end of a run its worker didn't log" {
                 let started = mcp.gives("run", run_call(box, "astra", ""))?
                 let run = started_run(started)
                 let _ = box.harness_pid("codex")
-                std.sys.write_text("${box.run_dir(run)}/result.json", "{\"status\": \"done\", \"message\": \"all done\"}")?
+                // At once, since the server reads it meanwhile.
+                std.sys.Fs.write_atomic("${box.run_dir(run)}/result.json",
+                    std.bytes.of_str("{\"status\": \"done\", \"message\": \"all done\"}"))?
 
                 let next = mcp.gives("next_event", "{\"cursor\": ${sandbox.at(started, "cursor")}, \"timeout\": 50}")?
                 assert sandbox.at(next, "events.0.name") == "\"run_finished\""
