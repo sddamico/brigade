@@ -91,3 +91,23 @@ pub fn Call.prints(call: Call) -> str needs { std.sys.Process } fails { std.sys.
 
 /// The JSON it prints, when it has to work.
 pub fn Call.json(call: Call) -> wire.Node needs { std.sys.Process } fails { std.sys.IoError } { json(call.prints()?) }
+
+/// The call with its stdin piped, for `while_going`.
+pub fn Call.piped_stdin(move call: Call) -> Call {
+    call.stdin = .Pipe
+    call
+}
+
+/// What comes of it with `input` on stdin, once it's done.
+pub fn Call.output_with_stdin(
+    move call: Call, input: str,
+) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    call.piped_stdin().while_going({ mut going =>
+        if (try going.write(input)) is .Err(e) {
+            // brigade may refuse its arguments and exit before it reads stdin.
+            if e.kind != .BrokenPipe { fail e }
+        }
+        going.close_stdin()
+        going.output()?
+    })?
+}
