@@ -36,7 +36,7 @@ pub fn in_sandbox<R>(check: Sandbox -> R fails E) -> R needs { Machine } fails {
 }
 
 /// The binary the suites judge.
-fn brigade_binary() -> str needs { std.sys.Env } {
+pub fn brigade_binary() -> str needs { std.sys.Env } {
     let .Some(path) = std.sys.Env.var("BRIGADE_BINARY") else {
         assert false
     }

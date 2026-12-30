@@ -60,3 +60,13 @@ pub fn group_is_gone(group: i32) -> bool needs { std.sys.ProcSys } {
     assert group > 1
     std.sys.ProcSys.kill(-group, 0) != 0
 }
+
+/// Gives `path` the permissions `mode`, in octal.
+pub fn Sandbox.chmod(s: Sandbox, path: str, mode: str) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let _ = s.program("chmod", [mode.clone(), path.clone()]).prints()?
+}
+
+/// Whether nobody holds the lock on the file `path`, which this takes for a moment.
+pub fn can_lock(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.with_lock(path, .ExclusiveNonBlocking, { => () })).is_ok()
+}

@@ -1,0 +1,455 @@
+// Leases, cancellation, signals, process trees and reaping lost runs.
+namespace cli_suite
+
+test "a wait ends when its run is deleted before it sees the end" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let run = detached(box, ["neon", "job"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+            let lease = "${box.run_dir(run)}/lease"
+            let at_first = std.sys.Fs.stat(lease)?.modified
+            let ended = box.brigade(["wait", run.clone()]).while_going({ mut waiter =>
+                // Somebody is waiting on the run.
+                assert sandbox.eventually({ => std.sys.Fs.stat(lease)?.modified != at_first })?
+
+                sandbox.send(waiter.pid(), std.os.SIGSTOP)
+                let _ = box.brigade(["cancel", run.clone()]).output()?
+                assert pruned_runs(box)? == 1
+                sandbox.send(waiter.pid(), std.os.SIGCONT)
+                waiter.output()?
+            })?
+            assert ended.status is .Code { code: 1 }
+            assert ended.stderr.contains("there's no run")
+        })?
+    }
+}
+
+test "cancel stops the harness and records why" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let run = detached(box, ["neon", "--write", "long", "job"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+            let harness = box.harness_pid("agy")
+            assert sandbox.is_alive(harness)
+
+            let cancelled = box.brigade(["cancel", run.clone()]).output()?
+            assert cancelled.status is .Code { code: 0 }
+            assert cancelled.stderr.contains("was cancelled with `brigade cancel`")
+            assert !sandbox.is_alive(harness)
+
+            let after = box.brigade(["wait", run]).output()?
+            assert after.status is .Code { code: 1 }
+            assert after.stderr.contains("was cancelled")
+        })?
+    }
+}
+
+test "cancel reaches commands the harness started in their own session" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let started = with_detached_child(box, "FAKE_SLEEP")?
+            assert sandbox.is_alive(started.1)
+
+            let _ = box.brigade(["cancel", started.0.clone()]).prints()?
+            assert sandbox.eventually({ => !sandbox.is_alive(started.1) })
+        })?
+    }
+}
+
+/// A run of astra and a process its harness has started in a session of its own. `work` is the variable that
+/// keeps the harness busy: `FAKE_SLEEP` for longer than any test, or `FAKE_HOLD` until it's released.
+fn with_detached_child(
+    box: sandbox.Sandbox, work: str,
+) -> (str, i32) needs { sandbox.Machine } fails { std.sys.IoError } {
+    let run = detached(box, ["astra", "job"], [(work.clone(), sandbox.LONG_SLEEP), ("FAKE_DETACHED_CHILD", "1")])?
+    (run, sandbox.await_pid("${box.root}/calls/codex/detached-child"))
+}
+
+test "a run nobody waits on says its lease lapsed as data" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let run = detached(box, ["sol", "long", "job"],
+                [("FAKE_SLEEP", sandbox.LONG_SLEEP), ("BRIGADE_LEASE_SECS", "60")])?
+            let harness = box.harness_pid("codex")
+            box.lapse_lease(run)?
+            assert sandbox.eventually({ => !sandbox.is_alive(harness) })
+            let view = waited(box, run)?
+            assert sandbox.at(view, "status") == "\"cancelled\""
+            assert sandbox.at(view, "reason") == sandbox.same("{\"kind\": \"lease_lapsed\", \"secs\": 60}")
+            let told = box.brigade(["wait", run]).output()?
+            assert told.stderr.contains("was cancelled because nobody waited on it for 60s")
+        })?
+    }
+}
+
+test "waiting on a run keeps its lease" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let run = detached(box, ["sol", "job"], [("FAKE_HOLD", "1")])?
+            let done = box.brigade(["wait", run.clone()]).while_going({ mut waiter =>
+                box.await_renewals(run, 3)
+                box.release("codex")?
+                waiter.output()?
+            })?
+            assert done.status is .Code { code: 0 }
+            assert done.stdout.starts_with("codex reply\n")
+        })?
+    }
+}
+
+/// Sends `signal` to a `brigade run` once its harness is going, and gives what came of it.
+fn foreground_run_sent(
+    box: sandbox.Sandbox, signal: i32,
+) -> std.sys.Output needs { sandbox.Machine } fails { std.sys.IoError } {
+    let run = box.brigade(["run", "opus", "job"]).with("FAKE_SLEEP", sandbox.LONG_SLEEP)
+    run.while_going({ mut going =>
+        let harness = box.harness_pid("claude")
+        sandbox.send(going.pid(), signal)
+        let ended = going.output()?
+        assert !sandbox.is_alive(harness)
+        ended
+    })?
+}
+
+test "ctrl-c on a foreground run cancels it" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ended = foreground_run_sent(box, std.os.SIGINT)?
+            assert ended.status is .Code { code: 130 }
+            assert ended.stderr.contains("was cancelled because brigade was interrupted (SIGINT)")
+        })?
+    }
+}
+
+test "ctrl-c while a run starts cancels it once it has" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            // A git that's slow to add the worktree, and says when it starts to.
+            let real_git = box.program("sh", ["-c", "command -v git"]).prints()?.trim()
+            let adding = "${box.root}/adding"
+            box.stand_in("git", """
+            case "$$*" in *'worktree add'*) touch '$adding'; sleep 2 ;; esac
+            exec $real_git "$$@"
+
+            """)?
+
+            let run = box.brigade(["run", "sol", "--write", "--worktree", "job"]).with("FAKE_SLEEP", sandbox.LONG_SLEEP)
+            let ended = run.while_going({ mut going =>
+                assert sandbox.eventually({ => std.sys.Fs.exists(adding)? })?
+                sandbox.send(going.pid(), std.os.SIGINT)
+                going.output()?
+            })?
+            assert ended.status is .Code { code: 130 }
+            let rows = run_rows(box)?
+            assert rows.len() == 1
+            assert sandbox.at(rows[0], "state") == "\"cancelled\""
+        })?
+    }
+}
+
+/// As a host does that kills its shell command, where nothing can be passed on.
+test "a foreground run killed outright is cancelled once its lease lapses" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let command = box.brigade(["run", "opus", "job"]).with("FAKE_SLEEP", sandbox.LONG_SLEEP)
+            let run = command.while_going({ mut going =>
+                let _ = box.harness_pid("claude")
+                let run = sandbox.text_at(run_rows(box)?[0], "id")
+                box.await_renewals(run, 3)
+                sandbox.send(going.pid(), std.sys.SIGKILL)
+                let _ = going.output()?
+                run
+            })?
+            let harness = box.harness_pid("claude")
+            box.lapse_lease(run)?
+            assert sandbox.eventually({ => run_state(box, run)? == "cancelled" })?
+            assert !sandbox.is_alive(harness)
+        })?
+    }
+}
+
+/// A shell's script that waits on the run `$RUN` and notes the waiter's pid.
+const WAIT_ON_RUN: str = "\"$$BRIGADE\" wait \"$$RUN\" > /dev/null 2>&1 & echo $$! > \"$$WAITER_PID\"; wait"
+
+test "a waiter whose caller was killed stops holding the run" {
+    provide { sandbox.OnMachine } {
+        // A stand-in for a forwarder's shell: it waits on the run, then is killed outright, leaving its
+        // `brigade wait` orphaned.
+        sandbox.in_sandbox({ box => check_waiter_stops_once_killed(box, WAIT_ON_RUN)? })?
+    }
+}
+
+/// As when a host is killed that runs its commands through a process of its own: the shell the waiter was
+/// started by lives on, with another parent.
+test "a waiter whose shell outlives its killed caller stops holding the run" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box => check_waiter_stops_once_killed(box, "sh -c '$WAIT_ON_RUN' & wait")? })?
+    }
+}
+
+/// Has a shell run `script`, which starts a `brigade wait` for a run, and kills that shell.
+fn check_waiter_stops_once_killed(
+    box: sandbox.Sandbox, script: str,
+) needs { sandbox.Machine } fails { std.sys.IoError } {
+    let run = detached(box, ["neon", "job"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+    let harness = box.harness_pid("agy")
+    let caller = box.program("sh", ["-c", script.clone()]).with_all([
+        ("BRIGADE", sandbox.brigade_binary())
+        ("RUN", run.clone())
+        ("WAITER_PID", "${box.root}/waiter.pid")
+    ])
+    let waiter = caller.while_going({ mut going =>
+        let waiter = sandbox.await_pid("${box.root}/waiter.pid")
+        box.await_renewals(run, 1)
+        sandbox.send(going.pid(), std.sys.SIGKILL)
+        assert sandbox.eventually({ => !going.is_going()? })?
+        waiter
+    })?
+
+    assert sandbox.eventually({ => !sandbox.is_alive(waiter) })
+    box.lapse_lease(run)?
+    assert sandbox.eventually({ => !sandbox.is_alive(harness) })
+}
+
+test "a sigterm or a closed terminal cancels a foreground run" {
+    provide { sandbox.OnMachine } {
+        for (signal, code, reason) in [
+            (std.os.SIGTERM, 143u8, "because brigade was told to stop (SIGTERM)")
+            (std.os.SIGHUP, 129u8, "because its terminal closed (SIGHUP)")
+        ] {
+            sandbox.in_sandbox({ box =>
+                let ended = foreground_run_sent(box, signal)?
+                assert ended.stderr.contains("was cancelled $reason")
+                assert ended.status == std.sys.Exit.Code { code }
+            })?
+        }
+    }
+}
+
+test "a run whose worker died has what it left running stopped" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let started = with_detached_child(box, "FAKE_SLEEP")?
+            await_findable(box, started.0, started.1)?
+            assert sandbox.is_alive(started.1)
+            sandbox.send(box.worker(started.0)?, std.sys.SIGKILL)
+
+            let told = box.brigade(["wait", started.0.clone()]).output()?
+            assert told.stderr.contains(
+                "brigade's worker process died before the run finished; brigade stopped the ")
+            assert sandbox.eventually({ => !sandbox.is_alive(started.1) })
+        })?
+    }
+}
+
+/// Waits until brigade can find `pid`, which the run's harness started, without its parent: at once where the
+/// run has a minder, which is given whatever loses its parent, and otherwise when the worker has saved it in its
+/// tree.
+fn await_findable(box: sandbox.Sandbox, run: str, pid: i32) needs {
+    std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process
+} fails { std.sys.IoError } {
+    if box.minder(run)? is .Some(_) {
+        let _ = sandbox.await_pid("${box.run_dir(run)}/harness.pid")
+        return
+    }
+    let saved = sandbox.eventually({ =>
+        let tree = (try std.sys.Fs.read_text("${box.run_dir(run)}/tree.json")).ok() ?? "[]"
+        sandbox.list_at(sandbox.json(tree), "").any { process => sandbox.at(process, "0") == "$pid" }
+    })
+    if !saved { return sandbox.fail_with("the worker never saved process $pid in its tree") }
+}
+
+test "a harness that is killed has what it started stopped" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let started = with_detached_child(box, "FAKE_SLEEP")?
+            await_findable(box, started.0, started.1)?
+            let harness = box.harness_pid("codex")
+            sandbox.send(harness, std.sys.SIGKILL)
+
+            let told = box.brigade(["wait", started.0.clone()]).output()?
+            assert told.stderr.contains("astra failed on the codex account: `codex` was killed by SIGKILL: ")
+            assert sandbox.eventually({ => sandbox.group_is_gone(harness) })
+            assert sandbox.eventually({ => !sandbox.is_alive(started.1) })
+        })?
+    }
+}
+
+/// A run of astra whose harness has started a process whose own parent is gone, in a session of its own, which
+/// only a run with a minder keeps track of, and that harness.
+fn with_an_orphan(box: sandbox.Sandbox) -> Option<(str, i32)> needs { sandbox.Machine } fails { std.sys.IoError } {
+    box.stand_in("codex", "($START_AWAY)\necho $$$$ > \"$$HOME/harness\"\nexec sleep 300\n")?
+    let run = detached(box, ["astra", "job"], [])?
+    let harness = sandbox.await_pid("${box.root}/harness")
+    if box.minder(run)? is .None {
+        let _ = box.brigade(["cancel", run.clone()]).output()?
+        sandbox.send(sandbox.await_pid("${box.root}/away"), std.sys.SIGKILL)
+        return .None
+    }
+    .Some((run, harness))
+}
+
+test "a process whose parent is gone ends with the run" {
+    provide { sandbox.OnMachine } {
+        for (ending, status) in [
+            ("cancel", "cancelled"), ("kill the harness", "failed"), ("kill the worker", "failed")
+            ("kill the minder", "cancelled")
+        ] {
+            sandbox.in_sandbox({ box =>
+                let .Some(started) = with_an_orphan(box)? else { return }
+                let run = started.0.clone()
+                if ending == "cancel" {
+                    let _ = box.brigade(["cancel", run.clone()]).prints()?
+                } else if ending == "kill the harness" {
+                    sandbox.send(started.1, std.sys.SIGKILL)
+                } else if ending == "kill the worker" {
+                    sandbox.send(box.worker(run)?, std.sys.SIGKILL)
+                } else {
+                    let .Some(minder) = box.minder(run)? else { return sandbox.fail_with("$run has no minder") }
+                    sandbox.send(minder, std.sys.SIGKILL)
+                }
+                assert sandbox.at(waited(box, run)?, "status") == "\"$status\""
+                // Whoever sees that the run is over finds nothing of it left.
+                let away = sandbox.await_pid("${box.root}/away")
+                assert !sandbox.is_alive(started.1) && !sandbox.is_alive(away)
+            })?
+        }
+    }
+}
+
+/// It records the outcome before it logs that the run ended, and can die in between.
+test "a worker that dies once its run is over leaves what the harness left" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let started = with_detached_child(box, "FAKE_HOLD")?
+            let worker = box.worker(started.0)?
+            std.sys.Fs.with_lock("${box.state()}/events.lock", .Exclusive, { =>
+                box.release("codex")?
+                assert sandbox.eventually({ => std.sys.Fs.exists("${box.run_dir(started.0)}/result.json")? })?
+                sandbox.send(worker, std.sys.SIGKILL)
+            })?
+
+            let _ = box.brigade(["wait", started.0.clone()]).prints()?
+            // The run has no process left.
+            assert sandbox.eventually({ => sandbox.can_lock("${box.run_dir(started.0)}/worker.lock") })
+            // The run was over, so it was left on purpose.
+            assert sandbox.is_alive(started.1)
+            sandbox.send(started.1, std.sys.SIGKILL)
+        })?
+    }
+}
+
+/// A worker lists the harness's processes every so often, and the harness can be killed right before it does:
+/// what the harness started then has no parent to be found by. Only one that runs `ps` for it can be caught at
+/// that.
+test "a harness killed just before its processes are listed has what it started stopped" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let kill_harness = "${box.root}/kill-harness"
+            let listed = "${box.root}/listed"
+            box.stand_in("ps", """
+            PATH=$${PATH#*:}
+            touch '$listed'
+            if [ -e '$kill_harness' ]; then kill -9 "$$(cat '$kill_harness')" && rm '$kill_harness'; fi
+            exec ps "$$@"
+
+            """)?
+            let started = with_detached_child(box, "FAKE_SLEEP")?
+            await_findable(box, started.0, started.1)?
+            if !std.sys.Fs.exists(listed)? {
+                let _ = box.brigade(["cancel", started.0.clone()]).output()?
+                return
+            }
+            std.sys.write_text(kill_harness, "${box.harness_pid("codex")}")?
+            // Only the worker runs `ps` until then.
+            assert sandbox.eventually({ => !std.sys.Fs.exists(kill_harness)? })?
+
+            let told = box.brigade(["wait", started.0.clone()]).output()?
+            assert told.stderr.contains("was killed by SIGKILL")
+            assert sandbox.eventually({ => !sandbox.is_alive(started.1) })
+        })?
+    }
+}
+
+test "a harness that exits by itself leaves what it detached" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let started = with_detached_child(box, "FAKE_HOLD")?
+            await_findable(box, started.0, started.1)?
+
+            box.release("codex")?
+            let _ = box.brigade(["wait", started.0.clone()]).prints()?
+            // Such as a server the task asked the agent to leave running.
+            assert sandbox.stays({ => sandbox.is_alive(started.1) })
+            sandbox.send(started.1, std.sys.SIGKILL)
+        })?
+    }
+}
+
+test "reaping a lost run stops its harness's whole process group" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let lost = lose_worker(box)?
+            let _ = box.brigade(["wait", lost.0.clone()]).output()?
+            assert sandbox.eventually({ => sandbox.group_is_gone(lost.1) })
+        })?
+    }
+}
+
+/// As after a reboot, when pids are handed out again from the start.
+test "a lost run whose worker's pid went to another process is reaped" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let lost = lose_worker(box)?
+            std.sys.write_text("${box.run_dir(lost.0)}/pid", "${std.sys.Process.pid()}")?
+            let told = box.brigade(["wait", lost.0.clone(), "--timeout", "5"]).output()?
+            assert told.stderr.contains("brigade's worker process died before the run finished")
+        })?
+    }
+}
+
+test "concurrent reapers of a lost worktree run record one outcome" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let started = detach(box, ["astra", "--write", "--worktree", "job"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+            let run = sandbox.text_at(started, "id")
+            let harness = box.harness_pid("codex")
+            // The harness itself dies with the worker, so what's left to stop is its child.
+            let _ = sandbox.await_pid("${box.root}/calls/codex/sleep")
+            kill_worker(box, run)
+
+            let reapers = "\"$$0\" cancel \"$$1\" & for _ in 1 2 3 4 5; do \"$$0\" wait \"$$1\" & done; wait"
+            let _ = box.program("sh", ["-c", reapers, sandbox.brigade_binary(), run.clone()]).prints()?
+
+            let view = waited(box, run)?
+            assert sandbox.at(view, "worktree.state") == "\"removed\""
+            assert !std.sys.Fs.exists(sandbox.text_at(started, "worktree.path"))?
+            // A later reaper would count none.
+            assert sandbox.text_at(view, "error").contains("brigade stopped the")
+            assert sandbox.eventually({ => sandbox.group_is_gone(harness) })
+        })?
+    }
+}
+
+test "a lost run whose directory can't be written still has its harness stopped" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let lost = lose_worker(box)?
+            box.chmod(box.run_dir(lost.0), "500")?
+            let _ = box.brigade(["wait", lost.0.clone()]).output()?
+            let stopped = sandbox.eventually({ => sandbox.group_is_gone(lost.1) })
+            box.chmod(box.run_dir(lost.0), "700")?
+            assert stopped
+        })?
+    }
+}
+
+test "pruning reaps a lost run nobody waits on" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let lost = lose_worker(box)?
+            assert pruned_runs(box)? == 1
+            assert sandbox.eventually({ => sandbox.group_is_gone(lost.1) })
+        })?
+    }
+}

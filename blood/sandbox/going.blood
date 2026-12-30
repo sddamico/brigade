@@ -17,6 +17,15 @@ pub fn eventually(is_so: || -> bool fails E) -> bool needs { std.sys.Clock } fai
     }
 }
 
+/// Whether `is_so` holds now and for the next third of a second, which gives what shouldn't happen time to.
+pub fn stays(is_so: || -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
+    for _ in 0..6 {
+        if !is_so()? { return false }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    }
+    is_so()?
+}
+
 pub linear struct Going {
     priv child: std.sys.IoChild,
     /// What it printed that nobody has asked for yet.
