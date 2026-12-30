@@ -1,0 +1,394 @@
+// The event log, `limit_hit`/`limit_lifted`, `next_event` and the MCP Events extension.
+namespace cli_suite
+
+fn used_up_codex_quota(minutes: u64, resets_at: u64) -> domain.Quota {
+    domain.Quota {
+        name: "codex"
+        window: .Minutes(minutes)
+        used: 1.0
+        resets_at: .Some(resets_at)
+        covers: .All
+    }
+}
+
+fn record_codex_quotas(box: sandbox.Sandbox, quotas: Vec<domain.Quota>) needs {
+    std.sys.Clock, std.sys.Fs
+} fails { std.sys.IoError } {
+    let at = sandbox.now()
+    box.edit_account("codex", { mut state => state.record_quotas(quotas, at) })?
+}
+
+fn proc_io_first_line(path: str) -> str needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let lines = std.sys.Fs.read_text(path)?.lines()
+    lines[0].clone()
+}
+
+fn is_proc_io_quiet(path: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let before = proc_io_first_line(path)?
+    std.sys.Clock.sleep(std.time.Duration { ns: 2_500_000_000 })
+    proc_io_first_line(path)? == before
+}
+
+fn event_lifted_line(id: u64, at: u64) -> str {
+    "{\"id\":$id,\"at\":$at,\"name\":\"limit_lifted\",\"data\":{\"account\":\"agy\"}}\n"
+}
+
+fn poll_count(mut mcp: sandbox.Mcp, params: str) -> u64 needs { std.sys.Clock } fails { std.sys.IoError } {
+    sandbox.list_at(mcp.request("events/poll", params)?, "result.events").len()
+}
+
+test "limits come as events when they hit and when they lift" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let args = ["neon", "--model", "example-model", "--json", "go"].to_vec()
+            let limited = sandbox.json(hit_limit(box, "agy", args, [])?.stdout)
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let next = mcp.call("next_event", "{\"cursor\": \"0\", \"timeout\": 5}")?.result
+                let events = sandbox.list_at(next, "events")
+                assert events.map { e => sandbox.text_at(e, "name") } == ["run_finished", "limit_hit"]
+                assert sandbox.at(events[0], "data.state") == "\"limited\""
+                let retry_at = sandbox.number_at(limited, "retry_at")
+                assert sandbox.at(events[1], "data") == sandbox.same("""
+                {
+                    "account": "agy", "model": "example-model",
+                    "message": ${sandbox.at(limited, "error")}, "retry_at": $retry_at
+                }
+                """)
+                let cursor = sandbox.text_at(next, "cursor")
+
+                let _ = box.brigade(["capacity", "--clear", "agy"]).prints()?
+                let lifted = mcp.call("next_event", "{\"cursor\": \"$cursor\", \"timeout\": 10}")?.result
+                assert sandbox.at(lifted, "events.0.name") == "\"limit_lifted\""
+                assert sandbox.at(lifted, "events.0.data") == sandbox.same("""
+                {"account": "agy", "model": "example-model"}
+                """)
+
+                let polled = mcp.request("events/poll", "{\"name\": \"limit_hit\", \"cursor\": \"0\"}")?
+                assert sandbox.list_at(polled, "result.events").len() == 1
+                // The cursor passes the other events too.
+                assert sandbox.at(polled, "result.cursor") == sandbox.at(lifted, "cursor")
+                let fresh = mcp.request("events/poll", "{\"name\": \"limit_hit\", \"cursor\": null}")?
+                assert sandbox.at(fresh, "result.events") == "[]"
+                let unknown = mcp.request("events/poll", "{\"name\": \"nope\", \"cursor\": null}")?
+                assert sandbox.at(unknown, "error.code") == "-32023"
+            })?
+        })?
+    }
+}
+
+test "a used up quota on a model no route uses comes as a limit event" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = box.brigade(["capacity", "--refresh"]).with("FAKE_USED_UP", "agy").prints()?
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let next = mcp.call("next_event", "{\"cursor\": \"0\", \"timeout\": 1}")?
+                assert !next.is_error
+                let events = sandbox.list_at(next.result, "events")
+                let opus_hit: Option<wire.Node> = .None
+                for event in events {
+                    if sandbox.at(event, "name") == "\"limit_hit\""
+                        && sandbox.at(event, "data.account") == "\"agy\""
+                        && sandbox.at(event, "data.model") == "\"claude-opus-5-5\"" {
+                        opus_hit = .Some(event.clone())
+                        break
+                    }
+                }
+                let .Some(hit) = opus_hit else {
+                    return sandbox.fail_with("no limit_hit for claude-opus-5-5 in ${next.result.compact()}")
+                }
+                assert sandbox.at(hit, "data.quota.name") == "\"Claude and GPT models\""
+                assert sandbox.at(hit, "data.until") == "1900000000"
+
+                let cursor = sandbox.text_at(next.result, "cursor")
+                let _ = box.brigade(["capacity", "--clear", "agy"]).prints()?
+                let lifted = mcp.call("next_event", "{\"cursor\": \"$cursor\", \"timeout\": 5}")?
+                assert !lifted.is_error
+                let found_lifted = false
+                for event in sandbox.list_at(lifted.result, "events") {
+                    if sandbox.at(event, "name") == "\"limit_lifted\""
+                        && sandbox.at(event, "data.account") == "\"agy\""
+                        && sandbox.at(event, "data.model") == "\"claude-opus-5-5\"" {
+                        found_lifted = true
+                    }
+                }
+                assert found_lifted
+            })?
+        })?
+    }
+}
+
+test "an unreadable account doesn't stop other accounts' limit events and is reported" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let accounts = "${box.state()}/accounts"
+            std.sys.Fs.make_dir_all(accounts)?
+            std.sys.write_text("$accounts/claude.json", "{broken")?
+
+            let _ = hit_limit(box, "codex", ["sol", "--no-fallback", "go"], [])?
+
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let next = mcp.call("next_event", "{\"cursor\": \"0\", \"timeout\": 1}")?
+                assert !next.is_error
+                let saw_codex = false
+                for event in sandbox.list_at(next.result, "events") {
+                    if sandbox.at(event, "name") == "\"limit_hit\""
+                        && sandbox.at(event, "data.account") == "\"codex\"" {
+                        saw_codex = true
+                    }
+                }
+                // codex limit_hit wasn't blocked by unreadable claude state.
+                assert saw_codex
+                let unreadable = sandbox.list_at(next.result, "unreadable_accounts")
+                assert unreadable.len() == 1
+                assert sandbox.at(unreadable[0], "account") == "\"claude\""
+                assert sandbox.text_at(unreadable[0], "message").contains("clear_limits")
+
+                let cleared = mcp.call("clear_limits", "{\"account\": \"claude\"}")?
+                assert !cleared.is_error
+                let after = mcp.call("next_event", "{}")?
+                assert !after.is_error
+                assert sandbox.at(after.result, "unreadable_accounts") == "nothing"
+            })?
+        })?
+    }
+}
+
+test "a request for events sees a limit that changed since the server's last look" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let five_hour_at = sandbox.now() + 3_600
+            let weekly_at = sandbox.now() + 86_400
+            let five_hour = used_up_codex_quota(300, five_hour_at)
+            let weekly = used_up_codex_quota(10_080, weekly_at)
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                record_codex_quotas(box, [five_hour.clone()])?
+                let first = mcp.call("next_event", "{\"cursor\": \"0\", \"timeout\": 0}")?.result
+                assert sandbox.number_at(first, "events.0.data.until") == five_hour_at
+
+                // At once, before the server would look again for a request that waits.
+                record_codex_quotas(box, [five_hour.clone(), weekly.clone()])?
+                let cursor = sandbox.text_at(first, "cursor")
+                let second = mcp.call("next_event", "{\"cursor\": \"$cursor\", \"timeout\": 0}")?.result
+                assert sandbox.at(second, "events.0.name") == "\"limit_hit\""
+                // The weekly quota now holds the account longest.
+                assert sandbox.number_at(second, "events.0.data.until") == weekly_at
+
+                record_codex_quotas(box, [])?
+                let polled = mcp.request(
+                    "events/poll",
+                    "{\"name\": \"limit_lifted\", \"cursor\": ${sandbox.at(second, "cursor")}}",
+                )?
+                assert sandbox.at(polled, "result.events.0.data.account") == "\"codex\""
+            })?
+        })?
+    }
+}
+
+test "an event stream pushes each event until it is cancelled" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                mcp.send(sandbox.json("""
+                {
+                    "jsonrpc": "2.0", "id": 99, "method": "events/stream",
+                    "params": {"name": "run_finished", "cursor": null, "heartbeatMs": 5000}
+                }
+                """))?
+                // The stream opened.
+                let .Some(active) = mcp.notification("notifications/events/active", sandbox.SOON_SECS)? else {
+                    return sandbox.fail_with("the stream never opened")
+                }
+                assert active.whole_at(["params", "_meta", "io.modelcontextprotocol/subscriptionId"]) == .Some(99)
+
+                let run = detached(box, ["sol", "go"], [])?
+                let _ = box.brigade(["wait", run.clone()]).prints()?
+                // The run's end was pushed.
+                let .Some(event) = mcp.notification("notifications/events/event", sandbox.SOON_SECS)? else {
+                    return sandbox.fail_with("the run's end wasn't pushed")
+                }
+                assert sandbox.at(event, "params.data.run") == "\"$run\""
+                assert event.whole_at(["params", "_meta", "io.modelcontextprotocol/subscriptionId"]) == .Some(99)
+
+                mcp.send(sandbox.json("""
+                {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 99}}
+                """))?
+                let started = mcp.call("run", "{\"agent\": \"sol\", \"cwd\": \"${box.work}\", \"task\": \"go\"}")?
+                assert !started.is_error
+                let _ = box.brigade(["wait", sandbox.text_at(started.result, "run.id")]).prints()?
+                // A cancelled stream stops pushing, and a cancelled request gets no reply.
+                assert mcp.notification("notifications/events/event", 3)? is .None
+                assert mcp.next(0, { m => sandbox.at(m, "id") == "99" })? is .None
+            })?
+        })?
+    }
+}
+
+@target(os: "linux")
+test "a cancelled next_event stops waiting" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = box.brigade(["run", "sol", "go"]).prints()?
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let next = mcp.call("next_event", "{\"cursor\": \"0\"}")?.result
+                let server = "/proc/${mcp.pid()}/io"
+                // What the server has read so far. A call that waits reads the event log again every second,
+                // and a server nobody asks anything reads nothing.
+                let cursor = sandbox.at(next, "cursor")
+                let waiting = mcp.ask(
+                    "tools/call",
+                    "{\"name\": \"next_event\", \"arguments\": {\"cursor\": $cursor, \"timeout\": 50}}",
+                )?
+                let _ = mcp.request("ping", "{}")?
+                let asked = proc_io_first_line(server)?
+                assert sandbox.eventually({ => proc_io_first_line(server)? != asked })?
+                mcp.send(sandbox.json("""
+                {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": $waiting}}
+                """))?
+                assert sandbox.eventually({ => is_proc_io_quiet(server)? })?
+                // A cancelled request gets no reply.
+                assert mcp.next(1, { m => sandbox.at(m, "id") == "$waiting" })? is .None
+            })?
+        })?
+    }
+}
+
+test "starting a run prunes week old events" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let log = "${box.state()}/events.jsonl"
+            std.sys.Fs.make_dir_all(box.state())?
+            std.sys.write_text(log, "${event_lifted_line(1, 1000)}${event_lifted_line(2, 1000)}")?
+            let _ = box.brigade(["run", "sol", "job"]).output()?
+            assert !std.sys.Fs.read_text(log)?.contains("\"id\":1,")
+        })?
+    }
+}
+
+test "runs prune drops week old events and keeps younger ones" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let log = "${box.state()}/events.jsonl"
+            std.sys.Fs.make_dir_all(box.state())?
+            let day_old = sandbox.now() - 24 * 60 * 60
+            let young = "${event_lifted_line(2, day_old)}${event_lifted_line(3, day_old)}"
+            std.sys.write_text(log, "${event_lifted_line(1, 1000)}$young")?
+            let _ = box.brigade(["runs", "--prune"]).prints()?
+            assert std.sys.Fs.read_text(log)? == young
+        })?
+    }
+}
+
+test "events go on after a log line cut inside a character" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = box.brigade(["run", "sol", "first"]).prints()?
+            let log = "${box.state()}/events.jsonl"
+            let cut = std.bytes.Bytes.new()
+            cut.push_bytes(std.sys.Fs.read(log)?.view_of())
+            cut.push_str("{\"id\":2,\"at\":1000,\"name\":\"limit_hit\",\"data\":{\"message\":\"You")
+            cut.push_byte(0xe2)
+            cut.push_byte(0x80)
+            std.sys.Fs.write(log, std.bytes.Bytes.into_vec(move cut))?
+
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let started = mcp.call("run", "{\"agent\": \"sol\", \"cwd\": \"${box.work}\", \"task\": \"second\"}")?
+                assert !started.is_error
+                assert sandbox.at(started.result, "cursor") == "\"1\""
+                let next = mcp.call(
+                    "next_event",
+                    "{\"cursor\": ${sandbox.at(started.result, "cursor")}, \"timeout\": 50}",
+                )?.result
+                let events = sandbox.list_at(next, "events")
+                // The first run's end isn't logged again.
+                assert events.len() == 1
+                assert sandbox.at(events[0], "data.run") == sandbox.at(started.result, "run.id")
+            })?
+        })?
+    }
+}
+
+/// Whoever writes to the log has its lock, for as long as pruning takes.
+test "a poll is answered while a next_event waits for the log's lock" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = box.brigade(["run", "sol", "go"]).prints()?
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let waiting = std.sys.Fs.with_lock("${box.state()}/events.lock", .Exclusive, { =>
+                    let id = mcp.ask("tools/call", "{\"name\": \"next_event\", \"arguments\": {\"cursor\": \"0\"}}")?
+                    // The two are answered at once, so more than one poll finds the other waiting.
+                    for _ in 0..50 {
+                        let polled = mcp.request("events/poll", "{\"name\": \"run_finished\", \"cursor\": null}")?
+                        assert sandbox.at(polled, "result.cursor") == "\"1\""
+                    }
+                    // It waited for the lock.
+                    assert mcp.next(0, { m => sandbox.at(m, "id") == "$id" })? is .None
+                    id
+                })?
+                let .Some(reply) = mcp.next(sandbox.SOON_SECS, { m => sandbox.at(m, "id") == "$waiting" })? else {
+                    return sandbox.fail_with("no reply once the lock is free")
+                }
+                let next = sandbox.told(reply).result
+                assert sandbox.at(next, "events.0.name") == "\"run_finished\""
+            })?
+        })?
+    }
+}
+
+test "a run starts while the event log can't be read and next_event says why" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let log = "${box.state()}/events.jsonl"
+            std.sys.Fs.make_dir_all(log)?
+            let ran = box.brigade(["run", "sol", "job"]).output()?
+            assert ran.status is .Code { code: 0 }
+            let warnings = ran.stderr.lines()
+            let unread = "can't read the event log $log: "
+            let expected = ["log the runs that finished", "prune the event log"]
+            assert warnings.len() == 2
+            for i in 0..2 {
+                assert warnings[i].starts_with("brigade: couldn't ${expected[i]}: $unread")
+            }
+
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let started = mcp.call("run", "{\"agent\": \"sol\", \"cwd\": \"${box.work}\", \"task\": \"go\"}")?
+                assert !started.is_error
+                // No cursor is right when the log can't be read.
+                assert sandbox.at(started.result, "cursor") == "nothing"
+                for arguments in ["{}", "{\"cursor\": \"0\"}"] {
+                    let refused = mcp.call("next_event", arguments)?
+                    assert refused.is_error
+                    assert sandbox.at(refused.result, "error.kind") == "\"state\""
+                    assert sandbox.text_at(refused.result, "error.message").contains(log)
+                }
+                let polled = mcp.request("events/poll", "{\"name\": \"limit_hit\", \"cursor\": \"0\"}")?
+                assert sandbox.at(polled, "error.code") == "-32603"
+            })?
+        })?
+    }
+}
+
+test "events list names each event" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let reply = mcp.request("events/list", "{}")?
+                let names = sandbox.list_at(reply, "result.events").map { e => sandbox.text_at(e, "name") }
+                assert names == ["run_finished", "limit_hit", "limit_lifted"]
+            })?
+        })?
+    }
+}
+
+test "a poll leaves out old events only when asked" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let log = "${box.state()}/events.jsonl"
+            std.sys.Fs.make_dir_all(box.state())?
+            std.sys.write_text(log, event_lifted_line(1, sandbox.now() - 60))?
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                assert poll_count(mut mcp, "{\"name\": \"limit_lifted\", \"cursor\": \"0\"}")? == 1
+                assert poll_count(mut mcp, "{\"name\": \"limit_lifted\", \"cursor\": \"0\", \"maxAgeMs\": 1000}")? == 0
+            })?
+        })?
+    }
+}
