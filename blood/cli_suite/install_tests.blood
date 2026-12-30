@@ -1,0 +1,168 @@
+// `brigade install-agents` and custom-host forwarders.
+namespace cli_suite
+
+test "install-agents gives each user agent a subagent in every harness" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let roster = """
+            [[catalog]]
+            name = "sol"
+            description = "uses an overridden model"
+            models = { codex = "example-model" }
+
+            [[account]]
+            name = "local"
+
+            [[account.agent]]
+            name = "lab-claude"
+            harness = "claude"
+            model = "local"
+            description = "The local model"
+            env = { ANTHROPIC_BASE_URL = "$$MY_MODEL_SERVER" }
+            """
+            box.user_roster(roster)?
+            let home = box.root
+            let theirs = "$home/.claude/agents/mine.md"
+            std.sys.Fs.make_dir_all("$home/.claude/agents")?
+            std.sys.write_text(theirs, "---\nname: mine\n---\n")?
+
+            let _ = box.brigade(["install-agents"]).prints()?
+            let files = [
+                ".claude/agents/lab-claude.md"
+                ".codex/agents/lab-claude.toml"
+                ".gemini/config/agents/lab-claude.md"
+            ].to_vec()
+            for file in files {
+                let text = std.sys.Fs.read_text("$home/$file")?
+                assert text.contains("brigade run lab-claude")
+            }
+            let claude_file = files[0].clone()
+            let codex_file = files[1].clone()
+            let claude = std.sys.Fs.read_text("$home/$claude_file")?
+            assert claude.starts_with("---\n# Written by `brigade install-agents`")
+            assert claude.contains("\nname: lab-claude\n")
+            let codex = wire.parse_toml(std.sys.Fs.read_text("$home/$codex_file")?)?
+            assert codex.text_at(["name"]) == .Some("lab-claude")
+            // A replaced built-in keeps the plugin's forwarder.
+            assert !std.sys.Fs.exists("$home/.claude/agents/sol.md")?
+
+            assert box.brigade(["install-agents"]).prints()?
+                == "the subagents for your roster's agents are up to date\n"
+
+            box.user_roster("")?
+            let removed = box.brigade(["install-agents"]).prints()?
+            assert removed.split("removed ").len() - 1 == 3
+            for file in files { assert !std.sys.Fs.exists("$home/$file")? }
+            // The user's own agents stay.
+            assert std.sys.Fs.exists(theirs)?
+            assert box.brigade(["install-agents"]).prints()?
+                == "your roster has no agents of its own, so there are no subagents to install\n"
+            box.user_roster(roster.replace("name = \"local\"\n", "name = \"local\"\nenabled = false\n"))?
+            assert box.brigade(["install-agents"]).prints()?
+                == "your roster's own agents are all turned off, so there are no subagents to install\n"
+
+            std.sys.write_text("$home/$claude_file", "someone else's")?
+            box.user_roster(roster)?
+            let kept = box.brigade(["install-agents"]).output()?
+            assert kept.stderr.contains("brigade didn't write it")
+            assert std.sys.Fs.read_text("$home/$claude_file")? == "someone else's"
+        })?
+    }
+}
+
+test "install-agents writes nothing when a host's directory needs an unset variable" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(MUSE_ROSTER.replace("~/.muse/agents", "$$MUSE_HOME/agents"))?
+            let ran = box.brigade(["install-agents"]).output()?
+            assert !(ran.status is .Code { code: 0 })
+            assert ran.stderr.contains("needs $$MUSE_HOME, which isn't set")
+            for dir in [".claude", ".codex", ".gemini"] {
+                assert !std.sys.Fs.exists("${box.root}/$dir")?
+            }
+        })?
+    }
+}
+
+test "install-agents reports what it wrote before a write failed" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "local"
+
+            [[account.agent]]
+            name = "lab-claude"
+            harness = "claude"
+            model = "local"
+            description = "The local model"
+            env = { ANTHROPIC_BASE_URL = "$$MY_MODEL_SERVER" }
+            """)?
+            let home = box.root
+            let blocked = "$home/.codex/agents/lab-claude.toml"
+            std.sys.Fs.make_dir_all("$home/.codex/agents")?
+            std.os.symlink("$home/gone/lab-claude.toml", blocked)?
+
+            let ran = box.brigade(["install-agents"]).output()?
+            assert !(ran.status is .Code { code: 0 })
+            assert ran.stdout == "wrote $home/.claude/agents/lab-claude.md\n"
+            assert ran.stderr.contains("can't write $blocked")
+        })?
+    }
+}
+
+test "install-agents leaves alone a file that isn't UTF-8" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(MUSE_ROSTER.replace("\nname = \"muse\"\nmodel", "\nname = \"lab\"\nmodel"))?
+            let theirs = "${box.root}/.claude/agents/lab.md"
+            std.sys.Fs.make_dir_all("${box.root}/.claude/agents")?
+            let latin_1 = std.bytes.Bytes.new()
+            latin_1.push_str("---\nname: lab\n---\nR")
+            latin_1.push_byte(0xe9)
+            latin_1.push_str("sum")
+            latin_1.push_byte(0xe9)
+            latin_1.push_str("s\n")
+            let expected = std.bytes.Bytes.into_vec(move latin_1)
+            std.sys.Fs.write(theirs, expected)?
+
+            let ran = box.brigade(["install-agents"]).output()?
+            assert ran.status is .Code { code: 0 }
+            assert ran.stderr == "left $theirs alone: brigade didn't write it\n"
+            assert std.sys.Fs.read(theirs)? == expected
+        })?
+    }
+}
+
+test "a custom harness with a host section gets forwarders for every other agent" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(MUSE_ROSTER)?
+            let _ = box.brigade(["install-agents"]).prints()?
+
+            let dir = "${box.root}/.muse/agents"
+            let built_in = stored.read_roster(stored.BUILT_IN_ROSTER, .None)?
+            for agent in built_in.agents() {
+                let name = "${agent.name}"
+                let forwarder = std.sys.Fs.read_text("$dir/$name.md")?
+                assert forwarder.starts_with("---\n# Written by `brigade install-agents`")
+                assert forwarder.contains("\nname: $name\n")
+                assert forwarder.contains("description: \"${agent.description} in ")
+                assert forwarder.contains("brigade run $name")
+            }
+            // A host runs its own agents itself.
+            assert !std.sys.Fs.exists("$dir/muse.md")?
+            let forward = std.sys.Fs.read_text("$dir/forward.md")?
+            assert forward.contains("Also for muse when this session runs on another model")
+            // The built-in hosts get muse.
+            assert std.sys.Fs.exists("${box.root}/.claude/agents/muse.md")?
+
+            let bad = MUSE_ROSTER.replace("\"{model}\"]", "\"{modle}\"]")
+            box.user_roster(bad)?
+            let rejected = box.brigade(["agents"]).output()?
+            assert rejected.stderr.contains(
+                "harness `muse` has `{modle}` in args, which takes `{model}`, `{prompt}`, `{cwd}`"
+            )
+        })?
+    }
+}
