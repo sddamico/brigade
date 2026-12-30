@@ -324,10 +324,10 @@ test "whoever reads a log is told the command that replaces an unreadable state"
             let log = std.sys.Fs.read_text("${box.run_dir(id)}/worker.log")?
             assert log.contains("couldn't record what the run showed: $advice")
 
-            sandbox.in_session(box.brigade([]), { mut mcp =>
+            let said = "${box.root}/said"
+            sandbox.in_session(box.brigade([]).logging_to(said), { mut mcp =>
                 let _ = mcp.call("next_event", "{}")?
-                let said = mcp.close()?.stderr
-                assert said.contains("brigade: couldn't reconcile limit events: $advice")
+                assert std.sys.Fs.read_text(said)?.contains("brigade: couldn't reconcile limit events: $advice")
             })?
         })?
     }

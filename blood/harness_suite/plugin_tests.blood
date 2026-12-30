@@ -1,0 +1,123 @@
+// That each harness loads the plugin, and that its MCP server starts and answers there.
+namespace harness_suite
+
+/// The checkout, whose plugin/ the harnesses load.
+fn repo() -> str needs { std.sys.FsSys } fails { std.sys.IoError } {
+    // `blood test` runs in blood/.
+    let .Some(repo) = (try std.path.parent(std.sys.cwd()?)).ok() else { assert false }
+    repo
+}
+
+/// The subagents the plugin's manifest gives Claude Code.
+fn claude_agents() -> Vec<str> needs { std.sys.Fs, std.sys.FsSys } fails { std.sys.IoError } {
+    let manifest = sandbox.json(text_of("${repo()?}/plugin/.claude-plugin/plugin.json")?)
+    let names: Vec<str> = []
+    for file in manifest.items_at(["agents"]) ?? [] {
+        let words = sandbox.text_at(file, "").split("/")
+        names.push(words[words.len() - 1].replace(".md", ""))
+    }
+    names.sort()
+    assert !names.is_empty()
+    names
+}
+
+fn skills() -> Vec<str> needs { std.sys.Fs, std.sys.FsSys } fails { std.sys.IoError } {
+    let names = std.sys.Fs.list("${repo()?}/plugin/skills")?.map { entry => entry.name.clone() }
+    names.sort()
+    assert !names.is_empty()
+    names
+}
+
+/// Checks that the model was last told what the plugin's `agents` tool gave, which it called as the script had
+/// it. Only that report has `cost_per_task`.
+fn check_agents_tool_answered(asked: Mutex<Vec<wire.Node>>, ran: std.sys.Output) {
+    let last = last_asked(asked)
+    if !last.contains("cost_per_task") { return sandbox.fail_with("$last\n${ran.stdout}\n${ran.stderr}") }
+}
+
+fn check_first_request_names(asked: Mutex<Vec<wire.Node>>, wanted: str) {
+    let requests = so_far(asked)
+    assert !requests.is_empty()
+    let first = requests[0].compact()
+    if !first.contains(wanted) { return sandbox.fail_with("no $wanted in $first") }
+}
+
+/// Runs a harness's own command, which has to work.
+fn Home.sets_up(
+    home: Home, program: str, args: Vec<str>,
+) needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
+    let ran = home.command(program, args).finish(TIMEOUT_SECS)?
+    if !(ran.status is .Code { code: 0 }) { return sandbox.fail_with("$program $args: ${ran.stdout}\n${ran.stderr}") }
+}
+
+test "claude code loads the plugin" {
+    provide { OnMachine } {
+        at_home([
+            .Call { tool: "mcp__plugin_brigade_brigade__agents", arguments: "{}" }
+            .Say { text: "finished" }
+        ], { home, asked => try {
+            let ran = home.command("claude", [
+                "-p", TASK, "--output-format", "stream-json", "--verbose"
+                "--dangerously-skip-permissions", "--plugin-dir", "${repo()?}/plugin"
+            ]).finish(TIMEOUT_SECS)?
+            let started: Option<wire.Node> = .None
+            for line in ran.stdout.lines() {
+                let .Some(event) = (try wire.parse_json(std.bytes.of_str(line))).ok() else { continue }
+                if event.text_at(["subtype"]) == .Some("init") && started is .None { started = .Some(event) }
+            }
+            let .Some(init) = started else {
+                return sandbox.fail_with("no init event: ${ran.stdout}\n${ran.stderr}")
+            }
+            check_same(brigades(init, "agents"), claude_agents()?)
+            check_same(brigades(init, "skills"), skills()?)
+            check_agents_tool_answered(asked, ran)
+        } })?
+    }
+}
+
+fn check_same(loaded: Vec<str>, wanted: Vec<str>) {
+    if loaded != wanted { return sandbox.fail_with("$loaded, not $wanted") }
+}
+
+/// What of the plugin's is in a list Claude Code starts with.
+fn brigades(init: wire.Node, list: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in init.items_at([list.clone()]) ?? [] {
+        if (try (name.text_at([]) ?? "").strip_prefix("brigade:")).ok() is .Some(ours) { names.push(ours.clone()) }
+    }
+    names.sort()
+    names
+}
+
+test "codex loads the plugin" {
+    provide { OnMachine } {
+        at_home([
+            .Codex { script: "text(JSON.stringify(await tools.mcp__brigade__agents({})))" }
+            .Say { text: "finished" }
+        ], { home, asked => try {
+            home.sets_up("codex", ["plugin", "marketplace", "add", repo()?])?
+            home.sets_up("codex", ["plugin", "add", "brigade@brigade"])?
+            let ran = home.command("codex", [
+                "exec", "--json", "--skip-git-repo-check", "-m", "gpt-6.2-sol"
+                "--dangerously-bypass-approvals-and-sandbox", TASK
+            ]).finish(TIMEOUT_SECS)?
+            for skill in skills()? { check_first_request_names(asked, "brigade:$skill") }
+            check_agents_tool_answered(asked, ran)
+        } })?
+    }
+}
+
+test "agy loads the plugin" {
+    provide { OnMachine } {
+        // agy names a plugin's server <plugin>_<server>.
+        let call = "{\"ServerName\": \"brigade_brigade\", \"ToolName\": \"agents\", \"Arguments\": {}}"
+        at_home([.Call { tool: "call_mcp_tool", arguments: call }, .Say { text: "finished" }], { home, asked => try {
+            home.sets_up("agy", ["plugin", "install", "${repo()?}/plugin"])?
+            let ran = home.command("agy", [
+                "--print=$TASK", "--output-format", "json", "--dangerously-skip-permissions"
+            ]).finish(TIMEOUT_SECS)?
+            for skill in skills()? { check_first_request_names(asked, "skills/$skill") }
+            check_agents_tool_answered(asked, ran)
+        } })?
+    }
+}

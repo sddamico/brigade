@@ -1,0 +1,113 @@
+// A home with the real harnesses' logins and models pointed at a mock.
+namespace harness_suite
+
+/// What a test of the real CLIs does to the machine.
+bundle Machine = { sandbox.Machine, std.sys.Net, std.tasks.Tasks }
+
+layer OnMachine = { sandbox.OnMachine, std.sys.Net.Live, std.tasks.PoolTasks }
+
+/// How long a harness gets for all it's asked.
+const TIMEOUT_SECS: u64 = 90
+
+struct Home {
+    box: sandbox.Sandbox,
+    mock: Mock,
+    /// The environment the tests run in, which nothing done beside a task can read for itself.
+    env: std.sys.EnvMap,
+}
+
+/// Does `check` in a home whose harnesses play `script`. `check` is given the model requests that have taken a
+/// step too.
+fn at_home(
+    script: Vec<Step>, check: |Home, Mutex<Vec<wire.Node>>| -> Result<(), std.sys.IoError> from {},
+) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+    let env = std.sys.Env.snapshot()
+    let clis = domain.BUILT_INS.to_vec().map { harness => (harness.name(), installed(harness.name())) }
+    let brigade = sandbox.brigade_binary()
+    sandbox.in_sandbox({ box =>
+        while_playing(script, { mock, asked => try {
+            for dir in [".codex", ".gemini/antigravity-cli", ".config/brigade"] {
+                std.sys.Fs.make_dir_all("${box.root}/$dir")?
+            }
+            for (name, cli) in clis {
+                let link = "${box.root}/bin/$name"
+                std.sys.Fs.remove(link)?
+                std.sys.Fs.symlink(cli, link)?
+            }
+            std.sys.Fs.symlink(brigade, "${box.root}/bin/brigade")?
+            std.sys.write_text("${box.root}/.gemini/antigravity-cli/settings.json", "{\"modelProvider\": \"gemini\"}")?
+            std.sys.write_text("${box.root}/.codex/config.toml", """
+            model_provider = "mock"
+            [model_providers.mock]
+            name = "mock"
+            base_url = "${mock.url()}/v1"
+            wire_api = "responses"
+            request_max_retries = 0
+
+            """)?
+            check(Home { box: box.clone(), mock: mock.clone(), env: env.clone() }, asked)?
+        } })?
+    })?
+}
+
+/// The text of a file, whatever's in it.
+fn text_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
+}
+
+/// Where a harness is found on PATH. mise's shims are passed over, since they need the home directory the tests
+/// take away.
+fn installed(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
+        if (try std.sys.Fs.exists("$dir/$program")).ok() != .Some(true) { continue }
+        let .Some(file) = (try std.sys.Fs.resolve("$dir/$program")).ok() else { continue }
+        // What's there can be a link to nothing.
+        let .Some(is) = (try std.sys.Fs.stat(file)).ok() else { continue }
+        if is.kind is .File && (try std.path.file_name(file)).ok() != .Some("mise") { return file }
+    }
+    sandbox.fail_with("`$program` isn't on PATH; this suite runs the real CLIs")
+}
+
+/// `program`, with nothing of the environment the tests run in.
+fn Home.command(home: Home, program: str, args: Vec<str>) -> sandbox.Call {
+    let call = provide { std.sys.Env.Fixed(home.env.clone()) } {
+        home.box.program("${home.box.root}/bin/$program", args)
+    }
+    call.with_only({ name => name == "PATH" || name == "HOME" }).with_all([
+        ("TERM", "dumb")
+        ("ANTHROPIC_BASE_URL", home.mock.url())
+        // A subscription's token, so Claude Code reads the usage headers.
+        ("CLAUDE_CODE_OAUTH_TOKEN", "sk-ant-oat01-mock")
+        ("CLAUDE_CODE_MAX_RETRIES", "0")
+        ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        ("GOOGLE_GEMINI_BASE_URL", home.mock.url())
+        ("GEMINI_API_KEY", "mock")
+    ])
+}
+
+/// What comes of `brigade run`, with what the harness itself said, for a failed test to show.
+struct Ran {
+    result: wire.Node,
+    said: str,
+}
+
+fn Home.run(
+    home: Home, agent: str, options: Vec<str>,
+) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
+    let args = ["run", agent.clone(), "--json", "--effort", "low"].to_vec()
+    for option in options { args.push(option.clone()) }
+    args.push(TASK.clone())
+    let result = sandbox.json(home.command("brigade", args).finish(TIMEOUT_SECS)?.stdout)
+    let logs = sandbox.text_at(result, "logs")
+    let said = result.pretty()
+    for file in ["stdout.log", "stderr.log"] {
+        said.push("\n${(try text_of("$logs/$file")).ok() ?? ""}")
+    }
+    Ran { result, said }
+}
+
+/// Checks that the result has the JSON `wanted` under `path`.
+fn Ran.gives(ran: Ran, path: str, wanted: str) {
+    let found = sandbox.at(ran.result, path)
+    if found != wanted { return sandbox.fail_with("$path is $found, not $wanted: ${ran.said}") }
+}

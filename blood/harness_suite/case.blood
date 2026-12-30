@@ -1,0 +1,188 @@
+// What every built-in harness has to do for brigade.
+namespace harness_suite
+
+/// One built-in harness: an agent it runs, and how the mock's model calls its tools.
+struct Case {
+    agent: str,
+    harness: domain.BuiltIn,
+    /// How its interactive CLI takes a first prompt.
+    prompt: Vec<str>,
+    /// Its limit holds back every agent on the account, not just the run's model.
+    limits_whole_account: bool,
+    /// Its limit says when it lifts.
+    gives_reset: bool,
+}
+
+fn claude() -> Case {
+    Case { agent: "opus", harness: .Claude, prompt: [TASK], limits_whole_account: true, gives_reset: true }
+}
+
+fn codex() -> Case {
+    Case { agent: "sol", harness: .Codex, prompt: [TASK], limits_whole_account: true, gives_reset: true }
+}
+
+fn agy() -> Case {
+    Case { agent: "neon", harness: .Agy, prompt: ["-i", TASK], limits_whole_account: false, gives_reset: false }
+}
+
+/// Has the model write `written` to this file.
+fn Case.write(case: Case, file: str) -> Step {
+    match case.harness {
+        .Claude => .Call { tool: "Write", arguments: "{\"file_path\": ${quoted(file)}, \"content\": \"written\"}" }
+        .Codex => {
+            let call = "{\"cmd\": ${quoted("printf written > '$file'")}}"
+            .Codex { script: "text(JSON.stringify(await tools.exec_command($call)))" }
+        }
+        .Agy => .Call { tool: "write_file", arguments: "{\"Path\": ${quoted(file)}, \"Content\": \"written\"}" }
+    }
+}
+
+/// The model and the effort a request asks for.
+fn Case.asks_for(case: Case, request: wire.Node) -> (str, str) {
+    let effort = match case.harness {
+        .Claude => request.text_at(["output_config", "effort"])
+        .Codex => request.text_at(["reasoning", "effort"])
+        .Agy => request.text_at(["generationConfig", "thinkingConfig", "thinkingLevel"])
+    }
+    (lowercase(request.text_at(["model"]) ?? ""), lowercase(effort ?? ""))
+}
+
+/// The model requests that have taken a step.
+fn so_far(asked: Mutex<Vec<wire.Node>>) -> Vec<wire.Node> { asked.with({ mut asked => asked.clone() }) }
+
+/// The last of them, as JSON.
+fn last_asked(asked: Mutex<Vec<wire.Node>>) -> str {
+    let requests = so_far(asked)
+    if requests.is_empty() { "nothing" } else { requests[requests.len() - 1].compact() }
+}
+
+fn check_replies_and_resumes(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+    at_home([.Say { text: "first answer" }, .Say { text: "second answer" }], { home, asked => try {
+        let first = home.run(case.agent, [])?
+        first.gives("status", "\"done\"")
+        first.gives("message", "\"first answer\"")
+        let session = sandbox.text_at(first.result, "session")
+
+        let second = home.run(case.agent, ["--resume", session.clone()])?
+        second.gives("message", "\"second answer\"")
+        second.gives("session", "\"$session\"")
+
+        // Or the session was lost.
+        assert last_asked(asked).contains("first answer")
+        let (model, effort) = case.asks_for(so_far(asked)[0])
+        assert effort == "low"
+        assert model.contains(case.agent)
+    } })?
+}
+
+fn check_writes_only_when_let(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+    // A sandboxed harness may write in the system's temporary directory even on a read-only run.
+    let scratch = "${std.sys.cwd()?}/.blood/scratch"
+    std.sys.Fs.make_dir_all(scratch)?
+    for writes in [true, false] {
+        let dir = std.r#test.TempDir.new_in(scratch, "harness")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let cwd = std.sys.Fs.resolve(dir.path())?
+        let file = "$cwd/new.txt"
+        at_home([case.write(file), .Say { text: "finished" }], { home, asked => try {
+            let options = ["--cwd", cwd.clone()].to_vec()
+            if writes { options.push("--write") }
+            home.run(case.agent, options)?.gives("message", "\"finished\"")
+            let written = if std.sys.Fs.exists(file)? { text_of(file)? } else { "nothing" }
+            if written != (if writes { "written" } else { "nothing" }) {
+                return sandbox.fail_with("a run that writes ($writes) wrote $written, after: ${last_asked(asked)}")
+            }
+        } })?
+    }
+}
+
+fn check_reports_a_refused_request(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+    at_home([.Refuse { why: "the mock refused this" }], { home, _ => try {
+        let ran = home.run(case.agent, [])?
+        ran.gives("status", "\"failed\"")
+        if !sandbox.at(ran.result, "error").contains("the mock refused this") { return sandbox.fail_with(ran.said) }
+    } })?
+}
+
+fn check_reports_a_usage_limit(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+    at_home([.Limit], { home, _ => try {
+        let ran = home.run(case.agent, ["--no-fallback"])?
+        ran.gives("status", "\"limited\"")
+        if (ran.result.text_at(["model"]) is .None) != case.limits_whole_account { return sandbox.fail_with(ran.said) }
+        if case.gives_reset {
+            let until = sandbox.number_at(ran.result, "until")
+            let expected = sandbox.now() + RESETS_IN
+            // Codex gives only the minute.
+            assert until < expected + 120 && expected < until + 120
+        }
+    } })?
+}
+
+/// Runs its arguments in a terminal of their own until its stdin ends, and then prints what they showed. Codex
+/// asks the terminal where its cursor is.
+const TERMINAL: str = r#"
+import fcntl, os, pty, select, signal, struct, sys, termios
+pid, terminal = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+fcntl.ioctl(terminal, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
+shown = b""
+while True:
+    ready = select.select([terminal, 0], [], [])[0]
+    if 0 in ready:
+        break
+    try:
+        new = os.read(terminal, 65536)
+    except OSError:
+        break
+    if not new:
+        break
+    shown += new
+    if b"\x1b[6n" in new:
+        os.write(terminal, b"\x1b[1;1R")
+os.kill(pid, signal.SIGKILL)
+os.waitpid(pid, 0)
+sys.stdout.buffer.write(shown)
+"#
+
+/// Has no harness ask about a new home or directory before anything else.
+fn Home.settle_in(home: Home) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let work = home.box.work
+    std.sys.write_text("${home.box.root}/.claude.json", """
+    {"hasCompletedOnboarding": true, "projects": {"$work": {"hasTrustDialogAccepted": true}}}
+    """)?
+    let codex = "${home.box.root}/.codex/config.toml"
+    let trusted = "[projects.\"$work\"]\ntrust_level = \"trusted\"\n"
+    std.sys.write_text(codex, "${text_of(codex)?}$trusted")?
+    let agy = "${home.box.root}/.gemini/antigravity-cli"
+    std.sys.write_text("$agy/settings.json", "{\"modelProvider\": \"gemini\", \"trustedWorkspaces\": [\"$work\"]}")?
+    std.sys.Fs.make_dir_all("$agy/cache")?
+    std.sys.write_text("$agy/cache/onboarding.json",
+        "{\"onboardingComplete\": true, \"consumerOnboardingComplete\": true}")?
+}
+
+fn check_opens_its_own_cli(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+    at_home([.Say { text: "an answer" }], { home, asked => try {
+        home.settle_in()?
+        let args = ["-c", TERMINAL, "${home.box.root}/bin/brigade", "open", case.agent.clone(), "--effort", "low", "--"].to_vec()
+        for word in case.prompt { args.push(word.clone()) }
+        let terminal = home.command("brigade", args).with("TERM", "xterm-256color").piped_stdin()
+        terminal.program = "python3"
+        terminal.while_going({ mut going =>
+            let has_asked = sandbox.eventually({ => case.asked_for_the_task(asked) || !going.is_going()? })?
+            let shown = going.finish(TIMEOUT_SECS)?
+            if !has_asked || !case.asked_for_the_task(asked) {
+                return sandbox.fail_with("it never asked its model for the task: ${shown.stdout}\n${shown.stderr}")
+            }
+        })?
+    } })?
+}
+
+/// Claude Code asks for more than the task, such as a name for the session, and picks the effort of that
+/// itself.
+fn Case.asked_for_the_task(case: Case, asked: Mutex<Vec<wire.Node>>) -> bool {
+    so_far(asked).any { request =>
+        let (model, effort) = case.asks_for(request)
+        model.contains(case.agent) && effort == "low"
+    }
+}

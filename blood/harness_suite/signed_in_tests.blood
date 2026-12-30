@@ -1,0 +1,49 @@
+// What needs a login, read without spending a run: these read the accounts the CLIs are logged in to.
+namespace harness_suite
+
+/// `program` with this machine's own home, and so its logins, on the built-in roster and a state directory of
+/// its own.
+fn signed_in(box: sandbox.Sandbox, program: str, args: Vec<str>) -> sandbox.Call needs { std.sys.Env } {
+    box.program(program, args).with_only({ _ => false }).with_all(std.sys.Env.vars())
+        .with("XDG_CONFIG_HOME", "${box.root}/config")
+        .with("XDG_STATE_HOME", "${box.root}/state")
+}
+
+@tag("signed_in")
+test "every account's usage is read" {
+    provide { OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = signed_in(box, sandbox.brigade_binary(), ["capacity", "--refresh", "--json"]).finish(TIMEOUT_SECS)?
+            let report = sandbox.json(ran.stdout)
+            if sandbox.at(report, "refresh_failures") != "[]" { return sandbox.fail_with(report.pretty()) }
+            for account in sandbox.list_at(report, "accounts") {
+                if sandbox.list_at(account, "quotas").is_empty() { return sandbox.fail_with(account.pretty()) }
+            }
+        })?
+    }
+}
+
+@tag("signed_in")
+test "agy offers the roster's models" {
+    provide { OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = signed_in(box, installed("agy"), ["models"]).finish(TIMEOUT_SECS)?
+            let listed = "${ran.stdout}\n${ran.stderr}"
+            let roster = sandbox.built_in_roster()
+            let account = roster.find_account("agy")?
+            // agy lists a model once per effort.
+            for model in roster.model_ids(account, domain.Env.from_pairs([])) {
+                if !listed.contains("$model-") { return sandbox.fail_with("no $model in:\n$listed") }
+            }
+            // `invoke_subagent` takes a model by the name listed beside its id, which the plugin makes from the
+            // agent's description.
+            for agent in roster.agents() {
+                for route in agent.routes.all() {
+                    if route.account != account.name { continue }
+                    let named = "${route.model}-low\t${agent.description} (Low)"
+                    if !listed.contains(named) { return sandbox.fail_with("no $named in:\n$listed") }
+                }
+            }
+        })?
+    }
+}

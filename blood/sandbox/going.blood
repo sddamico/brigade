@@ -77,6 +77,55 @@ pub fn Going.output(mut going: Going) -> std.sys.Output fails { std.sys.IoError 
     std.sys.Output { status, stdout: std.text.from_utf8_lossy(out.view_of()), stderr: std.text.from_utf8_lossy(err.view_of()) }
 }
 
+/// What came of it, if it's done within `secs`, however much it says meanwhile. `out` and `err` gather that.
+fn Going.output_within(
+    mut going: Going, secs: u64, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes,
+) -> Option<std.sys.Exit> needs { std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + secs * NS
+    let prints = true
+    let complains = going.has_stderr
+    while prints || complains {
+        if std.sys.Clock.now() >= deadline { return .None }
+        if prints { prints = may_say_more(try going.child.read_stdout_within(mut out, NS / 50))? }
+        if complains { complains = may_say_more(try going.child.read_stderr_within(mut err, NS / 50))? }
+    }
+    going.child.wait_within(deadline.saturating_sub(std.sys.Clock.now()))?
+}
+
+/// Whether what was `read` within a moment was anything but the end.
+fn may_say_more(read: Result<u64, std.sys.IoError>) -> bool fails { std.sys.IoError } {
+    match read {
+        .Ok(count) => count > 0
+        .Err(e) => if e.kind == .TimedOut { true } else { fail e.clone() }
+    }
+}
+
+/// Closes its stdin and gives what comes of it, which is refused after `secs`. It has SIGTERM then, on which
+/// brigade stops its harness.
+pub fn Going.finish(
+    mut going: Going, secs: u64,
+) -> std.sys.Output needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
+    going.close_stdin()
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let in_time = going.output_within(secs, mut out, mut err)?
+    if in_time is .None {
+        send(going.pid(), std.os.SIGTERM)
+        let _ = going.output_within(SOON_SECS, mut out, mut err)?
+    }
+    let stdout = std.text.from_utf8_lossy(out.view_of())
+    let stderr = std.text.from_utf8_lossy(err.view_of())
+    let .Some(status) = in_time else { return fail_with("still going after $secs s: $stdout\n$stderr") }
+    std.sys.Output { status, stdout, stderr }
+}
+
+/// What comes of the call, which is refused after `secs`.
+pub fn Call.finish(
+    move call: Call, secs: u64,
+) -> std.sys.Output needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
+    call.piped_stdin().while_going({ mut going => going.finish(secs)? })?
+}
+
 pub fn Going.write(mut going: Going, text: str) fails { std.sys.IoError } {
     going.child.write_all(std.bytes.of_str(text))?
 }

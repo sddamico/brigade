@@ -1,0 +1,266 @@
+// A model server on localhost that speaks the three APIs the built-in harnesses call: Anthropic's Messages,
+// OpenAI's Responses and Gemini's streamGenerateContent. It plays a script, one step per model request.
+namespace harness_suite
+
+/// In every task, so a request a harness makes for itself, such as one that titles the session, doesn't take a
+/// step of the script.
+const TASK: str = "BRIGADE-HARNESS-TEST"
+
+/// How long after a limited request the mock's usage limit resets, in seconds.
+const RESETS_IN: u64 = 2 * 60 * 60
+
+enum Step {
+    Say { text: str },
+    /// A call to one of the harness's tools, by the name and the arguments, as JSON, it has there. Codex
+    /// takes its tools as JavaScript, in `Codex`.
+    Call { tool: str, arguments: str },
+    Codex { script: str },
+    /// The account is out of usage.
+    Limit,
+    /// The request itself is refused, with this message.
+    Refuse { why: str },
+}
+
+/// How many requests are answered at once, which a connection nothing is asked on counts for too.
+const AT_ONCE: u64 = 16
+
+struct Mock {
+    port: u16,
+    /// Its last step answers every request after it too.
+    script: Vec<Step>,
+}
+
+fn Mock.url(mock: Mock) -> str { "http://127.0.0.1:${mock.port}" }
+
+/// Does `check` while a mock plays `script`. `check` is given the model requests that have taken a step, in
+/// order, to look at. Nothing done beside a task can fail through it, so `check` gives how it failed.
+fn while_playing(
+    script: Vec<Step>, check: |Mock, Mutex<Vec<wire.Node>>| -> Result<(), std.sys.IoError> from {},
+) needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let mock = Mock { port: std.sys.Net.local_port(listener)?, script: script.clone() }
+    let asked: Mutex<Vec<wire.Node>> = Mutex.new([])
+    defer { let _ = Mutex.into_inner(move asked) }
+    scope {
+        let serving = fork { serve(mock, asked, listener) }
+        let checked = check(mock, asked)
+        std.tasks.Task.cancel(move serving)
+        checked?
+    }
+}
+
+/// Answers whoever connects, until it's cancelled.
+fn serve(
+    mock: Mock, asked: Mutex<Vec<wire.Node>>, listener: std.os.Fd,
+) needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    scope {
+        let answering = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..AT_ONCE { answering.push_linear(fork { answer_callers(mock, asked, listener) }) }
+        Vec.drain_with(move answering, { move task => std.tasks.Task.join_ok(move task) })
+    }
+}
+
+/// Answers one caller after another, until it's cancelled.
+fn answer_callers(
+    mock: Mock, asked: Mutex<Vec<wire.Node>>, listener: std.os.Fd,
+) needs { std.sys.Clock, std.sys.Net } {
+    while (try std.sys.Net.accept(listener)).ok() is .Some(caller) {
+        // A harness that hangs up early is the test's to report.
+        let _ = (try answer(mock, asked, caller)).ok()
+        std.sys.Net.close_quiet(move caller)
+    }
+}
+
+fn answer(
+    mock: Mock, asked: Mutex<Vec<wire.Node>>, caller: std.os.Fd,
+) needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
+    let heard = std.bytes.Bytes.new()
+    let head = ""
+    while head == "" {
+        if std.sys.Net.recv(caller, mut heard)? == 0 { return }
+        let so_far = std.text.from_utf8_lossy(heard.view_of())
+        if (try so_far.find("\r\n\r\n")).ok() is .Some(end) { head = so_far[0..end + 4].clone() }
+    }
+    let length: u64 = 0
+    for line in head.lines() {
+        let named = line.split(":")
+        if named.len() == 2 && lowercase(named[0]) == "content-length" {
+            length = (try std.num.parse_u64(named[1].trim())).ok() ?? 0
+        }
+    }
+    while heard.len() < head.len() + length { if std.sys.Net.recv(caller, mut heard)? == 0 { return } }
+    let path = head.split(" ")[1].split("?")[0].clone()
+    let body = std.text.from_utf8_lossy(heard.view_of()[head.len()..head.len() + length])
+
+    let request = (try wire.parse_json(std.bytes.of_str(body))).ok() ?? wire.Node.table([])
+    // Gemini's API has the model in the path alone.
+    let at_model = path.split("/models/")
+    if at_model.len() == 2 { request = request.with("model", wire.Node.text(at_model[1].split(":")[0])) }
+
+    let reply = if api_at(path) is .Some(api) {
+        let step: Step = if body.contains(TASK) {
+            asked.with({ mut asked =>
+                asked.push(request.clone())
+                mock.script[std.num.min(asked.len(), mock.script.len()) - 1].clone()
+            })
+        } else { .Say { text: "ok" } }
+        match api {
+            .Messages => messages(step, request)
+            .Responses => responses(step, request)
+            .GenerateContent => generate_content(step)
+        }
+    } else {
+        Reply.json("200", "{\"data\": [], \"models\": []}")
+    }
+    let sent = "HTTP/1.1 ${reply.status} Mock\r\ncontent-type: ${reply.content_type}\r\n"
+    sent.push("content-length: ${reply.body.len()}\r\nconnection: close\r\n")
+    for (name, value) in reply.headers { sent.push("$name: $value\r\n") }
+    sent.push("\r\n${reply.body}")
+    std.sys.Net.send(caller, std.bytes.of_str(sent))?
+}
+
+fn lowercase(text: str) -> str {
+    let lower = std.bytes.Bytes.with_capacity(text.len())
+    for byte in std.bytes.of_str(text) { lower.push_byte(if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }) }
+    std.text.from_utf8_lossy(lower.view_of())
+}
+
+@derive(Copy, std.Eq)
+enum Api { Messages, Responses, GenerateContent }
+
+fn api_at(path: str) -> Option<Api> {
+    if path.ends_with("/v1/messages") { return .Some(.Messages) }
+    if path.ends_with("/responses") { return .Some(.Responses) }
+    if path.ends_with(":streamGenerateContent") { return .Some(.GenerateContent) }
+    .None
+}
+
+struct Reply {
+    status: str,
+    content_type: str,
+    headers: Vec<(str, str)>,
+    body: str,
+}
+
+fn Reply.json(status: str, body: str) -> Reply {
+    Reply { status: status.clone(), content_type: "application/json", headers: [], body: body.clone() }
+}
+
+/// Server-sent events, each named by its `type` when it has one.
+fn Reply.events(events: Vec<str>) -> Reply {
+    let body = ""
+    for event in events {
+        let data = sandbox.json(event)
+        if data.text_at(["type"]) is .Some(name) { body.push("event: $name\n") }
+        body.push("data: ${data.compact()}\n\n")
+    }
+    Reply { status: "200", content_type: "text/event-stream", headers: [], body }
+}
+
+/// `text` as JSON has it, in quotes.
+fn quoted(text: str) -> str { wire.Node.text(text).compact() }
+
+/// How many entries `list` has in the request, which grows by a turn.
+fn turn(request: wire.Node, list: str) -> u64 { (request.items_at([list.clone()]) ?? []).len() }
+
+fn messages(step: Step, request: wire.Node) -> Reply needs { std.sys.Clock } {
+    let (block, delta, stop) = match step {
+        .Say { text } => (
+            "{\"type\": \"text\", \"text\": \"\"}",
+            "{\"type\": \"text_delta\", \"text\": ${quoted(text)}}",
+            "end_turn",
+        )
+        .Call { tool, arguments } => (
+            "{\"type\": \"tool_use\", \"id\": \"toolu_${turn(request, "messages")}\", \"name\": \"$tool\", \"input\": {}}",
+            "{\"type\": \"input_json_delta\", \"partial_json\": ${quoted(arguments)}}",
+            "tool_use",
+        )
+        .Limit => {
+            let reset = "${sandbox.now() + RESETS_IN}"
+            let limited = "{\"type\": \"error\", \"error\": {\"type\": \"rate_limit_error\", \"message\": \"limited\"}}"
+            let reply = Reply.json("429", limited)
+            reply.headers = [
+                ("anthropic-ratelimit-unified-status", "rejected")
+                ("anthropic-ratelimit-unified-representative-claim", "five_hour")
+                ("anthropic-ratelimit-unified-reset", reset.clone())
+                ("anthropic-ratelimit-unified-5h-status", "rejected")
+                ("anthropic-ratelimit-unified-5h-reset", reset)
+                ("anthropic-ratelimit-unified-5h-utilization", "1.0")
+                ("anthropic-ratelimit-unified-overage-status", "rejected")
+            ]
+            return reply
+        }
+        .Refuse { why } => return Reply.json("400",
+            "{\"type\": \"error\", \"error\": {\"type\": \"invalid_request_error\", \"message\": ${quoted(why)}}}")
+        .Codex { .. } => return sandbox.fail_with("a Codex step in a Claude Code script")
+    }
+    Reply.events([
+        """
+        {"type": "message_start", "message": {
+            "id": "msg_mock", "type": "message", "role": "assistant", "model": ${sandbox.at(request, "model")},
+            "content": [], "stop_reason": null, "stop_sequence": null,
+            "usage": {"input_tokens": 1, "output_tokens": 1}}}
+        """
+        "{\"type\": \"content_block_start\", \"index\": 0, \"content_block\": $block}"
+        "{\"type\": \"content_block_delta\", \"index\": 0, \"delta\": $delta}"
+        "{\"type\": \"content_block_stop\", \"index\": 0}"
+        """
+        {"type": "message_delta", "delta": {"stop_reason": "$stop", "stop_sequence": null},
+         "usage": {"output_tokens": 1}}
+        """
+        "{\"type\": \"message_stop\"}"
+    ])
+}
+
+fn responses(step: Step, request: wire.Node) -> Reply needs { std.sys.Clock } {
+    let turn = turn(request, "input")
+    let item = match step {
+        .Say { text } => """
+        {"type": "message", "role": "assistant", "id": "msg_$turn",
+         "content": [{"type": "output_text", "text": ${quoted(text)}}]}
+        """
+        .Codex { script } => """
+        {"type": "custom_tool_call", "id": "ctc_$turn", "call_id": "call_$turn", "name": "exec",
+         "input": ${quoted(script)}}
+        """
+        .Limit => return Reply.json("429", """
+        {"error": {"type": "usage_limit_reached", "message": "limited", "plan_type": "pro",
+                   "resets_at": ${sandbox.now() + RESETS_IN}}}
+        """)
+        .Refuse { why } => return Reply.json("400",
+            "{\"error\": {\"type\": \"invalid_request_error\", \"message\": ${quoted(why)}}}")
+        .Call { .. } => return sandbox.fail_with("Codex takes its tool calls as Step.Codex")
+    }
+    Reply.events([
+        "{\"type\": \"response.created\", \"response\": {\"id\": \"resp_mock\"}}"
+        "{\"type\": \"response.output_item.done\", \"output_index\": 0, \"item\": $item}"
+        """
+        {"type": "response.completed", "response": {"id": "resp_mock", "usage": {
+            "input_tokens": 1, "input_tokens_details": null, "output_tokens": 1, "output_tokens_details": null,
+            "total_tokens": 2}}}
+        """
+    ])
+}
+
+fn generate_content(step: Step) -> Reply {
+    let part = match step {
+        .Say { text } => "{\"text\": ${quoted(text)}}"
+        .Call { tool, arguments } => "{\"functionCall\": {\"name\": \"$tool\", \"args\": $arguments}}"
+        // A daily quota: agy retries a limit that says it lifts soon.
+        .Limit => return Reply.json("429", """
+        {"error": {"code": 429, "status": "RESOURCE_EXHAUSTED", "message": "You exceeded your current quota.",
+            "details": [
+                {"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [
+                    {"quotaId": "GenerateRequestsPerDayPerProjectPerModel"}]},
+                {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "${RESETS_IN}s"}]}}
+        """)
+        .Refuse { why } => return Reply.json("400",
+            "{\"error\": {\"code\": 400, \"status\": \"INVALID_ARGUMENT\", \"message\": ${quoted(why)}}}")
+        .Codex { .. } => return sandbox.fail_with("a Codex step in an agy script")
+    }
+    Reply.events(["""
+    {"candidates": [{"content": {"role": "model", "parts": [$part]}, "finishReason": "STOP", "index": 0}],
+     "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1, "totalTokenCount": 2}}
+    """])
+}

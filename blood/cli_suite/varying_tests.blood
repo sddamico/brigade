@@ -16,6 +16,7 @@ test "only what the clock ids and places explain is written another way" {
         ("1800000005 1800001805 1800001865", "<now> <now+30m> 1800001865")
         ("1799989205 1799740800 1900000000", "<now-3h> <now-3d> 1900000000")
         ("2027-01-15T08:00:09Z 2027-01-15T08:00:11Z", "<now> 2027-01-15T08:00:11Z")
+        ("2027-01-15t08:00:09Z", "2027-01-15t08:00:09Z")
         ("2027-01-15 08:30 UTC 2027-01-15 08:31 UTC", "<now+30m> 2027-01-15 08:31 UTC")
         ("2027-01-15 08:00:07 couldn't", "<now> couldn't")
         ("it waited 10s for, it waited 2 min for", "it waited <a moment> for, it waited 2 min for")

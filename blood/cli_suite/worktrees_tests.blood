@@ -110,7 +110,7 @@ test "a write run in a worktree commits its changes on its branch" {
 
             // It ran in the same subdirectory of the worktree that it was started from.
             assert box.call_file("agy", "cwd")?.trim() == "${wt.path}/pkg"
-            assert wt.path.starts_with("${box.state()}/worktrees/work")
+            assert wt.path.starts_with("${box.state()}/worktrees/work/")
 
             assert wt.branch == "brigade/${wt.id}"
             assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == wt.branch
@@ -127,7 +127,7 @@ test "a write run in a worktree commits its changes on its branch" {
             let prefix = "[brigade] continue it with: brigade "
             let resume_line = ""
             for line in out.lines() {
-                if line.starts_with("[brigade] continue it with: ") { resume_line = line.clone() }
+                if resume_line == "" && line.starts_with("[brigade] continue it with: ") { resume_line = line.clone() }
             }
             assert resume_line.starts_with(prefix)
             let words = resume_line[prefix.len()..resume_line.len()].clone().split(" ")
@@ -962,10 +962,10 @@ test "runs started at once make their worktrees one at a time" {
                 call.while_going({ mut g2 =>
                     call.while_going({ mut g3 =>
                         call.while_going({ mut g4 =>
-                            assert g1.output()?.status is .Code { code: 0 }
-                            assert g2.output()?.status is .Code { code: 0 }
-                            assert g3.output()?.status is .Code { code: 0 }
-                            assert g4.output()?.status is .Code { code: 0 }
+                            for ran in [g1.output()?, g2.output()?, g3.output()?, g4.output()?] {
+                                assert ran.status is .Code { code: 0 }
+                                let _ = run_worktree_json(sandbox.json(ran.stdout))
+                            }
                         })?
                     })?
                 })?

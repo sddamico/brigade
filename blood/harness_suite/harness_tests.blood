@@ -1,0 +1,81 @@
+// Drives brigade against the real Claude Code, Codex and agy, so a harness update that changes its flags,
+// output or plugin loading shows up here rather than in someone's run. The CLIs talk to a mock model server
+// from a home directory of their own, which takes no login and spends no quota. They have to be on PATH.
+namespace harness_suite
+
+test "claude replies and resumes" { provide { OnMachine } { check_replies_and_resumes(claude())? } }
+
+test "claude opens its own cli" { provide { OnMachine } { check_opens_its_own_cli(claude())? } }
+
+test "claude writes only when let" { provide { OnMachine } { check_writes_only_when_let(claude())? } }
+
+test "claude reports a refused request" { provide { OnMachine } { check_reports_a_refused_request(claude())? } }
+
+test "claude reports a usage limit" { provide { OnMachine } { check_reports_a_usage_limit(claude())? } }
+
+test "codex replies and resumes" { provide { OnMachine } { check_replies_and_resumes(codex())? } }
+
+test "codex opens its own cli" { provide { OnMachine } { check_opens_its_own_cli(codex())? } }
+
+test "codex writes only when let" { provide { OnMachine } { check_writes_only_when_let(codex())? } }
+
+test "codex reports a refused request" { provide { OnMachine } { check_reports_a_refused_request(codex())? } }
+
+test "codex reports a usage limit" { provide { OnMachine } { check_reports_a_usage_limit(codex())? } }
+
+test "agy replies and resumes" { provide { OnMachine } { check_replies_and_resumes(agy())? } }
+
+test "agy opens its own cli" { provide { OnMachine } { check_opens_its_own_cli(agy())? } }
+
+test "agy writes only when let" { provide { OnMachine } { check_writes_only_when_let(agy())? } }
+
+test "agy reports a refused request" { provide { OnMachine } { check_reports_a_refused_request(agy())? } }
+
+test "agy reports a usage limit" { provide { OnMachine } { check_reports_a_usage_limit(agy())? } }
+
+test "a limited claude run falls back to codex" {
+    provide { OnMachine } {
+        // Both harnesses play the one script.
+        at_home([.Limit, .Say { text: "codex answer" }], { home, _ => try {
+            let ran = home.run("opus", ["--fallback", "sol"])?
+            ran.gives("message", "\"codex answer\"")
+            ran.gives("run.harness", "\"codex\"")
+            ran.gives("run.fell_back_from.0.why", "\"limited\"")
+        } })?
+    }
+}
+
+/// Claude Code starts another turn when background work ends after its reply.
+test "a claude reply has the answer of each turn" {
+    provide { OnMachine } {
+        let wait = "{\"command\": \"sleep 1\", \"description\": \"wait\", \"run_in_background\": true}"
+        at_home([
+            .Call { tool: "Bash", arguments: wait }
+            .Say { text: "first turn" }
+            .Say { text: "second turn" }
+        ], { home, _ => try { home.run("opus", ["--write"])?.gives("message", "\"first turn\\n\\nsecond turn\"") } })?
+    }
+}
+
+const START_GOAL: str = "text(JSON.stringify(await tools.goals__create_goal({objective: 'finish'})))"
+const END_GOAL: str = "text(JSON.stringify(await tools.goals__update_goal({status: 'complete'})))"
+
+/// Codex starts another turn while a goal the model set isn't finished.
+test "a codex goal replies with its last turn" {
+    provide { OnMachine } {
+        at_home([
+            .Codex { script: START_GOAL }
+            .Say { text: "first turn" }
+            .Codex { script: END_GOAL }
+            .Say { text: "second turn" }
+        ], { home, _ => try { home.run("sol", ["--write"])?.gives("message", "\"second turn\"") } })?
+    }
+}
+
+test "a codex goal limited on a later turn is limited" {
+    provide { OnMachine } {
+        at_home([.Codex { script: START_GOAL }, .Say { text: "first turn" }, .Limit], { home, _ => try {
+            home.run("sol", ["--write", "--no-fallback"])?.gives("status", "\"limited\"")
+        } })?
+    }
+}

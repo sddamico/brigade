@@ -122,7 +122,7 @@ fn Varying.time_of_day(v: Varying, time: str) -> Option<str> {
 
 /// Reads "2026-01-02T03:04:05Z".
 fn utc_epoch(text: str) -> Option<u64> {
-    if text.len() != 20 || !text.ends_with("Z") { return .None }
+    if text.len() != 20 || !text.ends_with("Z") || text.byte(10) != 'T' { return .None }
     let .Some(time) = (try std.time.parse_rfc3339(text)).ok() else { return .None }
     if time.ns < 0 { return .None }
     .Some((time.ns / 1_000_000_000).to_u64())
