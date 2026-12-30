@@ -161,3 +161,8 @@ pub fn Mcp.run_in_roots(
 pub fn Mcp.notification(mut mcp: Mcp, method: str, secs: u64) -> Option<wire.Node> needs { std.sys.Clock } fails { std.sys.IoError } {
     mcp.next(secs, { m => at(m, "method") == "\"$method\"" })?
 }
+
+/// Reads whatever the server has written to stderr within `wait_ms` milliseconds, appending it to `into`.
+pub fn Mcp.read_stderr(mut mcp: Mcp, mut into: std.bytes.Bytes, wait_ms: u64) -> u64 fails { std.sys.IoError } {
+    mcp.server.read_stderr(mut into, wait_ms)?
+}

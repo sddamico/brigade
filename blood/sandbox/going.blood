@@ -88,3 +88,14 @@ fn Going.line_until(mut going: Going, deadline: u64) -> Option<str> needs { std.
         if read == 0 { return .None }
     }
 }
+
+/// Reads whatever stderr has arrived within `wait_ms` milliseconds, appending it to `into`. Gives 0 on timeout
+/// or EOF.
+pub fn Going.read_stderr(
+    mut going: Going, mut into: std.bytes.Bytes, wait_ms: u64,
+) -> u64 fails { std.sys.IoError } {
+    going.child.read_stderr_within(mut into, wait_ms * 1_000_000) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => 0
+        _ => ?
+    }
+}

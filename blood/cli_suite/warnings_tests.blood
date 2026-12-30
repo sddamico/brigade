@@ -1,0 +1,283 @@
+// What brigade couldn't do on the way to an answer: a command says it on stderr, a server on its own, and a
+// run's worker in the run's worker.log.
+namespace cli_suite
+
+const WARNING_NOT_JSON: str = "not json"
+const WARNING_REAPED_TREE: str = "can't tell all the harness had started: can't read "
+const WARNING_UNLOGGED: str = "couldn't log the run's outcome as an event: can't read the event log "
+/// A server renews its runs' leases three times in one, so this is 5 seconds between renewals, with 10 to spare.
+const WARNING_MCP_LEASE_SECS: str = "15"
+
+/// The event log is a directory from now on, so nothing can be read from it or added to it.
+fn block_warning_event_log(box: sandbox.Sandbox) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${box.state()}/events.jsonl")?
+}
+
+/// Whether one of the lines a command or a server printed is `warning`, as brigade's own.
+fn warning_says(err: str, warning: str) -> bool {
+    let prefix = "brigade: $warning"
+    for line in err.lines() {
+        if line.starts_with(prefix) { return true }
+    }
+    false
+}
+
+fn warning_stamp_shape(stamp: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..stamp.len() {
+        let b = stamp.byte(i)
+        out.push_byte(if b >= '0' && b <= '9' { '0' } else { b })
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The lines of the run's worker.log, without the local time each starts with.
+fn read_worker_log(
+    box: sandbox.Sandbox, run: str,
+) -> Vec<str> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let text = std.sys.Fs.read_text("${box.run_dir(run)}/worker.log")?
+    let stamp_len = "0000-00-00 00:00:00 ".len()
+    let lines: Vec<str> = []
+    for line in text.lines() {
+        assert line.len() >= stamp_len
+        assert warning_stamp_shape(line[0..stamp_len]) == "0000-00-00 00:00:00 "
+        lines.push(line[stamp_len..line.len()].clone())
+    }
+    lines
+}
+
+/// Waits for the run's worker to log each of `expected`, by how it starts.
+fn await_worker_logged(
+    box: sandbox.Sandbox, run: str, expected: Vec<str>,
+) needs { std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    for want in expected {
+        let found = sandbox.eventually({ =>
+            let logged = read_worker_log(box, run)?
+            for line in logged {
+                if line.starts_with(want) { return true }
+            }
+            false
+        })?
+        if !found { return sandbox.fail_with("$want not in worker.log") }
+    }
+}
+
+fn warning_group_gone(group: i32) -> bool needs { std.sys.ProcSys } { std.sys.ProcSys.kill(-group, 0) == -1 }
+
+/// Kills a run's worker, and its minder if it has one, once the harness's pid is noted, which a reaper needs to
+/// find the harness.
+fn kill_warning_worker(box: sandbox.Sandbox, id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    let worker = sandbox.await_pid("${box.run_dir(id)}/pid")
+    let _ = sandbox.await_pid("${box.run_dir(id)}/harness.pid")
+    assert std.sys.ProcSys.kill(-worker, 9) == 0
+    assert sandbox.eventually({ => warning_group_gone(worker) })
+}
+
+/// A detached run whose worker is killed once its harness has started the sleep that outlives it.
+fn lose_warning_worker(box: sandbox.Sandbox) -> (str, i32) needs {
+    std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process
+} fails { std.sys.IoError } {
+    let id = detached(box, ["astra", "job"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+    let harness = box.harness_pid("codex")
+    let _ = sandbox.await_pid("${box.root}/calls/codex/sleep")
+    kill_warning_worker(box, id)
+    // The harness's sleep outlives its worker.
+    assert !warning_group_gone(harness)
+    (id, harness)
+}
+
+fn warning_run_state(
+    box: sandbox.Sandbox, run: str,
+) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let rows = sandbox.list_at(box.brigade(["runs", "--json"]).json()?, "")
+    for row in rows {
+        if sandbox.text_at(row, "id") == run { return sandbox.text_at(row, "state") }
+    }
+    sandbox.fail_with("no run $run")
+}
+
+fn await_mcp_stderr(
+    mut mcp: sandbox.Mcp, mut err: std.bytes.Bytes, warning: str,
+) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let said = sandbox.eventually({ =>
+        let _ = mcp.read_stderr(mut err, 50)?
+        warning_says(std.text.from_utf8_lossy(err.view_of()), warning)
+    })?
+    if !said { return sandbox.fail_with("$warning: ${std.text.from_utf8_lossy(err.view_of())}") }
+}
+
+fn start_mcp_job(
+    box: sandbox.Sandbox, mut mcp: sandbox.Mcp, agent: str,
+) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    let started = mcp.call("run", "{\"agent\": \"$agent\", \"cwd\": \"${box.work}\", \"task\": \"job\"}")?
+    if started.is_error { return sandbox.fail_with(started.result.compact()) }
+    sandbox.text_at(started.result, "run.id")
+}
+
+test "an event log that can't be added to is said once" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = box.brigade(["run", "sol", "first"]).prints()?
+            // As if the first run's worker had died before it logged the run's end.
+            let log = "${box.state()}/events.jsonl"
+            std.sys.write_text(log, "")?
+            let _ = box.program("chmod", ["400", log.clone()]).prints()?
+
+            let ran = box.brigade(["run", "sol", "second"]).output()?
+            assert ran.stderr ==
+                "brigade: couldn't log the runs that finished: can't open $log: Permission denied (os error 13)\n"
+        })?
+    }
+}
+
+test "whoever reaps a lost run says what it couldn't do" {
+    provide { sandbox.OnMachine } {
+        for kind in ["wait", "cancel", "prune", "run"] {
+            sandbox.in_sandbox({ box =>
+                let lost = lose_warning_worker(box)?
+                let id = lost.0
+                std.sys.write_text("${box.run_dir(id)}/tree.json", WARNING_NOT_JSON)?
+                block_warning_event_log(box)?
+
+                let args = match kind {
+                    "wait" => ["wait", id.clone()].to_vec()
+                    "cancel" => ["cancel", id.clone()].to_vec()
+                    "prune" => ["runs", "--prune"].to_vec()
+                    _ => ["run", "helium", "go"].to_vec()
+                }
+                let output = box.brigade(args).output()?
+                assert warning_says(output.stderr, WARNING_REAPED_TREE)
+                assert warning_says(output.stderr, WARNING_UNLOGGED)
+            })?
+        }
+    }
+}
+
+test "a reap that fails still says what went wrong before it did" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let id = detached(box, ["astra", "--write", "--worktree", "job"], [("FAKE_HOLD", "1")])?
+            kill_warning_worker(box, id)
+            let dir = box.run_dir(id)
+            let _ = box.program("chmod", ["500", dir.clone()]).prints()?
+            let waited_out = box.brigade(["wait", id.clone()]).output()?
+            let _ = box.program("chmod", ["700", dir.clone()]).prints()?
+
+            assert warning_says(waited_out.stderr, "couldn't record what became of the run's worktree: can't write ")
+        })?
+    }
+}
+
+test "a worktree report that can't be read is said with the reply" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let id = detached(box, ["sol", "job"], [])?
+            let reply = box.brigade(["wait", id.clone()]).output()?
+            let report = "${box.run_dir(id)}/worktree.json"
+            std.sys.write_text(report, WARNING_NOT_JSON)?
+            let unread = "can't tell what became of the run's worktree: can't read $report: "
+
+            let waited_out = box.brigade(["wait", id.clone()]).output()?
+            assert waited_out.stdout == reply.stdout
+            assert warning_says(waited_out.stderr, unread)
+            for command in ["wait", "cancel"] {
+                let output = box.brigade([command.clone(), id.clone(), "--json"]).output()?
+                assert sandbox.at(sandbox.json(output.stdout), "message") == "\"codex reply\""
+                assert warning_says(output.stderr, unread)
+            }
+            let cancelled = box.brigade(["cancel", id.clone()]).output()?
+            assert warning_says(cancelled.stderr, unread)
+
+            let err = sandbox.in_session(box.brigade([]), { mut mcp =>
+                let view = mcp.call("wait", "{\"run\": \"$id\"}")?
+                assert !view.is_error
+                mcp.close()?.stderr
+            })?
+            assert warning_says(err, unread)
+        })?
+    }
+}
+
+test "an mcp server says what it couldn't do for the runs it holds" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            block_warning_event_log(box)?
+            let server = box.brigade([]).with("BRIGADE_LEASE_SECS", WARNING_MCP_LEASE_SECS).with("FAKE_HOLD", "1")
+            sandbox.in_session(server, { mut mcp =>
+                let err = std.bytes.Bytes.new()
+
+                // Its worker can't log that it ended, and neither can the server.
+                let _ = start_mcp_job(box, mut mcp, "helium")?
+                await_mcp_stderr(mut mcp, mut err, "couldn't log the runs that finished: can't read the event log ")?
+                box.release("agy")?
+                await_mcp_stderr(mut mcp, mut err, WARNING_UNLOGGED)?
+
+                // The server reaps this one on a thread of its own.
+                let lost = start_mcp_job(box, mut mcp, "astra")?
+                let tree = "${box.run_dir(lost)}/tree.json"
+                // Its worker may save the tree again in between.
+                assert sandbox.eventually({ =>
+                    let _ = (try std.sys.Fs.remove(tree)).ok()
+                    (try std.sys.Fs.make_dir_all(tree)).is_ok()
+                })
+                kill_warning_worker(box, lost)
+                await_mcp_stderr(mut mcp, mut err, WARNING_REAPED_TREE)?
+            })?
+        })?
+    }
+}
+
+test "a worker logs what it did and couldn't do" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let id = detached(box, ["helium", "--write", "--worktree", "job"], [("FAKE_HOLD", "1")])?
+            let harness = box.harness_pid("agy")
+            std.sys.Fs.make_dir_all("${box.run_dir(id)}/worktree.json")?
+            block_warning_event_log(box)?
+            box.release("agy")?
+
+            await_worker_logged(box, id, [
+                "started `agy` as pid $harness"
+                "it exited with code 0"
+                "couldn't record what became of the run's worktree: can't write "
+                WARNING_UNLOGGED
+            ])?
+        })?
+    }
+}
+
+test "a worker logs a cancel whose reason it can't read" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let id = detached(box, ["astra", "job"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("codex")
+            let cancel = "${box.run_dir(id)}/cancel"
+            std.sys.write_text(cancel, WARNING_NOT_JSON)?
+
+            await_worker_logged(box, id, [
+                "can't tell why the run was cancelled: can't read $cancel: "
+                "stopping it: "
+            ])?
+            assert sandbox.eventually({ => warning_run_state(box, id)? == "cancelled" })?
+        })?
+    }
+}
+
+test "a worker logs that it couldn't keep an earlier attempt's output" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\n")?
+            let id = detached(box, ["opus", "job"], [("FAKE_LIMIT", "claude"), ("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("claude")
+            // Where the first attempt's stderr would go.
+            std.sys.Fs.make_dir_all("${box.run_dir(id)}/stderr.1.log")?
+            box.release("claude")?
+            box.release("agy")?
+
+            await_worker_logged(box, id, ["couldn't keep an earlier attempt's stderr: "])?
+            assert sandbox.at(waited(box, id)?, "status") == "\"done\""
+        })?
+    }
+}
