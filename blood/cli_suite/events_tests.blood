@@ -246,7 +246,7 @@ test "a cancelled next_event stops waiting" {
                 """))?
                 assert sandbox.eventually({ => is_proc_io_quiet(server)? })?
                 // A cancelled request gets no reply.
-                assert mcp.next(1, { m => sandbox.at(m, "id") == "$waiting" })? is .None
+                assert mcp.next(0, { m => sandbox.at(m, "id") == "$waiting" })? is .None
             })?
         })?
     }
@@ -312,6 +312,8 @@ test "a poll is answered while a next_event waits for the log's lock" {
     provide { sandbox.OnMachine } {
         sandbox.in_sandbox({ box =>
             let _ = box.brigade(["run", "sol", "go"]).prints()?
+            // Or taking the lock would make the file.
+            assert std.sys.Fs.exists("${box.state()}/events.lock")?
             sandbox.in_session(box.brigade([]), { mut mcp =>
                 let waiting = std.sys.Fs.with_lock("${box.state()}/events.lock", .Exclusive, { =>
                     let id = mcp.ask("tools/call", "{\"name\": \"next_event\", \"arguments\": {\"cursor\": \"0\"}}")?

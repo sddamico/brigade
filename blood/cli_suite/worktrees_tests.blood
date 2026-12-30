@@ -1,0 +1,1037 @@
+// `--worktree` runs, branch recovery, follow-ups and worktree pruning.
+namespace cli_suite
+
+struct StartedWorktree {
+    id: str,
+    path: str,
+    branch: str,
+}
+
+fn started_worktree(run: wire.Node) -> StartedWorktree {
+    StartedWorktree {
+        id: sandbox.text_at(run, "id"),
+        path: sandbox.text_at(run, "worktree.path"),
+        branch: sandbox.text_at(run, "worktree.branch"),
+    }
+}
+
+fn detach_worktree(
+    box: sandbox.Sandbox, args: Vec<str>, env: Vec<(str, str)>,
+) -> StartedWorktree needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    started_worktree(detach(box, args, env)?)
+}
+
+fn run_worktree_json(ran: wire.Node) -> StartedWorktree { started_worktree(sandbox.json(sandbox.at(ran, "run"))) }
+
+/// A `codex` that does `work`, a shell script, in its worktree before it goes on as the fake does.
+fn codex_that(
+    box: sandbox.Sandbox, work: str,
+) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let fakes = "${box.root}/fakes"
+    if !std.sys.Fs.exists(fakes)? {
+        std.sys.Fs.make_dir_all(fakes)?
+        std.sys.Fs.rename("${box.root}/bin/codex", "$fakes/codex")?
+    }
+    box.stand_in("codex", "$work\nexec \"$$HOME/fakes/codex\" \"$$@\"\n")?
+}
+
+fn is_dir_at(path: str) -> bool needs { std.sys.Fs } {
+    if (try std.sys.Fs.stat(path)).ok() is .Some(st) { st.kind is .Dir } else { false }
+}
+
+/// The table without `key`.
+fn without_key(table: wire.Node, key: str) -> wire.Node {
+    let record = wire.Record.new()
+    for name in table.keys() {
+        if name != key && table.get(name) is .Some(kept) { record.put(name, kept.to_owned()) }
+    }
+    record.node()
+}
+
+fn worktree_repo_snapshot(
+    box: sandbox.Sandbox, repo: str,
+) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let not_brigades = [
+        "for-each-ref", "--exclude=refs/heads/brigade", "--format=%(refname) %(objectname)",
+    ].to_vec()
+    [
+        box.git_in(repo, ["symbolic-ref", "HEAD"])?,
+        box.git_in(repo, not_brigades)?,
+        box.git_in(repo, ["diff", "--cached", "--stat"])?,
+    ].to_vec()
+}
+
+fn worktree_repos_snapshot(
+    box: sandbox.Sandbox, repos: Vec<str>,
+) -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let out: Vec<Vec<str>> = []
+    for repo in repos { out.push(worktree_repo_snapshot(box, repo)?) }
+    out
+}
+
+/// A worktree run whose agent switched to branch `own` and committed nothing, with its reply.
+fn switched_branch_and_committed_nothing(
+    box: sandbox.Sandbox,
+) -> (str, StartedWorktree) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let wt = detach_worktree(box, ["neon", "--write", "--worktree", "go"], [("FAKE_BRANCH", "own")])?
+    let out = box.brigade(["wait", wt.id.clone()]).prints()?
+    (out, wt)
+}
+
+/// A worktree run whose agent commits on the run's branch and then switches to a new branch, `leave`, from the
+/// commit before, with `more` env on top.
+fn left_after_committing(
+    box: sandbox.Sandbox, leave: str, more: Vec<(str, str)>,
+) -> (std.sys.Output, StartedWorktree) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let env = [("FAKE_COMMIT", "self.txt"), ("FAKE_LEAVE", leave.clone())].to_vec()
+    for pair in more { env.push(pair.clone()) }
+    let wt = detach_worktree(box, ["sol", "--write", "--worktree", "go"], env)?
+    let waited_out = box.brigade(["wait", wt.id.clone()]).output()?
+    (waited_out, wt)
+}
+
+/// A finished worktree run that changed nothing, and its worktree.
+fn unchanged_worktree_run(
+    box: sandbox.Sandbox,
+) -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let wt = run_worktree_json(box.brigade(["run", "helium", "--write", "--worktree", "--json", "look"]).json()?)
+    assert is_dir_at(wt.path)
+    (wt.id, wt.path)
+}
+
+test "a write run in a worktree commits its changes on its branch" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let ran = box.brigade(["run", "helium", "--write", "--worktree", "--json", "build", "it"])
+                .in_dir("${box.work}/pkg").with("FAKE_WRITE", "made.txt").json()?
+            let wt = run_worktree_json(ran)
+            let out = box.brigade(["wait", wt.id.clone()]).prints()?
+
+            // It ran in the same subdirectory of the worktree that it was started from.
+            assert box.call_file("agy", "cwd")?.trim() == "${wt.path}/pkg"
+            assert wt.path.starts_with("${box.state()}/worktrees/work")
+
+            assert wt.branch == "brigade/${wt.id}"
+            assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == wt.branch
+            assert out.contains("on branch ${wt.branch}, in worktree ${wt.path}")
+            assert out.contains("[brigade] its changes are committed as ")
+            let log = box.git(["log", "--format=%s%n%b", "main..${wt.branch}"])?.trim()
+            assert log == "build it\nbrigade run ${wt.id}: helium on the agy account"
+            assert box.git_in(wt.path, ["status", "--porcelain"])?.is_empty()
+            // The main checkout must not be changed.
+            assert !std.sys.Fs.exists("${box.work}/pkg/made.txt")?
+            assert !box.args("agy")?.contains("--settings")
+
+            // A follow-up in the worktree still names it.
+            let prefix = "[brigade] continue it with: brigade "
+            let resume_line = ""
+            for line in out.lines() {
+                if line.starts_with("[brigade] continue it with: ") { resume_line = line.clone() }
+            }
+            assert resume_line.starts_with(prefix)
+            let words = resume_line[prefix.len()..resume_line.len()].clone().split(" ")
+            words.push("more")
+            let followup = box.brigade(words).with("FAKE_WRITE", "more.txt").prints()?
+            assert followup.contains("on branch ${wt.branch}, in worktree ${wt.path}")
+        })?
+    }
+}
+
+test "a worktree needs a write run and a commit to start from" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let read_only = box.brigade(["run", "neon", "--worktree", "look"]).output()?
+            assert read_only.status is .Code { code: 1 }
+            assert read_only.stderr.contains("brigade: --worktree needs --write")
+
+            let _ = box.git(["init", "-q", "-b", "main"])?
+            let empty = box.brigade(["run", "neon", "--write", "--worktree", "go"]).output()?
+            assert empty.stderr.contains("--worktree needs a commit to branch from")
+            let runs_dir = "${box.state()}/runs"
+            let left = if std.sys.Fs.exists(runs_dir)? { std.sys.Fs.list(runs_dir)?.len() } else { 0 }
+            // A refused run must not leave a run dir.
+            assert left == 0
+        })?
+    }
+}
+
+test "a failed worktree run cleans up only when it changed nothing" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let failed = box.brigade(["run", "sol", "--write", "--worktree", "go"])
+                .with("FAKE_FAIL", "boom").output()?
+            assert failed.stderr.contains("it left no changes, so its worktree and branch brigade/sol-")
+            assert !box.git(["branch", "--list", "brigade/*"])?.contains("brigade/")
+
+            let messy = box.brigade(["run", "sol", "--write", "--worktree", "go"])
+                .with("FAKE_FAIL", "boom").with("FAKE_WRITE", "half.txt").output()?
+            assert messy.stderr.contains("is still there")
+            assert box.git(["branch", "--list", "brigade/*"])?.contains("brigade/sol-")
+        })?
+    }
+}
+
+/// The home directory is a repo too, as some people keep theirs, and has brigade's worktrees in it.
+test "nothing is committed in another repo a worktree was made to lead to" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let home = box.root
+            let other = "$home/other"
+            let users = "$home/users"
+            std.sys.Fs.make_dir_all(other)?
+            for repo in [home.clone(), other.clone()] {
+                let _ = box.git_in(repo, ["init", "-q", "-b", "mine"])?
+                let _ = box.git_in(repo, ["commit", "-q", "--allow-empty", "-m", "start"])?
+            }
+            let _ = box.git(["worktree", "add", "-q", "-b", "users", users.clone()])?
+            for repo in [box.work.clone(), other.clone(), users.clone()] {
+                std.sys.write_text("$repo/staged.txt", "the user's\n")?
+                let _ = box.git_in(repo, ["add", "staged.txt"])?
+            }
+            let repos = [home.clone(), box.work.clone(), other.clone(), users.clone()].to_vec()
+            let before = worktree_repos_snapshot(box, repos)?
+
+            let cut_off = "because its .git no longer leads to the run's repo"
+            let cases = [
+                ("rm .git", cut_off.clone()),
+                ("rm .git; exit 1", "is still there"),
+                ("rm .git; git init -q", cut_off.clone()),
+                ("rm .git; git init -q; git commit -q --allow-empty -m own", cut_off.clone()),
+                ("rm .git; git clone -q \"$$HOME/work\" ../clone; mv ../clone/.git .git", cut_off.clone()),
+                ("echo \"gitdir: $$HOME/other/.git\" > .git", cut_off.clone()),
+                ("rm .git; ln -s \"$$HOME/other/.git\" .git", cut_off.clone()),
+                ("rm .git; ln -s \"$$HOME/users/.git\" .git", cut_off.clone()),
+                ("git checkout -q -b brigade/own; ln -f \"$$HOME/users/.git\" .git", cut_off.clone()),
+                ("rm .git; git -C \"$$HOME/work\" worktree prune; cp \"$$HOME/users/.git\" .git", cut_off.clone()),
+                (
+                    "rm .git; git -C \"$$HOME/work\" worktree prune; echo \"gitdir: $$HOME/work/.git\" > .git",
+                    cut_off.clone(),
+                ),
+                (
+                    "git config extensions.worktreeConfig true; git config --worktree core.worktree \"$$HOME/other\"",
+                    cut_off.clone(),
+                ),
+            ].to_vec()
+            for (work_cmd, expected) in cases {
+                codex_that(box, "echo new > new.txt; $work_cmd")?
+                let ran = box.brigade(["run", "sol", "--write", "--worktree", "go"]).output()?
+                let said = "${ran.stdout}${ran.stderr}"
+                assert said.contains(expected)
+                assert worktree_repos_snapshot(box, repos)? == before
+
+                let worktree = box.call_file("codex", "cwd")?.trim()
+                codex_that(box, "echo more > more.txt")?
+                let _ = box.brigade(["run", "sol", "--write", "--cwd", worktree.clone(), "more"]).prints()?
+                assert std.sys.Fs.exists("$worktree/new.txt")? && std.sys.Fs.exists("$worktree/more.txt")?
+                assert worktree_repos_snapshot(box, repos)? == before
+            }
+        })?
+    }
+}
+
+test "commits an agent left on no branch are kept" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let lost = "git commit -q --allow-empty -m lost"
+            let detached_cmd = "git checkout -q --detach; $lost"
+            let elsewhere = "mine=$$PWD; cd /; rm -rf \"$$mine\""
+            let cases = [
+                ("true", "$detached_cmd; git checkout -q -"),
+                ("true", "$detached_cmd; git checkout -q -; exit 1"),
+                ("true", "$lost; git reset -q --hard HEAD~; exit 1"),
+                ("false", "$lost; git reset -q --hard HEAD~; exit 1"),
+                ("true", "$lost; git update-ref refs/bisect/bad HEAD; git reset -q --hard HEAD~; exit 1"),
+                ("true", "$detached_cmd; $elsewhere; exit 1"),
+                ("true", "$detached_cmd; git checkout -q -; $elsewhere; exit 1"),
+            ].to_vec()
+            for (logs, agent_cmd) in cases {
+                let _ = box.git(["config", "core.logAllRefUpdates", logs.clone()])?
+                codex_that(box, agent_cmd)?
+                let id = detached(box, ["sol", "--write", "--worktree", "go"], [])?
+                let _ = box.brigade(["wait", id.clone()]).output()?
+                let _ = pruned_runs(box)?
+                assert box.git(["log", "-g", "--format=%s", "worktrees/$id/HEAD"])?.contains("lost")
+            }
+            // One whose agent put its commit on a branch has nothing to lose.
+            codex_that(box, "$detached_cmd; git checkout -q -; git branch kept HEAD@{1}; exit 1")?
+            let failed = box.brigade(["run", "sol", "--write", "--worktree", "go"]).output()?
+            assert failed.stderr.contains("it left no changes")
+            assert box.git(["log", "-1", "--format=%s", "kept"])? == "lost\n"
+        })?
+    }
+}
+
+test "new files are kept and committed where git is set to hide them" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let _ = box.git(["config", "status.showUntrackedFiles", "no"])?
+            let failed = box.brigade(["run", "sol", "--write", "--worktree", "go"])
+                .with("FAKE_WRITE", "made.txt").with("FAKE_FAIL", "boom").output()?
+            assert failed.stderr.contains("is still there")
+            let done = box.brigade(["run", "sol", "--write", "--worktree", "go"])
+                .with("FAKE_WRITE", "made.txt").output()?
+            assert done.stdout.contains("[brigade] its changes are committed as ")
+        })?
+    }
+}
+
+test "a worktree run notes uncommitted changes it left out" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            std.sys.write_text("${box.work}/pkg/inner.txt", "v2 in progress\n")?
+            let out = box.brigade(["run", "opus", "--write", "--worktree", "go"]).prints()?
+            assert out.contains("note: the worktree started from HEAD, so uncommitted changes in")
+        })?
+    }
+}
+
+test "the uncommitted changes note names the checkout the run branched from" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let linked = "${box.root}/linked"
+            let _ = box.git(["worktree", "add", "-q", "-b", "feature", linked.clone()])?
+            std.sys.write_text("$linked/pkg/inner.txt", "v2 in progress\n")?
+            let out = box.brigade(["run", "opus", "--write", "--worktree", "go"]).in_dir(linked).prints()?
+            let note = "note: the worktree started from HEAD, so uncommitted changes in $linked aren't in it\n"
+            assert out.contains(note)
+        })?
+    }
+}
+
+test "an agent that commits its own work still counts as changing something" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let wt = detach_worktree(box, ["neon", "--write", "--worktree", "go"], [("FAKE_COMMIT", "self.txt")])?
+            let out = box.brigade(["wait", wt.id]).prints()?
+            assert out.contains("[brigade] its changes are committed as ")
+            assert !out.contains("changed nothing")
+            assert box.git(["log", "--format=%s", "main..${wt.branch}"])?.trim() == "agent's own commit"
+        })?
+    }
+}
+
+test "a worktree agent is told to leave the checkout alone and caught when it doesn't" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let out = box.brigade(["run", "sol", "--write", "--worktree", "go"])
+                .with("FAKE_ESCAPE", box.work).prints()?
+            let brief = box.call_file("codex", "stdin")?
+            assert brief.starts_with("You're working in a git worktree made for this task, at ")
+            assert brief.contains("${box.work} is the user's own checkout")
+            let escaped = "changed during the run: it's on branch escaped now, not branch main"
+            let warn = "[brigade] warning: the user's checkout ${box.work} $escaped"
+            assert out.contains("$warn. Unless the user did that, the agent worked there")
+
+            let clean = box.brigade(["run", "sol", "--write", "--worktree", "go"]).output()?
+            assert !clean.stdout.contains("warning")
+        })?
+    }
+}
+
+test "a checkout that switched branch is reported with both branches" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let view = box.brigade(["run", "sol", "--write", "--worktree", "--json", "go"])
+                .with("FAKE_ESCAPE", box.work).json()?
+            assert sandbox.at(view, "checkout_changed") == sandbox.same("""
+            {"kind": "branch", "was": "main", "now": "escaped"}
+            """)
+        })?
+    }
+}
+
+test "work committed on the agent's own branch lands on the run's branch" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let wt = detach_worktree(
+                box, ["neon", "--write", "--worktree", "go"], [("FAKE_BRANCH", "own"), ("FAKE_COMMIT", "self.txt")],
+            )?
+            let out = box.brigade(["wait", wt.id]).prints()?
+            assert wt.branch.starts_with("brigade/neon-")
+            assert box.git(["log", "--format=%s", "main..${wt.branch}"])?.trim() == "agent's own commit"
+            let note = "anything it committed there is on ${wt.branch} too, so delete it once ${wt.branch} is merged"
+            assert out.contains("[brigade] the agent also made branch own; $note\n")
+            assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == wt.branch
+        })?
+    }
+}
+
+test "an agent that renames its branch still leaves its work on the run's branch" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let wt = detach_worktree(
+                box,
+                ["neon", "--write", "--worktree", "go"],
+                [("FAKE_RENAME_BRANCH", "own"), ("FAKE_WRITE", "made.txt")],
+            )?
+            let out = box.brigade(["wait", wt.id]).output()?.stdout
+            assert out.contains("[brigade] its changes are committed as ")
+            assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == wt.branch
+            assert box.git(["show", "--name-only", "--format=", wt.branch])?.contains("made.txt")
+            assert out.contains("the agent also made branch own")
+        })?
+    }
+}
+
+test "a branch that was there before the run is not one to delete" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let none: Vec<(str, str)> = []
+            let cases: Vec<(str, Vec<(str, str)>, str)> = [
+                ("untouched", none, "and committed nothing there"),
+                ("worked-on", [("FAKE_COMMIT", "self.txt")].to_vec(), "anything it committed there is on brigade/"),
+            ].to_vec()
+            for (name, does, said) in cases {
+                let _ = box.git(["branch", name.clone()])?
+                let env = [("FAKE_SWITCH", name.clone())].to_vec()
+                for pair in does { env.push(pair.clone()) }
+                let id = detached(box, ["neon", "--write", "--worktree", "go"], env)?
+                let out = box.brigade(["wait", id]).output()?.stdout
+                assert out.contains("the agent also switched to branch $name")
+                assert out.contains(said)
+                assert !out.contains("delete")
+            }
+        })?
+    }
+}
+
+test "a run branch renamed before a follow-up is not one to delete" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let wt = detach_worktree(box, ["neon", "--write", "--worktree", "go"], [])?
+            let _ = box.brigade(["wait", wt.id]).output()?
+            let _ = box.git(["branch", "-m", wt.branch, "mine"])?
+            // Which puts the worktree back on a run's branch.
+            let _ = box.brigade(["run", "neon", "--write", "--cwd", wt.path.clone(), "more"]).output()?
+            let out = box.brigade(["run", "neon", "--write", "--cwd", wt.path, "more"])
+                .with("FAKE_SWITCH", "mine").output()?.stdout
+            assert out.contains("the agent also switched to branch mine")
+        })?
+    }
+}
+
+test "a branch made while the run waited is not one to delete" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            box.user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\"]\nmax_runs = 1\n")?
+            let first = detached(box, ["neon", "hold"], [("FAKE_HOLD", "1")])?
+            let waiting = detached(box, ["neon", "--write", "--worktree", "go"], [("FAKE_SWITCH", "develop")])?
+            // git's log has whole seconds.
+            let started = sandbox.now()
+            assert sandbox.eventually({ => sandbox.now() > started + 1 })
+            let _ = box.git(["branch", "develop"])?
+            box.release("agy")?
+            let _ = box.brigade(["wait", first]).output()?
+            let out = box.brigade(["wait", waiting]).output()?.stdout
+            assert out.contains("the agent also switched to branch develop")
+        })?
+    }
+}
+
+test "a failed run's worktree that is gone is not said to be there" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            for (name, end) in [("deleted", "rm -rf \"$$OLDPWD\""), ("moved", "mv \"$$OLDPWD\" \"$$HOME/moved\"")] {
+                let _ = name
+                codex_that(box, "git commit -q --allow-empty -m own; cd \"$$HOME\"; $end; exit 1")?
+                let wt = detach_worktree(box, ["sol", "--write", "--worktree", "go"], [])?
+                let failed = box.brigade(["wait", wt.id.clone()]).output()?
+                let missing = "isn't there any more, and brigade didn't remove it"
+                let look = "look for anything it committed on branch ${wt.branch}, or one the agent made"
+                assert failed.stderr.contains("[brigade] its worktree ${wt.path} $missing; $look\n")
+                assert box.git(["log", "-1", "--format=%s", wt.branch])?.trim() == "own"
+                let view = waited(box, wt.id)?
+                assert sandbox.at(view, "worktree") == sandbox.same("""
+                {"state": "kept", "missing": true}
+                """)
+            }
+        })?
+    }
+}
+
+test "an agent that switches branch and commits nothing is put back on the run's branch" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let (out, wt) = switched_branch_and_committed_nothing(box)?
+            assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == wt.branch
+            let line1 = "[brigade] it changed nothing; its worktree ${wt.path} is on branch ${wt.branch}"
+            let empty = "the agent also made branch own, with nothing committed on it; delete it if it isn't needed"
+            assert out.contains("$line1\n[brigade] $empty\n")
+        })?
+    }
+}
+
+test "a follow-up after a branch switch commits on the run's branch" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let (_, wt) = switched_branch_and_committed_nothing(box)?
+            let out = box.brigade(["run", "neon", "--write", "--cwd", wt.path.clone(), "more"])
+                .with("FAKE_WRITE", "more.txt").prints()?
+            assert out.contains("on branch ${wt.branch}, in worktree ${wt.path}")
+            assert box.git(["log", "--format=%s", "main..${wt.branch}"])?.trim() == "more"
+            assert box.git_in(wt.path, ["status", "--porcelain"])?.is_empty()
+        })?
+    }
+}
+
+test "a failed run that switched branch is put back on the run's branch with its changes" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let wt = detach_worktree(
+                box,
+                ["neon", "--write", "--worktree", "go"],
+                [("FAKE_BRANCH", "own"), ("FAKE_WRITE", "half.txt"), ("FAKE_FAIL", "boom")],
+            )?
+            let failed = box.brigade(["wait", wt.id]).output()?
+            assert failed.status is .Code { code: 1 }
+            let line1 = "[brigade] its worktree ${wt.path} on branch ${wt.branch} is still there"
+            let note = "anything it committed there is on ${wt.branch} too, so delete it once ${wt.branch} is merged"
+            let line2 = "[brigade] the agent also made branch own; $note"
+            assert failed.stderr.contains("$line1\n$line2\n")
+            assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == wt.branch
+            assert std.sys.Fs.exists("${wt.path}/half.txt")?
+
+            let _ = box.brigade(["run", "neon", "--write", "--cwd", wt.path.clone(), "finish it"])
+                .with("FAKE_WRITE", "fix.txt").prints()?
+            assert box.git(["log", "--format=%s", "main..${wt.branch}"])?.trim() == "finish it"
+            assert box.git_in(wt.path, ["status", "--porcelain"])?.is_empty()
+        })?
+    }
+}
+
+test "putting a worktree back on its run's branch never drops the run's commits" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let (done, wt1) = left_after_committing(box, "own", [])?
+            assert done.status is .Code { code: 0 }
+            assert box.git(["log", "--format=%s", "main..${wt1.branch}"])?.trim() == "agent's own commit"
+            let commit = box.git(["rev-parse", "--short=7", wt1.branch.clone()])?.trim()
+            assert done.stdout.contains("[brigade] its changes are committed as $commit on branch ${wt1.branch}")
+            assert box.git_in(wt1.path, ["branch", "--show-current"])?.trim() == wt1.branch
+
+            let (failed, wt2) = left_after_committing(box, "own-too", [("FAKE_FAIL", "boom")])?
+            assert failed.status is .Code { code: 1 }
+            assert box.git(["log", "--format=%s", "main..${wt2.branch}"])?.trim() == "agent's own commit"
+            assert failed.stderr.contains("[brigade] its worktree ${wt2.path} on branch ${wt2.branch} is still there")
+        })?
+    }
+}
+
+test "an agent's branch that went another way keeps its commits and is named as diverged" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let (done, wt) = left_after_committing(box, "own", [("FAKE_OTHER_COMMIT", "other.txt")])?
+            assert done.status is .Code { code: 0 }
+            assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == wt.branch
+            assert box.git(["log", "--format=%s", "main..${wt.branch}"])?.trim() == "agent's own commit"
+            assert box.git(["log", "--format=%s", "${wt.branch}..own"])?.trim() == "agent's other commit"
+
+            let other = box.git(["rev-parse", "--short=7", "own"])?.trim()
+            let diverged = "which went another way; ${wt.branch} doesn't have what it committed there ($other)"
+            assert done.stdout.contains(
+                "[brigade] the agent also made branch own, $diverged, so merge or cherry-pick that if it's wanted\n",
+            )
+            let view = waited(box, wt.id)?
+            assert sandbox.at(view, "worktree.agent_branch") == sandbox.same("""
+            {"name": "own", "diverged": ["$other"]}
+            """)
+        })?
+    }
+}
+
+test "work committed on a detached head is reported where it is and not on the run's branch" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let no_fail: Option<(str, str)> = .None
+            let with_fail: Option<(str, str)> = .Some(("FAKE_FAIL", "boom"))
+            for (fail_env, code) in [(no_fail, 0u8), (with_fail, 1u8)] {
+                let env = [
+                    ("FAKE_COMMIT", "self.txt"), ("FAKE_DETACH", "1"), ("FAKE_OTHER_COMMIT", "other.txt"),
+                ].to_vec()
+                if fail_env is .Some(pair) { env.push(pair.clone()) }
+                let wt = detach_worktree(box, ["sol", "--write", "--worktree", "go"], env)?
+                let ran = box.brigade(["wait", wt.id.clone()]).output()?
+                assert ran.status == std.sys.Exit.Code { code }
+                assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == ""
+                let head = box.git_in(wt.path, ["rev-parse", "--short=7", "HEAD"])?.trim()
+                let reply = "${ran.stdout}${ran.stderr}"
+                let where = "committed as $head in worktree ${wt.path}, but not on branch ${wt.branch}"
+                let why = "the agent committed on a detached HEAD, which checking out ${wt.branch}"
+                assert reply.contains("[brigade] its changes are $where: $why would leave on no branch\n")
+                let view = waited(box, wt.id)?
+                assert sandbox.at(view, "worktree") == sandbox.same("""
+                {"state": "off_branch", "commit": "$head", "reason": "detached_commits"}
+                """)
+            }
+        })?
+    }
+}
+
+test "work that uncommitted changes keep off the run's branch is reported on the branch it is on" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let (done, wt) = left_after_committing(
+                box, "own", [("FAKE_OTHER_COMMIT", "other.txt"), ("FAKE_DIRTY", "self.txt")],
+            )?
+            assert done.status is .Code { code: 0 }
+            assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == "own"
+            let head = box.git_in(wt.path, ["rev-parse", "--short=7", "HEAD"])?.trim()
+            let where = "in worktree ${wt.path}, at $head on branch own, but not on branch ${wt.branch}"
+            let why = "checking out ${wt.branch} would overwrite what the agent left uncommitted there"
+            assert done.stdout.contains("[brigade] its changes are $where: $why\n")
+            assert !done.stdout.contains("the agent also made branch own")
+            let view = waited(box, wt.id)?
+            assert sandbox.at(view, "worktree") == sandbox.same("""
+            {"state": "off_branch", "commit": "$head", "on_branch": "own", "reason": "uncommitted_in_the_way"}
+            """)
+        })?
+    }
+}
+
+test "a follow-up on a detached head commits there and says it's not on the run's branch" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let wt = detach_worktree(
+                box,
+                ["sol", "--write", "--worktree", "go"],
+                [("FAKE_COMMIT", "self.txt"), ("FAKE_DETACH", "1"), ("FAKE_OTHER_COMMIT", "other.txt")],
+            )?
+            let _ = box.brigade(["wait", wt.id]).prints()?
+
+            let out = box.brigade(["run", "neon", "--write", "--cwd", wt.path.clone(), "more"])
+                .with("FAKE_WRITE", "more.txt").prints()?
+            assert box.git_in(wt.path, ["status", "--porcelain"])?.is_empty()
+            assert box.git_in(wt.path, ["log", "--format=%s", "${wt.branch}..HEAD"])? == "more\nagent's other commit\n"
+            let head = box.git_in(wt.path, ["rev-parse", "--short=7", "HEAD"])?.trim()
+            assert out.contains(
+                "[brigade] its changes are committed as $head in worktree ${wt.path}, but not on branch ${wt.branch}: ",
+            )
+        })?
+    }
+}
+
+test "a follow-up goes back on the run's branch once nothing is in the way" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let (done, wt) = left_after_committing(
+                box, "own", [("FAKE_OTHER_COMMIT", "other.txt"), ("FAKE_DIRTY", "self.txt")],
+            )?
+            assert done.status is .Code { code: 0 }
+            std.sys.Fs.remove("${wt.path}/self.txt")?
+
+            let _ = box.brigade(["run", "neon", "--write", "--cwd", wt.path.clone(), "more"])
+                .with("FAKE_WRITE", "more.txt").prints()?
+            assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == wt.branch
+            assert box.git(["log", "--format=%s", "main..${wt.branch}"])? == "more\nagent's own commit\n"
+        })?
+    }
+}
+
+test "a follow-up whose run's branch is gone makes it again and commits there" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let renamed: Vec<Vec<str>> = [["branch", "-m", "feature"].to_vec()].to_vec()
+            let deleted: Vec<Vec<str>> = [
+                ["checkout", "-q", "-b", "feature"].to_vec(),
+                ["checkout", "-q", "--detach"].to_vec(),
+                ["branch", "-q", "-D"].to_vec(),
+            ].to_vec()
+            for (user_does, on_branch) in [(renamed, "feature"), (deleted, "")] {
+                let first = box.brigade(["run", "neon", "--write", "--worktree", "--json", "build"])
+                    .with("FAKE_WRITE", "one.txt").json()?
+                let wt = run_worktree_json(first)
+                for step in user_does {
+                    let args = step.clone()
+                    if args.contains("-D") { args.push(wt.branch.clone()) }
+                    let _ = box.git_in(wt.path, args)?
+                }
+                assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == on_branch
+
+                let out = box.brigade(["run", "neon", "--write", "--cwd", wt.path.clone(), "more"])
+                    .with("FAKE_WRITE", "two.txt").prints()?
+                let commit = box.git_in(wt.path, ["rev-parse", "--short=7", "HEAD"])?.trim()
+                assert out.contains(
+                    "[brigade] its changes are committed as $commit on branch ${wt.branch}, in worktree ${wt.path}\n",
+                )
+                assert box.git(["log", "--format=%s", "main..${wt.branch}"])? == "more\nbuild\n"
+                // The user's branch must not move.
+                assert box.git(["log", "--format=%s", "main..feature"])? == "build\n"
+                // It isn't the agent's to report.
+                assert !out.contains("feature")
+                let _ = box.git(["branch", "-q", "-D", "feature"])?
+            }
+        })?
+    }
+}
+
+test "a worktree run without git says git can't run" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let ran = box.brigade(["run", "sol", "--write", "--worktree", "go"])
+                .with("PATH", "${box.root}/bin").output()?
+            assert ran.status is .Code { code: 1 }
+            assert ran.stderr.contains("can't run git") && !ran.stderr.contains("isn't in one")
+        })?
+    }
+}
+
+test "pruning keeps a branch with commits when its worktree was left off it" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            // Detached at the commit the run started from, with its commit on the branch.
+            let wt = detach_worktree(
+                box,
+                ["sol", "--write", "--worktree", "go"],
+                [("FAKE_COMMIT", "self.txt"), ("FAKE_DETACH", "1"), ("FAKE_DIRTY", "self.txt")],
+            )?
+            let _ = box.brigade(["wait", wt.id.clone()]).prints()?
+            std.sys.Fs.remove("${wt.path}/self.txt")?
+            age_run(box, wt.id, 8)?
+            let _ = box.brigade(["runs", "--prune"]).output()?
+            assert box.git(["log", "--format=%s", "main..${wt.branch}"])? == "agent's own commit\n"
+        })?
+    }
+}
+
+test "a follow-up that changes nothing in a reused worktree reports no commit" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let first = box.brigade(["run", "neon", "--write", "--worktree", "--json", "build"])
+                .with("FAKE_WRITE", "made.txt").json()?
+            let wt = run_worktree_json(first)
+            let out = box.brigade(["run", "neon", "--write", "--cwd", wt.path, "look"]).prints()?
+            assert out.contains("[brigade] it changed nothing; its worktree ")
+            assert !out.contains("committed as")
+        })?
+    }
+}
+
+test "a worktree run from a subdirectory runs in that subdirectory with no trailing slash" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let out = box.brigade(["run", "helium", "--write", "--worktree", "go"])
+                .in_dir("${box.work}/pkg").prints()?
+            let cwd = box.call_file("agy", "cwd")?.trim()
+            assert cwd.ends_with("/pkg")
+            assert out.contains(" --cwd $cwd --write")
+        })?
+    }
+}
+
+test "a read-only run inside a worktree leaves its changes uncommitted" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let _ = box.brigade(["run", "helium", "--write", "--worktree", "start"])
+                .with("FAKE_WRITE", "made.txt").prints()?
+            let worktree = box.call_file("agy", "cwd")?.trim()
+            let head = box.git_in(worktree, ["rev-parse", "HEAD"])?
+            std.sys.write_text("$worktree/draft.txt", "in progress\n")?
+
+            let _ = box.brigade(["run", "helium", "review", "it"]).in_dir(worktree).prints()?
+            assert box.git_in(worktree, ["rev-parse", "HEAD"])? == head
+            assert box.git_in(worktree, ["status", "--porcelain"])?.contains("draft.txt")
+        })?
+    }
+}
+
+test "a failed worktree leaves no branch behind" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let parent = "${box.state()}/worktrees/work"
+            std.sys.Fs.make_dir_all(parent)?
+            let _ = box.program("chmod", ["555", parent.clone()]).prints()?
+            let ran = box.brigade(["run", "helium", "--write", "--worktree", "build"]).output()?
+            let _ = box.program("chmod", ["755", parent]).prints()?
+            assert !(ran.status is .Code { code: 0 })
+            assert box.git(["branch", "--list", "brigade/*"])? == ""
+
+            // git has made the worktree by the time it runs this.
+            let hook = "${box.work}/.git/hooks/post-checkout"
+            std.sys.Fs.make_dir_all("${box.work}/.git/hooks")?
+            box.stand_in("failing-hook", "exit 1\n")?
+            std.os.symlink("${box.root}/bin/failing-hook", hook)?
+            let hooked = box.brigade(["run", "helium", "--write", "--worktree", "build"]).output()?
+            assert hooked.stderr.contains("git worktree add failed: it exited with code 1\n")
+            assert box.git(["branch", "--list", "brigade/*"])? == ""
+            assert box.git(["worktree", "list"])?.lines().len() == 1
+        })?
+    }
+}
+
+test "a worktree whose directory moved is still the run's" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            codex_that(box, "echo new > new.txt; exit 1")?
+            let id = detached(box, ["sol", "--write", "--worktree", "go"], [])?
+            let _ = box.brigade(["wait", id.clone()]).output()?
+            let worktrees = "${box.state()}/worktrees"
+            std.sys.Fs.rename("$worktrees/work", "$worktrees/renamed")?
+            let moved = "$worktrees/renamed/$id"
+
+            let _ = pruned_runs(box)?
+            assert box.git(["branch", "--list", "brigade/*"])?.lines().len() == 1
+            codex_that(box, "")?
+            let again = box.brigade(["run", "sol", "--write", "--cwd", moved, "more"]).output()?
+            assert again.stdout.contains("its changes are committed as")
+            assert box.git(["show", "brigade/$id:new.txt"])? == "new\n"
+        })?
+    }
+}
+
+test "pruning a run removes the worktree it left unchanged" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let _ = box.brigade(["run", "helium", "--write", "--worktree", "look"]).prints()?
+            let changed = box.brigade(["run", "helium", "--write", "--worktree", "--json", "build"])
+                .with("FAKE_WRITE", "made.txt").json()?
+            let branch = run_worktree_json(changed).branch
+            assert box.git(["branch", "--list", "brigade/*"])?.lines().len() == 2
+
+            assert pruned_runs(box)? == 2
+            let left = box.git(["branch", "--list", "brigade/*"])?
+            assert left.lines().len() == 1
+            assert box.git(["log", "--format=%s", "main..$branch"])?.trim() == "build"
+        })?
+    }
+}
+
+test "pruning keeps a worktree a running run uses" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let (_, worktree) = unchanged_worktree_run(box)?
+            let id = detached(
+                box, ["helium", "--write", "--cwd", worktree.clone(), "more"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)],
+            )?
+            // The follow-up run must start.
+            assert sandbox.eventually({ => run_state(box, id)? == "running" })?
+
+            let _ = box.brigade(["runs", "--prune"]).output()?
+            // Prune must not remove a worktree a running run is in.
+            assert is_dir_at(worktree)
+            let _ = box.brigade(["cancel", id]).output()?
+        })?
+    }
+}
+
+test "continuing a run past its week keeps the worktree it runs in" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let (id, worktree) = unchanged_worktree_run(box)?
+            age_run(box, id, 8)?
+
+            let _ = box.brigade(["run", "helium", "--write", "--cwd", worktree.clone(), "more"]).prints()?
+            assert is_dir_at(worktree)
+            // The old run is pruned.
+            assert !std.sys.Fs.exists(box.run_dir(id))?
+        })?
+    }
+}
+
+test "a worktree left unchanged by a run and its follow-up goes with the last of them" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let (id, worktree) = unchanged_worktree_run(box)?
+            let _ = box.brigade(["run", "helium", "--write", "--cwd", worktree.clone(), "more"]).prints()?
+            age_run(box, id, 8)?
+            let _ = box.brigade(["run", "opus", "unrelated"]).output()?
+            // The follow-up still uses it.
+            assert is_dir_at(worktree)
+
+            let _ = box.brigade(["runs", "--prune"]).output()?
+            assert !std.sys.Fs.exists(worktree)?
+            assert box.git(["branch", "--list", "brigade/*"])? == ""
+        })?
+    }
+}
+
+test "pruning keeps a worktree whose first run committed" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let first = box.brigade(["run", "helium", "--write", "--worktree", "--json", "build"])
+                .with("FAKE_WRITE", "made.txt").json()?
+            let worktree = sandbox.text_at(first, "run.worktree.path")
+            let _ = box.brigade(["run", "helium", "--write", "--cwd", worktree.clone(), "look"]).output()?
+            let _ = box.brigade(["runs", "--prune"]).output()?
+            // Pruning must not delete committed work.
+            assert std.sys.Fs.exists("$worktree/made.txt")?
+        })?
+    }
+}
+
+test "a symlinked state dir still knows its worktrees" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let real = "${box.root}/state"
+            std.sys.Fs.make_dir_all(real)?
+            let link = "${box.root}/state-link"
+            std.os.symlink(real, link)?
+            let first = box.brigade(["run", "helium", "--write", "--worktree", "--json", "start"])
+                .with("XDG_STATE_HOME", link).json()?
+            let branch = sandbox.text_at(first, "run.worktree.branch")
+            let id = branch[8..branch.len()].clone()
+            let via_link = "$link/brigade/worktrees/work/$id"
+
+            let edit = box.brigade(["run", "helium", "--write", "--cwd", via_link, "edit"])
+                .with("XDG_STATE_HOME", link).with("FAKE_WRITE", "edit.txt").output()?
+            assert edit.stdout.contains("its changes are committed as ")
+            assert box.git(["log", "--format=%s", "-1", branch])?.trim() == "edit"
+        })?
+    }
+}
+
+test "a follow-up in an off-branch worktree is told so" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let (_, wt) = left_after_committing(
+                box, "own", [("FAKE_OTHER_COMMIT", "other.txt"), ("FAKE_DIRTY", "self.txt")],
+            )?
+            let _ = box.brigade(["run", "opus", "--write", "--cwd", wt.path, "more"]).output()?
+            assert box.call_file("claude", "stdin")?.contains("but not checked out on its branch")
+        })?
+    }
+}
+
+test "a worktree whose start isn't known keeps its commits" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let wt = detach_worktree(box, ["sol", "--write", "--worktree", "go"], [("FAKE_COMMIT", "self.txt")])?
+            let _ = box.brigade(["wait", wt.id.clone()]).prints()?
+            let _ = box.brigade(["run", "opus", "--write", "--cwd", wt.path, "look"]).output()?
+            let _ = box.git(["config", "--unset", "branch.${wt.branch}.brigadeBase"])?
+            age_run(box, wt.id, 8)?
+            let _ = box.brigade(["run", "opus", "unrelated"]).output()?
+            let _ = box.brigade(["runs", "--prune"]).output()?
+            assert box.git(["log", "--format=%s", "main..${wt.branch}"])? == "agent's own commit\n"
+        })?
+    }
+}
+
+test "runs started at once make their worktrees one at a time" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let hook = "${box.work}/.git/hooks/post-checkout"
+            std.sys.Fs.make_dir_all("${box.work}/.git/hooks")?
+            // git runs this partway through making a worktree.
+            box.stand_in("slow-hook", "mkdir \"$$HOME/making\" || exit 1\nsleep 0.2\nrmdir \"$$HOME/making\"\n")?
+            std.os.symlink("${box.root}/bin/slow-hook", hook)?
+
+            let call = box.brigade(["run", "--detach", "--json", "sol", "--write", "--worktree", "go"])
+            call.while_going({ mut g1 =>
+                call.while_going({ mut g2 =>
+                    call.while_going({ mut g3 =>
+                        call.while_going({ mut g4 =>
+                            assert g1.output()?.status is .Code { code: 0 }
+                            assert g2.output()?.status is .Code { code: 0 }
+                            assert g3.output()?.status is .Code { code: 0 }
+                            assert g4.output()?.status is .Code { code: 0 }
+                        })?
+                    })?
+                })?
+            })?
+            assert box.git(["worktree", "list"])?.lines().len() == 5
+        })?
+    }
+}
+
+fn start_listed_run(
+    box: sandbox.Sandbox, cwd: str, more: Vec<str>,
+) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let args = joined(joined(["neon", "--cwd", cwd.clone()], more), ["go"])
+    let run = detach(box, args, [])?
+    let _ = box.brigade(["wait", sandbox.text_at(run, "id")]).prints()?
+    run
+}
+
+fn listed_run_row(
+    box: sandbox.Sandbox, id: str,
+) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    for row in run_rows(box)? {
+        if sandbox.at(row, "id") == "\"$id\"" { return row.clone() }
+    }
+    sandbox.fail_with("no run $id")
+}
+
+test "a listing says where a run in a worktree was started" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let work = std.sys.Fs.resolve(box.work)?
+            let from = "$work/pkg"
+
+            let first = started_worktree(start_listed_run(box, from, ["--write", "--worktree"])?)
+            let row = listed_run_row(box, first.id)?
+            assert sandbox.at(row, "cwd") == "\"${first.path}/pkg\""
+            assert sandbox.at(row, "started_in") == "\"$from\""
+
+            let plain_id = sandbox.text_at(start_listed_run(box, from, [])?, "id")
+            let plain = listed_run_row(box, plain_id)?
+            assert sandbox.at(plain, "started_in") == sandbox.at(plain, "cwd")
+
+            // A follow-up in the worktree, and a run that gets a worktree of its own from there.
+            let second_run = start_listed_run(box, first.path, ["--write", "--resume", "agy-session"])?
+            let second = listed_run_row(box, sandbox.text_at(second_run, "id"))?
+            assert sandbox.at(second, "cwd") == "\"${first.path}\""
+            assert sandbox.at(second, "started_in") == "\"$from\""
+            let nested_run = start_listed_run(box, "${first.path}/pkg", ["--write", "--worktree"])?
+            assert sandbox.at(listed_run_row(box, sandbox.text_at(nested_run, "id"))?, "started_in") == "\"$from\""
+
+            // The first run's record isn't the only one that says.
+            std.sys.Fs.remove_tree(box.run_dir(first.id))?
+            let after_rm_id = sandbox.text_at(start_listed_run(box, first.path, ["--write"])?, "id")
+            assert sandbox.at(listed_run_row(box, after_rm_id)?, "started_in") == "\"$from\""
+
+            // A worktree whose runs an older brigade recorded doesn't say, so neither does a run in it.
+            let runs_dir = "${box.state()}/runs"
+            for entry in std.sys.Fs.list(runs_dir)? {
+                let file = "$runs_dir/${entry.name}/run.json"
+                let record = sandbox.json(std.sys.Fs.read_text(file)?)
+                assert sandbox.at(record, "started_in") != "nothing"
+                std.sys.write_text(file, without_key(record, "started_in").compact())?
+            }
+            let unknown_id = sandbox.text_at(start_listed_run(box, first.path, ["--write"])?, "id")
+            assert sandbox.at(listed_run_row(box, unknown_id)?, "started_in") == "nothing"
+        })?
+    }
+}

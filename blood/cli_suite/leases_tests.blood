@@ -151,15 +151,14 @@ test "a foreground run killed outright is cancelled once its lease lapses" {
     provide { sandbox.OnMachine } {
         sandbox.in_sandbox({ box =>
             let command = box.brigade(["run", "opus", "job"]).with("FAKE_SLEEP", sandbox.LONG_SLEEP)
-            let run = command.while_going({ mut going =>
-                let _ = box.harness_pid("claude")
+            let (run, harness) = command.while_going({ mut going =>
+                let harness = box.harness_pid("claude")
                 let run = sandbox.text_at(run_rows(box)?[0], "id")
                 box.await_renewals(run, 3)
                 sandbox.send(going.pid(), std.sys.SIGKILL)
                 let _ = going.output()?
-                run
+                (run, harness)
             })?
-            let harness = box.harness_pid("claude")
             box.lapse_lease(run)?
             assert sandbox.eventually({ => run_state(box, run)? == "cancelled" })?
             assert !sandbox.is_alive(harness)
@@ -359,7 +358,7 @@ test "a harness killed just before its processes are listed has what it started 
                 let _ = box.brigade(["cancel", started.0.clone()]).output()?
                 return
             }
-            std.sys.write_text(kill_harness, "${box.harness_pid("codex")}")?
+            std.sys.Fs.write_atomic(kill_harness, std.bytes.of_str("${box.harness_pid("codex")}"))?
             // Only the worker runs `ps` until then.
             assert sandbox.eventually({ => !std.sys.Fs.exists(kill_harness)? })?
 
@@ -418,7 +417,12 @@ test "concurrent reapers of a lost worktree run record one outcome" {
             let _ = sandbox.await_pid("${box.root}/calls/codex/sleep")
             kill_worker(box, run)
 
-            let reapers = "\"$$0\" cancel \"$$1\" & for _ in 1 2 3 4 5; do \"$$0\" wait \"$$1\" & done; wait"
+            // A shell ends with 126 or 127 what it couldn't start.
+            let reapers = """
+            "$$0" cancel "$$1" & all=$$!
+            for _ in 1 2 3 4 5; do "$$0" wait "$$1" & all="$$all $$!"; done
+            for each in $$all; do wait "$$each"; [ $$? -lt 126 ] || exit 1; done
+            """
             let _ = box.program("sh", ["-c", reapers, sandbox.brigade_binary(), run.clone()]).prints()?
 
             let view = waited(box, run)?

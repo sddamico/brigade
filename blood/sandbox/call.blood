@@ -99,7 +99,7 @@ pub fn Call.piped_stdin(move call: Call) -> Call {
 }
 
 /// What comes of it with `input` on stdin, once it's done.
-pub fn Call.output_with_stdin(
+pub fn Call.given(
     move call: Call, input: str,
 ) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
     call.piped_stdin().while_going({ mut going =>

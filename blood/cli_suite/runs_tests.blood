@@ -18,14 +18,6 @@ fn has_flag_pair(args: Vec<str>, flag: str, value: str) -> bool {
     false
 }
 
-/// The keys of a JSON table, in sorted order.
-fn sorted_keys(node: wire.Node) -> Vec<str> {
-    assert node.value is .Table { .. }
-    let names = node.keys()
-    names.sort()
-    names
-}
-
 test "a stream brigade was started without is as good as dev null" {
     provide { sandbox.OnMachine } {
         sandbox.in_sandbox({ box =>
@@ -60,7 +52,7 @@ test "an argument that isn't text is refused before anything starts" {
 test "read-only codex run prints the reply and how to continue" {
     provide { sandbox.OnMachine } {
         sandbox.in_sandbox({ box =>
-            let built_in = stored.read_roster(stored.BUILT_IN_ROSTER, .None)?
+            let built_in = sandbox.built_in_roster()
             let model = built_in.find_agent("sol")?.routes.first.model.clone()
             let out = box.brigade(["run", "sol", "--effort", "high", "find", "the", "bug"]).prints()?
 
@@ -84,7 +76,7 @@ test "write run on a resumed claude session takes the task from stdin" {
     provide { sandbox.OnMachine } {
         sandbox.in_sandbox({ box =>
             let ran = box.brigade(["run", "opus", "--write", "--resume", "s-0"])
-                .output_with_stdin("apply the fix\n")?
+                .given("apply the fix\n")?
             assert ran.status is .Code { code: 0 }
             assert ran.stdout.contains("--resume s-0 --cwd")
             assert ran.stdout.contains(" --write\n")
@@ -287,7 +279,7 @@ test "the call can choose the model and otherwise leaves effort to the harness" 
 test "an agy model id with an effort suffix runs at that effort" {
     provide { sandbox.OnMachine } {
         sandbox.in_sandbox({ box =>
-            let built_in = stored.read_roster(stored.BUILT_IN_ROSTER, .None)?
+            let built_in = sandbox.built_in_roster()
             let model = built_in.find_agent("helium")?.routes.first.model.clone()
             let low = "$model-low"
             let out = box.brigade(["run", "helium", "--model", low.clone(), "go"]).prints()?
@@ -559,7 +551,7 @@ test "the continue line quotes a model the shell would expand" {
 test "a misspelled option is refused rather than taken as the task" {
     provide { sandbox.OnMachine } {
         sandbox.in_sandbox({ box =>
-            let ran = box.brigade(["run", "sol", "--write", "--worktre"]).output_with_stdin("Fix the race.\n")?
+            let ran = box.brigade(["run", "sol", "--write", "--worktre"]).given("Fix the race.\n")?
             assert ran.status is .Code { code: 2 }
             assert ran.stderr.contains("unexpected argument '--worktre'")
             assert !std.sys.Fs.exists("${box.root}/calls/codex")?

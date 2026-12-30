@@ -1,0 +1,546 @@
+// Route choice across accounts, waiting for slots and switching to fallbacks.
+namespace cli_suite
+
+/// opus on claude, which takes one run at a time, then on agy.
+const OPUS_ON_FULL_CLAUDE_THEN_AGY: str = """
+[[account]]
+name = "claude"
+harness = "claude"
+agents = ["fable", "opus", "sonnet"]
+max_runs = 1
+
+[[account]]
+name = "agy"
+harness = "agy"
+agents = ["neon", "helium", "opus"]
+"""
+
+/// The agent and account the run took last.
+fn ran_on(view: wire.Node) -> (str, str) { (sandbox.text_at(view, "run.agent"), sandbox.text_at(view, "run.account")) }
+
+fn left_behind(view: wire.Node) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if sandbox.at(view, "run.fell_back_from") == "nothing" { return out }
+    for hop in sandbox.list_at(view, "run.fell_back_from") {
+        out.push((sandbox.text_at(hop, "account"), sandbox.text_at(hop, "why")))
+    }
+    out
+}
+
+/// Whether `args` has `flag` right before `value`.
+fn has_arg_pair(args: Vec<str>, flag: str, value: str) -> bool {
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == flag && args[i + 1] == value { return true }
+        i += 1
+    }
+    false
+}
+
+/// The non-empty space-separated words in `line`.
+fn row_words(line: str) -> Vec<str> { line.split(" ").filter { word => word != "" } }
+
+test "a limited run switches to its fallback" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("[fallbacks]\nsol = \"opus\"\n")?
+
+            let view = box.brigade(["run", "sol", "--json", "go"]).with("FAKE_LIMIT", "codex").json()?
+            assert sandbox.at(view, "message") == "\"claude reply\""
+            assert sandbox.at(view, "session") == "\"claude-session\""
+            assert ran_on(view) == ("opus", "claude")
+            assert left_behind(view) == [("codex", "limited")]
+            assert sandbox.at(view, "run.fell_back_from.0.agent") == "\"sol\""
+            assert has_arg_pair(box.args("claude")?, "--model", "opus")
+
+            let id = detached(box, ["sol", "go"], [("FAKE_LIMIT", "codex")])?
+            assert ran_on(waited(box, id)?) == ("opus", "claude")
+
+            let both = box.brigade(["run", "sol", "--json", "go"]).with("FAKE_LIMIT", "codex claude").output()?
+            assert both.status is .Code { code: 4 }
+            let both_view = sandbox.json(both.stdout)
+            assert ran_on(both_view) == ("opus", "claude")
+            assert sandbox.at(both_view, "ran") == "true"
+            // The run ended on the route it last ran on, so it didn't leave that one behind.
+            assert left_behind(both_view) == [("codex", "limited")]
+        })?
+    }
+}
+
+test "a run whose routes are only full waits rather than falling back" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("${sandbox.ONE_SLOT_CODEX}\n[fallbacks]\nsol = \"opus\"\n")?
+            let filler = detached(box, ["astra", "go"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("codex")
+
+            let run = detached(box, ["sol", "go"], [])?
+            let view = view_once(box, run, { v => sandbox.at(v, "status") == "\"waiting\"" })?
+            assert sandbox.at(view, "waiting_for.account") == "\"codex\""
+            assert sandbox.at(view, "waiting_for.state") == "\"full\""
+
+            box.release("codex")?
+            let _ = box.brigade(["wait", filler]).prints()?
+            let done = box.brigade(["wait", run]).output()?
+            assert done.stdout.starts_with("codex reply\n")
+            // No limit, so nothing went to sol's fallback.
+            assert box.calls("claude") == 0
+        })?
+    }
+}
+
+test "a run with a full route and a limited one waits for the slot rather than falling back" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "agy"
+            harness = "agy"
+            agents = ["neon", "opus"]
+            max_runs = 1
+
+            [fallbacks]
+            opus = "sol"
+            """)?
+            let _ = hit_limit(box, "claude", ["sonnet", "go"], [])?
+            let filler = detached(box, ["neon", "go"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("agy")
+
+            // opus's route on claude is limited, and its route on agy only full.
+            let run = detached(box, ["opus", "go"], [])?
+            let view = view_once(box, run, { v => sandbox.at(v, "status") == "\"waiting\"" })?
+            assert sandbox.at(view, "waiting_for.account") == "\"agy\""
+            assert sandbox.at(view, "waiting_for.state") == "\"full\""
+
+            box.release("agy")?
+            let _ = box.brigade(["wait", filler]).prints()?
+            let done = box.brigade(["wait", run]).output()?
+            assert done.stdout.starts_with("agy reply\n")
+            // One of opus's own routes wasn't limited, so nothing went to its fallback.
+            assert box.calls("codex") == 0
+        })?
+    }
+}
+
+test "a run waiting for a slot falls back once its route is limited" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("${sandbox.ONE_SLOT_CODEX}\n[fallbacks]\nsol = \"opus\"\n")?
+            // The run holding codex's one slot ends on a usage limit.
+            let _ = detached(box, ["astra", "go"], [("FAKE_HOLD", "1"), ("FAKE_LIMIT", "codex")])?
+            let _ = box.harness_pid("codex")
+
+            let run = detached(box, ["sol", "go"], [])?
+            box.await_look(run)
+            box.release("codex")?
+            let view = waited(box, run)?
+            assert sandbox.at(view, "message") == "\"claude reply\""
+            assert left_behind(view) == [("codex", "limited")]
+            assert sandbox.at(view, "run.waited.on") == "\"slot\""
+            // sol never ran on codex.
+            assert box.calls("codex") == 1
+        })?
+    }
+}
+
+test "a run waiting for a slot falls back once the roster turns its agent off" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(sandbox.ONE_SLOT_CODEX)?
+            let _ = detached(box, ["astra", "go"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("codex")
+
+            let run = detached(box, ["--fallback", "opus", "sol", "go"], [])?
+            let _ = view_once(box, run, { v => sandbox.at(v, "waiting_for.state") == "\"full\"" })?
+            box.user_roster("${sandbox.ONE_SLOT_CODEX}disabled_agents = [\"sol\"]\n")?
+            let view = waited(box, run)?
+            assert sandbox.at(view, "message") == "\"claude reply\""
+            assert left_behind(view) == [("codex", "turned_off")]
+            assert sandbox.at(view, "run.fell_back_from.0.key") == "\"disabled_agents\""
+            assert sandbox.at(view, "run.fell_back_from.0.file") == "\"${box.root}/config/brigade/roster.toml\""
+            // sol never ran on codex.
+            assert box.calls("codex") == 1
+        })?
+    }
+}
+
+test "a run falls back to one agent and no further" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("[fallbacks]\nsol = \"opus\"\nopus = \"neon\"\n")?
+
+            let limited = box.brigade(["run", "sol", "--json", "go"]).with("FAKE_LIMIT", "codex claude").output()?
+            assert limited.status is .Code { code: 4 }
+            let view = sandbox.json(limited.stdout)
+            assert left_behind(view) == [("codex", "limited")]
+            assert ran_on(view) == ("opus", "claude")
+            // opus's fallback, neon, isn't sol's.
+            assert box.calls("agy") == 0
+
+            // opus's own runs fall back to neon.
+            let opus = box.brigade(["run", "opus", "go"]).with("FAKE_LIMIT", "claude").output()?
+            assert opus.stdout.starts_with("agy reply\n")
+        })?
+    }
+}
+
+test "an asked effort runs only on the routes that take it" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            // The catalog's opus takes low to high in agy, and max in Claude Code.
+            box.user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\n")?
+
+            let max = box.brigade(["run", "opus", "--effort", "max", "go"]).with("FAKE_LIMIT", "claude").output()?
+            // The agy route doesn't take max, so the run has nowhere else to go.
+            assert max.status is .Code { code: 4 }
+            assert box.calls("agy") == 0
+
+            let high = box.brigade(["run", "opus", "--effort", "high", "go"]).with("FAKE_LIMIT", "claude").prints()?
+            assert high.starts_with("agy reply\n")
+            assert has_arg_pair(box.args("agy")?, "--effort", "high")
+
+            let ultra = box.brigade(["run", "opus", "--effort", "ultra", "go"]).output()?
+            let claude_efforts = "effort low, medium, high, xhigh, max in Claude Code on the claude account"
+            let agy_efforts = "effort low, medium, high in Antigravity on the agy account"
+            assert ultra.stderr.contains("brigade: opus takes $claude_efforts, and $agy_efforts")
+        })?
+    }
+}
+
+test "a call can pick or refuse the fallback" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("[fallbacks]\nsol = \"opus\"\n")?
+
+            let refused = box.brigade(["run", "sol", "--no-fallback", "go"]).with("FAKE_LIMIT", "codex").output()?
+            assert refused.status is .Code { code: 4 }
+
+            let picked = box.brigade(["run", "sol", "--fallback", "neon", "--json", "go"])
+                .with("FAKE_LIMIT", "codex").json()?
+            assert sandbox.at(picked, "message") == "\"agy reply\""
+            assert ran_on(picked) == ("neon", "agy")
+
+            // A resumed session can't move to another agent.
+            let resumed = box.brigade(["run", "sol", "--resume", "codex-thread", "go"])
+                .with("FAKE_LIMIT", "codex").output()?
+            assert resumed.status is .Code { code: 4 }
+        })?
+    }
+}
+
+test "a known limited account falls back at once" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("[fallbacks]\nsol = \"opus\"\n")?
+            let _ = box.brigade(["run", "sol", "go"]).with("FAKE_LIMIT", "codex").prints()?
+
+            let view = box.brigade(["run", "sol", "--json", "go"]).json()?
+            assert sandbox.at(view, "message") == "\"claude reply\""
+            assert left_behind(view) == [("codex", "limited")]
+            // The known limit skipped codex.
+            assert box.calls("codex") == 1
+        })?
+    }
+}
+
+test "an agent on two accounts runs on whichever has capacity" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[catalog]]
+            name = "opus"
+            description = "Test agent offered through two harnesses"
+            models = { claude = "example-claude-model", agy = "example-agy-model" }
+
+            [[account]]
+            name = "agy"
+            harness = "agy"
+            agents = ["neon", "helium", "opus"]
+            """)?
+
+            let view = box.brigade(["run", "opus", "--json", "go"]).with("FAKE_LIMIT", "claude").json()?
+            assert sandbox.at(view, "message") == "\"agy reply\""
+            assert sandbox.at(view, "session") == "\"agy-conversation\""
+            assert ran_on(view) == ("opus", "agy")
+            assert left_behind(view) == [("claude", "limited")]
+            assert has_arg_pair(box.args("agy")?, "--model", "example-agy-model")
+
+            let opus = agent_json(box, "opus")?
+            assert sandbox.at(opus, "free") == "true"
+            assert sandbox.at(opus, "routes.0.account") == "\"claude\""
+            assert sandbox.at(opus, "routes.0.state") == "\"limited\""
+            assert sandbox.text_at(opus, "routes.0.limit.message").contains("limit")
+            assert sandbox.at(opus, "routes.1.account") == "\"agy\""
+            assert sandbox.at(opus, "routes.1.state") == "\"free\""
+
+            let second = box.brigade(["run", "opus", "go"]).output()?
+            assert second.stdout.starts_with("agy reply\n")
+            // The known limit skipped the claude route.
+            assert box.calls("claude") == 1
+
+            // A pinned route doesn't move.
+            let pinned = box.brigade(["run", "opus", "--account", "claude", "go"]).output()?
+            assert pinned.status is .Code { code: 4 }
+            let unknown = box.brigade(["run", "opus", "--account", "codex", "go"]).output()?
+            assert unknown.stderr.contains("the codex account doesn't offer opus")
+        })?
+    }
+}
+
+test "every route a run leaves behind is listed" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "agy"
+            harness = "agy"
+            agents = ["neon", "opus"]
+
+            [fallbacks]
+            opus = "sol"
+            """)?
+            let view = box.brigade(["run", "opus", "--json", "go"]).with("FAKE_LIMIT", "claude agy").json()?
+            assert ran_on(view) == ("sol", "codex")
+            assert left_behind(view) == [("claude", "limited"), ("agy", "limited")]
+            assert sandbox.text_at(view, "run.fell_back_from.0.message").starts_with("You've hit your session limit")
+            assert sandbox.text_at(view, "run.fell_back_from.1.message").starts_with("Your AI credits")
+
+            let resume = box.brigade(["run", "opus", "--resume", "s-1", "go"]).output()?
+            let prompt = "opus is offered by the claude and agy accounts"
+            assert resume.stderr.contains("$prompt; say which one the session is on with --account")
+        })?
+    }
+}
+
+test "a run that passes a limited and a full route records both and waits for the full one" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "agy"
+            harness = "agy"
+            agents = ["neon", "helium", "opus"]
+            max_runs = 1
+
+            [[account]]
+            name = "claude-work"
+            harness = "claude"
+            agents = ["opus"]
+            """)?
+            let _ = hit_limit(box, "claude", ["sonnet", "go"], [])?
+            let filler = detached(box, ["neon", "go"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+            let _ = box.harness_pid("agy")
+
+            // claude is limited and agy full, so opus runs on claude-work, which hits a limit too.
+            let run = detached(box, ["opus", "go"], [("FAKE_LIMIT", "claude")])?
+            box.await_calls("claude", 2)
+            let view = view_once(box, run, { v => sandbox.at(v, "status") == "\"waiting\"" })?
+            assert left_behind(view) == [("claude", "limited"), ("agy", "full"), ("claude-work", "limited")]
+            assert sandbox.at(view, "waiting_for.account") == "\"agy\""
+            assert sandbox.at(view, "waiting_for.state") == "\"full\""
+            let text = box.brigade(["wait", run.clone(), "--timeout", "0"]).output()?.stdout
+            assert text.contains(
+                "run $run is still waiting for the agy account, which is already running as many as it takes (1)",
+            )
+            // sonnet's limit, then opus on claude-work.
+            assert box.calls("claude") == 2
+
+            // It counts and lists where it waits, not where it ran last.
+            let waiting = box.brigade(["runs", "--state", "waiting"]).output()?.stdout
+            let listed = false
+            for row in waiting.lines() {
+                let words = row_words(row)
+                if words.len() >= 4 && words.slice(0, 4) == [run.clone(), "opus", "agy", "waiting"] { listed = true }
+            }
+            assert listed
+            let capacity = box.brigade(["capacity"]).output()?.stdout
+            assert capacity.contains("agy (neon, helium, opus): full, 1 of 1 runs going, 1 waiting\n")
+            let work_not_waiting = false
+            for line in capacity.lines() {
+                if line.starts_with("claude-work (opus): ") && !line.contains("waiting") { work_not_waiting = true }
+            }
+            assert work_not_waiting
+
+            let _ = box.brigade(["cancel", run]).prints()?
+            let _ = box.brigade(["cancel", filler]).prints()?
+        })?
+    }
+}
+
+test "a route passed over while full is taken once it has a slot" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(OPUS_ON_FULL_CLAUDE_THEN_AGY)?
+            let filler = detached(box, ["sonnet", "go"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+            let _ = box.harness_pid("claude")
+
+            // claude is full, so opus runs on agy, hits its limit there, and waits for claude's slot.
+            let run = detached(box, ["opus", "go"], [("FAKE_LIMIT", "agy")])?
+            box.await_calls("agy", 1)
+            let view = view_once(box, run, { v => sandbox.at(v, "status") == "\"waiting\"" })?
+            assert left_behind(view) == [("claude", "full"), ("agy", "limited")]
+
+            box.await_look(run)
+            let _ = box.brigade(["cancel", filler]).prints()?
+            let done = box.brigade(["wait", run, "--json", "--timeout", "30"]).json()?
+            assert sandbox.at(done, "message") == "\"claude reply\""
+            assert left_behind(done) == [("claude", "full"), ("agy", "limited")]
+            assert sandbox.at(done, "run.waited.on") == "\"slot\""
+            assert ran_on(done) == ("opus", "claude")
+            assert (box.calls("claude"), box.calls("agy")) == (2, 1)
+        })?
+    }
+}
+
+test "a route passed over while limited is taken once its limit resets" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\n")?
+            let _ = hit_limit(box, "claude", ["sonnet", "go"], [])?
+
+            // claude is limited, so opus runs on agy, hits its limit there too, and waits them out.
+            let run = detached(box, ["opus", "--wait", "go"], [("FAKE_LIMIT", "agy")])?
+            box.await_calls("agy", 1)
+            let view = view_once(box, run, { v => sandbox.at(v, "status") == "\"waiting\"" })?
+            assert left_behind(view) == [("claude", "limited"), ("agy", "limited")]
+            assert sandbox.at(view, "waiting_for.account") == "\"claude\""
+            assert sandbox.at(view, "waiting_for.state") == "\"limited\""
+
+            // Its reset time comes, once its worker has looked and found it limited.
+            box.await_look(run)
+            pass_reset(box, "claude")?
+            let done = box.brigade(["wait", run, "--json", "--timeout", "30"]).json()?
+            assert sandbox.at(done, "message") == "\"claude reply\""
+            assert sandbox.at(done, "run.waited.on") == "\"limit_reset\""
+            assert ran_on(done) == ("opus", "claude")
+            assert (box.calls("claude"), box.calls("agy")) == (2, 1)
+        })?
+    }
+}
+
+test "a run that hits a limit with every other route limited names them" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = hit_limit(box, "claude", ["sonnet", "go"], [])?
+
+            let hit = box.brigade(["run", "sol", "--fallback", "opus", "--json", "go"])
+                .with("FAKE_LIMIT", "codex").output()?
+            assert hit.status is .Code { code: 4 }
+            let view = sandbox.json(hit.stdout)
+            assert sandbox.at(view, "run.account") == "\"codex\""
+            assert sandbox.at(view, "ran") == "true"
+            assert left_behind(view) == [("claude", "limited")]
+            assert sandbox.at(view, "run.fell_back_from.0.agent") == "\"opus\""
+
+            // Known to be limited now, so it doesn't run at all.
+            let known = box.brigade(["run", "sol", "--fallback", "opus", "--json", "go"]).output()?
+            assert known.status is .Code { code: 4 }
+            let known_view = sandbox.json(known.stdout)
+            assert ran_on(known_view) == ("sol", "codex")
+            assert sandbox.at(known_view, "ran") == "false"
+            assert left_behind(known_view) == [("claude", "limited")]
+            assert box.calls("codex") == 1
+        })?
+    }
+}
+
+test "a run that ends limited after waiting says how its route stands then" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(OPUS_ON_FULL_CLAUDE_THEN_AGY)?
+            let filler = detached(box, ["sonnet", "go"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+            let _ = box.harness_pid("claude")
+            let run = detached(box, ["opus", "go"], [("FAKE_LIMIT", "agy")])?
+            box.await_look(run)
+
+            // Later, agy's backoff has run out and another run is trying it, and claude is limited too, so the
+            // run ends.
+            run_out_backoffs(box, "agy", .Some(filler.clone()))?
+            let now = sandbox.now()
+            box.edit_account("claude", { mut state =>
+                state.limit = .Some(domain.Limit {
+                    since: now, last_hit: now, message: "You've hit your session limit", reset: .At(now + 3600)
+                })
+            })?
+            let ended = box.brigade(["wait", run.clone(), "--json", "--timeout", "30"]).output()?
+            let view = sandbox.json(ended.stdout)
+            assert sandbox.at(view, "status") == "\"limited\""
+            assert sandbox.at(view, "ran") == "true"
+            assert sandbox.at(view, "probe") == "\"$filler\""
+            // Its backoff ran out.
+            assert sandbox.at(view, "retry_at") == "nothing"
+            let text = box.brigade(["wait", run]).output()?.stderr
+            assert text.contains("[brigade] run $filler is trying ")
+            let _ = box.brigade(["cancel", filler]).prints()?
+        })?
+    }
+}
+
+test "a route the run hits a limit on twice is listed once" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "agy"
+            harness = "agy"
+            agents = ["neon", "helium", "opus"]
+
+            [[account]]
+            name = "claude-work"
+            harness = "claude"
+            agents = ["opus"]
+            max_runs = 1
+            """)?
+            let filler = detached(box, ["opus", "--account", "claude-work", "go"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("claude")
+
+            // opus hits a limit on claude, then on agy, and waits for claude-work.
+            let run = detached(box, ["opus", "go"], [("FAKE_LIMIT", "claude agy")])?
+            box.await_look(run)
+            // claude's limit resets, and opus hits it there again.
+            pass_reset(box, "claude")?
+            box.await_calls("claude", 3)
+            let view = view_once(box, run, { v => sandbox.at(v, "status") == "\"waiting\"" })?
+            assert left_behind(view) == [("claude", "limited"), ("agy", "limited")]
+            assert sandbox.at(view, "run.waited.on") == "\"limit_reset\""
+
+            let _ = box.brigade(["cancel", run.clone()]).prints()?
+            assert left_behind(waited(box, run)?) == [("claude", "limited"), ("agy", "limited")]
+            let _ = box.brigade(["cancel", filler]).prints()?
+        })?
+    }
+}
+
+test "a session left on a route the run moved on from names that route" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("$MUSE_ROSTER\n[fallbacks]\nsol = \"muse\"\n")?
+            // sol's limit leaves a Codex session; muse then fails without one.
+            let ran = box.brigade(["run", "sol", "--json", "job"])
+                .with("FAKE_LIMIT", "codex").with("FAKE_CASE", "no-such-case").output()?
+            assert ran.status is .Code { code: 1 }
+            let view = sandbox.json(ran.stdout)
+            assert sandbox.at(view, "status") == "\"failed\""
+            assert sandbox.at(view, "run.account") == "\"muse\""
+            assert sandbox.at(view, "run.harness_session") == sandbox.same("""
+            {"id": "codex-thread", "agent": "sol", "account": "codex"}
+            """)
+            let id = sandbox.text_at(view, "run.id")
+            let text = box.brigade(["wait", id]).output()?.stderr
+            assert text.contains("[brigade] its Codex session on the codex account is codex-thread\n")
+        })?
+    }
+}
+
+test "a run that falls back keeps each harness's logs" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\n")?
+            let view = box.brigade(["run", "opus", "--json", "job"]).with("FAKE_LIMIT", "claude").json()?
+            assert sandbox.at(view, "status") == "\"done\""
+            let dir = box.run_dir(sandbox.text_at(view, "run.id"))
+            assert std.sys.Fs.read_text("$dir/stdout.1.log")?.contains("rate_limit")
+            assert std.sys.Fs.read_text("$dir/stdout.log")?.contains("agy reply")
+        })?
+    }
+}

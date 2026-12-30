@@ -30,8 +30,10 @@ pub fn Sandbox.harness_pid(s: Sandbox, cli: str) -> i32 needs { std.sys.Clock, s
 /// The process that does a run's work, once it's there.
 pub fn Sandbox.worker(s: Sandbox, run: str) -> i32 needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let worker = 0i32
+    // Not the stand-in a test may have put in the sandbox for `ps`.
+    let list = s.program("ps", ["-A", "-ww", "-o", "pid=,args="]).with("PATH", std.sys.Env.var("PATH") ?? "")
     let found = eventually({ =>
-        for line in s.program("ps", ["-A", "-ww", "-o", "pid=,args="]).prints()?.lines() {
+        for line in list.prints()?.lines() {
             if line.contains(" __exec ") && line.trim().ends_with(run) {
                 worker = pid_in(line.trim().split(" ")[0])
             }
@@ -66,9 +68,9 @@ pub fn Sandbox.chmod(s: Sandbox, path: str, mode: str) needs { std.sys.Env, std.
     let _ = s.program("chmod", [mode.clone(), path.clone()]).prints()?
 }
 
-/// Whether nobody holds the lock on the file `path`, which this takes for a moment.
+/// Whether the file `path` is there and nobody holds the lock on it, which this takes for a moment.
 pub fn can_lock(path: str) -> bool needs { std.sys.Fs } {
-    (try std.sys.Fs.with_lock(path, .ExclusiveNonBlocking, { => () })).is_ok()
+    (try std.sys.Fs.exists(path)).ok() == .Some(true) && (try std.sys.Fs.with_lock(path, .ExclusiveNonBlocking, { => () })).is_ok()
 }
 
 /// Does `check` while holding the lock on the directory `dir`, as whoever reaps the run it's of does.

@@ -141,7 +141,7 @@ test "a custom harness with a host section gets forwarders for every other agent
             let _ = box.brigade(["install-agents"]).prints()?
 
             let dir = "${box.root}/.muse/agents"
-            let built_in = stored.read_roster(stored.BUILT_IN_ROSTER, .None)?
+            let built_in = sandbox.built_in_roster()
             for agent in built_in.agents() {
                 let name = "${agent.name}"
                 let forwarder = std.sys.Fs.read_text("$dir/$name.md")?

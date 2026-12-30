@@ -84,7 +84,8 @@ pub fn Going.write(mut going: Going, text: str) fails { std.sys.IoError } {
 /// Closes its stdin, as whoever started it does when they're done.
 pub fn Going.close_stdin(mut going: Going) needs { std.sys.Process } { going.child.close_stdin() }
 
-/// The next line it prints, if that's before the clock reads `deadline`.
+/// The next line it prints, if that's before the clock reads `deadline`. One that's there already is given
+/// however late it is.
 fn Going.line_until(mut going: Going, deadline: u64) -> Option<str> needs { std.sys.Clock } fails { std.sys.IoError } {
     loop {
         let unread = std.text.from_utf8_lossy(going.unread.view_of())
@@ -93,8 +94,7 @@ fn Going.line_until(mut going: Going, deadline: u64) -> Option<str> needs { std.
             going.unread.push_str(unread[end + 1..unread.len()])
             return .Some(unread[0..end].clone())
         }
-        let left = deadline.saturating_sub(std.sys.Clock.now())
-        if left == 0 { return .None }
+        let left = std.num.max(deadline.saturating_sub(std.sys.Clock.now()), 1_000_000)
         let read = going.child.read_stdout_within(mut going.unread, left) catch {
             std.sys.IoError { kind: .TimedOut, .. } => return .None
             _ => ?

@@ -90,7 +90,7 @@ test "no mcp result or event carries a route's env or args" {
                 assert sandbox.at(started, "status") == "\"running\""
                 check_carries_no_secret("the run tool", started.compact())
                 let fell_back = started_run(started)
-                let cursor = sandbox.at(started, "cursor")
+                let cursor = sandbox.text_at(started, "cursor")
 
                 box.release("codex")?
                 box.release("claude")?
@@ -118,14 +118,14 @@ test "no mcp result or event carries a route's env or args" {
                 let finished: Vec<(str, str)> = []
                 let deadline = std.sys.Clock.now() + sandbox.SOON_SECS * 1_000_000_000
                 while finished.len() < 2 && std.sys.Clock.now() < deadline {
-                    let next = mcp.gives("next_event", "{\"cursor\": $cursor, \"timeout\": 10}")?
+                    let next = mcp.gives("next_event", "{\"cursor\": \"$cursor\", \"timeout\": 10}")?
                     for event in sandbox.list_at(next, "events") {
                         if sandbox.at(event, "name") == "\"run_finished\"" {
                             check_carries_no_secret("a run_finished event", event.compact())
                             finished.push((sandbox.text_at(event, "data.run"), sandbox.text_at(event, "data.state")))
                         }
                     }
-                    cursor = sandbox.at(next, "cursor")
+                    cursor = sandbox.text_at(next, "cursor")
                 }
                 assert finished == [(fell_back, "done"), (stopped, "cancelled")]
             })?
@@ -202,14 +202,13 @@ test "an mcp run ends with its server whatever ended that" {
                 """
                 let server = box.program("python3", ["-c", heeding, sandbox.brigade_binary()])
                     .with("FAKE_SLEEP", sandbox.LONG_SLEEP)
-                let run = sandbox.in_session(server, { mut mcp =>
+                let (run, harness) = sandbox.in_session(server, { mut mcp =>
                     let run = started_run(mcp.gives("run", run_call(box, "astra", ""))?)
-                    let _ = box.harness_pid("codex")
+                    let harness = box.harness_pid("codex")
                     sandbox.send(mcp.pid(), signal)
                     assert sandbox.eventually({ => !mcp.is_going()? })?
-                    run
+                    (run, harness)
                 })?
-                let harness = box.harness_pid("codex")
                 box.lapse_lease(run)?
                 assert sandbox.eventually({ => run_state(box, run)? == "cancelled" })?
                 assert !sandbox.is_alive(harness)
@@ -633,10 +632,10 @@ test "every request read before stdin closes is answered" {
         sandbox.in_sandbox({ box =>
             let started = std.sys.Clock.now()
             let out = sandbox.in_session(box.brigade([]), { mut mcp =>
-                let _ = mcp.ask("ping", "{}")?
-                let _ = mcp.ask("ping", "{}")?
+                for id in 1..=2 { mcp.send_line("{\"jsonrpc\": \"2.0\", \"id\": $id, \"method\": \"ping\"}")? }
                 // Would wait 50 seconds, but a closed session ends the wait.
-                let _ = mcp.ask("tools/call", "{\"name\": \"next_event\", \"arguments\": {\"cursor\": \"0\", \"timeout\": 50}}")?
+                let wait = "{\"name\": \"next_event\", \"arguments\": {\"cursor\": \"0\", \"timeout\": 50}}"
+                mcp.send_line("{\"jsonrpc\": \"2.0\", \"id\": 3, \"method\": \"tools/call\", \"params\": $wait}")?
                 mcp.close()?.stdout.clone()
             })?
             assert std.sys.Clock.now() - started < 20_000_000_000

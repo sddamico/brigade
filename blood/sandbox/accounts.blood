@@ -17,7 +17,7 @@ pub fn Sandbox.edit_account(
     let state = if std.sys.Fs.exists(path)? { s.account(account)? } else { domain.AccountState.new() }
     edit(mut state)
     std.sys.Fs.make_dir_all("${s.state()}/accounts")?
-    std.sys.write_text(path, stored.write_account(state))?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(stored.write_account(state)))?
 }
 
 /// The roster brigade has without a user's.

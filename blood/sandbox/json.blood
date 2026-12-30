@@ -2,6 +2,8 @@
 namespace sandbox
 
 pub fn json(text: str) -> wire.Node {
+    // What reads a program's output puts this in place of a byte that isn't text.
+    if text.contains("\u{FFFD}") { return fail_with("not UTF-8: $text") }
     wire.parse_json(std.bytes.of_str(text)) catch { e => fail_with("not JSON (${e.why}): $text") }
 }
 

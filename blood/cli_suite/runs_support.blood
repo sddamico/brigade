@@ -13,7 +13,12 @@ fn detach(
     box: sandbox.Sandbox, args: Vec<str>, env: Vec<(str, str)>,
 ) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let ran = box.brigade(joined(["run", "--detach", "--json"], args)).with_all(env).json()?
-    sandbox.json(sandbox.at(ran, "run"))
+    let run = sandbox.json(sandbox.at(ran, "run"))
+    if !["nothing", "null"].to_vec().contains(sandbox.at(run, "worktree")) {
+        let _ = sandbox.text_at(run, "worktree.path")
+        let _ = sandbox.text_at(run, "worktree.branch")
+    }
+    run
 }
 
 /// The id of the run `detach` starts.
@@ -58,7 +63,15 @@ fn agent_json(box: sandbox.Sandbox, name: str) -> wire.Node needs { std.sys.Env,
 
 /// The account `name` as `capacity --json` has it.
 fn account_json(box: sandbox.Sandbox, name: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    sandbox.named(sandbox.list_at(box.brigade(["capacity", "--json"]).json()?, "accounts"), name)
+    account_in(box.brigade(["capacity", "--json"]).json()?, name)
+}
+
+/// The account `name` in what `capacity --json` printed.
+fn account_in(report: wire.Node, name: str) -> wire.Node {
+    for account in sandbox.list_at(report, "accounts") {
+        if sandbox.at(account, "account") == "\"$name\"" { return account.clone() }
+    }
+    sandbox.fail_with("no $name in ${report.compact()}")
 }
 
 /// An account's state as this version stores it, but with a limit missing most of its fields.
@@ -118,6 +131,14 @@ fn run_state(box: sandbox.Sandbox, run: str) -> str needs { std.sys.Env, std.sys
     let rows = run_rows(box)?
     for row in rows { if sandbox.at(row, "id") == "\"$run\"" { return sandbox.text_at(row, "state") } }
     sandbox.fail_with("no run $run among ${rows.len()}")
+}
+
+/// The keys of a JSON table, in order.
+fn sorted_keys(table: wire.Node) -> Vec<str> {
+    assert table.value is .Table { .. }
+    let names = table.keys()
+    names.sort()
+    names
 }
 
 /// How many runs `runs --prune` deletes.

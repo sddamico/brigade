@@ -20,7 +20,7 @@ pub fn Sandbox.lease(s: Sandbox, run: str) -> u64 needs { std.sys.Fs } {
 
 /// Has the run's lease read as last renewed a day ago, which lapses it unless someone still renews it.
 pub fn Sandbox.lapse_lease(s: Sandbox, run: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.write_text("${s.run_dir(run)}/lease", "${now() - 24 * 60 * 60}")?
+    std.sys.Fs.write_atomic("${s.run_dir(run)}/lease", std.bytes.of_str("${now() - 24 * 60 * 60}"))?
 }
 
 /// Waits until the run's lease has been renewed `times` times from here on. It says when only to the second,

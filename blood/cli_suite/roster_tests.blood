@@ -192,7 +192,7 @@ test "unknown agents and unsupported efforts are rejected" {
     provide { sandbox.OnMachine } {
         sandbox.in_sandbox({ box =>
             let unknown = roster_stderr(box, ["run", "gpt", "x"])?
-            let built_in = stored.read_roster(stored.BUILT_IN_ROSTER, .None)?
+            let built_in = sandbox.built_in_roster()
             let names = std.text.join(built_in.names().map { name => "$name" }, ", ")
             assert unknown.contains("no agent `gpt` in the roster; try one of: $names")
             let effort = roster_stderr(box, ["run", "neon", "--effort", "ultra", "x"])?

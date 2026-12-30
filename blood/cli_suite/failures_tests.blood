@@ -1,0 +1,334 @@
+// Why a run failed, as brigade words what it found itself: whole, since the user has nothing else to go by,
+// and with the advice its reader can follow.
+namespace cli_suite
+
+/// `lab`, on an account of its own that takes one run and needs $LAB_TOKEN.
+const LAB_ROSTER: str = """
+[[account]]
+name = "lab"
+harness = "codex"
+max_runs = 1
+env = { TOKEN = "$$LAB_TOKEN" }
+
+[[account.agent]]
+name = "lab"
+model = "example-model-30b"
+description = "Needs a token"
+"""
+
+/// Why the run failed, once it has: what `wait` says and its `--json` has.
+fn why_failed(box: sandbox.Sandbox, id: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let view = waited(box, id)?
+    assert sandbox.at(view, "status") == "\"failed\""
+    let error = sandbox.text_at(view, "error")
+    let text = box.brigade(["wait", id.clone()]).output()?.stderr
+    let agent = sandbox.text_at(view, "run.agent")
+    let account = sandbox.text_at(view, "run.account")
+    assert text.contains("[brigade] $agent failed on the $account account: $error\n[brigade] ")
+    error
+}
+
+/// Has a run of `agent` wait behind one that has its account's only slot, and lets the first one finish once
+/// `meddle` has done what it does to the waiting run. Gives the waiting run's id.
+fn meddled_while_waiting(
+    box: sandbox.Sandbox, agent: str, args: Vec<str>, meddle: str -> () fails E,
+) -> str needs { sandbox.Machine } fails { std.sys.IoError, E } {
+    let token = ("LAB_TOKEN", "a-token")
+    let holder = detached(box, [agent.clone(), "hold"], [("FAKE_HOLD", "1"), token.clone()])?
+    let _ = box.harness_pid("codex")
+    let waiting = detached(box, joined(joined([agent.clone()], args), ["go"]), [token])?
+    assert sandbox.eventually({ => run_state(box, waiting)? == "waiting" })?
+    meddle(waiting)?
+    box.release("codex")?
+    let _ = box.brigade(["wait", holder]).prints()?
+    waiting
+}
+
+/// Kills the worker of a waiting run, which has no harness yet.
+fn kill_waiting_worker(box: sandbox.Sandbox, id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    let worker = sandbox.await_pid("${box.run_dir(id)}/pid")
+    sandbox.send_group(worker, std.sys.SIGKILL)
+    assert sandbox.eventually({ => sandbox.group_is_gone(worker) })
+}
+
+/// A run of `lab` whose worker has no $LAB_TOKEN, though its start had.
+fn run_without_its_token(box: sandbox.Sandbox) -> str needs { sandbox.Machine } fails { std.sys.IoError } {
+    box.user_roster(LAB_ROSTER)?
+    let id = meddled_while_waiting(box, "lab", [], { waiting => kill_waiting_worker(box, waiting) })?
+    let _ = box.brigade(["__exec", id.clone()]).prints()?
+    id
+}
+
+/// A run of helium whose task is too long to be an argument.
+fn run_with_a_task_too_long(
+    box: sandbox.Sandbox,
+) -> str needs { std.sys.Env, std.sys.Process } fails { std.Malformed, std.sys.IoError } {
+    let long = std.text.from_utf8(Vec.filled(128 * 1024, 'a'))?
+    let ran = box.brigade(["run", "helium", "--json"]).given(long)?
+    sandbox.text_at(sandbox.json(ran.stdout), "run.id")
+}
+
+/// A roster whose one agent, `lab`, runs `program`.
+fn runs_program(program: str) -> str {
+    """
+    [[harness]]
+    name = "lab"
+    program = "$program"
+    args = ["{model}"]
+    output = { format = "text" }
+
+    [[account]]
+    name = "lab"
+    harness = "lab"
+
+    [[account.agent]]
+    name = "lab"
+    model = "example-model-30b"
+    description = "Runs $program"
+    """
+}
+
+fn too_long_message() -> str {
+    let bytes = "131175 bytes, where the system takes fewer than 131072"
+    "`agy` takes the task as a command-line argument, and this one is $bytes"
+}
+
+const NO_TOKEN: str = "`lab` on the lab account needs $$LAB_TOKEN, which isn't set"
+
+test "a task too long for an argument is told to go in a file" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let id = run_with_a_task_too_long(box)?
+            let advice = "put the long part in a file and point the task at it"
+            assert why_failed(box, id)? == "${too_long_message()}; $advice"
+        })?
+    }
+}
+
+test "a variable the worker lacks is named" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let id = run_without_its_token(box)?
+            assert why_failed(box, id)? == NO_TOKEN
+        })?
+    }
+}
+
+fn read_stored_and_mcp(
+    box: sandbox.Sandbox, mut mcp: sandbox.Mcp, id: str,
+) -> (str, str) needs { std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let stored = sandbox.json(std.sys.Fs.read_text("${box.run_dir(id)}/result.json")?)
+    let ended = mcp.call("wait", "{\"run\": \"$id\"}")?.result
+    (sandbox.text_at(stored, "error"), sandbox.text_at(ended, "error"))
+}
+
+test "an mcp host reads a failure's advice in its own terms and the file has none" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let _ = mcp.request("initialize", """
+                {"protocolVersion": "2025-06-18", "clientInfo": {"name": "codex-mcp-client", "title": "Codex"}}
+                """)?
+                let too_long = too_long_message()
+                assert read_stored_and_mcp(box, mut mcp, run_with_a_task_too_long(box)?)? == (
+                    too_long.clone(),
+                    "$too_long; put the long part in a file and point the task at it",
+                )
+                assert read_stored_and_mcp(box, mut mcp, run_without_its_token(box)?)? == (
+                    NO_TOKEN,
+                    "$NO_TOKEN in the environment Codex gave brigade's MCP server, so write the value into the roster",
+                )
+
+                let state = "${box.state()}/accounts/lab.json"
+                std.sys.write_text(state, "not json")?
+                let cant_read = "can't read the lab account's state in $state: expected ident at line 1 column 2"
+                let id = detached(box, ["lab", "go"], [("LAB_TOKEN", "a-token")])?
+                let _ = why_failed(box, id)?
+                let clear = "The `clear_limits` tool with `\"account\": \"lab\"` replaces it"
+                assert read_stored_and_mcp(box, mut mcp, id)? == (
+                    cant_read.clone(),
+                    "$cant_read. $clear, forgetting the account's limits",
+                )
+            })?
+        })?
+    }
+}
+
+fn read_earlier_failure(
+    box: sandbox.Sandbox, mut mcp: sandbox.Mcp, id: str, stored_json: str,
+) -> (str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let record = sandbox.replaced(sandbox.json(stored_json), "status", wire.Node.text("failed"))
+    std.sys.write_text("${box.run_dir(id)}/result.json", record.compact())?
+    let ended = mcp.call("wait", "{\"run\": \"$id\"}")?.result
+    (why_failed(box, id)?, sandbox.text_at(ended, "error"))
+}
+
+test "a failure an earlier brigade stored with its advice gets it once" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let id = detached(box, ["sol", "go"], [])?
+            let _ = box.brigade(["wait", id.clone()]).prints()?
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let too_long = "${too_long_message()}; put the long part in a file and point the task at it"
+                assert read_earlier_failure(box, mut mcp, id, "{\"error\": \"$too_long\"}")? == (
+                    too_long.clone(),
+                    too_long,
+                )
+
+                let cant_read = "can't read the codex account's state in /state/codex.json: EOF"
+                let cmd = "`brigade capacity --clear codex` replaces it, forgetting the account's limits"
+                let by_command = "$cant_read. $cmd"
+                let unreadable = "{\"account\": \"codex\", \"file\": \"/state/codex.json\", \"error\": \"EOF\"}"
+                let tool = "The `clear_limits` tool with `\"account\": \"codex\"` replaces it"
+                assert read_earlier_failure(
+                    box, mut mcp, id, "{\"error\": \"$by_command\", \"unreadable\": $unreadable}",
+                )? == (
+                    by_command,
+                    "$cant_read. $tool, forgetting the account's limits",
+                )
+            })?
+        })?
+    }
+}
+
+test "a harness that isn't on path is named" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(runs_program("no-such-harness"))?
+            let id = detached(box, ["lab", "go"], [])?
+            assert why_failed(box, id)? == "`no-such-harness` isn't on PATH"
+        })?
+    }
+}
+
+test "a harness that can't be run says what the system did" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let program = "${box.root}/not-executable"
+            std.sys.write_text(program, "")?
+            box.user_roster(runs_program(program))?
+            let id = detached(box, ["lab", "go"], [])?
+            assert why_failed(box, id)? == "can't start `$program`: Permission denied (os error 13)"
+        })?
+    }
+}
+
+test "a directory that went while the run waited is named" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(sandbox.ONE_SLOT_CODEX)?
+            let cwd = "${box.root}/gone"
+            std.sys.Fs.make_dir_all(cwd)?
+            let id = meddled_while_waiting(box, "sol", ["--cwd", cwd.clone()], { _ => std.sys.Fs.remove_tree(cwd)? })?
+            assert why_failed(box, id)? == "can't run in $cwd: it no longer exists"
+        })?
+    }
+}
+
+fn put_dir_in_the_way(box: sandbox.Sandbox, id: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = "${box.run_dir(id)}/$name"
+    if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+    // One with something in it, since an empty directory can be removed as a file is.
+    std.sys.Fs.make_dir_all("$file/something")?
+}
+
+test "files the worker can't use are each told apart" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(sandbox.ONE_SLOT_CODEX)?
+            let logs = meddled_while_waiting(box, "sol", [], { id => put_dir_in_the_way(box, id, "stderr.log")? })?
+            assert why_failed(box, logs)?.starts_with("can't create the run's logs: ")
+
+            box.hold_again("codex")?
+            let slot = meddled_while_waiting(box, "sol", [], { id => put_dir_in_the_way(box, id, "waiting")? })?
+            assert why_failed(box, slot)?.starts_with("can't take a slot: ")
+
+            box.hold_again("codex")?
+            let task = meddled_while_waiting(box, "sol", [], { id =>
+                kill_waiting_worker(box, id)
+                put_dir_in_the_way(box, id, "task.txt")?
+            })?
+            let _ = box.brigade(["__exec", task.clone()]).prints()?
+            assert why_failed(box, task)?.starts_with("can't read the run's task: ")
+        })?
+    }
+}
+
+test "a harness a signal killed is told with the signal and its last words" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.stand_in("codex", "echo 'dying words' >&2\nkill -9 $$$$\n")?
+            let id = detached(box, ["sol", "go"], [])?
+            let killed = "`codex` was killed by SIGKILL: Codex stopped before finishing the turn"
+            assert why_failed(box, id)? == "$killed\ndying words"
+        })?
+    }
+}
+
+test "a run whose worker died says what became of its processes" {
+    provide { sandbox.OnMachine } {
+        let died = "brigade's worker process died before the run finished"
+        sandbox.in_sandbox({ box =>
+            let lost = lose_worker(box)?
+            let error = why_failed(box, lost.0)?
+            let matched = error == "$died; brigade stopped the 1 process the harness had left running"
+            for n in 2..9 {
+                if error == "$died; brigade stopped the $n processes the harness had left running" { matched = true }
+            }
+            assert matched
+        })?
+
+        sandbox.in_sandbox({ box =>
+            let lost = lose_worker(box)?
+            let pid = "${box.run_dir(lost.0)}/harness.pid"
+            std.sys.write_text(pid, "")?
+            let error = why_failed(box, lost.0)?
+            let _ = std.sys.ProcSys.kill(-lost.1, std.sys.SIGKILL)
+            let eof = "EOF while parsing a value at line 1 column 0"
+            assert error == "$died, and brigade couldn't stop what the harness left running: can't read $pid: $eof"
+        })?
+    }
+}
+
+test "a run that never got a worker says so" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(sandbox.ONE_SLOT_CODEX)?
+            let id = meddled_while_waiting(box, "sol", [], { waiting => kill_waiting_worker(box, waiting) })?
+            let dir = box.run_dir(id)
+            for left in ["pid", "worker.lock"] { std.sys.Fs.remove("$dir/$left")? }
+            let record = sandbox.replaced(
+                sandbox.json(std.sys.Fs.read_text("$dir/run.json")?),
+                "started_at",
+                wire.Node.whole(sandbox.now() - 60 * 60),
+            )
+            std.sys.write_text("$dir/run.json", record.compact())?
+            let expected = "brigade never started the run's worker: whatever started the run stopped first"
+            assert why_failed(box, id)? == expected
+        })?
+    }
+}
+
+test "whoever reads a log is told the command that replaces an unreadable state" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let id = detached(box, ["sol", "go"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("codex")
+            let state = "${box.state()}/accounts/codex.json"
+            std.sys.Fs.make_dir_all("${box.state()}/accounts")?
+            std.sys.write_text(state, "not json")?
+            box.release("codex")?
+            let _ = box.brigade(["wait", id.clone()]).prints()?
+            let clear = "`brigade capacity --clear codex` replaces it, forgetting the account's limits"
+            let advice = "can't read the codex account's state in $state: expected ident at line 1 column 2. $clear\n"
+            let log = std.sys.Fs.read_text("${box.run_dir(id)}/worker.log")?
+            assert log.contains("couldn't record what the run showed: $advice")
+
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let _ = mcp.call("next_event", "{}")?
+                let said = mcp.close()?.stderr
+                assert said.contains("brigade: couldn't reconcile limit events: $advice")
+            })?
+        })?
+    }
+}
