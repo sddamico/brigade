@@ -5,6 +5,7 @@ pub fn is_alive(pid: i32) -> bool needs { std.sys.ProcSys } { std.sys.ProcSys.ki
 
 /// Sends `signal` to a process the test started, or that brigade did for it.
 pub fn send(pid: i32, signal: i32) needs { std.sys.ProcSys } {
+    assert pid > 1
     assert std.sys.ProcSys.kill(pid, signal) == 0
 }
 
@@ -47,4 +48,15 @@ pub fn Sandbox.minder(s: Sandbox, run: str) -> Option<i32> needs {
 } fails { std.sys.IoError } {
     let started = await_pid("${s.run_dir(run)}/pid")
     if s.worker(run)? == started { .None } else { .Some(started) }
+}
+
+/// Sends `signal` to every process in the group a run's worker or harness leads.
+pub fn send_group(group: i32, signal: i32) needs { std.sys.ProcSys } {
+    assert group > 1
+    assert std.sys.ProcSys.kill(-group, signal) == 0
+}
+
+pub fn group_is_gone(group: i32) -> bool needs { std.sys.ProcSys } {
+    assert group > 1
+    std.sys.ProcSys.kill(-group, 0) != 0
 }

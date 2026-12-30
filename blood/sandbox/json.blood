@@ -51,3 +51,13 @@ pub fn named(items: Vec<wire.Node>, name: str) -> wire.Node {
     for item in items { if item.text_at(["name"]) == .Some(name.clone()) { return item.clone() } }
     fail_with("no $name in ${wire.Node.list(items, { i => i.clone() }).compact()}")
 }
+
+/// The table with `value` under `key`, in place of what was there.
+pub fn replaced(table: wire.Node, key: str, value: wire.Node) -> wire.Node {
+    let record = wire.Record.new()
+    for name in table.keys() {
+        if name != key && table.get(name) is .Some(kept) { record.put(name, kept.to_owned()) }
+    }
+    record.put(key, value.clone())
+    record.node()
+}
