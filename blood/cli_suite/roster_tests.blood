@@ -1,0 +1,346 @@
+// User rosters, variable expansion, turned-off entries and custom harnesses.
+namespace cli_suite
+
+fn roster_stderr(
+    box: sandbox.Sandbox, args: Vec<str>,
+) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    box.brigade(args).output()?.stderr.clone()
+}
+
+@derive(std.Eq)
+struct TypedNameAnswers {
+    commands: Vec<(std.sys.Exit, str, str)>,
+    calls: Vec<(str, bool)>,
+}
+
+fn typed_name_answers(
+    box: sandbox.Sandbox, mut mcp: sandbox.Mcp, typed: str,
+) -> TypedNameAnswers needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let commands: Vec<(std.sys.Exit, str, str)> = []
+    for args in [
+        ["run", typed.clone(), "go"].to_vec()
+        ["run", "neon", "--account", typed.clone(), "go"].to_vec()
+        ["run", "neon", "--fallback", typed.clone(), "go"].to_vec()
+        ["capacity", "--clear", typed.clone()].to_vec()
+    ] {
+        let ran = box.brigade(args).output()?
+        commands.push((ran.status, ran.stdout.clone(), ran.stderr.clone()))
+    }
+    let calls: Vec<(str, bool)> = []
+    for (tool, args) in [
+        ("run", "{\"agent\": \"$typed\", \"task\": \"go\", \"cwd\": \"${box.work}\"}")
+        ("run", "{\"agent\": \"neon\", \"account\": \"$typed\", \"task\": \"go\", \"cwd\": \"${box.work}\"}")
+        ("run", "{\"agent\": \"neon\", \"fallback\": \"$typed\", \"task\": \"go\", \"cwd\": \"${box.work}\"}")
+        ("clear_limits", "{\"account\": \"$typed\"}")
+    ] {
+        let told = mcp.call(tool, args)?
+        calls.push((told.result.compact(), told.is_error))
+    }
+    TypedNameAnswers { commands, calls }
+}
+
+test "user roster agents get their env expanded" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "local"
+
+            [[account.agent]]
+            name = "lab-claude"
+            harness = "claude"
+            model = "local"
+            effort = "medium"
+            description = "A local model"
+            env = { ANTHROPIC_BASE_URL = "$$LAB_SERVER" }
+            """)?
+
+            let listed = box.brigade(["agents"]).prints()?
+            let expected = "lab-claude: A local model.\n  local account: Claude Code (local, effort medium, from "
+            assert listed.contains(expected)
+
+            let unset = box.brigade(["run", "lab-claude", "hello"]).output()?
+            assert !(unset.status is .Code { code: 0 })
+            assert unset.stderr.contains("`lab-claude` on the local account needs $$LAB_SERVER, which isn't set")
+            // The run started before its variables were checked.
+            assert !std.sys.Fs.exists("${box.root}/state/brigade/runs")?
+
+            let _ = box.brigade(["run", "lab-claude", "hello"]).with("LAB_SERVER", "http://box:8787").prints()?
+            assert box.env_var("claude", "ANTHROPIC_BASE_URL")? == .Some("http://box:8787")
+        })?
+    }
+}
+
+test "a doubled dollar reaches the harness as one literal dollar" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "local"
+            harness = "claude"
+            env = { ANTHROPIC_BASE_URL = "http://user:pa$$$$word@box:8787" }
+            args = ["--tag=$$$$HOME"]
+
+            [[account.agent]]
+            name = "lab-claude"
+            model = "local"
+            description = "A local model"
+            """)?
+
+            let _ = box.brigade(["run", "lab-claude", "hello"]).prints()?
+            assert box.env_var("claude", "ANTHROPIC_BASE_URL")? == .Some("http://user:pa$$word@box:8787")
+            assert box.args("claude")?.contains("--tag=$$HOME")
+        })?
+    }
+}
+
+test "a catalog agent no account offers is refused with how to offer it" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[catalog]]
+            name = "spare"
+            description = "A test agent"
+            models = { claude = "example-model-30b" }
+            """)?
+            let refused = roster_stderr(box, ["run", "spare", "x"])?
+            let head = "brigade: no account offers `spare`; the catalog has it for claude, so declare an account"
+            let tail = "in your roster with `harness = \"claude\"` and `agents = [\"spare\"]`\n"
+            assert refused == "$head $tail"
+            let fallback = roster_stderr(box, ["run", "sol", "--fallback", "spare", "x"])?
+            let fb = "sol can't fall back to `spare`, which isn't offered by any account; the catalog has it"
+            assert fallback.contains(fb)
+            assert box.calls("codex") == 0
+        })?
+    }
+}
+
+test "what the roster turned off is refused as turned off and where" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "agy"
+            disabled_agents = ["carbon", "helium"]
+
+            [[account]]
+            name = "work"
+            harness = "agy"
+            agents = ["helium"]
+
+            [[account]]
+            name = "local"
+            enabled = false
+            [[account.agent]]
+            name = "mine"
+            harness = "claude"
+            model = "example-model-30b"
+            description = "A test agent"
+            """)?
+            let file = "${box.root}/config/brigade/roster.toml"
+            assert roster_stderr(box, ["run", "carbon", "x"])?
+                == "brigade: agent `carbon` is turned off by `disabled_agents` on account `agy` in $file\n"
+            let fb_head = "brigade: sol can't fall back to `carbon`, which is turned off by `disabled_agents`"
+            assert roster_stderr(box, ["run", "sol", "--fallback", "carbon", "x"])?
+                == "$fb_head on account `agy` in $file\n"
+            assert roster_stderr(box, ["run", "mine", "x"])?
+                == "brigade: agent `mine` is turned off by `enabled = false` on account `local` in $file\n"
+            assert roster_stderr(box, ["run", "neon", "--account", "local", "x"])?
+                == "brigade: account `local` is turned off by `enabled = false` in $file\n"
+            assert roster_stderr(box, ["capacity", "--clear", "local"])?
+                == "brigade: account `local` is turned off by `enabled = false` in $file\n"
+            let helium = "brigade: helium is turned off by `disabled_agents` on account `agy` in $file"
+            assert roster_stderr(box, ["run", "helium", "--account", "agy", "x"])?
+                == "$helium; the work account offers it\n"
+            assert box.calls("agy") + box.calls("codex") == 0
+        })?
+    }
+}
+
+test "turning off an agent an account doesn't offer is a warning each command shows once" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\", \"argon\"]\n")?
+            let file = "${box.root}/config/brigade/roster.toml"
+            let head = "$file: account `agy` has `argon` in `disabled_agents`, but doesn't offer it"
+            let warning = "$head, so that turns nothing off; try one of: neon, helium, carbon"
+            let ran = box.brigade(["run", "neon", "go"]).output()?
+            // The roster loads.
+            assert ran.status is .Code { code: 0 }
+            assert ran.stderr == "brigade: warning: $warning\n"
+            let agents = box.brigade(["agents", "--json"]).output()?
+            assert agents.stderr == "brigade: warning: $warning\n"
+            assert sandbox.at(sandbox.json(agents.stdout), "roster_warnings") == sandbox.same("""
+            [{"kind": "turns_off_what_it_doesnt_offer", "message": "$warning"}]
+            """)
+            let refused = roster_stderr(box, ["run", "carbon", "go"])?
+            // The rest of the list still turns agents off.
+            assert refused.ends_with("agent `carbon` is turned off by `disabled_agents` on account `agy` in $file\n")
+
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                for tool in ["agents", "capacity"] {
+                    let reply = mcp.call(tool, "{}")?
+                    assert !reply.is_error
+                    assert sandbox.text_at(reply.result, "roster_warnings.0.message") == warning
+                }
+            })?
+        })?
+    }
+}
+
+test "unknown agents and unsupported efforts are rejected" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let unknown = roster_stderr(box, ["run", "gpt", "x"])?
+            let built_in = stored.read_roster(stored.BUILT_IN_ROSTER, .None)?
+            let names = std.text.join(built_in.names().map { name => "$name" }, ", ")
+            assert unknown.contains("no agent `gpt` in the roster; try one of: $names")
+            let effort = roster_stderr(box, ["run", "neon", "--effort", "ultra", "x"])?
+            assert effort.contains("neon takes effort low, medium, high, xhigh in Antigravity")
+        })?
+    }
+}
+
+test "an agent whose efforts are empty refuses every effort and runs without one" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "local"
+            harness = "claude"
+            [[account.agent]]
+            name = "lab"
+            model = "example-model-30b"
+            description = "The local model"
+            efforts = []
+            """)?
+            let refused = box.brigade(["run", "lab", "--effort", "high", "x"]).output()?
+            assert !(refused.status is .Code { code: 0 })
+            assert refused.stderr == "brigade: lab takes no effort levels in Claude Code\n"
+            assert box.calls("claude") == 0
+
+            let _ = box.brigade(["run", "lab", "x"]).prints()?
+            assert !box.args("claude")?.contains("--effort")
+        })?
+    }
+}
+
+test "a custom harness runs agents from its roster declaration" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(MUSE_ROSTER)?
+
+            let out = box.brigade(["run", "muse", "--effort", "high", "go"]).prints()?
+            assert out.starts_with("muse reply\n\n[brigade] muse ran in Muse Code")
+            assert out.contains("continue it with: brigade run muse --account muse --resume muse-session")
+            assert box.args("muse-code")? == ["exec", "--json", "--model", "muse-2", "--effort", "high", "--read-only"]
+            assert box.call_file("muse-code", "stdin")?.starts_with("This is a read-only run")
+
+            let _ = box.brigade(["run", "muse", "--write", "--resume", "muse-prior", "again"]).prints()?
+            assert box.args("muse-code")? == ["exec", "--json", "--model", "muse-2", "--yolo", "--resume", "muse-prior"]
+
+            let effort = roster_stderr(box, ["run", "muse", "--effort", "ultra", "go"])?
+            assert effort.contains("muse takes effort low, high in Muse Code")
+
+            let limited = box.brigade(["run", "muse", "go"]).with("FAKE_LIMIT", "muse-code").output()?
+            assert limited.status is .Code { code: 4 }
+            let msg = "[brigade] muse hit a usage limit in Muse Code: you hit your usage limit until 5pm"
+            assert limited.stderr.contains(msg)
+        })?
+    }
+}
+
+test "rosters that can't work are refused" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let imposter =
+                "[[account]]\nname = \"x\"\nharness = \"codex\"\n"
+            let imposter_agent =
+                "[[account.agent]]\nname = \"opus\"\nmodel = \"m\"\ndescription = \"imposter\"\n"
+            let catalog_z = "[[catalog]]\nname = \"z\"\ndescription = \"z\"\nmodels = { agy = \"m\" }\n"
+            let ultra = "${catalog_z}efforts = { agy = [\"ultra\"] }\n"
+            let high_bench = "benchmark = { source = \"aa\", intelligence = 1000 }\n"
+            let bad_source = "benchmark = { source = \"nope\", intelligence = 1 }\n"
+            let served =
+                "[benchmark_sources.mine]\nname = \"m\"\nurl = \"u\"\nread = \"2026-11-27\"\n\n"
+            let served_model =
+                "[[served_model]]\nid = \"m-1\"\nbenchmark = { source = \"mine\", intelligence = 101 }\n"
+            for (roster, problem) in [
+                ("[[account]]\nname = \"a\"\n[[account]]\nname = \"a\"\n", "account `a` is defined twice")
+                ("$imposter$imposter_agent", "agent `opus` has a catalog agent's name")
+                (ultra, "agent `z` takes effort `ultra` in agy")
+                ("$catalog_z$high_bench", "agent `z` scores 1000, outside 0 to 100")
+                ("$catalog_z$bad_source", "has a benchmark from `nope`, which isn't a benchmark source")
+                (
+                    "[benchmark_sources.mine]\nname = \"m\"\nurl = \"u\"\nread = \"yesterday\"\n",
+                    "benchmark source `mine` was read on `yesterday`",
+                )
+                (
+                    "[benchmark_sources.mine]\nname = \"m\"\nurl = \"u\"\nread = \"2026-13-45\"\n",
+                    "benchmark source `mine` was read on `2026-13-45`",
+                )
+                ("$served$served_model", "served model `m-1` scores 101, outside 0 to 100")
+            ] {
+                box.user_roster(roster)?
+                let listed = box.brigade(["agents"]).output()?
+                assert !(listed.status is .Code { code: 0 })
+                assert listed.stderr.contains(problem)
+            }
+        })?
+    }
+}
+
+test "a user roster that can't be read isn't taken for none" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            std.sys.Fs.make_dir_all("${box.root}/config/brigade/roster.toml")?
+            let ran = box.brigade(["run", "sol", "job"]).output()?
+            assert !(ran.status is .Code { code: 0 })
+            assert ran.stderr.contains("roster.toml")
+        })?
+    }
+}
+
+test "a typed name that breaks the rule for names is answered as any the roster lacks" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let _ = mcp.request("initialize", "{\"protocolVersion\": \"2025-06-18\"}")?
+                let nope = typed_name_answers(box, mut mcp, "nope")?
+                let commands: Vec<(std.sys.Exit, str, str)> = []
+                for (status, out, err) in nope.commands {
+                    assert err.contains("`nope`")
+                    commands.push((status, out.replace("`nope`", "`Foo Bar`"), err.replace("`nope`", "`Foo Bar`")))
+                }
+                let calls: Vec<(str, bool)> = []
+                for (reply, failed) in nope.calls {
+                    assert reply.contains("`nope`")
+                    calls.push((reply.replace("`nope`", "`Foo Bar`"), failed))
+                }
+                let expected = TypedNameAnswers { commands, calls }
+                assert typed_name_answers(box, mut mcp, "Foo Bar")? == expected
+            })?
+        })?
+    }
+}
+
+test "the command that continues a session works when its id starts with a dash" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(MUSE_ROSTER)?
+            box.stand_in("muse-code", """
+            printf '%s\\n' "$$@" > "$$HOME/args"
+            echo '{"result":"muse reply","session_id":"-abc"}'
+            """)?
+
+            let out = box.brigade(["run", "muse", "go"]).prints()?
+            let marker = "continue it with: brigade "
+            let at = out.find(marker)?
+            let args = out[at + marker.len()..out.len()].lines()[0].split(" ")
+            args.push("go on")
+            let _ = box.brigade(args).prints()?
+            let given = std.sys.Fs.read_text("${box.root}/args")?
+            assert given.contains("--resume\n-abc\n")
+        })?
+    }
+}
