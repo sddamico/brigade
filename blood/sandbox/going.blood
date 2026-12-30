@@ -88,3 +88,16 @@ fn Going.line_until(mut going: Going, deadline: u64) -> Option<str> needs { std.
         if read == 0 { return .None }
     }
 }
+
+/// What comes of it with `text` on its stdin, once it's done.
+pub fn Call.with_stdin(
+    move call: Call, text: str,
+) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    call.stdin = .Pipe
+    let going = call.start()?
+    defer Going.stop(move going)
+    // brigade may refuse its arguments and exit before it reads stdin.
+    if (try going.write(text)).err() is .Some(e) && !(e.kind is .BrokenPipe) { fail e }
+    going.close_stdin()
+    going.output()?
+}
