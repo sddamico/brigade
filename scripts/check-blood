@@ -9,7 +9,8 @@ cd "$(dirname "$0")/../blood"
 blood pkg fetch
 blood check
 blood lint
-blood test
+# The suites that judge a binary are scripts/blood-suite's.
+blood test wire domain stored port backend frontend plugin brigade
 # macOS's program, as far as it can be made without a Mac, which finds a call
 # that only Linux has.
 ir=$(mktemp -d)

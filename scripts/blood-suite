@@ -1,15 +1,33 @@
 #!/usr/bin/env bash
-# Runs the CLI suite in blood/cli_suite/ against the binary BRIGADE_BINARY names, or the port as it stands.
-# Usage: scripts/blood-suite [argument for `blood test`, such as cli_suite/limits_tests.blood]...
+# Runs a suite in blood/ against the binary BRIGADE_BINARY names, or the port as it stands:
+#   cli      brigade's commands and MCP server, with fakes for the harnesses' CLIs
+#   crash    brigade killed before each thing it does to the world. Linux only. `--tag slow` is every step
+#   harness  brigade with the real Claude Code, Codex and agy, which have to be on PATH, and a mock model
+#            server. `--tag signed_in` reads the accounts they're logged in to
+# Usage: scripts/blood-suite <suite, or a file of one> [option for `blood test`, such as -k text]...
 set -euo pipefail
 cd "$(dirname "$0")/../blood"
 
+suite=${1:?usage: scripts/blood-suite <cli|crash|harness|file> [option for blood test]...}
+shift
+case $suite in
+  cli) ;;
+  crash) [ $# -gt 0 ] || set -- --skip-tag slow ;;
+  harness) [ $# -gt 0 ] || set -- --skip-tag signed_in ;;
+esac
+case $suite in cli | crash | harness) suite=${suite}_suite ;; esac
+
+made=$(mktemp -d)
+trap 'rm -r "$made"' EXIT
 blood pkg fetch
 if [ -z "${BRIGADE_BINARY:-}" ]; then
-  built=$(mktemp -d)
-  trap 'rm -r "$built"' EXIT
-  blood build brigade.main -o "$built/brigade"
-  export BRIGADE_BINARY=$built/brigade
+  # The crash suite acts on a program of this name.
+  blood build brigade.main -o "$made/brigade"
+  export BRIGADE_BINARY=$made/brigade
+fi
+if [[ $suite == crash_suite* ]]; then
+  export CRASH_SHIM=$made/shim.so
+  "${CC:-cc}" -std=gnu17 -O2 -Wall -Wextra -Werror -shared -fPIC crash_suite/shim.c -o "$CRASH_SHIM"
 fi
 # Without this, tests that take over a second go one at a time.
-BLOOD_TEST_COHORT=1 blood test "${@:-cli_suite}"
+BLOOD_TEST_COHORT=1 blood test "$suite" "$@"

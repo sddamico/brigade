@@ -24,7 +24,8 @@ pub fn in_sandbox<R>(
 ) -> R needs { Machine } fails { std.os.Errno, std.sys.IoError, E } {
     let dir = std.r#test.TempDir.with_prefix("brigade")?
     defer std.r#test.TempDir.close_quiet(move dir)
-    let root = dir.path()
+    // As brigade gives a path: macOS's temporary directories are behind a link.
+    let root = std.sys.Fs.resolve(dir.path())?
     // `blood test` runs in blood/.
     let repo = std.path.parent(std.sys.cwd()?) catch { _ => assert false }
     std.sys.Fs.make_dir_all("$root/bin")?
@@ -34,7 +35,7 @@ pub fn in_sandbox<R>(
     for name in ["claude", "codex", "agy", "muse-code"] {
         std.os.symlink("$repo/tests/fixtures/fake-cli.sh", "$root/bin/$name")?
     }
-    check(Sandbox { root: root.clone(), work: "$root/work", repo })?
+    check(Sandbox { root, work: "$root/work", repo })?
 }
 
 /// The binary the suites judge.

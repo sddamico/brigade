@@ -19,7 +19,6 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
-      - run: rustup toolchain install --no-self-update
       - uses: jdx/mise-action@v3
         with:
           install: false
@@ -41,4 +40,9 @@ jobs:
         uses: ./.github/actions/blood
         with:
           build: true
-      - run: cargo test --locked --test harnesses -- --ignored --skip signed_in
+      - if: matrix.binary == 'blood'
+        run: scripts/blood-suite harness
+      - if: matrix.binary == 'rust'
+        run: |
+          rustup toolchain install --no-self-update
+          cargo test --locked --test harnesses -- --ignored --skip signed_in

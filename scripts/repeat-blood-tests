@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Runs the port's tests that start processes and race them, over and over, to find the ones that only fail now
+# and then: its CLI suite and backend/'s own. Two of each go at once, since a busy machine is where such a test
+# fails. Every round runs whatever fails, and the tests that did are listed at the end.
+# Usage: scripts/repeat-blood-tests <rounds>
+set -euo pipefail
+cd "$(dirname "$0")/../blood"
+
+rounds=${1:?usage: scripts/repeat-blood-tests <rounds>}
+logs=$(mktemp -d)
+trap 'rm -r "$logs"' EXIT
+blood pkg fetch
+if [ -z "${BRIGADE_BINARY:-}" ]; then
+  blood build brigade.main -o "$logs/brigade"
+  export BRIGADE_BINARY=$logs/brigade
+fi
+
+failed=0
+for round in $(seq "$rounds"); do
+  started=$SECONDS
+  running=()
+  for copy in 1 2; do
+    BLOOD_TEST_COHORT=1 blood test backend cli_suite > "$logs/$round-$copy" 2>&1 &
+    running+=($!)
+  done
+  for copy in 1 2; do
+    wait "${running[copy - 1]}" && continue
+    failed=$((failed + 1))
+    echo "::group::round $round failed"
+    cat "$logs/$round-$copy"
+    echo "::endgroup::"
+  done
+  echo "round $round took $((SECONDS - started)) seconds"
+done
+
+echo "$failed of $((rounds * 2)) runs failed"
+if [ "$failed" -gt 0 ]; then
+  cat "$logs"/*-? | sed -n "s/^ *rerun: blood test '\([^']*\)'.*/\1/p" | sort | uniq -c | sort -rn
+  exit 1
+fi
