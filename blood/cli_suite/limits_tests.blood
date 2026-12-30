@@ -1,0 +1,1622 @@
+// Account and model limits, quotas, backoff, probes, `capacity` and `agents`.
+namespace cli_suite
+
+fn limits_built_in_roster() -> domain.Roster {
+    stored.read_roster(stored.BUILT_IN_ROSTER, .None) catch {
+        stored.NotARoster { why, .. } => sandbox.fail_with("built-in roster: $why")
+        domain.RosterError { .. } => sandbox.fail_with("built-in roster error")
+    }
+}
+
+fn limits_roster(box: sandbox.Sandbox) -> domain.Roster needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let path = "${box.root}/config/brigade/roster.toml"
+    let user: Option<stored.UserRoster> = if std.sys.Fs.exists(path)? {
+        .Some(stored.UserRoster { path: path.clone(), text: std.sys.Fs.read_text(path)? })
+    } else {
+        .None
+    }
+    stored.read_roster(stored.BUILT_IN_ROSTER, user) catch {
+        stored.NotARoster { why, .. } => sandbox.fail_with("roster: $why")
+        domain.RosterError { .. } => sandbox.fail_with("roster error")
+    }
+}
+
+fn limits_agent_model(roster: domain.Roster, agent: str) -> str {
+    let .Some(found) = (try roster.find_agent(agent)).ok() else { return sandbox.fail_with("no agent $agent") }
+    found.routes.first.model.clone()
+}
+
+fn limits_account_agents(roster: domain.Roster, account: str) -> str {
+    let .Some(found) = (try roster.find_account(account)).ok() else { return sandbox.fail_with("no account $account") }
+    let names = roster.routes_on(found.name).map { route => "${route.agent}" }
+    std.text.join(names, ", ")
+}
+
+fn limits_built_in_account_agents(account: str) -> str {
+    limits_account_agents(limits_built_in_roster(), account)
+}
+
+fn limits_account_json(
+    box: sandbox.Sandbox, name: str,
+) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let report = box.brigade(["capacity", "--json"]).json()?
+    for account in sandbox.list_at(report, "accounts") {
+        if account.text_at(["account"]) == .Some(name.clone()) { return account.clone() }
+    }
+    sandbox.fail_with("no $name in ${report.compact()}")
+}
+
+/// The reset time stored with the limit on the whole account.
+fn limits_stored_reset(
+    box: sandbox.Sandbox, account: str,
+) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(limit) = box.account(account)?.limit else { return .None }
+    match limit.reset {
+        .At(at) => .Some(at)
+        .Backoff { .. } => .None
+    }
+}
+
+/// Has neon's model on an agy limit with no reset time, hit a minute ago, whose used-up quota resets at `resets_at`.
+fn limits_back_off_over_a_quota(
+    box: sandbox.Sandbox, resets_at: u64,
+) needs { std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let model = limits_agent_model(limits_roster(box)?, "neon")
+    let hit_at = sandbox.now() - 60
+    box.edit_account("agy", { mut state =>
+        let _ = state.record_limit(.Model(model.clone()), "credits too low", .None, hit_at)
+        let used_up = domain.Quota {
+            name: "Gemini Models"
+            window: .Named("5h")
+            used: 1.0
+            resets_at: .Some(resets_at)
+            covers: .Models([model.clone()])
+        }
+        state.record_quotas([used_up], hit_at)
+    })?
+}
+
+/// How many times brigade read agy's usage.
+fn limits_agy_usage_reads(box: sandbox.Sandbox) -> u64 needs { std.sys.Fs } {
+    ((try std.sys.Fs.read_text("${box.root}/calls/agy/usage-reads")).ok() ?? "").lines().len()
+}
+
+/// Winds back the backoff of every limit on the account's models so it has run out, with `probe` as the run trying
+/// each.
+fn limits_run_out_backoffs(
+    box: sandbox.Sandbox, account: str, probe: Option<str>,
+) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let retry_at = sandbox.now() - 1
+    let probe_id: Option<domain.RunId> = match probe {
+        .Some(id) => .Some(domain.RunId.parse(id) catch {
+            domain.InvalidRunId { .. } => return sandbox.fail_with("bad run id $id")
+        })
+        .None => .None
+    }
+    box.edit_account(account, { mut state =>
+        assert !state.models.is_empty()
+        for (model, limit) in state.models.entries_cloned() {
+            let .Backoff { secs, .. } = limit.reset else {
+                return sandbox.fail_with("a limit with a reset time has no backoff")
+            }
+            let updated = domain.Limit {
+                reset: .Backoff { retry_at, secs, probe: probe_id.clone() }
+                ..limit.clone()
+            }
+            state.models.insert(model.clone(), updated)
+        }
+    })?
+}
+
+/// Moves the reset time of the limit on the whole account into the past.
+fn limits_pass_reset(box: sandbox.Sandbox, account: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let past = sandbox.now() - 1
+    box.edit_account(account, { mut state =>
+        let .Some(limit) = state.limit.clone() else { return sandbox.fail_with("no limit on $account") }
+        assert limit.reset is .At(_)
+        state.limit = .Some(domain.Limit { reset: .At(past), ..limit })
+    })?
+}
+
+fn limits_run_state(
+    box: sandbox.Sandbox, run: str,
+) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    for row in sandbox.list_at(box.brigade(["runs", "--json"]).json()?, "") {
+        if sandbox.text_at(row, "id") == run { return sandbox.text_at(row, "state") }
+    }
+    sandbox.fail_with("no run $run")
+}
+
+fn limits_newline_count(bytes: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in bytes { if b == '\n' { n += 1 } }
+    n
+}
+
+fn limits_await_stderr_lines(
+    mut going: sandbox.Going, mut err: std.bytes.Bytes, count: u64,
+) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let got = sandbox.eventually({ =>
+        let _ = going.read_stderr(mut err, 50)?
+        limits_newline_count(err.view_of()) >= count
+    })?
+    if !got { return sandbox.fail_with("fewer than $count lines: ${std.text.from_utf8_lossy(err.view_of())}") }
+}
+
+fn limits_sorted_keys(node: wire.Node) -> Vec<str> {
+    let all = node.keys()
+    all.sort()
+    all
+}
+
+fn limits_unset_state(view: wire.Node) -> str {
+    let state = sandbox.at(view, "state")
+    let var = sandbox.at(view, "var")
+    if var == "nothing" { sandbox.same("{\"state\": $state}") } else {
+        sandbox.same("{\"state\": $state, \"var\": $var}")
+    }
+}
+
+/// What `capacity --refresh` couldn't read: each account, with its message.
+fn limits_refresh_failures(
+    box: sandbox.Sandbox,
+) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let report = box.brigade(["capacity", "--refresh", "--json"]).json()?
+    let out: Vec<(str, str)> = []
+    for failure in sandbox.list_at(report, "refresh_failures") {
+        out.push((sandbox.text_at(failure, "account"), sandbox.text_at(failure, "message")))
+    }
+    out
+}
+
+fn limits_meet_script(own: str, other: str, print: str) -> str {
+    """
+    touch "$$HOME/$own"
+    left=400
+    until [ -e "$$HOME/$other" ]; do
+    left=$$((left - 1))
+    if [ $$left = 0 ]; then echo 'no $other' >&2; exit 1; fi
+    sleep 0.05
+    done
+    echo '$print'
+    """
+}
+
+/// Starts a child in a session of its own, which holds none of the script's output open, and goes on once the
+/// child has noted its pid in `away`.
+const LIMITS_START_AWAY: str = """
+python3 -c '
+import os, time
+os.setsid()
+away = os.path.join(os.environ["HOME"], "away")
+with open(away + ".new", "w") as f:
+    f.write(str(os.getpid()))
+os.rename(away + ".new", away)
+time.sleep(300)
+' > /dev/null 2>&1 &
+until [ -e "$$HOME/away" ]; do sleep 0.05; done
+"""
+
+fn limits_away_is_gone(box: sandbox.Sandbox) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+    let away = sandbox.await_pid("${box.root}/away")
+    sandbox.eventually({ => !sandbox.is_alive(away) })
+}
+
+test "a usage limit is its own outcome" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let output = box.brigade(["run", "sol", "--json", "go"]).with("FAKE_LIMIT", "codex").output()?
+            assert output.status is .Code { code: 4 }
+            let value = sandbox.json(output.stdout)
+            assert sandbox.at(value, "status") == "\"limited\""
+            let err = sandbox.text_at(value, "error")
+            assert err.starts_with("You’ve hit your usage limit.")
+            assert err.ends_with("try again at Nov 14th, 2030 7:50 AM.")
+
+            let json = box.brigade(["run", "neon", "--json", "go"]).with("FAKE_LIMIT", "agy").output()?
+            assert json.status is .Code { code: 4 }
+            let agy = sandbox.json(json.stdout)
+            assert sandbox.at(agy, "status") == "\"limited\""
+            assert sandbox.at(agy, "error") == "\"Your AI credits balance is too low to continue.\""
+        })?
+    }
+}
+
+test "a limited account is remembered so the next run spends no call" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = box.brigade(["run", "sol", "--json", "go"]).with("FAKE_LIMIT", "codex").output()?
+            assert ran.status is .Code { code: 4 }
+            let limited = sandbox.json(ran.stdout)
+            assert sandbox.at(limited, "ran") == "true"
+            let reset = limits_stored_reset(box, "codex")?
+            assert Option.Some(sandbox.number_at(limited, "until")) == reset
+
+            // A ChatGPT plan's limit covers every model on it.
+            let again_out = box.brigade(["run", "astra", "--json", "go"]).output()?
+            assert again_out.status is .Code { code: 4 }
+            let again = sandbox.json(again_out.stdout)
+            assert sandbox.at(again, "ran") == "false"
+            assert sandbox.at(again, "error") == sandbox.at(limited, "error")
+            assert sandbox.at(again, "until") == sandbox.at(limited, "until")
+            // The second run never called codex.
+            assert box.calls("codex") == 1
+
+            let codex = limits_account_json(box, "codex")?
+            assert sandbox.at(codex, "state") == "\"limited\""
+            assert Option.Some(sandbox.number_at(codex, "limit.until")) == reset
+
+            let cleared = box.brigade(["capacity", "--clear", "codex"]).output()?
+            assert cleared.stdout == "forgot 1 limit on the codex account\n"
+            let _ = box.brigade(["run", "sol", "go"]).prints()?
+            assert box.calls("codex") == 2
+
+            let traversal = box.brigade(["capacity", "--clear", "../../victim"]).output()?
+            assert traversal.stderr.contains("there's no account `../../victim`")
+            assert !std.sys.Fs.exists("${box.root}/state/victim.json")?
+        })?
+    }
+}
+
+test "an agy limit is on its model alone" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let roster = limits_roster(box)?
+            let model = limits_agent_model(roster, "neon")
+            let limited = box.brigade(["run", "neon", "go"]).with("FAKE_LIMIT", "agy").output()?
+            assert limited.status is .Code { code: 4 }
+            assert limited.stderr.contains("lets one run try $model on the agy account again after")
+            // helium's model isn't limited.
+            let _ = box.brigade(["run", "helium", "go"]).prints()?
+
+            let capacity = box.brigade(["capacity"]).prints()?
+            let names = limits_account_agents(roster, "agy")
+            assert capacity.contains("agy ($names): free, 0 running")
+            assert capacity.contains("  neon ($model): limited, tries again after ")
+            let agy = limits_account_json(box, "agy")?
+            let neon = sandbox.named(sandbox.list_at(agy, "agents"), "neon")
+            assert sandbox.at(agy, "state") == "\"free\""
+            assert sandbox.at(neon, "state") == "\"limited\""
+        })?
+    }
+}
+
+test "an agy limit with no reset time holds until the used up quota covering its model resets" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let model = limits_agent_model(limits_roster(box)?, "neon")
+            let ran = box.brigade(["run", "neon", "--no-fallback", "--json", "go"])
+                .with("FAKE_LIMIT", "agy").with("FAKE_USED_UP", "agy").output()?
+            assert ran.status is .Code { code: 4 }
+            let limited = sandbox.json(ran.stdout)
+            assert sandbox.at(limited, "error") == "\"Your AI credits balance is too low to continue.\""
+            assert sandbox.at(limited, "model") == "\"$model\""
+            assert sandbox.at(limited, "until") == "1900000000"
+            assert sandbox.at(limited, "retry_at") == "nothing"
+
+            // The quota covers helium's model too, so helium is held without a call.
+            let held = box.brigade(["run", "helium", "--no-fallback", "go"]).output()?
+            assert held.status is .Code { code: 4 }
+            assert held.stderr.contains("on the agy account is limited until 2030-03-17 13:46 EDT")
+            assert box.calls("agy") == 1
+            let capacity = box.brigade(["capacity"]).prints()?
+            assert capacity.contains(
+                "  neon ($model): limited until 2030-03-17 13:46 EDT: Gemini Models, weekly is used up",
+            )
+
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let next = mcp.call("next_event", "{\"cursor\": \"0\", \"timeout\": 5}")?.result
+                let found: Option<wire.Node> = .None
+                for event in sandbox.list_at(next, "events") {
+                    if sandbox.at(event, "name") == "\"limit_hit\""
+                        && sandbox.at(event, "data.model") == "\"$model\"" {
+                        found = .Some(event.clone())
+                        break
+                    }
+                }
+                let .Some(hit) = found else { return sandbox.fail_with("no limit_hit on $model: ${next.compact()}") }
+                assert sandbox.at(hit, "data.until") == "1900000000"
+                assert sandbox.at(hit, "data.quota.name") == "\"Gemini Models\""
+            })?
+        })?
+    }
+}
+
+test "a run waiting on an agy limit with no reset time waits for the used up quota's reset" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let run = detached(
+                box, ["neon", "--no-fallback", "--wait", "go"], [("FAKE_LIMIT", "agy"), ("FAKE_USED_UP", "agy")],
+            )?
+            assert sandbox.eventually({ =>
+                box.calls("agy") == 1 && limits_run_state(box, run)? == "waiting"
+            })?
+            let view = sandbox.json(box.brigade(["wait", run.clone(), "--json", "--timeout", "1"]).output()?.stdout)
+            assert sandbox.at(view, "status") == "\"waiting\""
+            assert sandbox.at(view, "waiting_for.limit.until") == "1900000000"
+            let waited_out = box.brigade(["wait", run.clone(), "--timeout", "1"]).output()?
+            assert waited_out.stdout.contains("on the agy account, which is limited until 2030-03-17 13:46 EDT;")
+            let _ = box.brigade(["cancel", run]).prints()?
+        })?
+    }
+}
+
+test "runs waiting out a backoff start once the quota behind it resets on one read of the usage" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            limits_back_off_over_a_quota(box, sandbox.now() + 1_000)?
+            let runs: Vec<str> = []
+            for _ in 0..3 { runs.push(detached(box, ["neon", "--no-fallback", "--wait", "go"], [])?) }
+            for run in runs { box.await_look(run) }
+            // The quota hasn't reset yet.
+            assert limits_agy_usage_reads(box) == 0
+
+            // The backoff has most of half an hour to go.
+            let past = sandbox.now() - 1
+            box.edit_account("agy", { mut state =>
+                let .Some(reading) = state.quotas.clone() else { return sandbox.fail_with("no quotas") }
+                let updated = reading.quotas.map { quota => domain.Quota { resets_at: .Some(past), ..quota.clone() } }
+                state.quotas = .Some(domain.QuotaReading { read_at: reading.read_at, quotas: updated })
+            })?
+            for run in runs {
+                let view = box.brigade(["wait", run.clone(), "--json"]).json()?
+                assert sandbox.at(view, "run.waited.on") == "\"limit_reset\""
+            }
+            assert limits_agy_usage_reads(box) == 1
+        })?
+    }
+}
+
+test "a run that can't read the usage waits the backoff out and doesn't keep asking" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            limits_back_off_over_a_quota(box, sandbox.now() - 1)?
+            box.stand_in("agy", """
+            mkdir -p "$$FAKE_LOG/agy"
+            echo read >> "$$FAKE_LOG/agy/usage-reads"
+            echo 'not signed in' >&2
+            exit 1
+            """)?
+            let run = detached(box, ["neon", "--no-fallback", "--wait", "go"], [])?
+            let log = "${box.run_dir(run)}/worker.log"
+            assert sandbox.eventually({ =>
+                let text = (try std.sys.Fs.read_text(log)).ok() ?? ""
+                text.contains("couldn't read the agy account's usage: `agy` failed: not signed in")
+            })
+            // Longer than it takes to look at its routes again.
+            let view = sandbox.json(box.brigade(["wait", run.clone(), "--json", "--timeout", "5"]).output()?.stdout)
+            assert sandbox.at(view, "status") == "\"waiting\""
+            let _ = sandbox.number_at(view, "waiting_for.limit.retry_at")
+            assert limits_agy_usage_reads(box) == 1
+            let _ = box.brigade(["cancel", run]).prints()?
+        })?
+    }
+}
+
+test "a claude limit with no reset time it can use holds until a used up quota resets" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            // The message's reset names a zone other than the machine's, so brigade can't use it.
+            let ran = box.brigade(["run", "opus", "--no-fallback", "--json", "go"])
+                .with("TZ", "Europe/London")
+                .with("FAKE_CASE", "message-limited")
+                .with("FAKE_USED_UP", "claude")
+                .output()?
+            assert ran.status is .Code { code: 4 }
+            let limited = sandbox.json(ran.stdout)
+            let claude = limits_account_json(box, "claude")?
+            assert sandbox.at(claude, "quotas.0.name") == "\"Current week (all models)\""
+            let resets_at = sandbox.number_at(claude, "quotas.0.resets_at")
+            assert sandbox.number_at(limited, "until") == resets_at
+            // The quota covers every model.
+            assert sandbox.at(limited, "model") == "nothing"
+            assert sandbox.number_at(claude, "limit.until") == resets_at
+        })?
+    }
+}
+
+test "an agy limit under an effort suffixed model id holds the model at every effort" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let model = limits_agent_model(limits_roster(box)?, "helium")
+            let low = "$model-low"
+            let _ = hit_limit(box, "agy", ["helium", "--model", low.clone(), "go"], [])?
+            let high = "$model-high"
+            let empty: Vec<str> = []
+            for asked in [empty, ["--model", high.clone()].to_vec()] {
+                let args = joined(joined(["run", "helium", "--no-fallback"], asked), ["go"])
+                let held = box.brigade(args).output()?
+                assert held.status is .Code { code: 4 }
+            }
+            // Only the first run called agy.
+            assert box.calls("agy") == 1
+            let capacity = box.brigade(["capacity"]).prints()?
+            assert capacity.contains("  helium ($model): limited, tries again after ")
+            assert !capacity.contains(low)
+        })?
+    }
+}
+
+test "a model's own limit outlasts a shorter account limit in capacity agents and the run" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let model = limits_agent_model(limits_built_in_roster(), "opus")
+            let on_opus = box.brigade(["run", "opus", "go"]).with("FAKE_CASE", "model-limited").output()?
+            assert on_opus.status is .Code { code: 4 }
+            let account_reset = sandbox.now() + 3600
+            let _ = hit_limit(box, "claude", ["sonnet", "go"], [("FAKE_RESETS_AT", "$account_reset")])?
+            let .Some(opus_limit) = box.account("claude")?.models.get_cloned(model) else {
+                return sandbox.fail_with("no model limit on $model")
+            }
+            let .At(opus_reset) = opus_limit.reset else {
+                return sandbox.fail_with("Claude Code said when the model's limit resets")
+            }
+            assert opus_reset > account_reset
+
+            let claude = limits_account_json(box, "claude")?
+            let sonnet = sandbox.named(sandbox.list_at(claude, "agents"), "sonnet")
+            let opus = sandbox.named(sandbox.list_at(claude, "agents"), "opus")
+            assert sandbox.number_at(claude, "limit.until") == account_reset
+            assert sandbox.number_at(sonnet, "limit.until") == account_reset
+            assert sandbox.number_at(opus, "limit.until") == opus_reset
+            assert sandbox.at(opus, "limit.model") == "\"$model\""
+            let capacity = box.brigade(["capacity"]).prints()?
+            assert capacity.contains("  opus ($model): limited until 2030-03-17 13:46 EDT: ")
+
+            assert sandbox.number_at(agent_json(box, "opus")?, "routes.0.limit.until") == opus_reset
+            let run = sandbox.json(box.brigade(["run", "opus", "--json", "go"]).output()?.stdout)
+            assert sandbox.at(run, "status") == "\"limited\""
+            assert sandbox.at(run, "ran") == "false"
+            assert sandbox.number_at(run, "until") == opus_reset
+            assert sandbox.at(run, "model") == "\"$model\""
+        })?
+    }
+}
+
+test "a limited reply says other models may be free only while the account isn't limited" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let model = limits_agent_model(limits_built_in_roster(), "opus")
+            let on_opus = box.brigade(["run", "opus", "go"]).with("FAKE_CASE", "model-limited").output()?
+            assert on_opus.stderr.contains(
+                "[brigade] runs on $model share this limit, though other models on the claude account may not, so ",
+            )
+            let _ = hit_limit(box, "claude", ["sonnet", "go"], [("FAKE_RESETS_AT", "${sandbox.now() + 3600}")])?
+
+            let held = box.brigade(["run", "opus", "go"]).output()?.stderr
+            assert held.contains(
+                "[brigade] runs on $model share this limit, and the whole claude account is limited too, so ",
+            )
+        })?
+    }
+}
+
+test "a codex limit for one model holds that model alone" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let model = limits_agent_model(limits_built_in_roster(), "sol")
+            let limited = box.brigade(["run", "sol", "go"]).with("FAKE_CASE", "model-limited").output()?
+            assert limited.status is .Code { code: 4 }
+            assert limited.stderr.contains("[brigade] $model on the codex account is limited until 2030-11-14 07:50")
+
+            // astra's model isn't limited.
+            let _ = box.brigade(["run", "astra", "go"]).prints()?
+            let again = box.brigade(["run", "sol", "go"]).output()?
+            assert again.status is .Code { code: 4 }
+            // sol's second run never called codex.
+            assert box.calls("codex") == 2
+        })?
+    }
+}
+
+test "claude reports usage and the reset in its stream" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = box.brigade(["run", "opus", "go"]).prints()?
+            let capacity = box.brigade(["capacity"]).prints()?
+            let names = limits_built_in_account_agents("claude")
+            assert capacity.contains("claude ($names): free, 0 running")
+            assert capacity.contains("  weekly window: 82% used, resets 2030-03-17")
+
+            let limited = hit_limit(box, "claude", ["opus", "go"], [("FAKE_RESETS_AT", "1900000000")])?
+            assert limited.stderr.contains("[brigade] the claude account is limited until 2030-03-17")
+        })?
+    }
+}
+
+test "a run that started before a limit leaves the limit and its usage reading" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let early = detached(box, ["opus", "go"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("claude")
+            let _ = hit_limit(box, "claude", ["sonnet", "go"], [])?
+            let hit = box.account("claude")?
+            assert hit.limit is .Some(_)
+
+            // The opus run was let through before the limit hit, and gets through.
+            box.release("claude")?
+            let _ = box.brigade(["wait", early]).prints()?
+            // It says nothing about a limit that hit after it started, and its usage reading is the older one.
+            assert box.account("claude")? == hit
+        })?
+    }
+}
+
+test "wait holds a run until its account's limit resets" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = hit_limit(box, "claude", ["opus", "go"], [("FAKE_RESETS_AT", "${sandbox.now() + 3600}")])?
+
+            // Without --wait it ends at once.
+            let refused = box.brigade(["run", "opus", "go"]).output()?
+            assert refused.status is .Code { code: 4 }
+
+            let run = detached(box, ["opus", "--wait", "go"], [])?
+            box.await_look(run)
+            let view = sandbox.json(box.brigade(["wait", run.clone(), "--json", "--timeout", "0"]).output()?.stdout)
+            assert sandbox.at(view, "waiting_for.state") == "\"limited\""
+            // It waits for the reset.
+            assert box.calls("claude") == 1
+            limits_pass_reset(box, "claude")?
+            let done = box.brigade(["wait", run, "--json"]).json()?
+            assert sandbox.at(done, "run.waited.on") == "\"limit_reset\""
+            assert box.calls("claude") == 2
+        })?
+    }
+}
+
+test "a full account holds runs until a slot frees" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(sandbox.ONE_SLOT_CODEX)?
+            let first = detached(box, ["sol", "go"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("codex")
+            let second = detached(box, ["astra", "go"], [])?
+
+            let early = box.brigade(["wait", second.clone(), "--timeout", "1"]).output()?
+            assert early.status is .Code { code: 3 }
+            assert early.stdout.contains(
+                "run $second is still waiting for the codex account, which is already running as many as it takes (1)",
+            )
+            let waiting = box.brigade(["runs", "--state", "waiting"]).prints()?
+            let saw_waiting = false
+            for row in waiting.lines() {
+                let cols = row.split(" ").filter { s => s != "" }
+                if cols.len() >= 4 && cols[0] == second && cols[1] == "astra"
+                    && cols[2] == "codex" && cols[3] == "waiting" {
+                    saw_waiting = true
+                }
+            }
+            assert saw_waiting
+            let capacity = box.brigade(["capacity"]).prints()?
+            assert capacity.contains("codex (sol, astra): full, 1 of 1 runs going, 1 waiting")
+            let agents = box.brigade(["agents"]).prints()?
+            let roster = limits_built_in_roster()
+            let .Some(sol_agent) = (try roster.find_agent("sol")).ok() else { return sandbox.fail_with("no sol") }
+            let best_for = sol_agent.best_for ?? ""
+            let model = sol_agent.routes.first.model
+            assert agents.contains("sol (standard): ${sol_agent.description}. Best for $best_for.")
+            assert agents.contains("  codex account: Codex ($model, the harness's default effort, from ")
+            assert agents.contains("): full, 1 of 1 runs going\n")
+            let sol = agent_json(box, "sol")?
+            assert sandbox.at(sol, "free") == "false"
+            assert sandbox.at(sol, "routes.0.state") == "\"full\""
+            assert sandbox.at(sol, "routes.0.running") == "1"
+
+            box.release("codex")?
+            let _ = box.brigade(["wait", first]).prints()?
+            let _ = box.brigade(["wait", second]).prints()?
+            assert box.calls("codex") == 2
+        })?
+    }
+}
+
+test "a run waiting for a slot is cancelled once the roster turns off all it could run on" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(sandbox.ONE_SLOT_CODEX)?
+            let first = detached(box, ["sol", "go"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("codex")
+            let second = detached(box, ["astra", "go"], [])?
+            let _ = view_once(box, second, { view => sandbox.at(view, "waiting_for.state") == "\"full\"" })?
+            box.user_roster("${sandbox.ONE_SLOT_CODEX}disabled_agents = [\"astra\"]\n")?
+
+            let view = waited(box, second)?
+            let file = "${box.root}/config/brigade/roster.toml"
+            assert sandbox.at(view, "status") == "\"cancelled\""
+            assert sandbox.at(view, "reason") == sandbox.same("""
+            {
+                "kind": "turned_off",
+                "routes": [{"agent": "astra", "account": "codex", "key": "disabled_agents", "file": "$file"}]
+            }
+            """)
+            let waited_err = box.brigade(["wait", second.clone()]).output()?.stderr
+            let expected = "[brigade] run $second was cancelled because the roster turned off astra on the "
+            expected.push("codex account, all it could run on, by `disabled_agents` on account `codex` in $file\n")
+            assert waited_err.contains(expected)
+            box.release("codex")?
+            // A run already going carries on.
+            let _ = box.brigade(["wait", first]).prints()?
+            // astra never ran.
+            assert box.calls("codex") == 1
+        })?
+    }
+}
+
+test "a foreground run that waits says what holds it" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(sandbox.ONE_SLOT_CODEX)?
+            // sol takes the only slot, then hits a limit on the account.
+            let _ = detached(box, ["sol", "go"], [("FAKE_HOLD", "1"), ("FAKE_LIMIT", "codex")])?
+            let _ = box.harness_pid("codex")
+            let said = box.brigade(["run", "astra", "--wait", "go"]).while_going({ mut going =>
+                let err = std.bytes.Bytes.new()
+                limits_await_stderr_lines(mut going, mut err, 1)?
+                box.release("codex")?
+                limits_await_stderr_lines(mut going, mut err, 2)?
+                box.release("codex")?
+                sandbox.send(going.pid(), std.os.SIGINT)
+                let output = going.output()?
+                assert output.status is .Code { code: 130 }
+                err.push_str(output.stderr)
+                std.text.from_utf8_lossy(err.view_of()).lines()
+            })?
+            let id = said[0].split(" ")[2].clone()
+            // Once for what holds it, and again when that changes.
+            assert said[0] ==
+                "[brigade] run $id is waiting for the codex account, which is already running as many as it takes (1)"
+            assert said[1] ==
+                "[brigade] run $id is waiting for the codex account, which is limited until 2030-11-14 07:50 EST"
+            assert said[2].starts_with("[brigade] run $id was cancelled")
+        })?
+    }
+}
+
+test "agents json has the description on the agent and the product on the route" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[catalog]]
+            name = "opus"
+            description = "Test agent offered through two harnesses"
+            models = { claude = "example-claude-model", agy = "example-agy-model" }
+
+            [[account]]
+            name = "agy"
+            harness = "agy"
+            agents = ["neon", "helium", "opus"]
+            """)?
+
+            let opus = agent_json(box, "opus")?
+            assert sandbox.at(opus, "description") == "\"Test agent offered through two harnesses\""
+            let routes = sandbox.list_at(opus, "routes")
+            let products = routes.map { r => (sandbox.text_at(r, "account"), sandbox.text_at(r, "product")) }
+            assert products == [("claude", "Claude Code"), ("agy", "Antigravity")]
+            // A route has no description of its own.
+            for route in routes { assert sandbox.at(route, "description") == "nothing" }
+
+            let listed = box.brigade(["agents"]).prints()?
+            let expected_opus = "opus: Test agent offered through two harnesses.\n"
+            expected_opus.push("  claude account: Claude Code (example-claude-model, ")
+            assert listed.contains(expected_opus)
+            assert listed.contains("\n  agy account: Antigravity (example-agy-model, ")
+        })?
+    }
+}
+
+test "capacity and agents show a probed route as probing" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let model = limits_agent_model(limits_roster(box)?, "neon")
+            let _ = hit_limit(box, "agy", ["neon", "go"], [])?
+            limits_run_out_backoffs(box, "agy", .None)?
+
+            let probe = detached(box, ["neon", "go"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+            // It reads as running from just before the limit names it as the probe.
+            box.await_calls("agy", 2)
+
+            let neon = agent_json(box, "neon")?
+            assert sandbox.at(neon, "routes.0.account") == "\"agy\""
+            assert sandbox.at(neon, "routes.0.state") == "\"probing\""
+            assert sandbox.at(neon, "routes.0.limit.probe") == "\"$probe\""
+            assert sandbox.at(neon, "routes.0.limit.model") == "\"$model\""
+            assert sandbox.at(neon, "free") == "false"
+            let agents = box.brigade(["agents"]).prints()?
+            assert agents.contains("): probing, run $probe is trying it now: ")
+            let agy = limits_account_json(box, "agy")?
+            let agent = sandbox.named(sandbox.list_at(agy, "agents"), "neon")
+            assert sandbox.at(agent, "state") == "\"probing\""
+            assert sandbox.at(agent, "limit.probe") == "\"$probe\""
+            let capacity = box.brigade(["capacity"]).prints()?
+            assert capacity.contains("  neon ($model): probing, run $probe is trying it now: ")
+
+            let held_out = box.brigade(["run", "neon", "--json", "go"]).output()?
+            assert held_out.status is .Code { code: 4 }
+            let held = sandbox.json(held_out.stdout)
+            assert sandbox.at(held, "status") == "\"limited\""
+            assert sandbox.at(held, "ran") == "false"
+            assert sandbox.at(held, "probe") == "\"$probe\""
+            // Its retry time is already past.
+            assert sandbox.at(held, "retry_at") == "nothing"
+            let held_text = box.brigade(["run", "neon", "go"]).output()?
+            let expected_held = "[brigade] run $probe is trying $model on the agy account now, "
+            expected_held.push("and brigade holds other runs until it ends\n")
+            assert held_text.stderr.contains(expected_held)
+
+            let waiting = detached(box, ["neon", "--wait", "go"], [])?
+            let waited_out = box.brigade(["wait", waiting.clone(), "--timeout", "0"]).output()?
+            assert waited_out.status is .Code { code: 3 }
+            assert waited_out.stdout.contains(
+                "is still waiting for $model on the agy account, which is probing while run $probe tries its limit",
+            )
+            // Only the probe called agy.
+            assert box.calls("agy") == 2
+            let _ = box.brigade(["cancel", waiting]).prints()?
+            let _ = box.brigade(["cancel", probe]).prints()?
+        })?
+    }
+}
+
+test "capacity json has no backoff internals" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let model = limits_agent_model(limits_roster(box)?, "neon")
+            let _ = hit_limit(box, "agy", ["neon", "go"], [])?
+            let .Some(model_limit) = box.account("agy")?.models.get_cloned(model) else {
+                return sandbox.fail_with("no limit on $model")
+            }
+            let .Backoff { retry_at, .. } = model_limit.reset else {
+                return sandbox.fail_with("agy gives no reset time, so brigade backs off")
+            }
+
+            let agy = limits_account_json(box, "agy")?
+            // Its other models take runs.
+            assert sandbox.at(agy, "state") == "\"free\""
+            assert sandbox.at(agy, "limit") == "nothing"
+            let agent = sandbox.named(sandbox.list_at(agy, "agents"), "neon")
+            let route = sandbox.json(sandbox.at(agent_json(box, "neon")?, "routes.0"))
+            for held in [agent, route] {
+                assert sandbox.at(held, "state") == "\"limited\""
+                let limit = sandbox.json(sandbox.at(held, "limit"))
+                assert limits_sorted_keys(limit) == ["message", "model", "retry_at", "since"]
+                assert sandbox.at(limit, "model") == "\"$model\""
+                assert sandbox.number_at(limit, "retry_at") == retry_at
+            }
+        })?
+    }
+}
+
+test "capacity lists the roster's accounts in account order" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "a-second-claude"
+            harness = "claude"
+            agents = ["opus"]
+            """)?
+            let order = ["claude", "codex", "agy", "a-second-claude"]
+            let report = box.brigade(["capacity", "--json"]).json()?
+            let listed = sandbox.list_at(report, "accounts").map { account => sandbox.text_at(account, "account") }
+            // The order runs try them, the user's own last.
+            assert listed == order
+
+            let text = box.brigade(["capacity"]).prints()?
+            let lines: Vec<str> = []
+            for line in text.lines() {
+                if !line.starts_with(" ") { lines.push(line.split(" ")[0].clone()) }
+            }
+            assert lines == order
+        })?
+    }
+}
+
+test "an account the roster turned off is listed as turned off while runs are going on it" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(sandbox.ONE_SLOT_CODEX)?
+            let running = detached(box, ["sol", "go"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("codex")
+            box.user_roster("${sandbox.ONE_SLOT_CODEX}enabled = false\n")?
+
+            let file = "${box.root}/config/brigade/roster.toml"
+            let capacity = box.brigade(["capacity"]).prints()?
+            assert capacity.contains("codex: turned off by `enabled = false` in $file, 1 running\n")
+            let codex = limits_account_json(box, "codex")?
+            assert sandbox.at(codex, "state") == "\"turned_off\""
+            assert sandbox.at(codex, "file") == "\"$file\""
+            assert sandbox.at(codex, "running") == "1"
+
+            box.release("codex")?
+            let _ = box.brigade(["wait", running]).prints()?
+            // Gone once nothing is on it.
+            assert !box.brigade(["capacity"]).prints()?.contains("codex")
+        })?
+    }
+}
+
+test "an account the roster dropped is not listed and logs no limit events" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let second = """
+            [[account]]
+            name = "a-second-claude"
+            harness = "claude"
+            agents = ["opus"]
+            """
+            box.user_roster(second)?
+            let _ = hit_limit(
+                box, "claude", ["opus", "--account", "a-second-claude", "go"], [("FAKE_RESETS_AT", "1900000000")],
+            )?
+            assert sandbox.at(limits_account_json(box, "a-second-claude")?, "state") == "\"limited\""
+
+            box.user_roster("")?
+            assert !box.brigade(["capacity"]).prints()?.contains("a-second-claude")
+            let cleared = box.brigade(["capacity", "--clear", "a-second-claude"]).output()?
+            assert cleared.stderr.contains("there's no account `a-second-claude`")
+
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let next = mcp.call("next_event", "{\"cursor\": \"0\", \"timeout\": 3}")?.result
+                let names = sandbox.list_at(next, "events").map { event => sandbox.text_at(event, "name") }
+                // No limit_hit for an account runs can't take.
+                assert names == ["run_finished"]
+                let _ = mcp.close()?
+            })?
+
+            box.user_roster(second)?
+            // Its state is kept for when the roster has it again.
+            assert sandbox.at(limits_account_json(box, "a-second-claude")?, "state") == "\"limited\""
+        })?
+    }
+}
+
+test "clearing an unknown account names the accounts there are" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let cleared = box.brigade(["capacity", "--clear", ""]).output()?
+            assert !(cleared.status is .Code { code: 0 })
+            assert cleared.stderr == "brigade: there's no account ``; the accounts are claude, codex and agy\n"
+        })?
+    }
+}
+
+
+test "a usage report is gone once its window resets or the account is cleared" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = hit_limit(box, "claude", ["opus", "go"], [("FAKE_RESETS_AT", "1900000000")])?
+            let capacity = box.brigade(["capacity"]).prints()?
+            assert capacity.contains(" window: used up, resets 2030-03-17")
+            let cleared = box.brigade(["capacity", "--clear", "claude"]).prints()?
+            assert cleared == "forgot 1 limit and the used-up usage window on the claude account\n"
+            let claude = limits_account_json(box, "claude")?
+            assert sandbox.at(claude, "state") == "\"free\""
+            assert sandbox.at(claude, "usage") == "nothing"
+
+            let _ = hit_limit(box, "claude", ["opus", "go"], [("FAKE_RESETS_AT", "1900000000")])?
+            let past = sandbox.now() - 1
+            box.edit_account("claude", { mut state =>
+                let .Some(usage) = state.usage.clone() else {
+                    return sandbox.fail_with("no usage the run reported")
+                }
+                state.usage = .Some(domain.Usage { resets_at: .Some(past), ..usage })
+            })?
+            limits_pass_reset(box, "claude")?
+            assert !box.brigade(["capacity"]).prints()?.contains("used up")
+            assert sandbox.at(limits_account_json(box, "claude")?, "usage") == "nothing"
+            // Its limit and its usage window had both reset.
+            assert box.brigade(["capacity", "--clear", "claude"]).prints()? ==
+                "the claude account had no limit or used-up quota to forget\n"
+        })?
+    }
+}
+
+test "a route that needs an unset variable is listed as unable to start" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "lab"
+
+            [[account.agent]]
+            name = "lab-codex"
+            harness = "codex"
+            model = "$$LAB_MODEL"
+            description = "Codex on a lab model"
+
+            [[account]]
+            name = "a-second-codex"
+            harness = "codex"
+            agents = ["sol"]
+            env = { CODEX_HOME = "$$SECOND_CODEX_HOME" }
+            """)?
+
+            let lab_codex = agent_json(box, "lab-codex")?
+            assert limits_unset_state(sandbox.json(sandbox.at(lab_codex, "routes.0"))) ==
+                sandbox.same("{\"state\": \"unset_var\", \"var\": \"LAB_MODEL\"}")
+            assert sandbox.at(lab_codex, "free") == "false"
+            let sol = agent_json(box, "sol")?
+            assert sandbox.at(sol, "routes.0.state") == "\"free\""
+            assert limits_unset_state(sandbox.json(sandbox.at(sol, "routes.1"))) ==
+                sandbox.same("{\"state\": \"unset_var\", \"var\": \"SECOND_CODEX_HOME\"}")
+            // A run on sol plans both routes.
+            assert sandbox.at(sol, "free") == "false"
+            let refused = box.brigade(["run", "sol", "go"]).output()?
+            assert refused.stderr.contains(
+                "`sol` on the a-second-codex account needs $$SECOND_CODEX_HOME, which isn't set",
+            )
+
+            let lab = limits_account_json(box, "lab")?
+            assert sandbox.at(lab, "state") == "\"every_agent_unset_var\""
+            assert limits_unset_state(sandbox.json(sandbox.at(lab, "agents.0"))) ==
+                sandbox.same("{\"state\": \"unset_var\", \"var\": \"LAB_MODEL\"}")
+
+            let agents = box.brigade(["agents"]).prints()?
+            let expected_agent = "  lab account: Codex ($$LAB_MODEL, the harness's default effort, from your roster): "
+            expected_agent.push("needs $$LAB_MODEL, which isn't set\n")
+            assert agents.contains(expected_agent)
+            let capacity = box.brigade(["capacity"]).prints()?
+            let expected_cap = "lab (lab-codex): every agent needs a variable that isn't set or is blank, 0 running\n"
+            expected_cap.push("  lab-codex ($$LAB_MODEL): needs $$LAB_MODEL, which isn't set\n")
+            assert capacity.contains(expected_cap)
+
+            let set = box.brigade(["agents", "--json"])
+                .with("LAB_MODEL", "example-model-30b").with("SECOND_CODEX_HOME", "/tmp").json()?
+            let free: Vec<str> = []
+            for agent in sandbox.list_at(set, "agents") {
+                let name = sandbox.text_at(agent, "name")
+                if name == "sol" || name == "lab-codex" { free.push(sandbox.at(agent, "free")) }
+            }
+            assert free == ["true", "true"]
+        })?
+    }
+}
+
+test "a model its variable leaves blank is listed and refused as unable to start" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "lab"
+
+            [[account.agent]]
+            name = "lab-codex"
+            harness = "codex"
+            model = "$$LAB_MODEL"
+            description = "Codex on a lab model"
+            """)?
+            let listed = box.brigade(["agents", "--json"]).with("LAB_MODEL", "").json()?
+            let lab_codex = sandbox.named(sandbox.list_at(listed, "agents"), "lab-codex")
+            assert sandbox.at(lab_codex, "routes.0.state") == "\"unset_var\""
+            assert sandbox.at(lab_codex, "routes.0.var") == "\"LAB_MODEL\""
+            let agents = box.brigade(["agents"]).with("LAB_MODEL", "").prints()?
+            let expected = "lab account: Codex ($$LAB_MODEL, the harness's default effort, from your roster): "
+            expected.push("needs $$LAB_MODEL, which is blank\n")
+            assert agents.contains(expected)
+
+            let refused = box.brigade(["run", "lab-codex", "go"]).with("LAB_MODEL", "").output()?
+            assert !(refused.status is .Code { code: 0 })
+            assert refused.stderr.contains("`lab-codex` on the lab account needs $$LAB_MODEL, which is blank")
+            // codex never ran.
+            assert !std.sys.Fs.exists("${box.root}/calls/codex")?
+        })?
+    }
+}
+
+test "a limit on a model no route uses is listed under its account" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = hit_limit(box, "agy", ["neon", "--model", "example-model", "go"], [])?
+
+            let agy = limits_account_json(box, "agy")?
+            // Its agents' own models take runs.
+            assert sandbox.at(agy, "state") == "\"free\""
+            let other = sandbox.list_at(agy, "other_limits")
+            assert other.len() == 1
+            assert sandbox.at(other[0], "state") == "\"limited\""
+            assert sandbox.at(other[0], "limit.model") == "\"example-model\""
+            // As an agent's limit reads.
+            let limit = sandbox.json(sandbox.at(other[0], "limit"))
+            assert limits_sorted_keys(limit) == ["message", "model", "retry_at", "since"]
+            let capacity = box.brigade(["capacity"]).prints()?
+            assert capacity.contains(
+                "\n  example-model (no agent on this account uses it): limited, tries again after ",
+            )
+
+            let _ = box.brigade(["capacity", "--clear", "agy"]).prints()?
+            assert sandbox.at(limits_account_json(box, "agy")?, "other_limits") == "nothing"
+        })?
+    }
+}
+
+test "a used up quota on a model no route uses is listed under its account" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("[[account]]\nname = \"agy\"\ndisabled_agents = [\"carbon\"]\n")?
+            let _ = box.brigade(["capacity", "--refresh"]).with("FAKE_USED_UP", "agy").prints()?
+            // agy's Gemini group, used up, names a model none of its agents run on.
+            let held = box.brigade(["run", "neon", "--model", "gemini-4-carbon", "--no-fallback", "go"]).output()?
+            assert held.status is .Code { code: 4 }
+            assert held.stderr.contains("gemini-4-carbon on the agy account is still limited")
+
+            let agy = limits_account_json(box, "agy")?
+            let all_other = sandbox.list_at(agy, "other_limits")
+            let other = all_other.filter { item => sandbox.at(item, "limit.model") == "\"gemini-4-carbon\"" }
+            assert other.len() == 1
+            assert sandbox.at(other[0], "state") == "\"limited\""
+            assert sandbox.at(other[0], "limit.quota.name") == "\"Gemini Models\""
+            // neon's model is neon's to show.
+            assert !sandbox.at(agy, "other_limits").contains("gemini-4-neon")
+            let capacity = box.brigade(["capacity"]).prints()?
+            assert capacity.contains(
+                "\n  gemini-4-carbon (no agent on this account uses it): limited until 2030-03-17",
+            )
+        })?
+    }
+}
+
+test "a used up quota names a model no route uses as a run on it does" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let refreshed = box.brigade(["capacity", "--refresh"]).with("FAKE_USED_UP", "agy").output()?
+            assert refreshed.stderr == ""
+            // agy's usage lists "Claude Opus 5.5", the model runs name claude-opus-5-5.
+            let held = box.brigade(["run", "neon", "--model", "claude-opus-5-5", "--no-fallback", "go"]).output()?
+            assert held.stderr.contains("claude-opus-5-5 on the agy account is still limited")
+
+            let agy = limits_account_json(box, "agy")?
+            let other = sandbox.list_at(agy, "other_limits").map { item => sandbox.text_at(item, "limit.model") }
+            assert other == ["claude-opus-5-5"]
+            let capacity = box.brigade(["capacity"]).prints()?
+            assert capacity.contains(
+                "\n  claude-opus-5-5 (no agent on this account uses it): limited until 2030-03-17",
+            )
+        })?
+    }
+}
+
+test "a quota on an own agent with a variable model names the expanded model id" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[catalog]]
+            name = "opus"
+            description = "Claude Opus"
+            models = { claude = "opus" }
+
+            [[account]]
+            name = "agy"
+            harness = "agy"
+            agents = ["neon"]
+            [[account.agent]]
+            name = "custom"
+            model = "$$LAB_MODEL"
+            description = "Custom Opus"
+            """)?
+            let report = box.brigade(["capacity", "--refresh", "--json"]).with("LAB_MODEL", "claude-opus-5-5").json()?
+            let agy_opt: Option<wire.Node> = .None
+            for account in sandbox.list_at(report, "accounts") {
+                if account.text_at(["account"]) == .Some("agy") { agy_opt = .Some(account.clone()) }
+            }
+            let .Some(agy) = agy_opt else { return sandbox.fail_with("no agy in ${report.compact()}") }
+            let quota = sandbox.named(sandbox.list_at(agy, "quotas"), "Claude and GPT models")
+            assert sandbox.at(quota, "models") == sandbox.same("[\"claude-opus-5-5\"]")
+        })?
+    }
+}
+
+test "a run held by a probe says it waited for that run" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = hit_limit(box, "agy", ["neon", "go"], [])?
+            limits_run_out_backoffs(box, "agy", .None)?
+            let probe = detached(box, ["neon", "go"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+            // It reads as running from just before the limit names it as the probe.
+            box.await_calls("agy", 2)
+
+            let held = detached(box, ["neon", "--wait", "go"], [])?
+            let view = sandbox.json(box.brigade(["wait", held.clone(), "--json", "--timeout", "1"]).output()?.stdout)
+            assert sandbox.at(view, "status") == "\"waiting\""
+            assert sandbox.at(view, "waiting_for.state") == "\"probing\""
+            assert sandbox.at(view, "waiting_for.limit.probe") == "\"$probe\""
+
+            box.await_look(held)
+            let _ = box.brigade(["cancel", probe.clone()]).prints()?
+            let ran = box.brigade(["wait", held]).prints()?
+            assert ran.contains("for run $probe to try a usage limit before it ran\n")
+        })?
+    }
+}
+
+test "a probe that hits a model limit lets the next run try the account limit" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            // An account-wide limit whose backoff has run out, so the next run probes it.
+            let past = sandbox.now()
+            box.edit_account("agy", { mut state =>
+                state.limit = .Some(domain.Limit {
+                    since: past - 3600
+                    last_hit: past - 3600
+                    message: "credits too low"
+                    reset: .Backoff { retry_at: past - 1, secs: 1800, probe: .None }
+                })
+            })?
+
+            // agy's limits are on the model alone, so neon's attempt doesn't settle the account's.
+            let neon = detached(box, ["neon", "--wait", "go"], [("FAKE_LIMIT", "agy")])?
+            assert sandbox.eventually({ =>
+                box.calls("agy") == 1 && limits_run_state(box, neon)? == "waiting"
+            })?
+            // Nothing is trying the account's limit.
+            assert sandbox.at(agent_json(box, "helium")?, "routes.0.state") == "\"free\""
+            let _ = box.brigade(["run", "helium", "go"]).prints()?
+            let _ = box.brigade(["cancel", neon]).prints()?
+        })?
+    }
+}
+
+test "agy's quotas are read with its usage command or in print mode before it had one" {
+    provide { sandbox.OnMachine } {
+        for (without_usage, reads) in [
+            (false, "usage --output-format json\n")
+            (true, "usage --output-format json\n--print=/usage --output-format json\n")
+        ] {
+            sandbox.in_sandbox({ box =>
+                let call = box.brigade(["capacity", "--refresh"]).with("FAKE_USED_UP", "agy")
+                let call = if without_usage { call.with("FAKE_AGY_WITHOUT_USAGE", "1") } else { call }
+                let refreshed = call.prints()?
+                assert refreshed.contains("  neon (gemini-4-neon): limited until 2030-03-17")
+                let got = (try std.sys.Fs.read_text("${box.root}/calls/agy/usage-reads")).ok() ?? ""
+                assert got == reads
+                // A usage read isn't a run.
+                assert box.calls("agy") == 0
+            })?
+        }
+    }
+}
+
+test "an interrupted refresh stops what it started and changes nothing" {
+    provide { sandbox.OnMachine } {
+        for (command, signal, code) in [
+            ("capacity", std.os.SIGINT, 130u64)
+            ("capacity", std.os.SIGTERM, 143u64)
+            ("agents", std.os.SIGHUP, 129u64)
+        ] {
+            sandbox.in_sandbox({ box =>
+                let _ = box.brigade(["capacity", "--refresh"]).prints()?
+                let read = box.brigade(["capacity", "--json"]).json()?
+                // A harness that hangs, and a command of its own.
+                let harness = "${box.root}/harness"
+                let started = "${box.root}/started"
+                box.stand_in(
+                    "claude",
+                    "sleep ${sandbox.LONG_SLEEP} &\necho $$! > '$started'\necho $$$$ > '$harness'\nwait\n",
+                )?
+                let output = box.brigade([command.clone(), "--refresh"]).while_going({ mut going =>
+                    let pids = [sandbox.await_pid(harness), sandbox.await_pid(started)]
+                    sandbox.send(going.pid(), signal)
+                    let out = going.output()?
+                    // One that's killed is there until the system has reaped it.
+                    let gone = sandbox.eventually({ => !sandbox.is_alive(pids[0]) && !sandbox.is_alive(pids[1]) })
+                    if !gone {
+                        for pid in pids { let _ = std.sys.ProcSys.kill(pid, 9) }
+                    }
+                    assert gone
+                    out
+                })?
+                assert output.status is .Code { code: got } && got.to_u64() == code
+                assert output.stdout == ""
+                assert output.stderr == ""
+                assert sandbox.at(box.brigade(["capacity", "--json"]).json()?, "") == sandbox.at(read, "")
+            })?
+        }
+    }
+}
+
+test "refresh reads quotas and a used up one holds runs back" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[catalog]]
+            name = "neon"
+            description = "Test agent covered by the Gemini Models quota"
+            models = { agy = "gemini-4-neon" }
+            """)?
+            let out = box.brigade(["capacity", "--refresh"]).with("FAKE_USED_UP", "agy").prints()?
+            let names = limits_built_in_account_agents("codex")
+            assert out.contains("codex ($names): limited until 2030-03-17")
+            assert out.contains("  codex, 5-hour: 100% used, resets 2030-03-17")
+            assert out.contains("  Current week (all models): 37% used, resets ")
+            assert out.contains("  neon (gemini-4-neon): limited until 2030-03-17")
+
+            let codex_calls = box.calls("codex")
+            let held = box.brigade(["run", "sol", "go"]).output()?
+            assert held.status is .Code { code: 4 }
+            // The used-up quota spent no call.
+            assert box.calls("codex") == codex_calls
+
+            let agents = box.brigade(["agents"]).prints()?
+            let roster = limits_built_in_roster()
+            let sol_model = limits_agent_model(roster, "sol")
+            let opus_model = limits_agent_model(roster, "opus")
+            assert agents.contains("($sol_model, the harness's default effort): limited until 2030-03-17")
+            let opus_route = ""
+            for line in agents.lines() {
+                if line.contains("($opus_model, ") { opus_route = line.clone() }
+            }
+            assert opus_route != ""
+            let parts = opus_route.split(" (read ")
+            assert parts.len() == 2
+            // Only the quotas covering opus.
+            assert parts[0].ends_with("the harness's default effort): free; Current week (all models): 37% used")
+            assert parts[1].ends_with("s ago)")
+
+            let sol = agent_json(box, "sol")?
+            assert sandbox.at(sol, "routes.0.state") == "\"limited\""
+            assert sandbox.at(sol, "routes.0.quotas.0.name") == "\"codex\""
+            assert sandbox.at(sol, "routes.0.quotas.0.window.minutes") == "300"
+            // What holds the route and the run is that quota, as data rather than words.
+            let five_hour = sandbox.same("{\"name\": \"codex\", \"window\": {\"minutes\": 300}}")
+            assert sandbox.at(sol, "routes.0.limit.quota") == five_hour
+            assert sandbox.at(sol, "routes.0.limit.message") == "nothing"
+            let held_json = sandbox.json(box.brigade(["run", "sol", "--json", "go"]).output()?.stdout)
+            assert sandbox.at(held_json, "status") == "\"limited\""
+            assert sandbox.at(held_json, "ran") == "false"
+            assert sandbox.at(held_json, "quota") == five_hour
+            assert sandbox.at(held_json, "error") == "nothing"
+
+            // Once a quota resets, what was read before says nothing about now.
+            let past = sandbox.now() - 1
+            box.edit_account("codex", { mut state =>
+                let .Some(reading) = state.quotas.clone() else {
+                    return sandbox.fail_with("no quotas the refresh read")
+                }
+                let updated: Vec<domain.Quota> = []
+                let found = false
+                for quota in reading.quotas {
+                    if quota.window == .Minutes(300) {
+                        found = true
+                        updated.push(domain.Quota { resets_at: .Some(past), ..quota.clone() })
+                    } else {
+                        updated.push(quota.clone())
+                    }
+                }
+                assert found
+                state.quotas = .Some(domain.QuotaReading { read_at: reading.read_at, quotas: updated })
+            })?
+            let sol_after = agent_json(box, "sol")?
+            assert sandbox.at(sol_after, "routes.0.state") == "\"free\""
+            assert !sol_after.compact().contains("300")
+            assert !box.brigade(["capacity"]).prints()?.contains("codex, 5-hour")
+        })?
+    }
+}
+
+test "clear after a refresh lets the run start" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = box.brigade(["capacity", "--refresh"]).with("FAKE_USED_UP", "agy").prints()?
+            // agy's Gemini group is used up.
+            let held = box.brigade(["run", "neon", "go"]).output()?
+            assert held.status is .Code { code: 4 }
+
+            assert box.brigade(["capacity", "--clear", "agy"]).prints()? ==
+                "forgot 2 used-up quotas on the agy account\n"
+            let ran = box.brigade(["run", "neon", "go"]).prints()?
+            assert ran.starts_with("agy reply\n")
+        })?
+    }
+}
+
+test "clear replaces a state file brigade can't read" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let accounts = "${box.state()}/accounts"
+            let file = "$accounts/agy.json"
+            std.sys.Fs.make_dir_all(accounts)?
+            std.sys.write_text(file, unparseable_state())?
+
+            let unreadable = "can't read the agy account's state in $file: "
+            let capacity = box.brigade(["capacity"]).output()?
+            assert !(capacity.status is .Code { code: 0 })
+            assert capacity.stderr.contains(unreadable)
+            // The error names the way out.
+            assert capacity.stderr.contains("`brigade capacity --clear agy` replaces it")
+            let held = box.brigade(["run", "neon", "go"]).output()?
+            assert held.stderr.contains(unreadable)
+            // A run doesn't start on state brigade can't read.
+            assert box.calls("agy") == 0
+
+            let cleared = box.brigade(["capacity", "--clear", "agy"]).prints()?
+            assert cleared.starts_with("replaced the agy account's state in $file, which brigade couldn't read (")
+            let _ = box.brigade(["run", "neon", "go"]).prints()?
+            let _ = box.brigade(["capacity"]).prints()?
+        })?
+    }
+}
+
+test "a local agent takes what the roster says of the model its server serves" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let models = "${box.root}/models.json"
+            std.sys.write_text(models, "{\"data\":[{\"id\":\"lab-model-a\",\"object\":\"model\"}]}")?
+            box.user_roster("""
+            [benchmark_sources.aa-local]
+            name = "Artificial Analysis, full-precision weights"
+            url = "https://artificialanalysis.ai/models/lab-model-a"
+            read = "2026-11-27"
+
+            [[served_model]]
+            id = "lab-model-a"
+            description = "Lab Model A"
+            best_for = "private, simple or high-volume work"
+            benchmark = { source = "aa-local", intelligence = 28 }
+
+            [[account]]
+            name = "local"
+            models_url = "file://$models"
+
+            [[account.agent]]
+            name = "lab-claude"
+            harness = "claude"
+            model = "local"
+            description = "The local model"
+            """)?
+
+            // Nothing known before a refresh.
+            assert box.brigade(["agents"]).prints()?.contains("lab-claude: The local model.\n  local account:")
+
+            let refreshed = box.brigade(["capacity", "--refresh"]).prints()?
+            assert refreshed.contains("local (lab-claude): free, 0 running, serving lab-model-a")
+            let listed = box.brigade(["agents"]).prints()?
+            assert listed.contains("Scores (aa-local): Artificial Analysis, full-precision weights (https://")
+            assert listed.contains(
+                "lab-claude: Lab Model A. Best for private, simple or high-volume work. Scores 28 (aa-local).\n",
+            )
+            assert listed.contains(
+                "(local, the harness's default effort, from your roster, serving lab-model-a): free\n",
+            )
+            let local = agent_json(box, "lab-claude")?
+            assert sandbox.at(local, "served_model") == "\"lab-model-a\""
+            assert sandbox.at(local, "description") == "\"Lab Model A\""
+            assert local.real_at(["benchmark", "intelligence"]) == .Some(28.0)
+            assert sandbox.at(local, "benchmark.source.key") == "\"aa-local\""
+            assert sandbox.at(local, "routes.0.serving.0") == "\"lab-model-a\""
+
+            std.sys.write_text(models, "{\"data\":[{\"id\":\"lab-model-b\"}]}")?
+            let _ = box.brigade(["capacity", "--refresh"]).output()?
+            let switched = box.brigade(["agents"]).prints()?
+            // A model with no entry leaves the agent as the roster has it.
+            assert switched.contains("lab-claude: The local model.\n")
+            assert switched.contains(", serving lab-model-b)")
+
+            // A server listing several models doesn't say which one runs.
+            std.sys.write_text(models, "{\"data\":[{\"id\":\"lab-model-b\"},{\"id\":\"lab-model-a\"}]}")?
+            let _ = box.brigade(["capacity", "--refresh"]).output()?
+            let several = box.brigade(["agents"]).prints()?
+            assert several.contains("lab-claude: The local model.\n")
+            assert several.contains(", serving lab-model-b, lab-model-a)")
+
+            // A failed read forgets what the server served before.
+            std.sys.write_text(models, "{\"data\":[{\"id\":\"lab-model-a\"}]}")?
+            let _ = box.brigade(["capacity", "--refresh"]).output()?
+            std.sys.Fs.remove(models)?
+            let failed = box.brigade(["capacity", "--refresh"]).output()?
+            assert failed.stderr.contains("couldn't read which models the local account serves")
+            let forgotten = box.brigade(["agents"]).prints()?
+            assert forgotten.contains("lab-claude: The local model.\n")
+            assert !forgotten.contains("serving")
+        })?
+    }
+}
+
+test "a refresh names the account an unset variable stops once" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "lab"
+            harness = "claude"
+            models_url = "$${LAB_SERVER}/v1/models"
+            env = { ANTHROPIC_BASE_URL = "$$LAB_SERVER" }
+            """)?
+            let refreshed = box.brigade(["capacity", "--refresh"]).output()?.stderr
+            let failures = refreshed.lines().filter { line => line.contains("lab account") }
+            let first = "brigade: couldn't read which models the lab account serves: "
+            first.push("the lab account's models_url needs $$LAB_SERVER, which isn't set")
+            let second = "brigade: couldn't read the lab account's usage: "
+            second.push("the lab account needs $$LAB_SERVER, which isn't set")
+            // Each line says what the refresh left unread.
+            assert failures == [first, second]
+        })?
+    }
+}
+
+test "refresh reads only accounts whose harness reports usage" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(MUSE_ROSTER)?
+            let refreshed = box.brigade(["capacity", "--refresh"]).output()?
+            assert refreshed.status is .Code { code: 0 }
+            // A custom harness has no usage to read.
+            assert refreshed.stderr == ""
+            assert box.calls("muse-code") == 0
+            // The built-in accounts are still read.
+            assert refreshed.stdout.contains("  Current week (all models): 37% used")
+        })?
+    }
+}
+
+test "a usage read that fails says what the harness said" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let expected: Vec<(str, str)> = []
+            for harness in ["claude", "codex", "agy"] {
+                box.stand_in(harness, "echo 'Error: not logged in, run $harness login' >&2; exit 1\n")?
+                let msg = "couldn't read the $harness account's usage: `$harness` failed: "
+                msg.push("Error: not logged in, run $harness login")
+                expected.push((harness.clone(), msg))
+            }
+            assert limits_refresh_failures(box)? == expected
+        })?
+    }
+}
+
+test "an agy group that doesn't say its models is a refresh failure and holds no run" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let used_up = std.sys.Fs.read_text("../tests/fixtures/agy/used-up-usage.stdout")?
+            let unnamed = used_up.replace(
+                "Models within this group: Claude Opus 5.5",
+                "Models within this group - Claude Opus 5.5",
+            )
+            assert unnamed != used_up
+            std.sys.write_text("${box.root}/usage", unnamed)?
+            box.stand_in("agy", "cat \"$$HOME/usage\"\n")?
+
+            let failures = limits_refresh_failures(box)?
+            assert sandbox.at(limits_account_json(box, "agy")?, "state") == "\"free\""
+            assert failures.map { item => item.0.clone() } == ["agy"]
+            assert failures[0].1.contains("Claude and GPT models")
+        })?
+    }
+}
+
+test "a refresh reads usage and model servers at the same time" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "claude"
+            harness = "claude"
+            agents = ["opus"]
+            models_url = "http://models.invalid/v1/models"
+            """)?
+            // Each read finishes only once the other has started, and gives up on it in the end.
+            let usage = "Current week (all models): 37% used · resets Dec 2, 2am"
+            box.stand_in("claude", limits_meet_script("usage-read", "models-read", usage))?
+            let models = "{\"data\":[{\"id\":\"example-model-30b\"}]}"
+            box.stand_in("curl", limits_meet_script("models-read", "usage-read", models))?
+
+            assert limits_refresh_failures(box)? == []
+        })?
+    }
+}
+
+test "a usage read stops a child its harness started in a session of its own" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            // An app server goes on running after its reply.
+            box.stand_in("codex", """
+            $LIMITS_START_AWAY
+            head -n 3 > /dev/null
+            echo '{"id":2,"result":{"rateLimitsByLimitId":{}}}'
+            wait
+            """)?
+            assert limits_refresh_failures(box)? == []
+            assert limits_away_is_gone(box)
+        })?
+    }
+}
+
+test "a usage read stops a child left in its own session by a harness that exits" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            // Only claude is read, so every listing is of its processes.
+            box.user_roster("""
+            [[account]]
+            name = "codex"
+            enabled = false
+
+            [[account]]
+            name = "agy"
+            enabled = false
+            """)?
+            box.stand_in("ps", "PATH=$${PATH#*:} ps \"$$@\"\ncode=$$?\necho >> \"$$HOME/listed\"\nexit $$code\n")?
+            // The first listing to finish from here on may have begun before the child was there; the one after
+            // it didn't. Nothing shows when a brigade that doesn't run `ps` lists them, so for one the harness
+            // stays its 20 seconds.
+            box.stand_in("claude", """
+            touch "$$HOME/listed"
+            $LIMITS_START_AWAY
+            listed() { wc -l < "$$HOME/listed"; }
+            enough=$$(($$(listed) + 2))
+            end=$$(($$(date +%s) + 20))
+            while [ $$(listed) -lt $$enough ] && [ $$(date +%s) -lt $$end ]; do sleep 0.05; done
+            echo 'Current week (all models): 37% used · resets Dec 2, 2am'
+            """)?
+            assert limits_refresh_failures(box)? == []
+            assert limits_away_is_gone(box)
+        })?
+    }
+}
+
+test "an agy transport error naming resource exhausted is a limit" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let output = box.brigade(["run", "neon", "job"]).with("FAKE_CASE", "transport-error").output()?
+            assert output.status is .Code { code: 4 }
+        })?
+    }
+}
+
+test "what a refresh couldn't read comes back in the result" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let gone = "${box.root}/no-models.json"
+            box.user_roster("[[account]]\nname = \"local\"\nmodels_url = \"file://$gone\"\n")?
+
+            let refreshed = box.brigade(["capacity", "--refresh", "--json"]).output()?
+            assert refreshed.status is .Code { code: 0 }
+            let failures_json = sandbox.at(sandbox.json(refreshed.stdout), "refresh_failures")
+            let failures = sandbox.list_at(sandbox.json(refreshed.stdout), "refresh_failures")
+            assert failures.len() == 1
+            let failure = failures[0]
+            assert sandbox.at(failure, "account") == "\"local\""
+            assert sandbox.at(failure, "what") == "\"served_models\""
+            assert sandbox.at(failure, "kind") == "\"unread\""
+            let message = sandbox.text_at(failure, "message")
+            assert message.starts_with("couldn't read which models the local account serves: ")
+            // With --json the failures are in the data alone.
+            assert refreshed.stderr == ""
+            assert sandbox.at(box.brigade(["agents", "--refresh", "--json"]).json()?, "refresh_failures") ==
+                failures_json
+            // Nothing was refreshed.
+            assert sandbox.at(box.brigade(["capacity", "--json"]).json()?, "refresh_failures") == "[]"
+            let text = box.brigade(["capacity", "--refresh"]).output()?
+            assert text.stderr == "brigade: $message\n"
+
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                for tool in ["capacity", "agents"] {
+                    let report = mcp.call(tool, "{\"refresh\": true}")?
+                    assert !report.is_error
+                    assert sandbox.at(report.result, "refresh_failures") == failures_json
+                }
+            })?
+        })?
+    }
+}
+
+test "a zone that leaves out when summer time starts still has a winter" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            for (until, shown) in [
+                (1894708800u64, "2030-01-15 13:00 CET")
+                (1910347200u64, "2030-07-15 14:00 CEST")
+            ] {
+                let at = sandbox.now()
+                box.edit_account("claude", { mut state =>
+                    state.limit = .None
+                    let _ = state.record_limit(.Account, "usage limit", .Some(until), at)
+                })?
+                let capacity = box.brigade(["capacity"]).with("TZ", "CET-1CEST").prints()?
+                assert capacity.contains(shown)
+            }
+
+            // The harness reads the zone as the user set it.
+            let _ = box.brigade(["run", "sol", "go"]).with("TZ", "CET-1CEST").prints()?
+            assert box.env_var("codex", "TZ")? == .Some("CET-1CEST")
+        })?
+    }
+}
