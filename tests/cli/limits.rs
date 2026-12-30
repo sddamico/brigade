@@ -1447,6 +1447,8 @@ models = { agy = "gemini-4-neon" }
         (&"codex".into(), &300.into()),
         "{sol}"
     );
+    let window = r#""minutes":300}"#;
+    assert!(sol.to_string().contains(window), "{sol}");
     // What holds the route and the run is that quota, as data rather than words.
     let five_hour = serde_json::json!({"name": "codex", "window": {"minutes": 300}});
     let limit = &sol["routes"][0]["limit"];
@@ -1468,7 +1470,7 @@ models = { agy = "gemini-4-neon" }
     });
     let sol = agent_json(&sandbox, "sol");
     assert_eq!(sol["routes"][0]["state"], "free", "{sol}");
-    assert!(!sol.to_string().contains("300"), "{sol}");
+    assert!(!sol.to_string().contains(window), "{sol}");
     let capacity = stdout(&sandbox.brigade(&["capacity"]));
     assert!(!capacity.contains("codex, 5-hour"), "{capacity}");
 }

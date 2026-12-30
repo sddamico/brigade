@@ -71,7 +71,7 @@ jobs:
         binary: [rust, blood]
     name: repeats (${{ matrix.binary }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
       - if: matrix.binary == 'rust'

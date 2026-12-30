@@ -1163,6 +1163,8 @@ test "refresh reads quotas and a used up one holds runs back" {
             let sol = agent_json(box, "sol")?
             assert sandbox.at(sol, "routes.0.state") == "\"limited\""
             assert sandbox.at(sol, "routes.0.quotas.0.name") == "\"codex\""
+            let window = "\"minutes\":300}"
+            assert sol.compact().contains(window)
             assert sandbox.at(sol, "routes.0.quotas.0.window.minutes") == "300"
             // What holds the route and the run is that quota, as data rather than words.
             let five_hour = sandbox.same("{\"name\": \"codex\", \"window\": {\"minutes\": 300}}")
@@ -1195,7 +1197,7 @@ test "refresh reads quotas and a used up one holds runs back" {
             })?
             let sol_after = agent_json(box, "sol")?
             assert sandbox.at(sol_after, "routes.0.state") == "\"free\""
-            assert !sol_after.compact().contains("300")
+            assert !sol_after.compact().contains(window)
             assert !box.brigade(["capacity"]).prints()?.contains("codex, 5-hour")
         })?
     }
