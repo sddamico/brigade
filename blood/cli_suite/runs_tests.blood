@@ -1,0 +1,812 @@
+// Running agents, options, sessions, detached starts, run views and pruning.
+namespace cli_suite
+
+/// `brigade` with `args`, from a shell that closes streams first with `closing`, as in `>&-`.
+fn runs_with_closed(
+    box: sandbox.Sandbox, closing: str, args: Vec<str>,
+) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let head = ["-c", "exec \"$$@\" $closing", "sh", box.brigade([]).program].to_vec()
+    box.program("sh", joined(head, args)).output()?
+}
+
+/// Whether `args` has `flag` right before `value`.
+fn has_flag_pair(args: Vec<str>, flag: str, value: str) -> bool {
+    if args.len() < 2 { return false }
+    for i in 0..args.len() - 1 {
+        if args[i] == flag && args[i + 1] == value { return true }
+    }
+    false
+}
+
+/// The keys of a JSON table, in sorted order.
+fn sorted_keys(node: wire.Node) -> Vec<str> {
+    assert node.value is .Table { .. }
+    let names = node.keys()
+    names.sort()
+    names
+}
+
+test "a stream brigade was started without is as good as dev null" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let run = runs_with_closed(box, ">&- 2>&-", ["run", "sol", "hi"])?
+            assert run.status is .Code { code: 0 }
+            let runs = box.brigade(["runs", "--json"]).json()?
+            assert sandbox.at(runs, "0.state") == "\"done\""
+
+            let listed = runs_with_closed(box, ">&-", ["runs"])?
+            assert listed.status is .Code { code: 0 }
+            assert listed.stderr == ""
+
+            let taskless = runs_with_closed(box, "<&-", ["run", "sol"])?
+            assert taskless.stderr == "brigade: the task is empty\n"
+        })?
+    }
+}
+
+test "an argument that isn't text is refused before anything starts" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let script = "import os, sys; os.execv(sys.argv[1], [sys.argv[1], 'run', 'sol', b'caf\\xe9'])"
+            let ran = box.program("python3", ["-c", script, box.brigade([]).program]).output()?
+            assert ran.status is .Code { code: 2 }
+            assert ran.stderr.contains("invalid UTF-8")
+            // No run started.
+            assert !std.sys.Fs.exists("${box.state()}/runs")?
+        })?
+    }
+}
+
+test "read-only codex run prints the reply and how to continue" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let built_in = stored.read_roster(stored.BUILT_IN_ROSTER, .None)?
+            let model = built_in.find_agent("sol")?.routes.first.model.clone()
+            let out = box.brigade(["run", "sol", "--effort", "high", "find", "the", "bug"]).prints()?
+
+            assert out.starts_with("codex reply\n")
+            assert out.contains("[brigade] sol ran in Codex on the codex account ($model, effort high, read-only)")
+            assert out.contains(
+                "brigade run sol --account codex --resume codex-thread --cwd ${box.work} --effort high\n"
+            )
+
+            let args = box.args("codex")?
+            assert has_flag_pair(args, "-s", "read-only")
+            assert has_flag_pair(args, "-m", model)
+            assert box.call_file("codex", "stdin")?.ends_with("find the bug")
+            assert box.env_var("codex", "BRIGADE_DEPTH")? == .Some("1")
+            assert box.call_file("codex", "cwd")?.trim() == box.work
+        })?
+    }
+}
+
+test "write run on a resumed claude session takes the task from stdin" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = box.brigade(["run", "opus", "--write", "--resume", "s-0"])
+                .output_with_stdin("apply the fix\n")?
+            assert ran.status is .Code { code: 0 }
+            assert ran.stdout.contains("--resume s-0 --cwd")
+            assert ran.stdout.contains(" --write\n")
+
+            let args = box.args("claude")?
+            assert has_flag_pair(args, "--resume", "s-0")
+            assert !args.contains("--disallowedTools")
+            assert box.call_file("claude", "stdin")? == "apply the fix"
+        })?
+    }
+}
+
+test "a model the call names reaches the harness as written" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let view = box.brigade(["run", "sol", "--json", "--model", "$$MODEL", "hello"])
+                .with("MODEL", "example-model-30b").json()?
+            assert sandbox.at(view, "run.model") == "\"$$MODEL\""
+            assert has_flag_pair(box.args("codex")?, "-m", "$$MODEL")
+
+            sandbox.in_session(box.brigade([]).with("MODEL", "example-model-30b"), { mut mcp =>
+                let started = mcp.call("run", """
+                {"agent": "sol", "cwd": "${box.work}", "model": "$$MODEL", "task": "go"}
+                """)?
+                assert !started.is_error
+                // The server's environment stays its own.
+                assert sandbox.at(started.result, "run.model") == "\"$$MODEL\""
+                let run = sandbox.text_at(started.result, "run.id")
+                let _ = box.brigade(["wait", run]).prints()?
+                assert has_flag_pair(box.args("codex")?, "-m", "$$MODEL")
+            })?
+        })?
+    }
+}
+
+test "a blank model or session is refused on the call" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            for blank in ["", " "] {
+                let model = box.brigade(["run", "sol", "--model", blank.clone(), "hello"]).output()?
+                assert model.stderr == "brigade: --model is blank; leave it out to run the agent's own model\n"
+                let resume = box.brigade(["run", "neon", "--resume", blank.clone(), "hello"]).output()?
+                assert resume.stderr == "brigade: --resume is blank; leave it out to start a new session\n"
+            }
+            assert box.calls("codex") + box.calls("agy") == 0
+        })?
+    }
+}
+
+test "detached runs report running until they finish" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let id = detached(box, ["neon", "research", "it"], [("FAKE_HOLD", "1")])?
+            let _ = box.harness_pid("agy")
+
+            let early = box.brigade(["wait", id.clone(), "--timeout", "0"]).output()?
+            assert early.status is .Code { code: 3 }
+            assert early.stdout.contains("is still running")
+
+            box.release("agy")?
+            let done = box.brigade(["wait", id]).prints()?
+            assert done.starts_with("agy reply\n")
+            assert box.args("agy")?[0].starts_with("--print=This is a read-only run")
+        })?
+    }
+}
+
+test "a detached run a full account holds starts out waiting with what holds it" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(
+                "[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"helium\"]\nmax_runs = 1\n"
+            )?
+            let first = box.brigade(["run", "neon", "--detach", "--json", "go"])
+                .with("FAKE_SLEEP", sandbox.LONG_SLEEP).json()?
+            assert sandbox.at(first, "status") == "\"running\""
+            assert sandbox.at(first, "waiting_for") == "nothing"
+            let _ = box.harness_pid("agy")
+
+            let second = box.brigade(["run", "helium", "--detach", "--json", "go"])
+                .with("FAKE_SLEEP", sandbox.LONG_SLEEP).json()?
+            assert sandbox.at(second, "status") == "\"waiting\""
+            let id = sandbox.text_at(second, "run.id")
+            let waited_view = sandbox.json(
+                box.brigade(["wait", id.clone(), "--timeout", "0", "--json"]).output()?.stdout
+            )
+            // As wait shows it.
+            assert sandbox.at(second, "waiting_for") == sandbox.at(waited_view, "waiting_for")
+            assert sandbox.at(second, "waiting_for.state") == "\"full\""
+
+            let text = box.brigade(["run", "helium", "--detach", "go"]).prints()?
+            let third = text.split(" ")[3].clone()
+            let head = "[brigade] started run $third (helium in Antigravity); it is waiting for the agy account,"
+            let tail = "which is already running as many as it takes (1). Wait for it with: "
+            assert text.starts_with("$head $tail")
+            for run in [sandbox.text_at(first, "run.id"), id, third] {
+                let _ = box.brigade(["cancel", run.clone()]).output()?
+            }
+        })?
+    }
+}
+
+test "a detached run reports waiting on a limit only when it will wait it out" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = hit_limit(box, "claude", ["sonnet", "go"], [("FAKE_RESETS_AT", "${sandbox.now() + 3600}")])?
+
+            let ends = box.brigade(["run", "sonnet", "--no-fallback", "--detach", "--json", "go"]).json()?
+            assert sandbox.at(ends, "status") == "\"running\""
+            assert sandbox.at(ends, "waiting_for") == "nothing"
+            let id = sandbox.text_at(ends, "run.id")
+            assert box.brigade(["wait", id]).output()?.status is .Code { code: 4 }
+
+            let waits = box.brigade(["run", "sonnet", "--no-fallback", "--detach", "--json", "--wait", "go"]).json()?
+            assert sandbox.at(waits, "status") == "\"waiting\""
+            assert sandbox.at(waits, "waiting_for.state") == "\"limited\""
+            let _ = box.brigade(["cancel", sandbox.text_at(waits, "run.id")]).output()?
+        })?
+    }
+}
+
+test "a detached run whose hold can't be read still returns its id" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            std.sys.Fs.make_dir_all("${box.state()}/accounts")?
+            std.sys.write_text("${box.state()}/accounts/claude.json", "not json")?
+
+            let started = box.brigade(["run", "sonnet", "--detach", "--json", "go"]).json()?
+            let id = sandbox.text_at(started, "run.id")
+            // Not `runs`: while the run waits, listing it reads the account's state for its hold, and fails as
+            // every command that needs that state does.
+            let ran = box.brigade(["wait", id]).output()?
+            assert ran.status is .Code { code: 1 }
+            // The run it started ended on the state it couldn't read.
+            assert ran.stderr.contains("can't read the claude account's state")
+        })?
+    }
+}
+
+test "a failing harness reports its error and logs" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = box.brigade(["run", "astra", "go"]).with("FAKE_FAIL", "disk full").output()?
+            assert ran.status is .Code { code: 1 }
+            assert ran.stderr.contains("[brigade] astra failed on the codex account: `codex` exited with code 1: ")
+            assert ran.stderr.contains("fake codex: disk full")
+            assert ran.stderr.contains("[brigade] logs: ")
+        })?
+    }
+}
+
+test "a failure reason that isn't all UTF-8 is still reported" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.stand_in("claude", "printf 'fake claude: disk \\377 full\\n' >&2\nexit 1\n")?
+            let ran = box.brigade(["run", "opus", "go"]).output()?
+            assert ran.status is .Code { code: 1 }
+            assert ran.stderr.contains("fake claude: disk \u{fffd} full")
+        })?
+    }
+}
+
+test "runs refuse to nest past the depth cap" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = box.brigade(["run", "sol", "x"]).with("BRIGADE_DEPTH", "2").output()?
+            assert !(ran.status is .Code { code: 0 })
+            assert ran.stderr.contains("runs nest at most 2 deep; do the task yourself")
+        })?
+    }
+}
+
+test "a refused run doesn't wait for its task" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.brigade(["run", "gpt"]).piped_stdin().while_going({ mut going =>
+                // Held open: the task would only end when this closes.
+                assert sandbox.eventually({ => !going.is_going()? })?
+                going.close_stdin()
+                let ran = going.output()?
+                assert ran.stderr.contains("no agent `gpt` in the roster")
+            })?
+        })?
+    }
+}
+
+test "the call can choose the model and otherwise leaves effort to the harness" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let out = box.brigade(["run", "sol", "--model", "example-model", "go"]).prints()?
+            assert out.contains("(example-model, the harness's default effort, read-only)")
+            assert out.contains(" --model example-model\n")
+            let args = box.args("codex")?
+            assert has_flag_pair(args, "-m", "example-model")
+            for arg in args { assert !arg.starts_with("model_reasoning_effort") }
+        })?
+    }
+}
+
+test "an agy model id with an effort suffix runs at that effort" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let built_in = stored.read_roster(stored.BUILT_IN_ROSTER, .None)?
+            let model = built_in.find_agent("helium")?.routes.first.model.clone()
+            let low = "$model-low"
+            let out = box.brigade(["run", "helium", "--model", low.clone(), "go"]).prints()?
+            assert out.contains("($low, effort low, read-only)")
+            let args = box.args("agy")?
+            assert has_flag_pair(args, "--model", low)
+            // The id picks it.
+            assert !args.contains("--effort")
+        })?
+    }
+}
+
+test "a reply that isn't all UTF-8 still comes back" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[harness]]
+            name = "plain"
+            program = "muse-code"
+            args = ["--model", "{model}"]
+
+            [harness.output]
+            format = "text"
+
+            [[account]]
+            name = "plain"
+            harness = "plain"
+
+            [[account.agent]]
+            name = "plain"
+            model = "muse-2"
+            description = "Plain text"
+            """)?
+            let out = box.brigade(["run", "plain", "go"]).with("FAKE_CASE", "not-utf8-reply").prints()?
+            assert out.starts_with("caf\u{fffd} reply\n")
+        })?
+    }
+}
+
+test "wait and cancel refuse an id that points outside the runs directory" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let done = box.brigade(["run", "neon", "--json", "go"]).json()?
+            let id = sandbox.text_at(done, "run.id")
+            // A run directory outside the runs directory, that a reaper would write to.
+            let elsewhere = "${box.root}/elsewhere/copy"
+            std.sys.Fs.make_dir_all("${box.root}/elsewhere")?
+            let _ = box.program("cp", ["-r", box.run_dir(id), elsewhere.clone()]).prints()?
+            std.sys.Fs.remove("$elsewhere/result.json")?
+            let relative = "../../../elsewhere/copy"
+
+            for args in [
+                ["wait", relative.clone()].to_vec()
+                ["wait", elsewhere.clone()].to_vec()
+                ["cancel", relative.clone()].to_vec()
+            ] {
+                let refused = box.brigade(args).output()?
+                assert refused.status is .Code { code: 2 }
+                assert refused.stderr.contains("isn't a run id")
+            }
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let suffix =
+                    "isn't a run id: one is an agent's name, a hyphen and 6 hex digits, as `run` or `runs` gave it"
+                for tool in ["wait", "cancel"] {
+                    let refused = mcp.call(tool, "{\"run\": \"$relative\"}")?
+                    assert refused.is_error
+                    assert sandbox.at(refused.result, "error.kind") == "\"invalid_arguments\""
+                    let message = sandbox.text_at(refused.result, "error.message")
+                    assert message.starts_with("`run`: ")
+                    assert message.ends_with(suffix)
+                }
+            })?
+            // Nothing reaped the copy.
+            assert !std.sys.Fs.exists("$elsewhere/result.json")?
+            assert !std.sys.Fs.exists("$elsewhere/cancel")?
+        })?
+    }
+}
+
+test "a run whose harness succeeds without a reply fails" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            for (agent, says) in [
+                ("opus", "Claude Code's result had no reply")
+                ("sol", "Codex finished the turn without a final message")
+                ("neon", "Antigravity's result had no response")
+            ] {
+                let ran = box.brigade(["run", agent.clone(), "go"]).with("FAKE_CASE", "no-reply").output()?
+                assert ran.status is .Code { code: 1 }
+                assert ran.stderr.contains(says)
+            }
+        })?
+    }
+}
+
+test "a cancelled run keeps the session its harness reported" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let id = detached(box, ["opus", "job"], [("FAKE_FIRST", "cut-short"), ("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
+            let log = "${box.run_dir(id)}/stdout.log"
+            assert sandbox.eventually({ => ((try std.sys.Fs.read_text(log)).ok() ?? "").contains("session_id") })
+            let _ = box.brigade(["cancel", id.clone()]).prints()?
+
+            let view = waited(box, id)?
+            assert sandbox.at(view, "status") == "\"cancelled\""
+            assert sandbox.at(view, "run.harness_session") == sandbox.same("""
+            {"id": "claude-session", "agent": "opus", "account": "claude"}
+            """)
+            let text = box.brigade(["wait", id]).output()?.stderr
+            assert text.contains("[brigade] its Claude Code session is claude-session\n")
+        })?
+    }
+}
+
+test "json is refused with prune" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = box.brigade(["run", "sol", "go"]).prints()?
+            let refused = box.brigade(["runs", "--prune", "--json"]).output()?
+            assert refused.status is .Code { code: 2 }
+            assert refused.stderr.contains("cannot be used with '--json'")
+            // The refused prune deleted nothing.
+            assert run_rows(box)?.len() == 1
+            assert box.brigade(["runs", "--prune"]).prints()? == "deleted 1 finished run\n"
+        })?
+    }
+}
+
+test "words in the task that look like options stay words" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = box.brigade(["run", "sol", "explain", "the", "--write", "flag"]).prints()?
+            assert has_flag_pair(box.args("codex")?, "-s", "read-only")
+            assert box.call_file("codex", "stdin")?.ends_with("explain the --write flag")
+        })?
+    }
+}
+
+test "resuming a run keeps the requested session" {
+    provide { sandbox.OnMachine } {
+        for agent in ["opus", "sol", "neon"] {
+            sandbox.in_sandbox({ box =>
+                let reply = box.brigade(["run", agent.clone(), "--resume", "prior-session", "--json", "carry on"])
+                    .json()?
+                assert sandbox.at(reply, "session") == "\"prior-session\""
+            })?
+        }
+    }
+}
+
+test "a resume that comes back as a new session fails" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = box.brigade(["run", "neon", "--resume", "conv-gone", "carry", "on"])
+                .with("FAKE_NEW_SESSION", "1").output()?
+            assert !(ran.status is .Code { code: 0 })
+            assert ran.stderr.contains(
+                "didn't continue session conv-gone; it started session new-agy-session instead"
+            )
+        })?
+    }
+}
+
+test "the continue line quotes a cwd with spaces" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let dir = "${box.work}/my project"
+            std.sys.Fs.make_dir_all(dir)?
+            let out = box.brigade(["run", "opus", "--cwd", dir.clone(), "look"]).prints()?
+            assert out.contains("--cwd '$dir'")
+        })?
+    }
+}
+
+test "a cwd that is a file is refused before anything runs" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let file = "${box.work}/notes.txt"
+            std.sys.write_text(file, "x")?
+            let ran = box.brigade(["run", "opus", "--cwd", file, "look"]).output()?
+            assert !(ran.status is .Code { code: 0 })
+            assert ran.stderr.contains("it isn't a directory")
+            assert !std.sys.Fs.exists("${box.root}/calls/claude")?
+        })?
+    }
+}
+
+test "a failed run still names the session its harness started" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = box.brigade(["run", "sol", "job"]).with("FAKE_LIMIT", "codex").output()?
+            assert ran.status is .Code { code: 4 }
+            assert ran.stderr.contains("[brigade] its Codex session is codex-thread")
+        })?
+    }
+}
+
+test "cancelling a finished run says so and exits with its outcome" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let done = box.brigade(["run", "opus", "--json", "job"]).json()?
+            let id = sandbox.text_at(done, "run.id")
+            let ran = box.brigade(["cancel", id]).output()?
+            assert ran.status is .Code { code: 0 }
+            assert ran.stderr.contains("had already finished, so there was nothing to cancel")
+            assert ran.stdout.starts_with("claude reply")
+
+            let limited = hit_limit(box, "agy", ["neon", "--json", "job"], [])?
+            let id = sandbox.text_at(sandbox.json(limited.stdout), "run.id")
+            let ran = box.brigade(["cancel", id.clone()]).output()?
+            // A limited run's own exit code.
+            assert ran.status is .Code { code: 4 }
+            let view = sandbox.json(box.brigade(["cancel", id, "--json"]).output()?.stdout)
+            assert sandbox.at(view, "cancel") == "\"already_finished\""
+            assert sandbox.at(view, "status") == "\"limited\""
+        })?
+    }
+}
+
+test "prune deletes finished runs and run dirs are private" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let _ = box.brigade(["run", "opus", "job"]).prints()?
+            let runs = "${box.state()}/runs"
+            let entries = std.sys.Fs.list(runs)?
+            assert entries.len() == 1
+            let dir_name = entries[0].name.clone()
+            assert (std.sys.Fs.lstat("$runs/$dir_name")?.mode & 0o777u16) == 0o700u16
+
+            assert pruned_runs(box)? == 1
+            assert std.sys.Fs.list(runs)?.len() == 0
+        })?
+    }
+}
+
+test "prune says how many runs it deleted" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            assert box.brigade(["runs", "--prune"]).prints()? == "deleted 0 finished runs\n"
+            for _ in 0..2 { let _ = box.brigade(["run", "opus", "job"]).prints()? }
+            assert box.brigade(["runs", "--prune"]).prints()? == "deleted 2 finished runs\n"
+        })?
+    }
+}
+
+test "a run inside codex's sandbox is refused with how to get out" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = box.brigade(["run", "opus", "job"]).with("CODEX_SANDBOX", "seatbelt").output()?
+            assert !(ran.status is .Code { code: 0 })
+            assert ran.stderr.contains("require_escalated")
+            assert !std.sys.Fs.exists("${box.root}/calls/claude")?
+
+            // Codex keeps this one for a command the user approved to run outside the sandbox.
+            let _ = box.brigade(["run", "opus", "job"]).with("CODEX_SANDBOX_NETWORK_DISABLED", "1").prints()?
+        })?
+    }
+}
+
+test "the continue line quotes a model the shell would expand" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let out = box.brigade(["run", "opus", "--model", "sonnet[1m]", "look"]).prints()?
+            assert out.contains(" --model 'sonnet[1m]'")
+        })?
+    }
+}
+
+test "a misspelled option is refused rather than taken as the task" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = box.brigade(["run", "sol", "--write", "--worktre"]).output_with_stdin("Fix the race.\n")?
+            assert ran.status is .Code { code: 2 }
+            assert ran.stderr.contains("unexpected argument '--worktre'")
+            assert !std.sys.Fs.exists("${box.root}/calls/codex")?
+        })?
+    }
+}
+
+test "an outcome that can't be written is logged and the reply still names the commit" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let id = detached(
+                box, ["helium", "--write", "--worktree", "job"], [("FAKE_HOLD", "1"), ("FAKE_WRITE", "made.txt")],
+            )?
+            let run_dir = box.run_dir(id)
+            let _ = box.harness_pid("agy")
+            std.sys.Fs.make_dir_all("$run_dir/result.json")?
+            box.release("agy")?
+
+            assert sandbox.eventually({ =>
+                let log = (try std.sys.Fs.read_text("$run_dir/worker.log")).ok() ?? ""
+                log.contains("couldn't record the run's outcome: can't write")
+            })
+            let err = box.brigade(["wait", id]).output()?.stderr
+            assert err.contains("can't read $run_dir/result.json: ")
+            assert err.contains("[brigade] its changes are committed as ")
+        })?
+    }
+}
+
+test "no run output carries a route's env or args" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(SECRET_ROSTER)?
+
+            let fell_back = box.brigade(["run", "sol", "--json", "go"]).with("FAKE_LIMIT", "codex").prints()?
+            let view = sandbox.json(fell_back)
+            assert sandbox.at(view, "status") == "\"done\""
+            // It took the fallback.
+            assert sandbox.at(view, "run.agent") == "\"local-claude\""
+            assert sandbox.at(view, "run.fell_back_from.0.agent") == "\"sol\""
+            check_carries_no_secret("run --json on the fallback", fell_back)
+            let finished = sandbox.text_at(view, "run.id")
+
+            let waited_out = box.brigade(["wait", finished.clone(), "--json"]).prints()?
+            let view = sandbox.json(waited_out)
+            assert sandbox.text_at(view, "run.id") == finished
+            assert sandbox.at(view, "status") == "\"done\""
+            check_carries_no_secret("wait --json", waited_out)
+
+            let cancelled_out = box.brigade(["cancel", finished.clone(), "--json"]).prints()?
+            let view = sandbox.json(cancelled_out)
+            assert sandbox.text_at(view, "run.id") == finished
+            assert sandbox.at(view, "status") == "\"done\""
+            assert sandbox.at(view, "cancel") == "\"already_finished\""
+            check_carries_no_secret("cancel --json on a finished run", cancelled_out)
+
+            // A run going on sol still has its fallback among its routes.
+            let det_out = box.brigade(["run", "--detach", "--json", "sol", "go"])
+                .with("FAKE_SLEEP", sandbox.LONG_SLEEP).prints()?
+            let view = sandbox.json(det_out)
+            assert sandbox.at(view, "run.agent") == "\"sol\""
+            assert sandbox.at(view, "status") == "\"running\""
+            check_carries_no_secret("run --detach --json", det_out)
+            let going = sandbox.text_at(view, "run.id")
+
+            let wait_going = box.brigade(["wait", going.clone(), "--json", "--timeout", "0"]).output()?
+            assert wait_going.status is .Code { code: 3 }
+            let view = sandbox.json(wait_going.stdout)
+            assert sandbox.text_at(view, "run.id") == going
+            let status = sandbox.text_at(view, "status")
+            assert status == "running" || status == "waiting"
+            check_carries_no_secret("wait --json on a run going", wait_going.stdout)
+
+            let cancel_going = box.brigade(["cancel", going.clone(), "--json"]).prints()?
+            let view = sandbox.json(cancel_going)
+            assert sandbox.text_at(view, "run.id") == going
+            assert sandbox.at(view, "status") == "\"cancelled\""
+            assert sandbox.at(view, "cancel") == "\"stopped\""
+            check_carries_no_secret("cancel --json", cancel_going)
+
+            let listed = box.brigade(["runs", "--json"]).prints()?
+            let ids: Vec<str> = []
+            for row in sandbox.list_at(sandbox.json(listed), "") { ids.push(sandbox.text_at(row, "id")) }
+            ids.sort()
+            let expected = [finished, going].to_vec()
+            expected.sort()
+            assert ids == expected
+            check_carries_no_secret("runs --json", listed)
+        })?
+    }
+}
+
+test "a run view has exactly its documented fields" {
+    provide { sandbox.OnMachine } {
+        let documented = [
+            "access", "account", "agent", "cwd", "effort", "fell_back_from", "harness",
+            "harness_session", "id", "model", "started_at", "waited", "worktree",
+        ].to_vec()
+        sandbox.in_sandbox({ box =>
+            let started = box.brigade(["run", "--detach", "--json", "sol", "--effort", "high", "go"]).json()?
+            assert sorted_keys(started) == ["logs", "run", "status"]
+            assert sorted_keys(sandbox.json(sandbox.at(started, "run"))) == [
+                "access", "account", "agent", "cwd", "effort", "harness", "id", "model", "started_at",
+            ]
+
+            // A run in a worktree that moved to another route has the rest.
+            box.make_repo()?
+            box.user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"neon\", \"opus\"]\n")?
+            let moved = box.brigade(["run", "opus", "--write", "--worktree", "--json", "build"])
+                .with("FAKE_LIMIT", "claude").json()?
+            for key in sorted_keys(sandbox.json(sandbox.at(moved, "run"))) { assert documented.contains(key) }
+            assert sorted_keys(sandbox.json(sandbox.at(moved, "run.worktree"))) == ["branch", "path"]
+            assert sorted_keys(sandbox.json(sandbox.at(moved, "run.fell_back_from.0"))) == [
+                "account", "agent", "harness", "message", "why",
+            ]
+            assert sandbox.at(moved, "run.fell_back_from.0.harness") == "\"claude\""
+            assert sorted_keys(moved) == ["follow_up", "logs", "message", "run", "session", "status", "worktree"]
+        })?
+    }
+}
+
+test "a limited run says what the limit is on and when brigade tries it again" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let view = sandbox.json(hit_limit(box, "agy", ["neon", "--json", "go"], [])?.stdout)
+            // agy gave no reset time, so there's no `until`.
+            assert sorted_keys(view) == ["error", "logs", "model", "ran", "retry_at", "run", "status"]
+            assert sandbox.at(view, "status") == "\"limited\""
+            assert sandbox.at(view, "ran") == "true"
+            assert sandbox.at(view, "model") == sandbox.at(view, "run.model")
+            assert sandbox.text_at(view, "error").contains("credits")
+            let _ = sandbox.number_at(view, "retry_at")
+            assert sandbox.text_at(view, "logs") == box.run_dir(sandbox.text_at(view, "run.id"))
+        })?
+    }
+}
+
+test "a reply without a session leaves the session out" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[harness]]
+            name = "plain"
+            program = "muse-code"
+            args = ["--model", "{model}"]
+
+            [harness.output]
+            format = "text"
+
+            [[account]]
+            name = "plain"
+            harness = "plain"
+
+            [[account.agent]]
+            name = "plain"
+            model = "plain-1"
+            description = "A CLI that prints only its reply"
+            """)?
+            let view = box.brigade(["run", "plain", "--json", "go"]).json()?
+            assert sandbox.at(view, "status") == "\"done\""
+            assert sorted_keys(view) == ["logs", "message", "run", "status"]
+        })?
+    }
+}
+
+test "a reader that stops early is no failure" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let script = """
+            import os, subprocess, sys
+            r, w = os.pipe()
+            os.close(r)
+            try:
+                p = subprocess.run(sys.argv[1:], stdout=w, stderr=subprocess.PIPE)
+            finally:
+                os.close(w)
+            sys.stderr.buffer.write(p.stderr)
+            sys.exit(p.returncode)
+            """
+            let bin = box.brigade([]).program
+            for args in [
+                ["agents"].to_vec()
+                ["agents", "--json"].to_vec()
+                ["runs"].to_vec()
+                ["capacity"].to_vec()
+            ] {
+                let ran = box.program("python3", joined(["-c", script.clone(), bin.clone()], args)).output()?
+                assert ran.status is .Code { code: 0 }
+                assert ran.stderr == ""
+            }
+        })?
+    }
+}
+
+@target(os: "linux")
+test "an answer that can't be written is a failure that says so" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let ran = box.program(
+                "sh", ["-c", "exec \"$$@\" >/dev/full", "sh", box.brigade([]).program, "agents"],
+            ).output()?
+            assert ran.status is .Code { code: 1 }
+            assert ran.stderr.starts_with("brigade: can't write to stdout: ")
+        })?
+    }
+}
+
+test "a harness that isn't installed is named" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            std.sys.Fs.remove("${box.root}/bin/codex")?
+            // Only the sandbox's, or the machine's own codex would run.
+            let ran = box.brigade(["run", "sol", "job"]).with("PATH", "${box.root}/bin").output()?
+            assert ran.stderr.contains("`codex` isn't on PATH")
+        })?
+    }
+}
+
+// macOS has no such names.
+@target(os: "linux")
+test "a directory whose name isn't UTF-8 is refused" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let setup = """
+            import os
+            home = os.fsencode(os.environ['HOME'])
+            odd = os.path.join(home, b'caf\\xe9')
+            os.makedirs(odd, exist_ok=True)
+            os.symlink(odd, os.path.join(home, b'cafe'))
+            """
+            let _ = box.program("python3", ["-c", setup]).prints()?
+            let enter = """
+            import os, sys
+            odd = os.path.join(os.fsencode(os.environ['HOME']), b'caf\\xe9')
+            os.chdir(odd)
+            os.execv(sys.argv[1], [sys.argv[1], 'run', 'sol', 'go'])
+            """
+            let there = box.program("python3", ["-c", enter, box.brigade([]).program]).output()?
+            let led_there = box.brigade(["run", "sol", "--cwd", "${box.root}/cafe", "go"]).output()?
+            for refused in [there, led_there] {
+                assert refused.status is .Code { code: 1 }
+                assert refused.stderr.ends_with(": its path isn't valid UTF-8\n")
+            }
+            let runs = "${box.state()}/runs"
+            let count = if std.sys.Fs.exists(runs)? { std.sys.Fs.list(runs)?.len() } else { 0 }
+            assert count == 0
+        })?
+    }
+}
