@@ -1,0 +1,200 @@
+// `brigade open`: an agent's own interactive CLI, in brigade's place.
+namespace cli_suite
+
+/// A CLI that notes its process, arguments and environment, then exits as an interactive one might.
+const OPEN_CLI: str = """
+log="$$FAKE_LOG/$${0##*/}"
+mkdir -p "$$log"
+echo "$$$$" > "$$log/pid"
+for arg in "$$@"; do printf '%s\\n' "$$arg"; done > "$$log/args"
+printf '%s\\n' "$$ANTHROPIC_BASE_URL" "$$FROM_CALLER" "$$TZ" > "$$log/env"
+exit 7
+"""
+
+/// The arguments the stand-in for `cli` got, one a line.
+fn open_args_of(
+    box: sandbox.Sandbox, cli: str,
+) -> Vec<str> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    box.call_file(cli, "args")?.lines()
+}
+
+/// reader is offered by two accounts, on two servers.
+const OPEN_TWO_ACCOUNTS: str = """
+[[account]]
+name = "first"
+harness = "claude"
+env = { ANTHROPIC_BASE_URL = "http://first" }
+[[account.agent]]
+name = "reader"
+model = "example-model-30b"
+effort = "low"
+description = "A test agent"
+args = ["--add-dir", "/data"]
+
+[[account]]
+name = "second"
+harness = "claude"
+env = { ANTHROPIC_BASE_URL = "http://second" }
+[[account.agent]]
+name = "reader"
+model = "example-model-70b"
+description = "A test agent"
+"""
+
+fn opened_on(
+    box: sandbox.Sandbox, args: Vec<str>,
+) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.Malformed, std.sys.IoError } {
+    let ran = box.brigade(args).output()?
+    if !(ran.status is .Code { code: 7 }) { return sandbox.fail_with("${ran.status}, ${ran.stderr}") }
+    box.call_file("claude", "env")?.lines()[0].clone()
+}
+
+test "the agent's CLI takes brigade's place" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(OPEN_TWO_ACCOUNTS)?
+            box.stand_in("claude", OPEN_CLI)?
+            let opened = box.brigade(["open", "reader", "--", "--resume", "s-1", "fix the test", "--", "-x"])
+                .with("FROM_CALLER", "a space").with("TZ", "EST5EDT")
+            opened.while_going({ mut going =>
+                let pid = going.pid()
+                let ran = going.output()?
+                // The CLI's own exit code.
+                assert ran.status is .Code { code: 7 }
+                // The same process.
+                assert box.call_file("claude", "pid")?.trim() == "$pid"
+            })?
+            // The route's, brigade's, then the caller's, as they were given.
+            assert open_args_of(box, "claude")? == [
+                "--add-dir", "/data", "--model", "example-model-30b", "--effort", "low",
+                "--resume", "s-1", "fix the test", "--", "-x"
+            ]
+            // The caller's environment with the route's on top.
+            assert box.call_file("claude", "env")? == "http://first\na space\nEST5EDT\n"
+            // It isn't a run.
+            assert sandbox.at(box.brigade(["runs", "--json"]).json()?, "") == "[]"
+        })?
+    }
+}
+
+test "each harness opens on its agent's model and the effort asked for" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            for (agent, cli, expected) in [
+                ("opus", "claude", ["--model", "opus", "--effort", "high"].to_vec())
+                ("sol", "codex", ["-m", "gpt-6.2-sol", "-c", "model_reasoning_effort=high"].to_vec())
+                ("neon", "agy", ["--model", "gemini-4-neon", "--effort", "high"].to_vec())
+            ] {
+                box.stand_in(cli, OPEN_CLI)?
+                let ran = box.brigade(["open", agent.clone(), "--effort", "high"]).output()?
+                assert ran.status is .Code { code: 7 }
+                assert open_args_of(box, cli)? == expected
+            }
+        })?
+    }
+}
+
+test "a limited account is passed over unless it's asked for" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster(OPEN_TWO_ACCOUNTS)?
+            let _ = hit_limit(box, "claude", ["reader", "--account", "first", "go"], [])?
+            box.stand_in("claude", OPEN_CLI)?
+            assert opened_on(box, ["open", "reader"])? == "http://second"
+            assert opened_on(box, ["open", "reader", "--account", "first"])? == "http://first"
+
+            box.user_roster(OPEN_TWO_ACCOUNTS.split("\n\n")[0])?
+            // Its only account.
+            assert opened_on(box, ["open", "reader"])? == "http://first"
+        })?
+    }
+}
+
+test "what can't open is refused before anything starts" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[account]]
+            name = "lab"
+            harness = "claude"
+            [[account.agent]]
+            name = "reader"
+            model = "example-model-30b"
+            description = "A test agent"
+            efforts = ["low"]
+            [[account.agent]]
+            name = "unset"
+            model = "$$EXAMPLE_UNSET_MODEL"
+            description = "A test agent"
+
+            [[harness]]
+            name = "muse"
+            program = "claude"
+            args = ["{model}"]
+            output = { format = "text" }
+
+            [[account]]
+            name = "muse"
+            harness = "muse"
+            [[account.agent]]
+            name = "headless"
+            model = "muse-2"
+            description = "A test agent"
+            """)?
+            box.stand_in("claude", OPEN_CLI)?
+            for (args, why) in [
+                (["open", "nobody"].to_vec(), "no agent `nobody` in the roster")
+                (["open", "reader", "--account", "nowhere"].to_vec(), "no account `nowhere`")
+                (["open", "reader", "--account", "codex"].to_vec(), "the codex account doesn't offer reader")
+                (["open", "reader", "--effort", "high"].to_vec(), "reader takes effort low in Claude Code")
+                (["open", "unset"].to_vec(), "needs $$EXAMPLE_UNSET_MODEL, which isn't set")
+                (
+                    ["open", "headless"].to_vec(),
+                    "headless runs in muse, which can't be opened: the roster only says how it runs a task",
+                )
+            ] {
+                let ran = box.brigade(args).output()?
+                assert ran.status is .Code { code: 1 }
+                assert ran.stderr.starts_with("brigade: ") && ran.stderr.contains(why)
+            }
+            // Nothing started.
+            assert !std.sys.Fs.exists("${box.root}/calls/claude/pid")?
+
+            std.sys.Fs.remove("${box.root}/bin/claude")?
+            let missing = box.brigade(["open", "reader"]).with("PATH", "${box.root}/bin").output()?
+            assert missing.stderr == "brigade: `claude` isn't on PATH\n"
+            assert missing.status is .Code { code: 1 }
+        })?
+    }
+}
+
+test "an agent opens on the account whose harness can" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let muse = """
+            [[harness]]
+            name = "muse"
+            program = "muse-code"
+            args = ["{model}"]
+            output = { format = "text" }
+
+            [[account]]
+            name = "muse"
+            harness = "muse"
+            [[account.agent]]
+            name = "reader"
+            model = "muse-2"
+            description = "A test agent"
+            """
+            box.user_roster("$muse\n$OPEN_TWO_ACCOUNTS")?
+            box.stand_in("claude", OPEN_CLI)?
+            let ran = box.brigade(["open", "reader"]).output()?
+            assert ran.status is .Code { code: 7 }
+            assert box.call_file("claude", "env")?.starts_with("http://first\n")
+
+            let pinned = box.brigade(["open", "reader", "--account", "muse"]).output()?
+            assert pinned.status is .Code { code: 1 }
+            assert pinned.stderr.contains("reader runs in muse, which can't be opened")
+        })?
+    }
+}
