@@ -226,8 +226,10 @@ fn pass_reset(sandbox: &Sandbox, account: &str) {
     });
 }
 
+/// macOS gives another error for a group that is still exiting, whose locks may
+/// still be held.
 fn group_is_gone(group: i32) -> bool {
-    unsafe { libc::killpg(group, 0) == -1 }
+    unsafe { libc::killpg(group, 0) == -1 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) }
 }
 
 /// Kills a run's worker, and its minder if it has one, once the harness's pid

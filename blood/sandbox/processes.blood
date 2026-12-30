@@ -58,9 +58,13 @@ pub fn send_group(group: i32, signal: i32) needs { std.sys.ProcSys } {
     assert std.sys.ProcSys.kill(-group, signal) == 0
 }
 
+/// macOS gives another error for a group that is still exiting, whose locks may still be held.
 pub fn group_is_gone(group: i32) -> bool needs { std.sys.ProcSys } {
     assert group > 1
-    std.sys.ProcSys.kill(-group, 0) != 0
+    match try std.sys.ProcSys.send_signal(-group, 0) {
+        .Ok(_) => false
+        .Err(e) => e.code == std.os.ESRCH
+    }
 }
 
 /// Gives `path` the permissions `mode`, in octal.
