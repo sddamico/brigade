@@ -45,6 +45,23 @@ test "a limited claude run falls back to codex" {
     }
 }
 
+test "a signed out agy says how to sign in" {
+    provide { OnMachine } {
+        at_home([], { home, _ => try {
+            std.sys.write_text("${home.box.root}/.gemini/antigravity-cli/settings.json", "{}")?
+            let run = home.run_call("neon", ["--no-fallback"]).with_only({ name => name != "GEMINI_API_KEY" }).with_all([
+                // agy asks the desktop's keyring for a login too.
+                ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+                // One it found some other way still couldn't spend anything.
+                ("HTTPS_PROXY", "http://127.0.0.1:9")
+            ])
+            let failed = ran(move run)?
+            failed.gives("status", "\"failed\"")
+            failed.gives("error", "\"authentication required. Run 'agy login' or 'agy' to log in, then retry.\"")
+        } })?
+    }
+}
+
 /// Claude Code starts another turn when background work ends after its reply.
 test "a claude reply has the answer of each turn" {
     provide { OnMachine } {

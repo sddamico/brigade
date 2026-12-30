@@ -66,7 +66,7 @@ priv fn agy_reply(output: Output) -> (Result<Reply, ParseFailure>, Option<str>) 
                 scope: .Model
                 resets_at: .None
             })
-            .Some(error) => .Reported(error.clone())
+            .Some(error) => .Reported(agy_signed_out(output.stderr) ?? error.clone())
             .None => .NoResult("Antigravity ended with $status")
         }
         return (.Err(failure), session)
@@ -76,6 +76,17 @@ priv fn agy_reply(output: Output) -> (Result<Reply, ParseFailure>, Option<str>) 
         .None => .Err(.NoResult("Antigravity's result had no response"))
     }
     (result, session)
+}
+
+/// How agy says on stderr that nobody is signed in, and what to run. Its JSON has only
+/// "authentication failed or timed out".
+priv fn agy_signed_out(stderr: str) -> Option<str> {
+    for line in domain.lines_of(stderr) {
+        if (try std.text.strip_prefix(line, "Error: ")).ok() is .Some(said) {
+            if said.starts_with("authentication required") { return .Some(said.clone()) }
+        }
+    }
+    .None
 }
 
 /// The structured `AGY_ERROR: {...}` line agy prints on stderr when a turn fails.

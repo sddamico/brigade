@@ -94,10 +94,20 @@ struct Ran {
 fn Home.run(
     home: Home, agent: str, options: Vec<str>,
 ) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
+    ran(move home.run_call(agent, options))?
+}
+
+fn Home.run_call(home: Home, agent: str, options: Vec<str>) -> sandbox.Call {
     let args = ["run", agent.clone(), "--json", "--effort", "low"].to_vec()
     for option in options { args.push(option.clone()) }
     args.push(TASK.clone())
-    let result = sandbox.json(home.command("brigade", args).finish(TIMEOUT_SECS)?.stdout)
+    home.command("brigade", args)
+}
+
+fn ran(
+    move run: sandbox.Call,
+) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
+    let result = sandbox.json(run.finish(TIMEOUT_SECS)?.stdout)
     let logs = sandbox.text_at(result, "logs")
     let said = result.pretty()
     for file in ["stdout.log", "stderr.log"] {

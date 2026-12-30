@@ -59,7 +59,7 @@ pub(super) fn reply(output: &Output) -> Read {
                 scope: LimitScope::Model,
                 resets_at: None,
             }),
-            Some(error) => ParseFailure::Reported(error.to_string()),
+            Some(error) => ParseFailure::Reported(signed_out(&output.stderr).unwrap_or(error).to_string()),
             None => ParseFailure::NoResult(format!("Antigravity ended with {status}")),
         };
         return (Err(failure), session);
@@ -83,6 +83,15 @@ const LIMIT_SIGNS: [&str; 3] = [
     "exhausted your quota",
 ];
 
+/// How agy says on stderr that nobody is signed in, and what to run. Its JSON
+/// has only "authentication failed or timed out".
+fn signed_out(stderr: &str) -> Option<&str> {
+    stderr
+        .lines()
+        .filter_map(|line| line.strip_prefix("Error: "))
+        .find(|said| said.starts_with("authentication required"))
+}
+
 /// The structured `AGY_ERROR: {...}` line agy prints on stderr when a turn
 /// fails.
 fn agy_error(stderr: &str) -> Option<Value> {
@@ -95,7 +104,7 @@ fn agy_error(stderr: &str) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{AGY, has_pair, invocation, parsed, route};
+    use super::super::tests::{AGY, has_pair, invocation, output, parsed, route};
     use super::*;
     use crate::invocation::READ_ONLY_NOTE;
 
@@ -128,6 +137,20 @@ mod tests {
         assert_eq!(
             parsed(&AGY, err).result,
             Err(ParseFailure::Reported("model not available".into()))
+        );
+    }
+
+    #[test]
+    fn a_signed_out_agy_says_how_to_sign_in() {
+        let output = Output {
+            stderr: include_str!("../../../../tests/fixtures/agy/signed-out.stderr").into(),
+            ..output(include_str!("../../../../tests/fixtures/agy/signed-out.stdout"))
+        };
+        assert_eq!(
+            reply(&output).0,
+            Err(ParseFailure::Reported(
+                "authentication required. Run 'agy login' or 'agy' to log in, then retry.".into()
+            ))
         );
     }
 }

@@ -116,12 +116,20 @@ impl Sandbox {
 
     /// `brigade run`, with its result.
     fn run(&self, agent: &str, options: &[&str]) -> Value {
+        Sandbox::result(self.run_command(agent, options))
+    }
+
+    fn run_command(&self, agent: &str, options: &[&str]) -> Command {
         let mut command = self.command("brigade");
         command
             .args(["run", agent, "--json", "--effort", "low"])
             .args(options)
             .arg(TASK);
-        let output = finish(command);
+        command
+    }
+
+    fn result(run: Command) -> Value {
+        let output = finish(run);
         let mut result: Value = serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|_| panic!("brigade printed no result: {}", text(&output)));
         // What the harness itself said, for a failed assertion to show.
@@ -469,6 +477,25 @@ fn a_limited_claude_run_falls_back_to_codex() {
     assert_eq!(run["message"], "codex answer", "{run:#}");
     assert_eq!(run["run"]["harness"], "codex", "{run:#}");
     assert_eq!(run["run"]["fell_back_from"][0]["why"], "limited", "{run:#}");
+}
+
+#[test]
+#[ignore = "runs the real CLI"]
+fn a_signed_out_agy_says_how_to_sign_in() {
+    let sandbox = Sandbox::new(vec![]);
+    fs::write(sandbox.root.join(".gemini/antigravity-cli/settings.json"), "{}").unwrap();
+    let mut run = sandbox.run_command("neon", &["--no-fallback"]);
+    run.env_remove("GEMINI_API_KEY")
+        // agy asks the desktop's keyring for a login too.
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+        // One it found some other way still couldn't spend anything.
+        .env("HTTPS_PROXY", "http://127.0.0.1:9");
+    let run = Sandbox::result(run);
+    assert_eq!(run["status"], "failed", "{run:#}");
+    assert_eq!(
+        run["error"], "authentication required. Run 'agy login' or 'agy' to log in, then retry.",
+        "{run:#}"
+    );
 }
 
 /// Claude Code starts another turn when background work ends after its reply.

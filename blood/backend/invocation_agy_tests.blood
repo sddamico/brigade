@@ -22,3 +22,14 @@ test "agy success and error results are read" {
         assert inv_parsed(.BuiltIn(.Agy), err).result == .Err(.Reported("model not available"))
     }
 }
+
+test "a signed out agy says how to sign in" {
+    provide { std.sys.Host } {
+        let output = Output {
+            stderr: inv_fixture("agy/signed-out.stderr")?
+            ..inv_output(inv_fixture("agy/signed-out.stdout")?)
+        }
+        let (result, _) = agy_reply(output)
+        assert result == .Err(.Reported("authentication required. Run 'agy login' or 'agy' to log in, then retry."))
+    }
+}
