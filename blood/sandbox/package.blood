@@ -1,0 +1,10 @@
+Package {
+    name: "sandbox"
+    deps: [
+        Dep { name: "domain", caps: [] }
+        Dep { name: "stored", caps: [] }
+        Dep { name: "wire", caps: [] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Process]
+    ffi: Ffi {}
+}

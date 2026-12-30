@@ -1,0 +1,74 @@
+// brigade started from a git hook, or by `git rebase --exec`. git gives those variables that name the repo
+// they're for, which isn't always the run's.
+namespace cli_suite
+
+/// Makes a repo whose hook starts brigade, and gives where it is.
+fn hooked_repo(box: sandbox.Sandbox) -> str needs { sandbox.Machine } fails { std.sys.IoError } {
+    let path = "${box.root}/hooked"
+    std.sys.Fs.make_dir_all(path)?
+    let _ = box.git_in(path, ["init", "-q", "-b", "main"])?
+    let _ = box.git_in(path, ["commit", "-q", "--allow-empty", "-m", "the hook's"])?
+    path
+}
+
+/// `brigade run` as the hook of the repo `hooked` would start it, to work in the sandbox's work directory.
+fn from_hook(box: sandbox.Sandbox, hooked: str, args: Vec<str>) -> sandbox.Call needs { std.sys.Env } {
+    let all = ["run", "--cwd", box.work.clone()].to_vec()
+    for arg in args { all.push(arg.clone()) }
+    box.brigade(all).in_dir(hooked)
+        .with("GIT_INDEX_FILE", "$hooked/.git/index").with("GIT_DIR", "$hooked/.git").with("GIT_PREFIX", "")
+}
+
+/// A repo's branches with their commits, its settings, and what it has staged.
+fn repo_state(box: sandbox.Sandbox, path: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let refs = box.git_in(path, ["for-each-ref"])?
+    let config = box.git_in(path, ["config", "--local", "--list"])?
+    let staged = box.git_in(path, ["ls-files", "--stage"])?
+    "$refs\n$config\n$staged"
+}
+
+test "a worktree run from a hook is made in the repo it was asked for" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let hooked = hooked_repo(box)?
+            let before = repo_state(box, hooked)?
+            let ran = from_hook(box, hooked, ["--write", "--worktree", "--json", "sol", "job"])
+                .with("FAKE_WRITE", "new.txt").json()?
+            assert repo_state(box, hooked)? == before
+            let .Some(branch) = ran.text_at(["run", "worktree", "branch"]) else { assert false }
+            assert box.git(["ls-tree", "--name-only", branch, "new.txt"])? == "new.txt\n"
+        })?
+    }
+}
+
+test "an agent's own git commands work on the repo it runs in" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let hooked = hooked_repo(box)?
+            let before = repo_state(box, hooked)?
+            let _ = from_hook(box, hooked, ["--write", "sol", "job"]).with("FAKE_COMMIT", "mine.txt").prints()?
+            assert repo_state(box, hooked)? == before
+            assert box.git(["ls-tree", "--name-only", "HEAD", "mine.txt"])? == "mine.txt\n"
+        })?
+    }
+}
+
+/// Git's config can come from the environment too, as where a container's checkouts belong to another user.
+test "git config from the environment reaches brigade's git and the agent's" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let ran = box.brigade(["run", "--write", "--worktree", "--json", "sol", "job"])
+                .with("FAKE_COMMIT", "mine.txt")
+                .with("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+                .with("GIT_CONFIG_COUNT", "1")
+                .with("GIT_CONFIG_KEY_0", "safe.directory")
+                .with("GIT_CONFIG_VALUE_0", "*")
+                .json()?
+            let .Some(branch) = ran.text_at(["run", "worktree", "branch"]) else { assert false }
+            assert box.git(["ls-tree", "--name-only", branch, "mine.txt"])? == "mine.txt\n"
+        })?
+    }
+}

@@ -1,0 +1,50 @@
+// The processes brigade starts, which outlive the command that started them.
+namespace sandbox
+
+pub fn is_alive(pid: i32) -> bool needs { std.sys.ProcSys } { std.sys.ProcSys.kill(pid, 0) == 0 }
+
+/// Sends `signal` to a process the test started, or that brigade did for it.
+pub fn send(pid: i32, signal: i32) needs { std.sys.ProcSys } {
+    assert std.sys.ProcSys.kill(pid, signal) == 0
+}
+
+/// The pid that is all of `text`, or 0.
+fn pid_in(text: str) -> i32 { ((try std.num.parse_i64(text.trim())).ok() ?? 0).to_i32() }
+
+/// The pid in the file `path`, once it's there.
+pub fn await_pid(path: str) -> i32 needs { std.sys.Clock, std.sys.Fs } {
+    let pid = 0i32
+    let found = eventually({ =>
+        pid = pid_in((try std.sys.Fs.read_text(path)).ok() ?? "")
+        pid != 0
+    })
+    assert found
+    pid
+}
+
+pub fn Sandbox.harness_pid(s: Sandbox, cli: str) -> i32 needs { std.sys.Clock, std.sys.Fs } {
+    await_pid("${s.root}/calls/$cli/pid")
+}
+
+/// The process that does a run's work, once it's there.
+pub fn Sandbox.worker(s: Sandbox, run: str) -> i32 needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let worker = 0i32
+    let found = eventually({ =>
+        for line in s.program("ps", ["-A", "-ww", "-o", "pid=,args="]).prints()?.lines() {
+            if line.contains(" __exec ") && line.trim().ends_with(run) {
+                worker = pid_in(line.trim().split(" ")[0])
+            }
+        }
+        worker != 0
+    })?
+    assert found
+    worker
+}
+
+/// The parent the Blood port gives a run's worker on Linux, which is then the process the run has the pid of.
+pub fn Sandbox.minder(s: Sandbox, run: str) -> Option<i32> needs {
+    std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process
+} fails { std.sys.IoError } {
+    let started = await_pid("${s.run_dir(run)}/pid")
+    if s.worker(run)? == started { .None } else { .Some(started) }
+}

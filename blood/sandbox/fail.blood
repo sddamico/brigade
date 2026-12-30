@@ -1,0 +1,8 @@
+// How a helper fails its test.
+namespace sandbox
+
+/// Fails the test, saying why.
+pub fn fail_with<T>(why: str) -> T {
+    let _ = dbg(why.clone())
+    assert false
+}

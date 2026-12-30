@@ -1,0 +1,20 @@
+// git in a sandbox.
+namespace sandbox
+
+/// What git prints for `args` in `dir`.
+pub fn Sandbox.git_in(s: Sandbox, dir: str, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    s.program("git", args).in_dir(dir).prints()?
+}
+
+pub fn Sandbox.git(s: Sandbox, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    s.git_in(s.work, args)?
+}
+
+/// Makes the work directory a repo with one commit and a `pkg/` subdirectory.
+pub fn Sandbox.make_repo(s: Sandbox) needs { Machine } fails { std.sys.IoError } {
+    let _ = s.git(["init", "-q", "-b", "main"])?
+    std.sys.Fs.make_dir_all("${s.work}/pkg")?
+    std.sys.write_text("${s.work}/pkg/inner.txt", "v1\n")?
+    let _ = s.git(["add", "-A"])?
+    let _ = s.git(["commit", "-q", "-m", "start"])?
+}

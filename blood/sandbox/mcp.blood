@@ -1,0 +1,163 @@
+// A `brigade mcp` session: requests go to its stdin, and each line it prints is a response or a
+// notification.
+namespace sandbox
+
+pub linear struct Mcp {
+    priv server: Going,
+    /// Read past while looking for another.
+    unread: Vec<wire.Node>,
+    next_id: u64,
+    /// The `_meta` every request carries, as a 2026-07-28 host sends it.
+    meta: Option<wire.Node>,
+}
+
+/// How a host offers its roots: in `initialize` before 2026-07-28, in each request's `_meta` since, as agy
+/// does.
+@derive(Copy, std.Eq)
+pub enum RootsOffer {
+    Initialize,
+    Meta,
+}
+
+/// How a host answers the server's `roots/list`.
+pub enum RootsAnswer {
+    Roots { paths: Vec<str> },
+    Error,
+    Silence,
+}
+
+/// What a tool gave.
+pub struct Told {
+    /// Its text, read as JSON when it is that.
+    pub result: wire.Node,
+    pub is_error: bool,
+}
+
+/// Does `check` with a session of the server `call` starts.
+pub fn in_session<R>(move call: Call, check: |mut Mcp| -> R fails E) -> R needs { std.sys.Process } fails { std.sys.IoError, E } {
+    call.args.push("mcp")
+    call.stdin = .Pipe
+    let mcp = Mcp { server: call.start()?, unread: [], next_id: 1, meta: .None }
+    defer Mcp.stop(move mcp)
+    check(mut mcp)?
+}
+
+fn Mcp.stop(move mcp: Mcp) needs { std.sys.Process } {
+    let Mcp { server, .. } = move mcp
+    Going.stop(move server)
+}
+
+/// The server, for what isn't a message.
+pub fn Mcp.pid(mcp: Mcp) -> i32 { mcp.server.pid() }
+
+/// Closes the server's stdin, as a host does when its session ends, and gives what came of it.
+pub fn Mcp.close(mut mcp: Mcp) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    mcp.server.close_stdin()
+    mcp.server.output()?
+}
+
+pub fn Mcp.send(mut mcp: Mcp, message: wire.Node) fails { std.sys.IoError } { mcp.server.write("${message.compact()}\n")? }
+
+/// The first unread message `wanted` picks, waiting up to `secs`.
+pub fn Mcp.next(
+    mut mcp: Mcp, secs: u64, wanted: wire.Node -> bool,
+) -> Option<wire.Node> needs { std.sys.Clock } fails { std.sys.IoError } {
+    for i in 0..mcp.unread.len() {
+        if wanted(mcp.unread[i]) { return (try mcp.unread.remove(i)).ok() }
+    }
+    let deadline = std.sys.Clock.now() + secs * NS
+    loop {
+        let .Some(line) = mcp.server.line_until(deadline)? else { return .None }
+        let message = json(line)
+        if wanted(message) { return .Some(message) }
+        mcp.unread.push(message)
+    }
+}
+
+/// Sends a request and gives its id.
+pub fn Mcp.ask(mut mcp: Mcp, method: str, params: str) -> u64 fails { std.sys.IoError } {
+    let id = mcp.next_id
+    mcp.next_id += 1
+    let all = json(params)
+    if mcp.meta is .Some(meta) { all = all.with("_meta", meta) }
+    mcp.send(wire.Node.table([
+        ("jsonrpc", wire.Node.text("2.0"))
+        ("id", wire.Node.whole(id))
+        ("method", wire.Node.text(method))
+        ("params", all)
+    ]))?
+    id
+}
+
+pub fn Mcp.reply(mut mcp: Mcp, id: u64) -> wire.Node needs { std.sys.Clock } fails { std.sys.IoError } {
+    let .Some(reply) = mcp.next(70, { m => at(m, "id") == "$id" })? else { return fail_with("no reply to request $id") }
+    reply
+}
+
+pub fn Mcp.request(
+    mut mcp: Mcp, method: str, params: str,
+) -> wire.Node needs { std.sys.Clock } fails { std.sys.IoError } {
+    let id = mcp.ask(method, params)?
+    mcp.reply(id)?
+}
+
+/// What `tool` gives for `arguments`.
+pub fn Mcp.call(
+    mut mcp: Mcp, tool: str, arguments: str,
+) -> Told needs { std.sys.Clock } fails { std.sys.IoError } {
+    told(mcp.request("tools/call", "{\"name\": \"$tool\", \"arguments\": $arguments}")?)
+}
+
+pub fn told(reply: wire.Node) -> Told {
+    let text = text_at(reply, "result.content.0.text")
+    let result = (try wire.parse_json(std.bytes.of_str(text))).ok() ?? wire.Node.text(text)
+    Told { result, is_error: at(reply, "result.isError") == "true" }
+}
+
+/// Opens the session as a host that offers its roots.
+pub fn Mcp.offer_roots(mut mcp: Mcp, offer: RootsOffer) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let roots = "{\"roots\": {\"listChanged\": true}}"
+    let host = "{\"name\": \"example-host\"}"
+    let opened = match offer {
+        .Initialize => {
+            let reply = mcp.request("initialize",
+                "{\"protocolVersion\": \"2025-06-18\", \"capabilities\": $roots, \"clientInfo\": $host}")?
+            mcp.send(json("{\"jsonrpc\": \"2.0\", \"method\": \"notifications/initialized\"}"))?
+            reply
+        }
+        .Meta => {
+            mcp.meta = .Some(wire.Node.table([
+                ("io.modelcontextprotocol/protocolVersion", wire.Node.text("2026-07-28"))
+                ("io.modelcontextprotocol/clientCapabilities", json(roots))
+                ("io.modelcontextprotocol/clientInfo", json(host))
+            ]))
+            mcp.request("server/discover", "{}")?
+        }
+    }
+    assert at(opened, "result").starts_with("{")
+}
+
+/// Calls `run`, answering the server's `roots/list` as `answer` says. Gives what came of it, and whether the
+/// server asked.
+pub fn Mcp.run_in_roots(
+    mut mcp: Mcp, arguments: str, answer: RootsAnswer,
+) -> (Told, bool) needs { std.sys.Clock } fails { std.sys.IoError } {
+    let id = mcp.ask("tools/call", "{\"name\": \"run\", \"arguments\": $arguments}")?
+    let first = mcp.next(SOON_SECS, { m => at(m, "id") == "$id" || at(m, "method") == "\"roots/list\"" })?
+    let .Some(message) = first else { return fail_with("no reply to run") }
+    if at(message, "method") != "\"roots/list\"" { return (told(message), false) }
+    let body: Option<(str, str)> = match answer {
+        .Roots { paths } => .Some(("result", "{\"roots\": [${std.text.join(paths.map { p => "{\"uri\": \"file://$p\"}" }, ", ")}]}"))
+        .Error => .Some(("error", "{\"code\": -32603, \"message\": \"no\"}"))
+        .Silence => .None
+    }
+    if body is .Some(reply) {
+        mcp.send(json("{\"jsonrpc\": \"2.0\", \"id\": ${at(message, "id")}, \"${reply.0}\": ${reply.1}}"))?
+    }
+    (told(mcp.reply(id)?), true)
+}
+
+/// The next notification called `method`, waiting up to `secs`.
+pub fn Mcp.notification(mut mcp: Mcp, method: str, secs: u64) -> Option<wire.Node> needs { std.sys.Clock } fails { std.sys.IoError } {
+    mcp.next(secs, { m => at(m, "method") == "\"$method\"" })?
+}

@@ -1,0 +1,218 @@
+// What a run's result, from `--json` or a tool, says of it beside its reply: how to follow it up, and what
+// its limit and its worktree leave out.
+namespace cli_suite
+
+/// How a harness was last called.
+@derive(std.Eq, std.Show)
+struct Called {
+    /// Its arguments but the task, the session and the file for its reply, which are each run's own.
+    args: Vec<str>,
+    session: Option<str>,
+    cwd: str,
+}
+
+fn last_call(box: sandbox.Sandbox, cli: str) -> Called needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let session_flags = ["--resume", "resume", "--conversation"].to_vec()
+    let args: Vec<str> = []
+    let session: Option<str> = .None
+    let previous = ""
+    for arg in box.args(cli)? {
+        if session_flags.contains(previous) {
+            session = .Some(arg.clone())
+        } else if previous != "-o" && arg != "-o" && !session_flags.contains(arg) && !arg.starts_with("--print=") {
+            args.push(arg.clone())
+        }
+        previous = arg.clone()
+    }
+    Called { args, session, cwd: box.call_file(cli, "cwd")?.trim() }
+}
+
+/// The result of the run a call of the `run` tool starts, once it's done.
+fn run_to_end(mut mcp: sandbox.Mcp, call: str) -> wire.Node needs { std.sys.Clock } fails { std.sys.IoError } {
+    let started = mcp.call("run", call)?
+    if started.is_error { return sandbox.fail_with(started.result.compact()) }
+    let ended = mcp.call("wait", "{\"run\": ${sandbox.at(started.result, "run.id")}}")?.result.clone()
+    assert sandbox.at(ended, "status") == "\"done\""
+    ended
+}
+
+/// Does the run `call` asks for, which ends in `cli`, and follows it up with what its result says and a task
+/// alone. Gives both results, once the harness was seen to go on in the same way.
+fn follow_up(
+    box: sandbox.Sandbox, mut mcp: sandbox.Mcp, cli: str, call: str,
+) -> (wire.Node, wire.Node) needs { std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let first = run_to_end(mut mcp, call)?
+    let started = last_call(box, cli)?
+    assert started.session is .None
+
+    let again = sandbox.json(sandbox.at(first, "follow_up")).with("task", wire.Node.text("go on"))
+    let second = run_to_end(mut mcp, again.compact())?
+    assert last_call(box, cli)? == Called { session: .Some(sandbox.text_at(first, "session")), ..started }
+    for kept in ["agent", "account", "model", "effort", "access", "cwd", "worktree"] {
+        assert sandbox.at(second, "run.$kept") == sandbox.at(first, "run.$kept")
+    }
+    // It can be followed up again.
+    assert sandbox.at(second, "follow_up") == sandbox.at(first, "follow_up")
+    (first, second)
+}
+
+test "a follow-up keeps what the run chose over the roster" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("[[account]]\nname = \"agy\"\nharness = \"agy\"\nagents = [\"opus\"]\n")?
+            box.make_repo()?
+            let cwd = "${box.work}/pkg"
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let results = follow_up(box, mut mcp, "agy", """
+                {
+                    "agent": "opus", "task": "go", "account": "agy", "model": "example-model-30b",
+                    "effort": "high", "write": true, "cwd": "$cwd"
+                }
+                """)?
+                assert sandbox.at(results.0, "follow_up") == sandbox.same("""
+                {
+                    "agent": "opus", "account": "agy", "resume": "agy-conversation", "cwd": "$cwd",
+                    "model": "example-model-30b", "effort": "high", "write": true
+                }
+                """)
+            })?
+        })?
+    }
+}
+
+test "a follow-up leaves out what the roster gives" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let results = follow_up(box, mut mcp, "claude", """
+                {"agent": "opus", "task": "go", "cwd": "${box.work}"}
+                """)?
+                assert sandbox.at(results.0, "follow_up") == sandbox.same("""
+                {"agent": "opus", "account": "claude", "resume": "claude-session", "cwd": "${box.work}"}
+                """)
+            })?
+        })?
+    }
+}
+
+test "a follow-up of a run that fell back goes to the fallback" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            sandbox.in_session(box.brigade([]).with("FAKE_LIMIT", "claude"), { mut mcp =>
+                let results = follow_up(box, mut mcp, "codex", """
+                {
+                    "agent": "opus", "task": "go", "model": "example-model-30b", "effort": "high",
+                    "write": true, "fallback": "sol", "cwd": "${box.work}"
+                }
+                """)?
+                assert sandbox.at(results.0, "run.fell_back_from.0.agent") == "\"opus\""
+                assert sandbox.at(results.1, "run.fell_back_from") == "nothing"
+                // The model was opus's.
+                assert sandbox.at(results.0, "follow_up") == sandbox.same("""
+                {
+                    "agent": "sol", "account": "codex", "resume": "codex-thread", "cwd": "${box.work}",
+                    "effort": "high", "write": true
+                }
+                """)
+            })?
+        })?
+    }
+}
+
+test "a follow-up of a worktree run goes on in its worktree" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            sandbox.in_session(box.brigade([]), { mut mcp =>
+                let results = follow_up(box, mut mcp, "claude", """
+                {"agent": "opus", "task": "go", "write": true, "worktree": true, "cwd": "${box.work}/pkg"}
+                """)?
+                let worktree = sandbox.text_at(results.0, "run.worktree.path")
+                assert sandbox.at(results.0, "follow_up") == sandbox.same("""
+                {
+                    "agent": "opus", "account": "claude", "resume": "claude-session",
+                    "cwd": "$worktree/pkg", "write": true
+                }
+                """)
+            })?
+        })?
+    }
+}
+
+/// How a run of `agent` ended, whether its result has a session in it to look at, and whether its text says how
+/// to continue it, as the result's follow-up has to as well.
+fn ended(
+    box: sandbox.Sandbox, agent: str, env: Vec<(str, str)>,
+) -> (str, bool, bool) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let id = detached(box, [agent.clone(), "go"], env)?
+    let text = box.brigade(["wait", id.clone()]).output()?.stdout.clone()
+    let result = waited(box, id)?
+    let continues = text.contains("continue it with: ")
+    assert (sandbox.at(result, "follow_up") != "nothing") == continues
+    (sandbox.text_at(result, "status"), sandbox.at(result, "run.harness_session").starts_with("{"), continues)
+}
+
+test "a result has a follow-up when the text says how to continue" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.user_roster("""
+            [[harness]]
+            name = "parrot"
+            program = "echo"
+            args = ["{model}"]
+            output = { format = "text" }
+
+            [[account]]
+            name = "parrot"
+            harness = "parrot"
+
+            [[account.agent]]
+            name = "parrot"
+            model = "example-model-30b"
+            description = "Reports no session"
+            """)?
+            assert ended(box, "opus", [])? == ("done", false, true)
+            assert ended(box, "parrot", [])? == ("done", false, false)
+            // A failed run's session is one to look at.
+            let cut_short = ended(box, "opus", [("FAKE_FIRST", "cut-short"), ("FAKE_FAIL", "disk full")])?
+            assert cut_short == ("failed", true, false)
+        })?
+    }
+}
+
+test "a result says when the whole account is limited too" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            let helium = detached(box, ["helium", "go"], [("FAKE_LIMIT", "agy")])?
+            let result = waited(box, helium)?
+            assert sandbox.at(result, "status") == "\"limited\""
+            // The limit is on a model.
+            assert sandbox.at(result, "model").starts_with("\"")
+            assert sandbox.at(result, "account_limited") == "nothing"
+            box.edit_account("agy", { mut state =>
+                state.limit = .Some(domain.Limit {
+                    since: 0, last_hit: 0, message: "out of credits", reset: .At(4_000_000_000)
+                })
+            })?
+            assert sandbox.at(waited(box, helium)?, "account_limited") == "true"
+
+            let sol = waited(box, detached(box, ["sol", "go"], [("FAKE_LIMIT", "codex")])?)?
+            assert sandbox.at(sol, "status") == "\"limited\""
+            // The limit is the account's.
+            assert sandbox.at(sol, "model") == "nothing"
+            assert sandbox.at(sol, "account_limited") == "nothing"
+        })?
+    }
+}
+
+test "a result says when its worktree started without uncommitted changes" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            let run = box.brigade(["run", "opus", "--write", "--worktree", "--json", "go"])
+            assert sandbox.at(run.json()?, "run.worktree.left_out_uncommitted") == "nothing"
+            std.sys.write_text("${box.work}/pkg/inner.txt", "v2 in progress\n")?
+            assert sandbox.at(run.json()?, "run.worktree.left_out_uncommitted") == "true"
+        })?
+    }
+}

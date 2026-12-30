@@ -1,0 +1,21 @@
+// What brigade remembers of an account, and limits a test puts there.
+namespace sandbox
+
+fn Sandbox.account_file(s: Sandbox, account: str) -> str { "${s.state()}/accounts/$account.json" }
+
+/// The stored state of `account`, which brigade has to have written.
+pub fn Sandbox.account(s: Sandbox, account: str) -> domain.AccountState needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read(s.account_file(account))?
+    stored.read_account(text) catch { e => return fail_with("$account: ${e.why}") }
+}
+
+/// Changes an account's stored state the way brigade writes it, in one step.
+pub fn Sandbox.edit_account(
+    s: Sandbox, account: str, edit: |mut domain.AccountState| -> (),
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = s.account_file(account)
+    let state = if std.sys.Fs.exists(path)? { s.account(account)? } else { domain.AccountState.new() }
+    edit(mut state)
+    std.sys.Fs.make_dir_all("${s.state()}/accounts")?
+    std.sys.write_text(path, stored.write_account(state))?
+}

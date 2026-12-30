@@ -1,0 +1,53 @@
+// What a test looks up in the JSON brigade prints.
+namespace sandbox
+
+pub fn json(text: str) -> wire.Node {
+    wire.parse_json(std.bytes.of_str(text)) catch { e => fail_with("not JSON (${e.why}): $text") }
+}
+
+/// The value under `path`, its keys and places in lists with dots between them, as JSON on one line with its
+/// keys in order. It's `nothing` when there's no such key, which `null` isn't.
+pub fn at(node: wire.Node, path: str) -> str {
+    let found: view wire.Node = node
+    for key in path.split(".") {
+        if key == "" { continue }
+        let .Some(inner) = inside(found, key) else { return "nothing" }
+        found = inner
+    }
+    found.in_key_order().compact()
+}
+
+fn inside(node: wire.Node, key: str) -> Option<view wire.Node> {
+    if node.value is .List { items } { return items.get_view((try std.num.parse_u64(key)).ok() ?? std.u64.MAX) }
+    node.get(key)
+}
+
+/// JSON a test writes out, as `at` gives it.
+pub fn same(text: str) -> str { at(json(text), "") }
+
+/// The text under `path`, which has to be one.
+pub fn text_at(node: wire.Node, path: str) -> str {
+    let found = at(node, path)
+    let .Text { text } = json(found).value else { return fail_with("$path isn't text: $found") }
+    text.clone()
+}
+
+/// The whole number under `path`, which has to be one.
+pub fn number_at(node: wire.Node, path: str) -> u64 {
+    let found = at(node, path)
+    let .Whole { n } = json(found).value else { return fail_with("$path isn't a whole number: $found") }
+    n
+}
+
+/// The list under `path`, which has to be one.
+pub fn list_at(node: wire.Node, path: str) -> Vec<wire.Node> {
+    let found = at(node, path)
+    let .List { items } = json(found).value else { return fail_with("$path isn't a list: $found") }
+    items.clone()
+}
+
+/// The one in `items` whose `name` is this.
+pub fn named(items: Vec<wire.Node>, name: str) -> wire.Node {
+    for item in items { if item.text_at(["name"]) == .Some(name.clone()) { return item.clone() } }
+    fail_with("no $name in ${wire.Node.list(items, { i => i.clone() }).compact()}")
+}

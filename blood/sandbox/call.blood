@@ -1,0 +1,77 @@
+// A program started in a sandbox, with nothing of the environment the tests run in but `$PATH`.
+namespace sandbox
+
+pub struct Call {
+    pub program: str,
+    pub args: Vec<str>,
+    pub cwd: str,
+    stdin: std.sys.StdinMode,
+    env: std.BTreeMap<str, str>,
+}
+
+/// `program`, to run in the sandbox's work directory.
+pub fn Sandbox.program(s: Sandbox, program: str, args: Vec<str>) -> Call needs { std.sys.Env } {
+    let env: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for (name, value) in [
+        // The zone of the fake harnesses' reset times.
+        ("TZ", "America/New_York")
+        ("GIT_CONFIG_GLOBAL", "/dev/null")
+        ("GIT_CONFIG_NOSYSTEM", "1")
+        ("GIT_AUTHOR_NAME", "t")
+        ("GIT_AUTHOR_EMAIL", "t@example.com")
+        ("GIT_COMMITTER_NAME", "t")
+        ("GIT_COMMITTER_EMAIL", "t@example.com")
+        ("PATH", "${s.root}/bin:${std.sys.Env.var("PATH") ?? ""}")
+        ("HOME", s.root.clone())
+        ("XDG_CONFIG_HOME", "${s.root}/config")
+        ("XDG_STATE_HOME", "${s.root}/state")
+        ("FAKE_LOG", "${s.root}/calls")
+        ("FAKE_FIXTURES", "${s.repo}/tests/fixtures")
+    ] { env.insert(name.clone(), value.clone()) }
+    Call { program: program.clone(), args: args.clone(), cwd: s.work.clone(), stdin: .Null, env }
+}
+
+/// brigade, as a user would start it.
+pub fn Sandbox.brigade(s: Sandbox, args: Vec<str>) -> Call needs { std.sys.Env } { s.program(brigade_binary(), args) }
+
+/// The call with `name` set to `value` too.
+pub fn Call.with(move call: Call, name: str, value: str) -> Call {
+    call.env.insert(name.clone(), value.clone())
+    call
+}
+
+/// The call with each of `env` set too.
+pub fn Call.with_all(move call: Call, env: Vec<(str, str)>) -> Call {
+    for (name, value) in env { call.env.insert(name.clone(), value.clone()) }
+    call
+}
+
+pub fn Call.in_dir(move call: Call, dir: str) -> Call {
+    call.cwd = dir.clone()
+    call
+}
+
+fn Call.command(call: Call) -> std.sys.Command {
+    let command = std.sys.command(call.program)
+    command.args = call.args.clone()
+    command.cwd = call.cwd.clone()
+    let env: Vec<str> = []
+    for (name, value) in call.env.entries_cloned() { env.push("$name=$value") }
+    command.env = .Some(env)
+    command
+}
+
+/// What comes of it, once it's done.
+pub fn Call.output(call: Call) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    std.sys.Process.run_status(call.command())?
+}
+
+/// What it prints, when it has to work.
+pub fn Call.prints(call: Call) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    let ran = call.output()?
+    if ran.status is .Code { code: 0 } { return ran.stdout.clone() }
+    fail_with("${call.program} ${call.args}: ${ran.status}, ${ran.stderr}")
+}
+
+/// The JSON it prints, when it has to work.
+pub fn Call.json(call: Call) -> wire.Node needs { std.sys.Process } fails { std.sys.IoError } { json(call.prints()?) }

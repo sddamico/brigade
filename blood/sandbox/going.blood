@@ -1,0 +1,90 @@
+// A program a test does something to while it's going.
+namespace sandbox
+
+/// How long something that should happen gets, on however slow a machine. Only a test that fails waits this
+/// long.
+pub const SOON_SECS: u64 = 60
+
+const NS: u64 = 1_000_000_000
+
+/// Whether `is_so` holds before long.
+pub fn eventually(is_so: || -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
+    let deadline = std.sys.Clock.now() + SOON_SECS * NS
+    loop {
+        if is_so()? { return true }
+        if std.sys.Clock.now() >= deadline { return false }
+        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+    }
+}
+
+pub linear struct Going {
+    priv child: std.sys.IoChild,
+    /// What it printed that nobody has asked for yet.
+    priv unread: std.bytes.Bytes,
+}
+
+/// Starts the call and does `check` while it's going. What's left of it at the end is killed.
+pub fn Call.while_going<R>(
+    call: Call, check: |mut Going| -> R fails E,
+) -> R needs { std.sys.Process } fails { std.sys.IoError, E } {
+    let going = call.start()?
+    defer Going.stop(move going)
+    check(mut going)?
+}
+
+fn Call.start(call: Call) -> Going needs { std.sys.Process } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(call.command(), std.sys.SpawnOptions {
+        stdin: call.stdin
+        stdout: .Capture
+        stderr: .Capture
+        own_group: false
+        reset_sigpipe: true
+    })?
+    Going { child: move child, unread: std.bytes.Bytes.new() }
+}
+
+fn Going.stop(move going: Going) needs { std.sys.Process } {
+    let Going { child, .. } = move going
+    std.sys.IoChild.abort(move child)
+}
+
+pub fn Going.pid(going: Going) -> i32 { going.child.pid().to_i32() }
+
+/// Whether it's still going.
+pub fn Going.is_going(mut going: Going) -> bool fails { std.sys.IoError } { going.child.try_wait()? is .None }
+
+/// What came of it, once it's done, which has to be soon.
+pub fn Going.output(mut going: Going) -> std.sys.Output fails { std.sys.IoError } {
+    let .Some(status) = going.child.wait_within(SOON_SECS * NS)? else { assert false }
+    let out = std.bytes.Bytes.new()
+    while going.child.read_stdout_some(mut out)? > 0 {}
+    let err = std.bytes.Bytes.new()
+    while going.child.read_stderr_some(mut err)? > 0 {}
+    std.sys.Output { status, stdout: std.text.from_utf8_lossy(out.view_of()), stderr: std.text.from_utf8_lossy(err.view_of()) }
+}
+
+pub fn Going.write(mut going: Going, text: str) fails { std.sys.IoError } {
+    going.child.write_all(std.bytes.of_str(text))?
+}
+
+/// Closes its stdin, as whoever started it does when they're done.
+pub fn Going.close_stdin(mut going: Going) needs { std.sys.Process } { going.child.close_stdin() }
+
+/// The next line it prints, if that's before the clock reads `deadline`.
+fn Going.line_until(mut going: Going, deadline: u64) -> Option<str> needs { std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        let unread = std.text.from_utf8_lossy(going.unread.view_of())
+        if (try unread.find("\n")).ok() is .Some(end) {
+            going.unread.clear()
+            going.unread.push_str(unread[end + 1..unread.len()])
+            return .Some(unread[0..end].clone())
+        }
+        let left = deadline.saturating_sub(std.sys.Clock.now())
+        if left == 0 { return .None }
+        let read = going.child.read_stdout_within(mut going.unread, left) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => return .None
+            _ => ?
+        }
+        if read == 0 { return .None }
+    }
+}

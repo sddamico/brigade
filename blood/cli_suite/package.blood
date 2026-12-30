@@ -1,0 +1,11 @@
+Package {
+    name: "cli_suite"
+    deps: [
+        Dep { name: "domain", caps: [] }
+        Dep { name: "sandbox", caps: [.Clock, .Env, .Fs, .Process], allow_ffi: true }
+        Dep { name: "stored", caps: [] }
+        Dep { name: "wire", caps: [] }
+    ]
+    caps: [.Clock, .Env, .Fs, .Process]
+    ffi: Ffi {}
+}

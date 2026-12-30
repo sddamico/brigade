@@ -1,0 +1,65 @@
+// Where the suites run brigade: a directory of its own, with fakes in place of the harnesses' CLIs, and what
+// reads what came of it.
+namespace sandbox
+
+/// What a test does to the machine.
+pub bundle Machine = {
+    std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.ProcSys, std.sys.Process
+}
+
+/// The machine as it is.
+pub layer OnMachine = { std.os.Libc, std.sys.FsSys, std.sys.Host, std.sys.ProcSys }
+
+pub struct Sandbox {
+    pub root: str,
+    /// Where brigade is started, and a run works unless it's told otherwise.
+    pub work: str,
+    /// The checkout the suites are in.
+    repo: str,
+}
+
+/// Does `check` in a sandbox of its own.
+pub fn in_sandbox<R>(check: Sandbox -> R fails E) -> R needs { Machine } fails { std.os.Errno, std.sys.IoError, E } {
+    let dir = std.r#test.TempDir.with_prefix("brigade")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = dir.path()
+    // `blood test` runs in blood/.
+    let repo = std.path.parent(std.sys.cwd()?) catch { _ => assert false }
+    std.sys.Fs.make_dir_all("$root/bin")?
+    std.sys.Fs.make_dir_all("$root/work")?
+    // Linked, since a fake written per sandbox could still be open for writing in a process another test
+    // forks, and then wouldn't run.
+    for name in ["claude", "codex", "agy", "muse-code"] {
+        std.os.symlink("$repo/tests/fixtures/fake-cli.sh", "$root/bin/$name")?
+    }
+    check(Sandbox { root: root.clone(), work: "$root/work", repo })?
+}
+
+/// The binary the suites judge.
+fn brigade_binary() -> str needs { std.sys.Env } {
+    let .Some(path) = std.sys.Env.var("BRIGADE_BINARY") else {
+        assert false
+    }
+    path
+}
+
+pub fn Sandbox.state(s: Sandbox) -> str { "${s.root}/state/brigade" }
+
+pub fn Sandbox.run_dir(s: Sandbox, run: str) -> str { "${s.state()}/runs/$run" }
+
+/// Has brigade read `text` as the user's roster.
+pub fn Sandbox.user_roster(s: Sandbox, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("${s.root}/config/brigade")?
+    std.sys.write_text("${s.root}/config/brigade/roster.toml", text)?
+}
+
+/// What the fake `cli` noted of its last run in `file`.
+pub fn Sandbox.call_file(s: Sandbox, cli: str, file: str) -> str needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    std.sys.Fs.read_text("${s.root}/calls/$cli/$file")?
+}
+
+/// The arguments `cli` was last run with.
+pub fn Sandbox.args(s: Sandbox, cli: str) -> Vec<str> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+    let args = s.call_file(cli, "args")?.split("\n--\n")
+    args.filter { arg => arg != "" }
+}

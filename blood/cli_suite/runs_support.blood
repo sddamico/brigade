@@ -1,0 +1,109 @@
+// What several of the suite's files do with runs, accounts and agents.
+namespace cli_suite
+
+/// `first` and then `more`.
+fn joined(first: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let all = first.clone()
+    for arg in more { all.push(arg.clone()) }
+    all
+}
+
+/// Starts `brigade run --detach` with `args` and these variables set, and gives the run, as `--json` has it.
+fn detach(
+    box: sandbox.Sandbox, args: Vec<str>, env: Vec<(str, str)>,
+) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let ran = box.brigade(joined(["run", "--detach", "--json"], args)).with_all(env).json()?
+    sandbox.json(sandbox.at(ran, "run"))
+}
+
+/// The id of the run `detach` starts.
+fn detached(
+    box: sandbox.Sandbox, args: Vec<str>, env: Vec<(str, str)>,
+) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    sandbox.text_at(detach(box, args, env)?, "id")
+}
+
+/// What `brigade wait --json` gives for a run, however it ended.
+fn waited(box: sandbox.Sandbox, run: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    sandbox.json(box.brigade(["wait", run.clone(), "--json"]).output()?.stdout)
+}
+
+/// The run's view once `is_ready` holds for it.
+fn view_once(
+    box: sandbox.Sandbox, run: str, is_ready: wire.Node -> bool,
+) -> wire.Node needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let view = sandbox.json("null")
+    let look = box.brigade(["wait", run.clone(), "--json", "--timeout", "0"])
+    let was_ready = sandbox.eventually({ =>
+        view = sandbox.json(look.output()?.stdout)
+        is_ready(view)
+    })?
+    if !was_ready { return sandbox.fail_with(view.compact()) }
+    view
+}
+
+/// `brigade run` with `args` while the account of `cli` is at its limit, which has to end the run as limited.
+fn hit_limit(
+    box: sandbox.Sandbox, cli: str, args: Vec<str>, env: Vec<(str, str)>,
+) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let ran = box.brigade(joined(["run"], args)).with("FAKE_LIMIT", cli).with_all(env).output()?
+    if !(ran.status is .Code { code: 4 }) { return sandbox.fail_with("${ran.status}, ${ran.stderr}") }
+    ran
+}
+
+/// `name` as `agents --json` has it.
+fn agent_json(box: sandbox.Sandbox, name: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    sandbox.named(sandbox.list_at(box.brigade(["agents", "--json"]).json()?, "agents"), name)
+}
+
+/// The account `name` as `capacity --json` has it.
+fn account_json(box: sandbox.Sandbox, name: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    sandbox.named(sandbox.list_at(box.brigade(["capacity", "--json"]).json()?, "accounts"), name)
+}
+
+/// An account's state as this version stores it, but with a limit missing most of its fields.
+fn unparseable_state() -> str {
+    sandbox.json(stored.write_account(domain.AccountState.new())).with("limit", sandbox.json("{\"since\": 1}")).compact()
+}
+
+const MUSE_ROSTER: str = """
+[[harness]]
+name = "muse"
+product = "Muse Code"
+program = "muse-code"
+args = ["exec", "--json", "--model", "{model}"]
+efforts = ["low", "high"]
+effort_args = ["--effort", "{effort}"]
+read_only_args = ["--read-only"]
+write_args = ["--yolo"]
+resume_args = ["--resume", "{session}"]
+
+[harness.output]
+format = "json"
+reply = "/result"
+session = "/session_id"
+error = "/error"
+limit_signs = ["usage limit"]
+
+[harness.host]
+agents_dir = "~/.muse/agents"
+file = "{name}.md"
+template = '''
+---
+# {marker}
+name: {name}
+description: {description}
+---
+
+{instructions}
+'''
+
+[[account]]
+name = "muse"
+harness = "muse"
+
+[[account.agent]]
+name = "muse"
+model = "muse-2"
+description = "Muse 2"
+"""

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Runs the CLI suite in blood/cli_suite/ against the binary BRIGADE_BINARY names, or the port as it stands.
+# Usage: scripts/blood-suite [argument for `blood test`, such as cli_suite/limits_tests.blood]...
+set -euo pipefail
+cd "$(dirname "$0")/../blood"
+
+blood pkg fetch
+if [ -z "${BRIGADE_BINARY:-}" ]; then
+  built=$(mktemp -d)
+  trap 'rm -r "$built"' EXIT
+  blood build brigade.main -o "$built/brigade"
+  export BRIGADE_BINARY=$built/brigade
+fi
+# Without this, tests that take over a second go one at a time.
+BLOOD_TEST_COHORT=1 blood test "${@:-cli_suite}"
