@@ -1,6 +1,6 @@
 # brigade
 
-A Rust CLI, skill and MCP server for tagging named agents from Claude Code, Codex, Antigravity or your own configured harnesses and having them run in their own CLI on their own model. Ask for "a sol subagent" from Claude Code and you get Sol running in Codex; ask for "a team of three opus subagents" from Codex and you get three Claude Opus runs in Claude Code. It assumes models run best in their native harness. It tracks each account's usage against its limits so you get the most out of your subscriptions, and moves a run to a fallback agent when a limit gets hit. You can add your local inference setup to the brigade too, and the agent scheduling work will use it alongside your cloud subscriptions.
+A CLI, skill and MCP server for tagging named agents from Claude Code, Codex, Antigravity or your own configured harnesses and having them run in their own CLI on their own model. Ask for "a sol subagent" from Claude Code and you get Sol running in Codex; ask for "a team of three opus subagents" from Codex and you get three Claude Opus runs in Claude Code. It assumes models run best in their native harness. It tracks each account's usage against its limits so you get the most out of your subscriptions, and moves a run to a fallback agent when a limit gets hit. You can add your local inference setup to the brigade too, and the agent scheduling work will use it alongside your cloud subscriptions.
 
 The same roster of agents works from every configured harness. By default it assumes three accounts:
 
@@ -34,13 +34,13 @@ Runs are read-only unless started with `--write`, or, from a harness, asked to m
 
 ## Install
 
-Install the CLI with mise. It's a prebuilt binary for Linux and macOS on x86_64 and arm64:
+Install the CLI with mise. It's a prebuilt binary for Linux and for macOS 15 or later, on x86_64 and arm64:
 
 ```sh
 mise use -g github:sddamico/brigade
 ```
 
-Or download it from [the releases](https://github.com/sddamico/brigade/releases), or `cargo install --git https://github.com/sddamico/brigade --tag v<version>`.
+Or download it from [the releases](https://github.com/sddamico/brigade/releases). After an upgrade, restart the sessions you have open, so they start the new version's MCP server.
 
 The plugin:
 
@@ -212,7 +212,18 @@ scripts/blood-suite harness     # brigade against the real CLIs
 scripts/generate                # rewrite plugin/ after changing roster.toml, the forwarders or a skill's template
 ```
 
-brigade is written in [Blood](https://github.com/anomalyco/blood), in `blood/`; `mise install` gets the compiler. `src/` and `crates/` are the Rust it was rewritten from.
+brigade is written in [Blood](https://github.com/anomalyco/blood), in `blood/`; `mise install` gets the compiler. `src/` and `crates/` are the Rust it was rewritten from, which releases up to 0.23.1 were built from. The two compared on an x86_64 Linux desktop, with 460 past runs on disk. Times and the commands' memory are medians:
+
+| | Rust 0.23.1 | Blood |
+|---|---|---|
+| Binary | 4.4 MB | 2.8 MB |
+| `brigade agents --json` | 27 ms, 22 MB | 4.4 ms, 2.9 MB |
+| `brigade capacity --json` | 51 ms, 22 MB | 5.2 ms, 2.9 MB |
+| `brigade runs --json` | 23 ms, 22 MB | 13 ms, 5.3 MB |
+| Time added to a run | 740 ms | 100 ms |
+| MCP server's memory after 1,000 calls | 118 MB | 3.4 MB |
+
+Much of the speedup comes from work the rewrite stopped doing, such as reading every finished run to count the ones still going, and from noticing sooner that a run has ended.
 
 The harness suite needs Claude Code, Codex and agy on `PATH`. The CLIs talk to a mock model server from a temporary home, so the tests take no login and spend no quota. They run daily on GitHub against the newest version of each. `scripts/blood-suite harness --tag signed_in` checks that your own accounts' usage and agy's model list can be read.
 
