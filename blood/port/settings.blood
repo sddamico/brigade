@@ -2,7 +2,7 @@
 namespace port
 
 /// The version of brigade this is.
-pub const VERSION: str = "0.23.0"
+pub const VERSION: str = "0.23.1"
 
 /// Runs started by a brigade worker are one level deeper than their parent. Past this depth brigade
 /// refuses, so a team can't fan out without bound.
