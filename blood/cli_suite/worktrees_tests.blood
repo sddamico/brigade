@@ -984,15 +984,6 @@ fn start_listed_run(
     run
 }
 
-fn listed_run_row(
-    box: sandbox.Sandbox, id: str,
-) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    for row in run_rows(box)? {
-        if sandbox.at(row, "id") == "\"$id\"" { return row.clone() }
-    }
-    sandbox.fail_with("no run $id")
-}
-
 test "a listing says where a run in a worktree was started" {
     provide { sandbox.OnMachine } {
         sandbox.in_sandbox({ box =>
@@ -1001,26 +992,26 @@ test "a listing says where a run in a worktree was started" {
             let from = "$work/pkg"
 
             let first = started_worktree(start_listed_run(box, from, ["--write", "--worktree"])?)
-            let row = listed_run_row(box, first.id)?
+            let row = run_row(box, first.id)?
             assert sandbox.at(row, "cwd") == "\"${first.path}/pkg\""
             assert sandbox.at(row, "started_in") == "\"$from\""
 
             let plain_id = sandbox.text_at(start_listed_run(box, from, [])?, "id")
-            let plain = listed_run_row(box, plain_id)?
+            let plain = run_row(box, plain_id)?
             assert sandbox.at(plain, "started_in") == sandbox.at(plain, "cwd")
 
             // A follow-up in the worktree, and a run that gets a worktree of its own from there.
             let second_run = start_listed_run(box, first.path, ["--write", "--resume", "agy-session"])?
-            let second = listed_run_row(box, sandbox.text_at(second_run, "id"))?
+            let second = run_row(box, sandbox.text_at(second_run, "id"))?
             assert sandbox.at(second, "cwd") == "\"${first.path}\""
             assert sandbox.at(second, "started_in") == "\"$from\""
             let nested_run = start_listed_run(box, "${first.path}/pkg", ["--write", "--worktree"])?
-            assert sandbox.at(listed_run_row(box, sandbox.text_at(nested_run, "id"))?, "started_in") == "\"$from\""
+            assert sandbox.at(run_row(box, sandbox.text_at(nested_run, "id"))?, "started_in") == "\"$from\""
 
             // The first run's record isn't the only one that says.
             std.sys.Fs.remove_tree(box.run_dir(first.id))?
             let after_rm_id = sandbox.text_at(start_listed_run(box, first.path, ["--write"])?, "id")
-            assert sandbox.at(listed_run_row(box, after_rm_id)?, "started_in") == "\"$from\""
+            assert sandbox.at(run_row(box, after_rm_id)?, "started_in") == "\"$from\""
 
             // A worktree whose runs an older brigade recorded doesn't say, so neither does a run in it.
             let runs_dir = "${box.state()}/runs"
@@ -1031,7 +1022,7 @@ test "a listing says where a run in a worktree was started" {
                 std.sys.write_text(file, without_key(record, "started_in").compact())?
             }
             let unknown_id = sandbox.text_at(start_listed_run(box, first.path, ["--write"])?, "id")
-            assert sandbox.at(listed_run_row(box, unknown_id)?, "started_in") == "nothing"
+            assert sandbox.at(run_row(box, unknown_id)?, "started_in") == "nothing"
         })?
     }
 }

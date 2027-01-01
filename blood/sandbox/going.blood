@@ -9,19 +9,16 @@ const NS: u64 = 1_000_000_000
 
 /// Whether `is_so` holds before long.
 pub fn eventually(is_so: || -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
-    let deadline = std.sys.Clock.now() + SOON_SECS * NS
-    loop {
-        if is_so()? { return true }
-        if std.sys.Clock.now() >= deadline { return false }
-        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
-    }
+    std.test.wait_until(std.time.seconds(SOON_SECS.to_i64()), LOOK_AGAIN, is_so)?
 }
+
+const LOOK_AGAIN: std.time.Duration = std.time.Duration { ns: 50_000_000 }
 
 /// Whether `is_so` holds now and for the next third of a second, which gives what shouldn't happen time to.
 pub fn stays(is_so: || -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
     for _ in 0..6 {
         if !is_so()? { return false }
-        std.sys.Clock.sleep(std.time.Duration { ns: 50_000_000 })
+        std.sys.Clock.sleep(LOOK_AGAIN)
     }
     is_so()?
 }

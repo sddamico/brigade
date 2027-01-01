@@ -10,17 +10,13 @@ fn roster_with_user(user_toml: str) -> domain.Roster {
 }
 
 fn host_files(all: Vec<port.HostFiles>, name: str) -> Vec<port.InstalledFile> {
-    for each in all {
-        if each.host.name() == name { return each.files.clone() }
-    }
-    assert false
+    let .Some(found) = all.find({ each => each.host.name() == name }) else { assert false }
+    found.files.clone()
 }
 
 fn file_named(files: Vec<port.InstalledFile>, name: str) -> str {
-    for each in files {
-        if each.file == name { return each.contents.clone() }
-    }
-    assert false
+    let .Some(found) = files.find({ each => each.file == name }) else { assert false }
+    found.contents.clone()
 }
 
 test "installed_forwarders gives built-in hosts only the user's own agents" {

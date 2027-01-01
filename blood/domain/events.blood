@@ -89,7 +89,7 @@ pub fn EventLog.page(
         .Some(age) => now.saturating_sub(age)
         .None => 0
     }
-    let truncated = !log.events.is_empty() && log.events[0].id > cursor.saturating_add(1)
+    let truncated = log.events.view_of().first() is .Some(event) && event.id > cursor.saturating_add(1)
     let has_more = false
     let events: Vec<Event> = []
     for event in log.events {
@@ -104,7 +104,7 @@ pub fn EventLog.page(
         }
     }
     let next = std.num.max(log.newest, cursor)
-    if has_more && !events.is_empty() { next = events[events.len() - 1].id }
+    if has_more && events.view_of().last() is .Some(event) { next = event.id }
     EventPage { events, next, truncated, has_more }
 }
 

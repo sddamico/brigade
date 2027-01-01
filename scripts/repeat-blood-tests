@@ -14,6 +14,8 @@ if [ -z "${BRIGADE_BINARY:-}" ]; then
   blood build brigade.main -o "$logs/brigade"
   export BRIGADE_BINARY=$logs/brigade
 fi
+# Two runs that start together on a machine with no cache can both try to make it, and one fails.
+blood test backend cli_suite --list > "$logs/list"
 
 failed=0
 for round in $(seq "$rounds"); do

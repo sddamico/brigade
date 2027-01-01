@@ -68,10 +68,11 @@ fn account_json(box: sandbox.Sandbox, name: str) -> wire.Node needs { std.sys.En
 
 /// The account `name` in what `capacity --json` printed.
 fn account_in(report: wire.Node, name: str) -> wire.Node {
-    for account in sandbox.list_at(report, "accounts") {
-        if sandbox.at(account, "account") == "\"$name\"" { return account.clone() }
+    let accounts = sandbox.list_at(report, "accounts")
+    let .Some(account) = accounts.find({ account => sandbox.at(account, "account") == "\"$name\"" }) else {
+        return sandbox.fail_with("no $name in ${report.compact()}")
     }
-    sandbox.fail_with("no $name in ${report.compact()}")
+    account.clone()
 }
 
 /// An account's state as this version stores it, but with a limit missing most of its fields.
@@ -126,11 +127,18 @@ fn run_rows(box: sandbox.Sandbox) -> Vec<wire.Node> needs { std.sys.Env, std.sys
     sandbox.list_at(box.brigade(["runs", "--json"]).json()?, "")
 }
 
+/// The run as `runs --json` lists it.
+fn run_row(box: sandbox.Sandbox, run: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let rows = run_rows(box)?
+    let .Some(row) = rows.find({ row => sandbox.at(row, "id") == "\"$run\"" }) else {
+        return sandbox.fail_with("no run $run among ${rows.len()}")
+    }
+    row.clone()
+}
+
 /// The state `runs --json` gives the run.
 fn run_state(box: sandbox.Sandbox, run: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
-    let rows = run_rows(box)?
-    for row in rows { if sandbox.at(row, "id") == "\"$run\"" { return sandbox.text_at(row, "state") } }
-    sandbox.fail_with("no run $run among ${rows.len()}")
+    sandbox.text_at(run_row(box, run)?, "state")
 }
 
 /// The keys of a JSON table, in order.

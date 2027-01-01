@@ -486,8 +486,5 @@ fn fill(at: str, template: str, values: Vec<(str, str)>) -> str fails { Generate
 }
 
 fn lookup_value(values: Vec<(str, str)>, name: str) -> Option<str> {
-    for (known, value) in values {
-        if known == name { return .Some(value.clone()) }
-    }
-    .None
+    values.find({ pair => pair.0 == name }).map({ move pair => pair.1.clone() })
 }

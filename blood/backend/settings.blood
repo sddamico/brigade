@@ -170,5 +170,5 @@ fn in_codex_linux_sandbox() -> bool needs { std.sys.Fs } {
 /// Whether a process's command line, as `/proc` gives it, is the sandbox's.
 fn is_codex_sandbox(cmdline: [u8]) -> bool {
     let program = std.text.from_utf8_lossy(cmdline).split("\0")[0].split("/")
-    program[program.len() - 1] == "codex-linux-sandbox"
+    program.view_of().last() is .Some(name) && name == "codex-linux-sandbox"
 }

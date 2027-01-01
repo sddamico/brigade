@@ -32,12 +32,7 @@ fn finish(pid: i32) needs { std.sys.ProcSys } {
 fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
 
 fn wait_until_gone(pid: i32) -> bool needs { std.sys.Clock, std.sys.ProcSys } {
-    let from = std.sys.Clock.now()
-    while is_alive(pid) {
-        if std.sys.Clock.now() - from > 10 * SECOND { return false }
-        pause(20)
-    }
-    true
+    std.test.wait_until(std.time.seconds(10), std.time.millis(20), { => !is_alive(pid) })
 }
 
 fn earlier(than: std.time.Timestamp, secs: i64) -> std.time.Timestamp {
