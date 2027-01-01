@@ -790,6 +790,33 @@ test "a failed worktree leaves no branch behind" {
     }
 }
 
+test "a run whose worker dies as it commits the agent's work keeps its reply and the work" {
+    provide { sandbox.OnMachine } {
+        sandbox.in_sandbox({ box =>
+            box.make_repo()?
+            // git runs the hook, and the worker runs git. Whoever commits next is let be.
+            box.stand_in("deadly-hook", """
+            [ -e "$$HOME/killed" ] && exit 0
+            touch "$$HOME/killed"
+            kill -9 "$$(ps -o ppid= -p "$$PPID" | tr -d ' ')"
+            exit 1
+            """)?
+            std.sys.Fs.make_dir_all("${box.work}/.git/hooks")?
+            std.os.symlink("${box.root}/bin/deadly-hook", "${box.work}/.git/hooks/pre-commit")?
+
+            let ran = box.brigade(["run", "sol", "--write", "--worktree", "--json", "go"])
+                .with("FAKE_WRITE", "made.txt").output()?
+            assert std.sys.Fs.exists("${box.root}/killed")?
+            let view = sandbox.json(ran.stdout)
+            assert sandbox.at(view, "status") == "\"done\""
+            assert sandbox.text_at(view, "message") == "codex reply"
+            let wt = run_worktree_json(view)
+            assert box.git(["show", "--format=", "--name-only", wt.branch.clone()])?.trim() == "made.txt"
+            assert box.brigade(["wait", wt.id.clone()]).prints()?.contains("[brigade] its changes are committed as ")
+        })?
+    }
+}
+
 test "a worktree whose directory moved is still the run's" {
     provide { sandbox.OnMachine } {
         sandbox.in_sandbox({ box =>

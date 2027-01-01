@@ -215,6 +215,24 @@ pub fn RunDir.pid(dir: RunDir, name: str) -> Option<i32> needs { std.sys.Fs } fa
     read_stored(dir.file(name), { text => try stored.read_pid(text) })?
 }
 
+/// Ends the run with `outcome`, which its worktree is finished by first. That can take as long as the
+/// user's git hooks do, so the outcome is noted before it, for a reaper to go on from if this process dies.
+pub fn RunDir.end(
+    dir: RunDir, run: domain.Run, outcome: domain.Outcome, mut warnings: Vec<port.Warning>,
+) needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { FileFault } {
+    if run.owned_worktree() is .Some(_) {
+        // One that can't be noted is only lost if this process dies too.
+        let _ = (try write_atomic(dir.file("ending.json"), stored.write_outcome(outcome))).is_ok()
+        dir.finish_worktree(run, outcome, mut warnings)
+    }
+    dir.write_outcome(outcome, mut warnings)?
+}
+
+/// The outcome the run's worker was ending it with, if it got that far.
+pub fn RunDir.ending(dir: RunDir) -> Option<domain.Outcome> needs { std.sys.Fs } {
+    (try read_stored(dir.file("ending.json"), { text => try stored.read_outcome(text) })).ok() ?? .None
+}
+
 /// Records the run's outcome, and then logs it as an event.
 pub fn RunDir.write_outcome(
     dir: RunDir, outcome: domain.Outcome, mut warnings: Vec<port.Warning>,
@@ -240,11 +258,20 @@ pub fn RunDir.outcome(dir: RunDir) -> Option<domain.Outcome> needs { std.sys.Fs 
     }
 }
 
-/// Commits or tidies the run's worktree, if it owns one, and records what became of it.
+/// Commits the run's worktree if the run is done, or else tidies it, if it owns one, and records what
+/// became of it.
 pub fn RunDir.finish_worktree(
-    dir: RunDir, run: domain.Run, finish: Finish, mut warnings: Vec<port.Warning>,
+    dir: RunDir, run: domain.Run, outcome: domain.Outcome, mut warnings: Vec<port.Warning>,
 ) needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let .Some(worktree) = run.owned_worktree() else { return }
+    let finish: Finish = match outcome {
+        .Done => {
+            let on = run.route()
+            let task = (try dir.task()).ok() ?? ""
+            .Commit { message: commit_message(task, run.id, on.agent, on.account) }
+        }
+        .Failed(_) | .Limited(_) | .Cancelled(_) => .Tidy
+    }
     let report = stored.write_worktree_report(finish_worktree(worktree, finish, dir.began()))
     write_atomic(dir.file("worktree.json"), report) catch {
         FileFault { why } => warnings.push(.WorktreeUnrecorded(why))
@@ -426,10 +453,11 @@ pub fn RunDir.cancel(
     }
 }
 
-/// For a run whose worker died without recording an outcome: stops the processes the harness had
-/// started that are still running (an agent's commands run in sessions of their own, so they outlive
-/// the harness), tidies its worktree unless the worker had, and records the run as failed. Returns the
-/// run's outcome, which is the worker's if it wrote one after all.
+/// For a run whose worker died without recording an outcome: finishes its worktree unless the worker had,
+/// and records the outcome the worker was ending it with. One that hadn't got that far has failed, and
+/// the processes its harness had started that are still running are stopped first (an agent's commands run
+/// in sessions of their own, so they outlive the harness). Returns the run's outcome, which is the
+/// worker's if it wrote one after all.
 pub fn RunDir.reap_lost(
     dir: RunDir, mut warnings: Vec<port.Warning>,
 ) -> domain.Outcome needs { Machine } fails { FileFault } {
@@ -441,12 +469,18 @@ pub fn RunDir.reap_lost(
     defer FileLock.release(move reaping)
     // Another reaper got here first, and finished the worktree.
     if dir.outcome() is .Some(outcome) { return outcome }
-    let left = dir.stop_left(mut warnings)
-    if (try dir.run()).ok() is .Some(run) {
-        if (try dir.worktree_report()).ok() is .Some(.None) { dir.finish_worktree(run, .Tidy, mut warnings) }
+    let outcome: domain.Outcome = match dir.ending() {
+        // What its harness left running is there on purpose.
+        .Some(ending) => ending
+        .None => {
+            let left = dir.stop_left(mut warnings)
+            let never_started = (try dir.pid("pid")).ok() is .Some(.None)
+            .Failed(if never_started { .NeverStarted } else { .WorkerDied(left) })
+        }
     }
-    let never_started = (try dir.pid("pid")).ok() is .Some(.None)
-    let outcome: domain.Outcome = .Failed(if never_started { .NeverStarted } else { .WorkerDied(left) })
+    if (try dir.run()).ok() is .Some(run) {
+        if (try dir.worktree_report()).ok() is .Some(.None) { dir.finish_worktree(run, outcome, mut warnings) }
+    }
     dir.write_outcome(outcome, mut warnings)?
     outcome
 }

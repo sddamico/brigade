@@ -59,24 +59,12 @@ pub fn execute_run(
 
 pub fn Worker.execute(mut w: Worker, run: domain.Run) needs { Machine, std.sys.Signals, WorkerLog } {
     let going = run.clone()
-    let task = ""
     let outcome: domain.Outcome = match try w.dir.task() {
-        .Ok(text) => {
-            task = text
-            w.attempts(mut going, task)
-        }
+        .Ok(task) => w.attempts(mut going, task)
         .Err(error) => .Failed(error)
     }
-    let finish: Finish = match outcome {
-        .Done => {
-            let on = going.route()
-            .Commit { message: commit_message(task, going.id, on.agent, on.account) }
-        }
-        .Failed(_) | .Limited(_) | .Cancelled(_) => .Tidy
-    }
     let warnings: Vec<port.Warning> = []
-    w.dir.finish_worktree(going, finish, mut warnings)
-    let recorded = try w.dir.write_outcome(outcome, mut warnings)
+    let recorded = try w.dir.end(going, outcome, mut warnings)
     note_all(warnings)
     if recorded is .Err(fault) { WorkerLog.note("couldn't record the run's outcome: ${fault.why}") }
 }

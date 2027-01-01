@@ -13,6 +13,8 @@ pub enum Scenario {
     Mind,
     /// Whoever finds a run whose worker was killed.
     Reap,
+    /// Whoever finds a run whose worker was killed as it committed the agent's work.
+    Finish,
     /// A prune of two runs that finished: one changed nothing, one did.
     Prune,
 }
@@ -23,7 +25,7 @@ pub fn Scenario.process(s: Scenario) -> str {
         .Start => "run"
         .Work => "__exec"
         .Mind => "__mind"
-        .Reap => "wait"
+        .Reap | .Finish => "wait"
         .Prune => "runs"
     }
 }
@@ -61,6 +63,21 @@ pub fn Scenario.prepare(s: Scenario, box: sandbox.Sandbox) needs { sandbox.Machi
             // The worker leads their group, or its minder does.
             sandbox.send_group(sandbox.await_pid("${box.run_dir(run)}/pid"), std.sys.SIGKILL)
         }
+        .Finish => {
+            // git runs the hook, and the worker runs git. Whoever commits next is let be.
+            box.stand_in("deadly-hook", """
+            [ -e "$$HOME/killed" ] && exit 0
+            touch "$$HOME/killed"
+            kill -9 "$$(ps -o ppid= -p "$$PPID" | tr -d ' ')"
+            exit 1
+            """)?
+            std.sys.Fs.make_dir_all("${box.work}/.git/hooks")?
+            let _ = box.program("ln", ["-s", "${box.root}/bin/deadly-hook", "${box.work}/.git/hooks/pre-commit"]).prints()?
+            let _ = started("astra", box).with("FAKE_WRITE", "new.txt").prints()?
+            assert sandbox.eventually({ => std.sys.Fs.exists("${box.root}/killed")? })?
+            await_no_worker(box)?
+            assert outcome(box, recorded_runs(box)?[0])? is .None
+        }
         .Prune => {
             for wrote in ["", "new.txt"] {
                 let run = box.brigade(["run", "--write", "--worktree", "astra", "job"])
@@ -78,7 +95,7 @@ pub fn Scenario.command(
         .Start => started("astra", box)
         .Work => started("sol", box).with("FAKE_LIMIT", "codex").with("FAKE_WRITE", "new.txt")
         .Mind => started("helium", box)
-        .Reap => box.brigade(["wait", recorded_runs(box)?[0].clone()])
+        .Reap | .Finish => box.brigade(["wait", recorded_runs(box)?[0].clone()])
         .Prune => box.brigade(["runs", "--prune"])
     }
 }

@@ -151,6 +151,26 @@ test "reaping a run keeps what its worker recorded of its worktree" {
     }
 }
 
+test "a reaper ends a run as its worker was about to" {
+    provide { OnMachine, EnvironmentOf(clean_env()) } {
+        with_state({ settings =>
+            for outcome in [
+                domain.Outcome.Done { session: .Some("s-1"), message: "the reply" }
+                said("model not found")
+                domain.Outcome.Cancelled(.User)
+            ] {
+                let run = worktree_run(settings, "${settings.home}/gone")?
+                overwrite(run, "ending.json", stored.write_outcome(outcome))?
+                assert run.state() == .Lost
+                let warnings: Vec<port.Warning> = []
+                assert run.reap_lost(mut warnings)? == outcome
+                assert run.outcome() == .Some(outcome.clone())
+                assert run.worktree_report()?.is_some()
+            }
+        })?
+    }
+}
+
 test "an outcome that can't be read is reported as that, and left as it is" {
     provide { OnMachine, EnvironmentOf(clean_env()) } {
         with_state({ settings =>

@@ -42,7 +42,10 @@ pub fn ended_as(outcome: wire.Node) -> (str, str) {
 
 /// The outcome in a run's result.json.
 pub fn outcome(box: sandbox.Sandbox, run: str) -> Option<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = "${box.run_dir(run)}/result.json"
+    outcome_in("${box.run_dir(run)}/result.json")?
+}
+
+pub fn outcome_in(file: str) -> Option<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
     if !std.sys.Fs.exists(file)? { return .None }
     .Some(ended_as(sandbox.json(std.text.from_utf8_lossy(std.sys.Fs.read(file)?))))
 }
@@ -84,7 +87,12 @@ pub fn judged(box: sandbox.Sandbox) -> Vec<str> needs { sandbox.Machine } fails 
     // The worker, when it wasn't the one killed.
     await_no_worker(box)?
     let recorded: Vec<(str, Option<(str, str)>)> = []
-    for run in recorded_runs(box)? { recorded.push((run.clone(), outcome(box, run)?)) }
+    for run in recorded_runs(box)? {
+        // A worker notes the outcome before it finishes the worktree, and a reaper goes on from that.
+        let ended = outcome(box, run)?
+        if ended is .None { ended = outcome_in("${box.run_dir(run)}/ending.json")? }
+        recorded.push((run.clone(), ended))
+    }
     for (run, recorded_as) in recorded {
         let view = sandbox.json(box.brigade(["wait", "--json", "--timeout", "10", run.clone()]).output()?.stdout)
         let reads_as = ended_as(view)

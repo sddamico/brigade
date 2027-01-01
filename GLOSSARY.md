@@ -34,7 +34,7 @@
 
 **Run**: one task handed to one agent through the brigade CLI. Each run has an id (`<agent>-<6 hex digits>`, naming the agent asked for, which stays the id after a fallback; brigade takes nothing else as a run id) and a private directory under `~/.local/state/brigade/runs/` holding the request, the harness's logs (one set per route it tried) and the outcome. A listing gives the directory each run works in (`cwd`) and the one it was asked to start in (`started_in`), which differ for a run brigade made a worktree. Finished runs are deleted after a week.
 
-**Run state**: where a run stands: waiting, running, lost (its worker died without recording an outcome, or whoever started it stopped before it got a worker), or finished as done, failed, limited or cancelled. A run whose recorded outcome can't be read is failed, and says so. A run's `--json` output calls it `status`; `brigade runs` and the `run_finished` event call it `state`.
+**Run state**: where a run stands: waiting, running, lost (its worker died without recording an outcome, or whoever started it stopped before it got a worker), or finished as done, failed, limited or cancelled. A lost run is failed once someone finds it, unless its worker died while it committed or tidied the run's worktree: whoever finds that one finishes the worktree, and the run ends as it was about to. A run whose recorded outcome can't be read is failed, and says so. A run's `--json` output calls it `status`; `brigade runs` and the `run_finished` event call it `state`.
 
 **Read-only run**: the default. The harness's file-edit tools are removed and the task says not to change files; Codex also sandboxes its shell read-only.
 
@@ -44,7 +44,7 @@
 
 **Session**: the harness's own conversation id (Claude Code session, Codex thread, agy conversation). Resuming a session continues that conversation.
 
-**Follow-up**: a run that continues an earlier run's session. The session keeps the conversation and nothing else, so a follow-up asks again for the agent and account that have it (the fallback's, once a run fell back), the directory (inside the worktree, for a worktree run), write access, and the model and effort where the run chose them over the roster's. A run that is done and has a session says how: its reply has a `continue it with` command, and `--json` and the MCP tools give the same as `follow_up`, named as the `run` tool's arguments. A failed, limited or cancelled run only names its session.
+**Follow-up**: a run that continues an earlier run's session. The session keeps the conversation and nothing else, so a follow-up asks again for the agent and account that have it (the fallback's, once a run fell back), the directory (inside the worktree, for a worktree run), write access, and the model and effort where the run chose them over the roster's. A run that is done and has a session its harness can continue says how: its reply has a `continue it with` command, and `--json` and the MCP tools give the same as `follow_up`, named as the `run` tool's arguments. A failed, limited or cancelled run only names its session.
 
 **Detached run**: a run started with `--detach`, which returns its id at once; `brigade wait` collects the reply. Forwarders use these so a run can outlast the host's limit on one shell call.
 

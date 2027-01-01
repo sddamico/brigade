@@ -149,6 +149,11 @@ test "a reaper killed at any step leaves a run the next one can reap" {
 }
 
 @target(os: "linux")
+test "a reaper killed as it finishes a dead worker's commit loses no reply or work" {
+    provide { sandbox.OnMachine, std.tasks.PoolTasks } { crash_at_each_step(.Finish, "kill", .ThatMatter)? }
+}
+
+@target(os: "linux")
 test "a prune killed at any step changes no run's outcome" {
     provide { sandbox.OnMachine, std.tasks.PoolTasks } { crash_at_each_step(.Prune, "kill", .ThatMatter)? }
 }
@@ -162,7 +167,7 @@ test "a prune killed at any step changes no run's outcome" {
 @timeout(ms: 1_200_000)
 test "every step of every scenario" {
     provide { sandbox.OnMachine, std.tasks.PoolTasks } {
-        let scenarios: Vec<Scenario> = [.Start, .Work, .Reap, .Prune]
+        let scenarios: Vec<Scenario> = [.Start, .Work, .Reap, .Finish, .Prune]
         if has_minders()? { scenarios.push(.Mind) }
         for scenario in scenarios {
             crash_at_each_step(scenario, "kill", .Every)?
