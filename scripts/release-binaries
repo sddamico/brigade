@@ -1,62 +1,55 @@
 #!/usr/bin/env bash
-# Builds brigade for every release target on this machine and attaches the
-# archives to the GitHub release of the tag HEAD carries. The release is a draft
-# until the check-release workflow has tested each binary on its own platform.
-# If that fails, run this again to rebuild them, or rerun the workflow's failed
-# jobs and publish the draft. Run it after pushing the tag and waiting for CI to
-# pass on the tagged commit. Needs the tools in mise.toml and an authenticated gh.
+# Attaches brigade's binaries to the GitHub release of the tag HEAD carries.
+# They're the ones the Blood build workflow made from that commit and tested,
+# since only a Mac can build the macOS ones. The release is a draft until the
+# check-release workflow has tested each archive on its own platform. If that
+# fails, run this again, or rerun the workflow's failed jobs and publish the
+# draft. Run it after pushing the tag and waiting for CI and the Blood build to
+# pass on the tagged commit. Needs an authenticated gh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-targets=(x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-apple-darwin aarch64-apple-darwin)
+# Each release target, and what the Blood build calls it. An archive's name is
+# how mise and check-release tell which platform it's for.
+targets=(
+  x86_64-unknown-linux-musl=x86_64-unknown-linux-musl
+  aarch64-unknown-linux-musl=aarch64-unknown-linux-musl
+  x86_64-apple-darwin=x86_64-apple-macosx15.0
+  aarch64-apple-darwin=aarch64-apple-macosx15.0
+)
 
 tag=$(git describe --exact-match --tags HEAD) || { echo "HEAD has no tag" >&2; exit 1; }
-for tool in zig cargo-zigbuild gh strings; do
-  if ! command -v "$tool" >/dev/null; then
-    echo "missing required tool: $tool" >&2
-    exit 1
-  fi
-done
-
-package_id=$(cargo pkgid --locked)
-version=${package_id##*#}
-version=${version##*@}
+version=$(sed -nE 's/^pub const VERSION: str = "(.*)"$/\1/p' blood/port/settings.blood)
 if [ "$tag" != "v$version" ]; then
-  echo "HEAD is tagged $tag, but Cargo.toml says $version" >&2
+  echo "HEAD is tagged $tag, but blood/port/settings.blood says $version" >&2
   exit 1
 fi
 if [ -n "$(git status --porcelain)" ]; then
-  echo "the checkout has uncommitted changes, which the binaries would include" >&2
+  echo "the checkout has uncommitted changes, which the archives could include" >&2
   exit 1
 fi
 
 commit=$(git rev-parse HEAD)
-conclusion=$(gh run list --commit "$commit" --workflow CI --status success --limit 1 \
-  --json conclusion --jq '.[0].conclusion // ""')
-if [ "$conclusion" != success ]; then
-  echo "CI has no successful run for tagged commit $commit ($tag)" >&2
-  exit 1
-fi
-
-# Panic locations carry the source paths of brigade and its dependencies,
-# which would put the builder's home directory into every binary.
-export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=."
+passed() {
+  local run
+  run=$(gh run list --commit "$commit" --workflow "$1" --status success --limit 1 \
+    --json databaseId --jq '.[0].databaseId // ""')
+  [ -n "$run" ] || { echo "$1 has no successful run for tagged commit $commit ($tag)" >&2; exit 1; }
+  echo "$run"
+}
+passed CI > /dev/null
+build=$(passed "Blood build")
 
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-for target in "${targets[@]}"; do
-  cargo zigbuild --locked --release --target "$target"
-  binary="target/$target/release/brigade"
-  # Scanned from a file: grep -q quitting early would SIGPIPE strings, and
-  # under pipefail that reads as no match.
-  strings -a "$binary" > "$out/strings"
-  if grep -qF -- "$HOME" "$out/strings"; then
-    echo "$binary still contains $HOME" >&2
-    exit 1
-  fi
+gh run download "$build" --dir "$out/built"
+for names in "${targets[@]}"; do
+  target=${names%%=*}
   staged="$out/$target"
   mkdir "$staged"
-  cp "$binary" README.md LICENSE "$staged/"
+  cp "$out/built/${names#*=}/brigade" README.md LICENSE "$staged/"
+  # An artifact doesn't keep a file's mode.
+  chmod 755 "$staged/brigade"
   tar -C "$staged" -czf "$out/brigade-$tag-$target.tar.gz" brigade README.md LICENSE
 done
 (
@@ -76,7 +69,7 @@ run=$(grep -oE 'actions/runs/[0-9]+' <<< "$checking" | grep -oE '[0-9]+$') || {
   echo "can't tell which run is checking $tag, so it wasn't published: $checking" >&2
   exit 1
 }
-echo "testing the binaries on their own platforms: $(gh run view "$run" --json url --jq .url)"
+echo "testing the archives on their own platforms: $(gh run view "$run" --json url --jq .url)"
 if ! gh run watch "$run" --exit-status --interval 15 > /dev/null; then
   echo "the binaries didn't pass, so $tag wasn't published" >&2
   exit 1

@@ -1,8 +1,8 @@
 //! The plugin as brigade publishes it, from the built-in roster: each built-in
 //! host's forwarders, the plugin manifests and the skills, from their
 //! templates. The output is committed, because marketplaces install the plugin
-//! straight from git. `scripts/generate` applies `sync_plan` through the
-//! `generate` test, and `plugin_is_current` fails while it has anything to do.
+//! straight from git. `scripts/generate` writes it with the Blood generator,
+//! and `plugin_is_current` fails unless this one would write the same.
 
 #![expect(
     clippy::disallowed_methods,
@@ -499,13 +499,8 @@ fn fill(at: &Path, template: &str, values: &[(String, String)]) -> Result<String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use brigade_backend::settings::environment;
     use brigade_domain::harness::{Harness, model_id};
     use brigade_domain::vars::Env;
-
-    /// Set to 1 by `scripts/generate`, so a run of every ignored test leaves
-    /// the source tree alone.
-    const WRITE_VAR: &str = "BRIGADE_WRITE_PLUGIN";
 
     fn committed_plan() -> SyncPlan {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -527,16 +522,6 @@ mod tests {
             )
             .collect();
         assert!(stale.is_empty(), "out of date, run `scripts/generate`: {stale:?}");
-    }
-
-    #[test]
-    #[ignore = "writes to the source tree: run scripts/generate"]
-    fn generate() {
-        if environment().var(WRITE_VAR) != Some("1") {
-            println!("wrote nothing: run scripts/generate, which sets {WRITE_VAR}=1");
-            return;
-        }
-        committed_plan().apply(Path::new(env!("CARGO_MANIFEST_DIR")));
     }
 
     fn templates() -> Vec<(Skill, String)> {

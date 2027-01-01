@@ -206,12 +206,15 @@ Quotas come from Claude Code's `/usage`, `agy usage` and Codex's rate limits, an
 The tests need `git`, `curl`, `sh` and `python3` on `PATH`.
 
 ```sh
-cargo test                      # unit tests, CLI tests against fake harness CLIs, generated-file drift
-cargo test --test harnesses -- --ignored --skip signed_in   # brigade against the real CLIs
-scripts/generate                # rewrite plugin/ after changing roster.toml, src/forwarders.rs, src/plugin.rs or a skill's template
+scripts/check-blood             # checks, lints, unit tests, generated-file drift
+scripts/blood-suite cli         # brigade's commands against fake harness CLIs
+scripts/blood-suite harness     # brigade against the real CLIs
+scripts/generate                # rewrite plugin/ after changing roster.toml, the forwarders or a skill's template
 ```
 
-The `harnesses` tests need Claude Code, Codex and agy on `PATH`. The CLIs talk to a mock model server from a temporary home, so the tests take no login and spend no quota. They run daily on GitHub against the newest version of each. Leave out `--skip signed_in` to also check that your own accounts' usage and agy's model list can be read.
+brigade is written in [Blood](https://github.com/anomalyco/blood), in `blood/`; `mise install` gets the compiler. `src/` and `crates/` are the Rust it was rewritten from.
+
+The harness suite needs Claude Code, Codex and agy on `PATH`. The CLIs talk to a mock model server from a temporary home, so the tests take no login and spend no quota. They run daily on GitHub against the newest version of each. `scripts/blood-suite harness --tag signed_in` checks that your own accounts' usage and agy's model list can be read.
 
 `plugin/` is generated and committed, because marketplaces install straight from git. Edit the skills in `skills/<name>/SKILL.template.md`, then run `scripts/generate`.
 

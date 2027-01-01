@@ -81,6 +81,28 @@ pub fn weekly_quota_used_up(window: domain.Window) -> domain.Quota {
 /// The arguments of a tool that takes a run alone.
 pub fn of_run(run: str) -> str { "{\"run\": \"$run\"}" }
 
+test "help and usage errors" {
+    provide { sandbox.OnMachine } {
+        check_document("help.txt", usual_roster(), { _, mut document =>
+            document.brigade(["--version"])?
+            document.brigade(["--help"])?
+            let commands = ["agents", "run", "open", "wait", "cancel", "capacity", "runs", "mcp", "install-agents"]
+            for command in commands { document.brigade([command.clone(), "--help"])? }
+            let misused: Vec<Vec<str>> = [
+                ["agent"]
+                ["run"]
+                ["run", "builder", "--effort", "extreme", "go"]
+                ["run", "--wirte", "builder", "go"]
+                ["wait", "../builder"]
+                ["runs", "--state", "over"]
+                ["runs", "--prune", "--json"]
+                ["capacity", "--clear", "agy", "--refresh"]
+            ]
+            for args in misused { document.brigade(args.clone())? }
+        })?
+    }
+}
+
 test "a run that is done" {
     provide { sandbox.OnMachine } {
         check_document("run-done.txt", usual_roster(), { box, mut document =>

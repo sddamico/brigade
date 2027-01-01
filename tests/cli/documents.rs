@@ -717,40 +717,6 @@ fn a_message_is_laid_out_with_everything_as_it_was_spelled() {
 }
 
 #[test]
-fn help_and_usage_errors() {
-    let sandbox = usual_sandbox();
-    let mut document = Document::new(&sandbox, "help.txt");
-    document.brigade(&["--version"]);
-    document.brigade(&["--help"]);
-    for command in [
-        "agents",
-        "run",
-        "open",
-        "wait",
-        "cancel",
-        "capacity",
-        "runs",
-        "mcp",
-        "install-agents",
-    ] {
-        document.brigade(&[command, "--help"]);
-    }
-    for misused in [
-        &["agent"][..],
-        &["run"],
-        &["run", "builder", "--effort", "extreme", "go"],
-        &["run", "--wirte", "builder", "go"],
-        &["wait", "../builder"],
-        &["runs", "--state", "over"],
-        &["runs", "--prune", "--json"],
-        &["capacity", "--clear", "agy", "--refresh"],
-    ] {
-        document.brigade(misused);
-    }
-    document.matches_checked_in();
-}
-
-#[test]
 fn a_run_that_is_done() {
     let sandbox = usual_sandbox();
     let mut document = Document::new(&sandbox, "run-done.txt");

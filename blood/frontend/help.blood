@@ -1,5 +1,5 @@
-// Help and version text for brigade's command line, in the words of clap's output in
-// tests/fixtures/documents/help.txt, laid out to fit a terminal of 80 columns.
+// Help and version text for brigade's command line, laid out to fit a terminal of 80 columns.
+// tests/fixtures/documents/help.txt has it as it's printed.
 namespace frontend
 
 priv fn version_text() -> str { "brigade ${port.VERSION}\n" }

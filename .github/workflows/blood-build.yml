@@ -1,5 +1,6 @@
-# Builds the Blood port of brigade for every release platform and runs the CLI
-# suite against it there. It publishes nothing.
+# Builds brigade from blood/ for every release platform and runs the CLI suite
+# against it there. scripts/release-binaries publishes what this built from the
+# tagged commit.
 name: Blood build
 on:
   workflow_dispatch:
@@ -68,9 +69,8 @@ jobs:
       - if: matrix.suite != 'rust'
         run: scripts/blood-suite cli
         timeout-minutes: 20
-      # The port words a mistake on the command line its own way.
       - if: matrix.suite == 'rust'
         timeout-minutes: 20
         run: |
           rustup toolchain install --no-self-update
-          cargo test --locked --test cli -- --skip help_and_usage_errors
+          cargo test --locked --test cli

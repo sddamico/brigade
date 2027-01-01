@@ -28,7 +28,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --locked --all-targets -- -D warnings
       - run: cargo test --workspace --locked
-  # The port of brigade to Blood, which ships nothing yet.
+  # What brigade's releases are built from.
   blood:
     strategy:
       matrix:
