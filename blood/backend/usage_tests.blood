@@ -37,6 +37,15 @@ test "Claude's usage text is read" {
     }
 }
 
+test "a share of Claude's usage that isn't a number isn't read" {
+    provide { Calendar } {
+        for odd in ["NaN", "inf", "-inf", "infinity"] {
+            assert claude_quotas("Current session: $odd% used", .None, 0).is_empty()
+        }
+        assert claude_quotas("Current session: 0% used", .None, 0).len() == 1
+    }
+}
+
 test "agy's usage groups are read" {
     provide { std.sys.Host, EnvironmentOf(clean_env()), Calendar } {
         let text = inv_fixture("agy/usage.stdout")?
@@ -104,6 +113,11 @@ test "a Codex server that gives no rate limits says why" {
             ("exec sleep 30", SECOND, "`codex` didn't report usage within 1s")
             (
                 r#"echo '{"id":2,"error":{"message":"signed out"}}'; exec sleep 30"#,
+                READ_TIMEOUT,
+                r#"the Codex app server said: {"message":"signed out"}"#
+            )
+            (
+                r#"echo '{"id":2,"result":null,"error":{"message":"signed out"}}'; exec sleep 30"#,
                 READ_TIMEOUT,
                 r#"the Codex app server said: {"message":"signed out"}"#
             )

@@ -83,8 +83,9 @@ pub fn create_worktree(
     let turn = turn_at(repo)
     defer end_turn(move turn)
     // Set before the branch is there, so a prune can tell a worktree whose run was killed as it
-    // started. Deleting the branch deletes this with it.
-    let _ = (try git_in(root, ["config", base_key(branch), base.clone()])).is_ok()
+    // started. Deleting the branch deletes this with it. A branch already there keeps its own, since
+    // git won't make this one.
+    if !branch_existed { let _ = (try git_in(root, ["config", base_key(branch), base.clone()])).is_ok() }
     // `drops_commits` needs the log of its HEAD, which git otherwise leaves out for some users and bare repos.
     let logged: Vec<str> = ["-c", "core.logAllRefUpdates=true", "worktree", "add", "--quiet", "-b"]
     logged.append_cloned([branch.clone(), path.clone(), base.clone()])
@@ -103,7 +104,7 @@ pub fn create_worktree(
     }
     // git's prefix ends in a slash (`sub/`), or is empty at the repo root. Joined as it is, either
     // leaves a trailing slash in the paths brigade prints; collecting the components drops it.
-    let run_cwd = path_join_clean(path, domain.trimmed(prefix))
+    let run_cwd = path_join_clean(path, printed_path(prefix))
     let worktree = domain.Worktree {
         path
         branch
@@ -379,7 +380,7 @@ priv fn is_worktree(
     let kept: Option<str> = try std.sys.Fs.read_text(std.path.join(record, "gitdir"))
     let .Some(recorded) = kept else { return false }
     // Not followed: a link to another worktree's `.git` isn't this one's.
-    let at = file_id(std.path.join(record, domain.trimmed(recorded)))
+    let at = file_id(std.path.join(record, printed_path(recorded)))
     let is_here = at.is_none() || at == file_id(std.path.join(path, ".git"))
     is_top && is_here && is_named
 }
@@ -560,12 +561,13 @@ priv fn at_commit(
 priv fn base_key(branch: str) -> str { "branch.$branch.brigadeBase" }
 
 /// For a pruned run's worktree that no remaining run uses: removes it and its branch if it's still
-/// clean at the commit it started from, whichever run last worked in it. A worktree whose starting
-/// commit isn't known is kept.
+/// clean at the commit it started from, whichever run last worked in it. The repo is asked for that
+/// commit, since the worktree may be gone already. A worktree whose starting commit isn't known is
+/// kept.
 pub fn tidy_abandoned(
     worktree: domain.Worktree,
 ) -> domain.WorktreeState needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } {
-    match try git_in(worktree.path, ["config", base_key(worktree.branch)]) {
+    match try git_in(worktree.repo, ["config", base_key(worktree.branch)]) {
         .Ok(recorded) => remove_if_clean(worktree, domain.trimmed(recorded))
         .Err(_) if !worktree.reused => remove_if_clean(worktree, worktree.base)
         .Err(_) => kept(worktree)
@@ -581,7 +583,7 @@ priv fn toplevel(dir: str) -> Option<str> needs { Environment, std.sys.Process }
     cmd.env = .Some(without_repo_vars(Environment.variables()).with([("LC_ALL", "C")]).assignments())
     let output = output_of(cmd)?
     if output.stderr.contains("not a git repository (or any") { return .None }
-    .Some(domain.trimmed(printed(args, output)?))
+    .Some(printed_path(printed(args, output)?))
 }
 
 /// The object `name` stands for, or None when there's no such object.
@@ -593,7 +595,7 @@ priv fn object_at(dir: str, name: str) -> Option<str> needs { Environment, std.s
 /// The repo a checkout belongs to, which for a worktree is the main checkout rather than the
 /// worktree itself.
 priv fn main_checkout(root: str) -> str needs { Environment, std.sys.Process } fails { GitError } {
-    let common = domain.trimmed(git_in(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?)
+    let common = printed_path(git_in(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"])?)
     if (try std.path.file_name(common)).ok() == .Some(".git") {
         if (try std.path.parent(common)).ok() is .Some(parent) { return parent }
     }
@@ -649,6 +651,9 @@ pub fn without_repo_vars(env: domain.Env) -> domain.Env { env.without(REPO_VARS)
 priv fn output_of(command: std.sys.Command) -> std.sys.Output needs { std.sys.Process } fails { GitError } {
     std.sys.Process.run_status(command) catch { e => fail GitError { why: "can't run git: ${port.in_words(e)}" } }
 }
+
+/// A path as git writes one, on a line of its own. Its name may start or end in a space.
+priv fn printed_path(line: str) -> str { (try std.text.strip_suffix(line, "\n")).ok() ?? line.clone() }
 
 /// What git printed, or what it said when it failed.
 priv fn printed(args: Vec<str>, output: std.sys.Output) -> str fails { GitError } {

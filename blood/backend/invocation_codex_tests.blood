@@ -113,3 +113,27 @@ test "only a Codex agent's message is its reply" {
         assert inv_parsed(.BuiltIn(.Codex), stdout).result == .Ok(Reply { message: "the reply" })
     }
 }
+
+test "a Codex reset that isn't a time or a date isn't read" {
+    provide { Calendar } {
+        let .Some(now) = local_epoch(2027, 1, 10, 22, 0) else { assert false }
+        for odd in ["13:00 AM.", "0:99 PM.", "Feb 29th, 2027 1:26 AM.", "Feb 35th, 2027 1:26 AM."] {
+            assert codex_reset_in("try again at $odd", now) == .None
+        }
+        assert codex_reset_in("try again at Feb 29th, 2028 1:26 AM.", now) == local_epoch(2028, 1, 29, 1, 26)
+    }
+}
+
+test "a Codex event that leaves something out takes nothing back" {
+    provide { Calendar } {
+        let begun = "{\"type\":\"thread.started\",\"thread_id\":\"t-1\"}\n{\"type\":\"thread.started\"}\n{\"type\":\"turn.started\"}\n"
+        let limit = "{\"type\":\"error\",\"message\":\"You've hit your usage limit.\"}\n"
+        for unsaid in ["{\"type\":\"error\"}", "{\"type\":\"turn.failed\"}"] {
+            let read = inv_parsed(.BuiltIn(.Codex), "$begun$limit$unsaid")
+            assert read.session == .Some("t-1")
+            assert read.result is .Err(.Limited(_))
+        }
+        let silent = inv_parsed(.BuiltIn(.Codex), "${begun}{\"type\":\"turn.failed\"}")
+        assert silent.result == .Err(.Reported("the turn failed"))
+    }
+}

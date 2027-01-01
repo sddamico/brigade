@@ -184,14 +184,14 @@ priv fn claude_usage(events: Vec<wire.Node>) -> Option<RunUsage> {
 
 /// When a Claude Code limit or `/usage` window resets: "Dec 2, 2am (America/New_York)", or just
 /// "3:30pm (...)" for later today. The zone is the machine's own, which is the one Claude Code
-/// reports in; `local_zone` names it when known.
+/// reports in; `local_zone` names it when known. Text cut off inside the zone isn't read.
 pub fn claude_reset(when: str, now: u64, local_zone: Option<str>) -> Option<u64> needs { Calendar } {
     let trimmed = ""
     let zone: Option<str> = .None
     match (try std.text.split_once(when, " (")).ok() {
         .Some(halves) => {
             trimmed = domain.trimmed(halves.before)
-            zone = .Some(halves.after.split(")")[0].clone())
+            zone = .Some((try std.text.split_once(halves.after, ")")).ok()?.before.clone())
         }
         .None => {
             trimmed = domain.trimmed(when)
@@ -228,7 +228,7 @@ pub fn claude_reset(when: str, now: u64, local_zone: Option<str>) -> Option<u64>
     let best: Option<u64> = .None
     let best_diff: u64 = std.u64.MAX
     for y in [year - 1, year, year + 1] {
-        if local_epoch(y, month, day, hour, minute) is .Some(at) {
+        if dated_epoch(y, month, day, hour, minute) is .Some(at) {
             let diff = if at >= now { at - now } else { now - at }
             if best is .None || diff < best_diff {
                 best = .Some(at)

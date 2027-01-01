@@ -96,3 +96,21 @@ test "a Claude reset in another zone isn't read as this one's" {
         assert claude_reset("1am (Mars/Olympus_Mons)", now, zone) == .None
     }
 }
+
+test "a Claude reset that isn't a time, a date or a whole zone isn't read" {
+    provide { Calendar } {
+        let .Some(now) = local_epoch(2027, 1, 10, 22, 0) else { assert false }
+        for odd in ["13am", "0pm", "-1am", "3:60pm", "3:-1pm", "Feb 35, 2am", "Dec 0, 2am"] {
+            assert claude_reset(odd, now, .None) == .None
+        }
+        assert claude_reset("2am (America/New_York", now, .None) == .None
+        assert claude_reset("2am (America/New_York", now, .Some("America/New_York")) == .None
+        // The closest year that has the day.
+        let .Some(leap) = claude_reset("Feb 29, 2am", now + 300 * DAY_SECS, .None) else { assert false }
+        assert local_time(leap)[0..16] == "2028-02-29 02:00"
+        let .Some(midnight) = claude_reset("12am", now, .None) else { assert false }
+        assert local_time(midnight)[0..16] == "2027-02-11 00:00"
+        let .Some(noon) = claude_reset("12:59pm", now, .None) else { assert false }
+        assert local_time(noon)[0..16] == "2027-02-11 12:59"
+    }
+}

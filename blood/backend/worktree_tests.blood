@@ -397,3 +397,54 @@ test "tidy_unrecorded removes clean unrecorded worktrees and keeps dirty or in-u
         })?
     }
 }
+
+test "a worktree already gone has its branch removed by the base its repo recorded" {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            let (made, _) = create_worktree(settings, repo_in(dir)?, run_named("sol-aaaaaa"))?
+            let .Some(again) = existing_worktree(settings, made.path)? else { assert false }
+            assert again.reused
+            // As a tidy killed halfway leaves it.
+            let _ = git(made.repo, ["worktree", "remove", made.path.clone()])
+
+            assert tidy_abandoned(again) == .Removed
+            assert try_git(made.repo, ["rev-parse", "--verify", "--quiet", branch_ref(made.branch)]).is_err()
+        })?
+    }
+}
+
+test "a branch already there keeps the base recorded for it" {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(dir)
+            let run = run_named("sol-aaaaaa")
+            let (made, _) = create_worktree(settings, repo_in(dir)?, run)?
+            let _ = git(made.repo, ["commit", "-q", "--allow-empty", "-m", "later"])
+
+            assert (try create_worktree(settings, made.repo, run)).err() is .Some(.Git(_))
+            assert git(made.repo, ["config", base_key(made.branch)]) == made.base
+        })?
+    }
+}
+
+test "directories whose names start or end in a space are used as they are" {
+    provide { std.sys.Host, Files, EnvironmentOf(clean_env()) } {
+        in_temp_dir({ dir =>
+            let settings = settings_in(std.path.join(dir, "home "))
+            let repo = std.path.join(dir, "repo ")
+            let sub = std.path.join(repo, " sub ")
+            std.sys.Fs.make_dir_all(sub)?
+            init_repo(repo, "main")?
+            std.sys.write_text(std.path.join(sub, "f"), "start")?
+            let _ = git(repo, ["add", "--all"])
+            let _ = git(repo, ["commit", "-q", "-m", "start"])
+
+            let (worktree, run_cwd) = create_worktree(settings, sub, run_named("sol-123456"))?
+            assert worktree.repo == std.sys.Fs.resolve(repo)?
+            assert run_cwd == std.path.join(worktree.path, " sub ")
+            assert existing_worktree(settings, run_cwd)?.is_some()
+            assert finish_worktree(worktree, .Tidy, .None).worktree == .Removed
+        })?
+    }
+}

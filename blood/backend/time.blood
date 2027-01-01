@@ -83,6 +83,13 @@ pub fn local_epoch(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> O
     since_epoch(Calendar.mktime(mut parts))
 }
 
+/// The epoch time of a local one on a date as written, or None when its month has no such day. The C
+/// library takes February 35 to be in March.
+pub fn dated_epoch(year: i32, month: i32, day: i32, hour: i32, minute: i32) -> Option<u64> needs { Calendar } {
+    let named = std.time.Month.check((month + 1).to_u8())?
+    if day < 1 || day > std.time.days_in_month(year, named).to_i32() { .None } else { local_epoch(year, month, day, hour, minute) }
+}
+
 /// The next time the local clock reads `hour:minute`, at `now` or after. The next day's comes from
 /// the calendar, since adding a day's seconds lands an hour off across a DST change.
 pub fn next_local(hour: i32, minute: i32, now: u64) -> Option<u64> needs { Calendar } {

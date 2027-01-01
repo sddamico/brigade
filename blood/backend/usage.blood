@@ -157,6 +157,7 @@ priv fn claude_quota_line(raw_line: str, local_zone: Option<str>, now: u64) -> O
     if !name.starts_with("Current ") { return .None }
     let used_and_resets = (try std.text.split_once(rest, "% used")).ok()?
     let used = (try std.num.parse_f64(domain.trimmed(used_and_resets.before))).ok()?
+    if !std.f64.is_finite(used) { return .None }
     let resets_at: Option<u64> = match (try std.text.split_once(used_and_resets.after, "resets ")).ok() {
         .Some(parts) => claude_reset(parts.after, now, local_zone)
         .None => .None
@@ -242,8 +243,8 @@ priv fn codex_rate_limits(
     }
     match ended {
         .Answered(reply) => match reply.get("result") {
-            .Some(result) => result.to_owned()
-            .None => {
+            .Some(result) if !(result.value is .Null) => result.to_owned()
+            _ => {
                 let err = reply.get("error") ?? wire.Node.of(.Null)
                 fail .CodexRefused(err.in_key_order().compact())
             }

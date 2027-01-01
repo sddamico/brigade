@@ -242,13 +242,15 @@ priv fn json_events(stdout: str) -> Vec<wire.Node> {
     parsed
 }
 
-/// A 12-hour clock time, `meridiem` being "AM" or "PM", as a 24-hour (hour, minute).
+/// A 12-hour clock time, `meridiem` being "AM" or "PM", as a 24-hour (hour, minute). None for one no
+/// clock shows, such as 13 AM.
 priv fn clock_time(hour_text: str, minute_text: str, meridiem: str) -> Option<(i32, i32)> {
     let hour = whole(hour_text)?
     let minute = whole(minute_text)?
+    if hour < 1 || hour > 12 || minute < 0 || minute > 59 { return .None }
     match meridiem {
         "AM" => .Some((hour % 12, minute))
-        "PM" => .Some(((hour % 12).saturating_add(12), minute))
+        "PM" => .Some((hour % 12 + 12, minute))
         _ => .None
     }
 }
