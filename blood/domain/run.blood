@@ -144,10 +144,11 @@ pub struct FollowUp {
     pub access: Access
 }
 
-/// How to continue the run's session, once it's done and if its harness reported one.
+/// How to continue the run's session, once it's done, if its harness reported one and can continue it.
 pub fn Run.follow_up(run: Run, state: RunState) -> Option<FollowUp> {
     let .Finished(.Done { session: .Some(session), .. }) = state else { return .None }
     let route = run.route()
+    if !route.harness.can_resume() { return .None }
     let model = run.model()
     let effort = run.effort()
     .Some(FollowUp {

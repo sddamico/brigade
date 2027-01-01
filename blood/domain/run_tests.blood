@@ -210,6 +210,17 @@ test "a run's session is continued as the run left it, naming only what wasn't i
     for state in without { assert run.follow_up(state) == .None }
 }
 
+test "a session its harness can't continue has no follow-up" {
+    let done: RunState = .Finished(.Done { session: .Some("s-1"), message: "done" })
+    let route = run_route("muse", "muse", [], .None)
+    let harness = muse(.Json(pointers()))
+    route.harness = .Custom(harness.clone())
+    assert run_on([route.clone()]).follow_up(done).is_some()
+    harness.resume_args = []
+    route.harness = .Custom(harness)
+    assert run_on([route]).follow_up(done) == .None
+}
+
 test "a run points only at routes it has" {
     let run = run_on([run_route("opus", "claude", [], .None), run_route("sol", "codex", [], .None)])
     run.current = 1
