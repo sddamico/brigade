@@ -10,7 +10,7 @@ pub fn send(pid: i32, signal: i32) needs { std.sys.ProcSys } {
 }
 
 /// The pid that is all of `text`, or 0.
-fn pid_in(text: str) -> i32 { ((try std.num.parse_i64(text.trim())).ok() ?? 0).to_i32() }
+pub fn pid_in(text: str) -> i32 { ((try std.num.parse_i64(text.trim())).ok() ?? 0).to_i32() }
 
 /// The pid in the file `path`, once it's there.
 pub fn await_pid(path: str) -> i32 needs { std.sys.Clock, std.sys.Fs } {

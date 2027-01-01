@@ -1,7 +1,7 @@
 // Whatever brigade writes, it reads back as it was.
 namespace wire
 
-fn draw_value(mut t: std.Tape, depth: u64) -> Value {
+pub fn draw_value(mut t: std.Tape, depth: u64) -> Value {
     match t.pick(if depth == 0 { 6 } else { 8 }) {
         0 => .Null
         1 => .Flag { is: t.bool() }

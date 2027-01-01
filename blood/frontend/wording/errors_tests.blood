@@ -6,7 +6,7 @@ test "an unreadable state names the clear its reader can make" {
     assert unreadable.message(CODEX) == r#"can't read the agy account's state in /state/agy.json: expected value. The `clear_limits` tool with `"account": "agy"` replaces it, forgetting the account's limits"#
 }
 
-fn agys_usage(error: port.RefreshError) -> port.RefreshFailure {
+pub fn agys_usage(error: port.RefreshError) -> port.RefreshFailure {
     port.RefreshFailure { account: account_named("agy"), what: .Usage, error: error.clone() }
 }
 

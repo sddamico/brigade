@@ -40,7 +40,7 @@ pub fn route_states() -> Vec<Described> {
 }
 
 /// The route's `state`, with the `limit` holding it back or the `var` it needs when one does.
-fn put_route_state(mut record: wire.Record, state: domain.RouteState) {
+pub fn put_route_state(mut record: wire.Record, state: domain.RouteState) {
     if state is .Limited(limit) {
         put_limit(mut record, limit)
     } else {
@@ -84,7 +84,7 @@ pub fn account_states() -> Vec<Described> {
 
 /// The account's `state`, with the `limit` holding the whole account back, or the `file` that turned it
 /// off, when one does.
-fn put_account_state(mut record: wire.Record, state: domain.AccountAvailability) {
+pub fn put_account_state(mut record: wire.Record, state: domain.AccountAvailability) {
     if state is .Limited(limit) {
         put_limit(mut record, limit)
     } else {
@@ -112,7 +112,7 @@ pub fn account_view(account: domain.AccountCapacity) -> wire.Node {
 }
 
 /// An agent in the listing of an account that offers it.
-fn account_agent_view(agent: domain.AgentCapacity) -> wire.Node {
+pub fn account_agent_view(agent: domain.AgentCapacity) -> wire.Node {
     let record = wire.Record.new()
     record.put("name", wire.Node.text("${agent.name}"))
     record.put("model", wire.Node.text(agent.model))
@@ -137,7 +137,7 @@ pub fn agent_view(agent: domain.ListedAgent) -> wire.Node {
 }
 
 /// How an agent's model scored on a benchmark.
-fn benchmark_view(benchmark: domain.Benchmark) -> wire.Node {
+pub fn benchmark_view(benchmark: domain.Benchmark) -> wire.Node {
     let source = wire.Record.new()
     source.put("key", wire.Node.text(benchmark.source.key))
     source.put("name", wire.Node.text(benchmark.source.name))
@@ -152,7 +152,7 @@ fn benchmark_view(benchmark: domain.Benchmark) -> wire.Node {
     record.node()
 }
 
-fn route_view(listed: domain.ListedRoute) -> wire.Node {
+pub fn route_view(listed: domain.ListedRoute) -> wire.Node {
     let (route, account) = (listed.route.clone(), listed.account.clone())
     let record = wire.Record.new()
     record.put("account", wire.Node.text("${account.name}"))
@@ -171,12 +171,12 @@ fn route_view(listed: domain.ListedRoute) -> wire.Node {
     record.node()
 }
 
-fn effort_node(effort: domain.Effort) -> wire.Node { wire.Node.text(effort.name()) }
+pub fn effort_node(effort: domain.Effort) -> wire.Node { wire.Node.text(effort.name()) }
 
-fn whole_u32(n: u32) -> wire.Node { wire.Node.whole(n.to_u64()) }
+pub fn whole_u32(n: u32) -> wire.Node { wire.Node.whole(n.to_u64()) }
 
 /// The roster an account is from.
-fn source_node(source: domain.Source) -> wire.Node {
+pub fn source_node(source: domain.Source) -> wire.Node {
     wire.Node.text(match source {
         .BuiltIn => "built-in"
         .User => "user"
@@ -184,7 +184,7 @@ fn source_node(source: domain.Source) -> wire.Node {
 }
 
 /// A list a reader can take as empty when it's left out.
-fn put_unless_empty<T>(mut record: wire.Record, key: str, values: Vec<T>, write: T -> wire.Node) {
+pub fn put_unless_empty<T>(mut record: wire.Record, key: str, values: Vec<T>, write: T -> wire.Node) {
     if !values.is_empty() { record.put(key, wire.Node.list(values, write)) }
 }
 
@@ -212,14 +212,14 @@ pub fn report_companions() -> Vec<ReportField> {
 
 /// What a refresh of `roster`'s accounts couldn't read or record, and what the roster loads but doesn't
 /// use, for `reader`.
-fn put_companions(
+pub fn put_companions(
     mut record: wire.Record, failures: Vec<port.RefreshFailure>, roster: domain.Roster, reader: Reader,
 ) {
     record.put("refresh_failures", wire.Node.list(failures, { failure => refresh_failure_view(failure, reader) }))
     record.put("roster_warnings", wire.Node.list(roster.warnings(), { warning => kinded_view(warning, reader) }))
 }
 
-fn refresh_failure_view(failure: port.RefreshFailure, reader: Reader) -> wire.Node {
+pub fn refresh_failure_view(failure: port.RefreshFailure, reader: Reader) -> wire.Node {
     let record = wire.Record.new()
     record.put("account", wire.Node.text("${failure.account}"))
     record.put("what", wire.Node.text(match failure.what {
@@ -231,7 +231,7 @@ fn refresh_failure_view(failure: port.RefreshFailure, reader: Reader) -> wire.No
 }
 
 /// The `kind` of `error`, and the `message` the command line prints of it.
-fn put_kinded<K: Kinded>(mut record: wire.Record, error: K, reader: Reader) {
+pub fn put_kinded<K: Kinded>(mut record: wire.Record, error: K, reader: Reader) {
     record.put("kind", wire.Node.text(error.kind()))
     record.put("message", wire.Node.text(error.message(reader)))
 }
@@ -261,7 +261,7 @@ pub fn capacity_view(
     record.node()
 }
 
-fn put_accounts(
+pub fn put_accounts(
     mut record: wire.Record, accounts: Vec<domain.AccountCapacity>, failures: Vec<port.RefreshFailure>,
     roster: domain.Roster, reader: Reader,
 ) {
@@ -281,7 +281,7 @@ pub fn cleared_view(
     record.node()
 }
 
-fn clear_outcome_view(account: str, cleared: port.Cleared) -> wire.Node {
+pub fn clear_outcome_view(account: str, cleared: port.Cleared) -> wire.Node {
     let record = wire.Record.new()
     record.put("account", wire.Node.text(account))
     match cleared {

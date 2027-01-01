@@ -3,15 +3,15 @@ namespace cli_suite
 
 /// The arguments of the `run` tool that have `agent` work in the sandbox's work directory, with `more` after
 /// them, such as `, "write": true`.
-fn run_call(box: sandbox.Sandbox, agent: str, more: str) -> str {
+pub fn run_call(box: sandbox.Sandbox, agent: str, more: str) -> str {
     "{\"agent\": \"$agent\", \"task\": \"go\", \"cwd\": \"${box.work}\"$more}"
 }
 
 /// The id of the run that `run` said it started.
-fn started_run(started: wire.Node) -> str { sandbox.text_at(started, "run.id") }
+pub fn started_run(started: wire.Node) -> str { sandbox.text_at(started, "run.id") }
 
 /// Opens the session as Codex, before 2026-07-28.
-fn initialize_as_codex(mut mcp: sandbox.Mcp) needs { std.sys.Clock } fails { std.sys.IoError } {
+pub fn initialize_as_codex(mut mcp: sandbox.Mcp) needs { std.sys.Clock } fails { std.sys.IoError } {
     let _ = mcp.request("initialize",
         "{\"protocolVersion\": \"2025-06-18\", \"clientInfo\": {\"name\": \"codex-mcp-client\", \"title\": \"Codex\"}}")?
 }
@@ -398,7 +398,7 @@ test "a variable an mcp host held back is named as missing from its environment"
 }
 
 /// The agent and account of each route in a run's record.
-fn recorded_routes(record: wire.Node) -> Vec<(str, str)> {
+pub fn recorded_routes(record: wire.Node) -> Vec<(str, str)> {
     sandbox.list_at(record, "routes").map { route => (sandbox.text_at(route, "agent"), sandbox.text_at(route, "account")) }
 }
 
@@ -486,7 +486,7 @@ test "a tool argument the tool can't take is refused in its result" {
 }
 
 /// A server whose runs' harnesses are busy for longer than any test, and that has to renew their leases often.
-fn busy_server(box: sandbox.Sandbox) -> sandbox.Call needs { std.sys.Env } {
+pub fn busy_server(box: sandbox.Sandbox) -> sandbox.Call needs { std.sys.Env } {
     box.brigade([]).with("FAKE_SLEEP", sandbox.LONG_SLEEP).with("BRIGADE_LEASE_SECS", MCP_LEASE_SECS)
 }
 

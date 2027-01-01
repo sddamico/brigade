@@ -9,7 +9,7 @@ pub fn run_view(standing: port.Standing, reader: Reader) -> wire.Node {
     record.node()
 }
 
-fn put_standing(mut record: wire.Record, standing: port.Standing, reader: Reader) {
+pub fn put_standing(mut record: wire.Record, standing: port.Standing, reader: Reader) {
     record.put("run", run_summary(standing.run))
     if standing.state is .Finished(outcome) {
         put_outcome(mut record, outcome, reader)
@@ -28,10 +28,10 @@ fn put_standing(mut record: wire.Record, standing: port.Standing, reader: Reader
 }
 
 /// A flag a reader can take as false when it's left out.
-fn put_if(mut record: wire.Record, key: str, is: bool) { if is { record.put(key, wire.Node.flag(true)) } }
+pub fn put_if(mut record: wire.Record, key: str, is: bool) { if is { record.put(key, wire.Node.flag(true)) } }
 
 /// The run itself, on the route it took last.
-fn run_summary(run: domain.Run) -> wire.Node {
+pub fn run_summary(run: domain.Run) -> wire.Node {
     let route = run.route()
     let record = wire.Record.new()
     record.put("id", wire.Node.text("${run.id}"))
@@ -50,7 +50,7 @@ fn run_summary(run: domain.Run) -> wire.Node {
     record.node()
 }
 
-fn worktree_summary(worktree: domain.Worktree) -> wire.Node {
+pub fn worktree_summary(worktree: domain.Worktree) -> wire.Node {
     let record = wire.Record.new()
     record.put("path", wire.Node.text(worktree.path))
     record.put("branch", wire.Node.text(worktree.branch))
@@ -60,7 +60,7 @@ fn worktree_summary(worktree: domain.Worktree) -> wire.Node {
 }
 
 /// A session a harness started, and the route it's on, which may be one the run has since left.
-fn session_view(run: domain.Run, session: domain.HarnessSession) -> wire.Node {
+pub fn session_view(run: domain.Run, session: domain.HarnessSession) -> wire.Node {
     let route = run.routes[session.route].clone()
     let record = wire.Record.new()
     record.put("id", wire.Node.text(session.id))
@@ -70,7 +70,7 @@ fn session_view(run: domain.Run, session: domain.HarnessSession) -> wire.Node {
 }
 
 /// A route the run left behind, and why.
-fn left_view(left: domain.LeftBehind) -> wire.Node {
+pub fn left_view(left: domain.LeftBehind) -> wire.Node {
     let record = wire.Record.new()
     record.put("agent", wire.Node.text("${left.agent}"))
     record.put("account", wire.Node.text("${left.account}"))
@@ -90,7 +90,7 @@ fn left_view(left: domain.LeftBehind) -> wire.Node {
 }
 
 /// The `key` of an account's roster entry that turned something off, and the `file` it's in.
-fn put_switch(mut record: wire.Record, by: domain.Switch, origin: domain.Origin) {
+pub fn put_switch(mut record: wire.Record, by: domain.Switch, origin: domain.Origin) {
     record.put("key", wire.Node.text(match by {
         .Enabled => "enabled"
         .DisabledAgents => "disabled_agents"
@@ -99,7 +99,7 @@ fn put_switch(mut record: wire.Record, by: domain.Switch, origin: domain.Origin)
 }
 
 /// How long the run waited for capacity before it ran, and what for.
-fn waited_view(waited: domain.Waited) -> wire.Node {
+pub fn waited_view(waited: domain.Waited) -> wire.Node {
     let record = wire.Record.new()
     record.put("secs", wire.Node.whole(waited.secs))
     match waited.on {
@@ -113,7 +113,7 @@ fn waited_view(waited: domain.Waited) -> wire.Node {
     record.node()
 }
 
-fn put_outcome(mut record: wire.Record, outcome: domain.Outcome, reader: Reader) {
+pub fn put_outcome(mut record: wire.Record, outcome: domain.Outcome, reader: Reader) {
     record.put("status", wire.Node.text(outcome.status().name()))
     match outcome {
         .Done { session, message } => {
@@ -138,7 +138,7 @@ fn put_outcome(mut record: wire.Record, outcome: domain.Outcome, reader: Reader)
 }
 
 /// Why a run was cancelled.
-fn cancel_reason_view(reason: domain.CancelReason) -> wire.Node {
+pub fn cancel_reason_view(reason: domain.CancelReason) -> wire.Node {
     let record = wire.Record.new()
     match reason {
         .User => record.put("kind", wire.Node.text("user"))
@@ -162,7 +162,7 @@ fn cancel_reason_view(reason: domain.CancelReason) -> wire.Node {
     record.node()
 }
 
-fn turned_off_route_view(route: domain.TurnedOffRoute) -> wire.Node {
+pub fn turned_off_route_view(route: domain.TurnedOffRoute) -> wire.Node {
     let record = wire.Record.new()
     record.put("agent", wire.Node.text("${route.agent}"))
     record.put("account", wire.Node.text(route.by.account))
@@ -172,7 +172,7 @@ fn turned_off_route_view(route: domain.TurnedOffRoute) -> wire.Node {
 
 /// The route a waiting run waits on, and what keeps it from taking the run, as `agents` names a route's
 /// state.
-fn hold_view(hold: port.Hold) -> wire.Node {
+pub fn hold_view(hold: port.Hold) -> wire.Node {
     let record = wire.Record.new()
     record.put("agent", wire.Node.text("${hold.route.agent}"))
     record.put("account", wire.Node.text("${hold.route.account}"))
@@ -193,7 +193,7 @@ fn hold_view(hold: port.Hold) -> wire.Node {
 }
 
 /// A follow-up as the MCP `run` tool's arguments, to pass back with a `task`.
-fn follow_up_view(follow_up: domain.FollowUp) -> wire.Node {
+pub fn follow_up_view(follow_up: domain.FollowUp) -> wire.Node {
     let record = wire.Record.new()
     record.put("agent", wire.Node.text("${follow_up.agent}"))
     record.put("account", wire.Node.text("${follow_up.account}"))
@@ -206,7 +206,7 @@ fn follow_up_view(follow_up: domain.FollowUp) -> wire.Node {
 }
 
 /// What became of the run's worktree, once it ended.
-fn worktree_view(report: domain.WorktreeReport) -> wire.Node {
+pub fn worktree_view(report: domain.WorktreeReport) -> wire.Node {
     let record = wire.Record.new()
     let state = match report.worktree {
         .Committed => "committed"
@@ -238,7 +238,7 @@ fn worktree_view(report: domain.WorktreeReport) -> wire.Node {
 }
 
 /// A branch the agent switched the worktree to.
-fn agent_branch_view(branch: domain.AgentBranch) -> wire.Node {
+pub fn agent_branch_view(branch: domain.AgentBranch) -> wire.Node {
     let record = wire.Record.new()
     record.put("name", wire.Node.text(branch.name))
     // Its commits that the run's branch doesn't have, oldest first.
@@ -247,7 +247,7 @@ fn agent_branch_view(branch: domain.AgentBranch) -> wire.Node {
 }
 
 /// How the user's checkout moved during the run.
-fn checkout_change_view(change: domain.CheckoutChange) -> wire.Node {
+pub fn checkout_change_view(change: domain.CheckoutChange) -> wire.Node {
     let record = wire.Record.new()
     match change {
         .Branch { was, now } => {
@@ -266,7 +266,7 @@ fn checkout_change_view(change: domain.CheckoutChange) -> wire.Node {
 }
 
 /// The branch a checkout is on; null for a detached HEAD.
-fn branch_node(branch: Option<str>) -> wire.Node {
+pub fn branch_node(branch: Option<str>) -> wire.Node {
     match branch {
         .Some(name) => wire.Node.text(name)
         .None => wire.Node.of(.Null)
@@ -308,7 +308,7 @@ pub fn cancel_status(outcome: port.CancelOutcome, state: domain.RunState) -> Can
 /// The runs of a listing, as `runs --json` and the MCP `runs` tool print them.
 pub fn runs_view(runs: Vec<port.Listed>) -> wire.Node { wire.Node.list(runs, listed_view) }
 
-fn listed_view(listed: port.Listed) -> wire.Node {
+pub fn listed_view(listed: port.Listed) -> wire.Node {
     let record = wire.Record.new()
     record.put("id", wire.Node.text("${listed.run.id}"))
     record.put("agent", wire.Node.text("${listed.route.agent}"))

@@ -26,7 +26,7 @@ test "a worker gets a session of its own and keeps its run's lock until it exits
 }
 
 /// `program`, to run in `cwd` with `path` as its $PATH.
-fn in_background(program: str, cwd: str, path: str) -> Background {
+pub fn in_background(program: str, cwd: str, path: str) -> Background {
     Background {
         program: program.clone()
         args: []

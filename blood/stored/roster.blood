@@ -27,14 +27,14 @@ pub fn read_roster(built_in: str, user: Option<UserRoster>) -> domain.Roster fai
     domain.Roster.build(base, .Some(domain.LoadedRoster { file, origin }))?
 }
 
-fn read_roster_file(text: str, origin: domain.Origin) -> domain.RosterFile fails { NotARoster } {
+pub fn read_roster_file(text: str, origin: domain.Origin) -> domain.RosterFile fails { NotARoster } {
     let node = wire.parse_toml(text) catch { bad => fail NotARoster { origin: origin.clone(), why: bad.why.clone() } }
     read_entries(node) catch {
         misfit => fail NotARoster { origin: origin.clone(), why: misfit.in_toml(text).why }
     }
 }
 
-fn read_entries(node: wire.Node) -> domain.RosterFile fails { wire.Misfit } {
+pub fn read_entries(node: wire.Node) -> domain.RosterFile fails { wire.Misfit } {
     node.only_fields("struct RosterFile", [
         "benchmark_sources", "catalog", "served_model", "account", "harness", "fallbacks"
     ])?
@@ -48,7 +48,7 @@ fn read_entries(node: wire.Node) -> domain.RosterFile fails { wire.Misfit } {
     }
 }
 
-fn read_source(node: wire.Node) -> domain.SourceEntry fails { wire.Misfit } {
+pub fn read_source(node: wire.Node) -> domain.SourceEntry fails { wire.Misfit } {
     node.only_fields("struct SourceEntry", ["name", "url", "read"])?
     domain.SourceEntry {
         name: node.need("name", wire.read_text)?
@@ -57,7 +57,7 @@ fn read_source(node: wire.Node) -> domain.SourceEntry fails { wire.Misfit } {
     }
 }
 
-fn read_benchmark(node: wire.Node) -> domain.BenchmarkEntry fails { wire.Misfit } {
+pub fn read_benchmark(node: wire.Node) -> domain.BenchmarkEntry fails { wire.Misfit } {
     node.only_fields("struct BenchmarkEntry", [
         "source", "intelligence", "cost_per_task", "minutes_per_task", "effort"
     ])?
@@ -70,7 +70,7 @@ fn read_benchmark(node: wire.Node) -> domain.BenchmarkEntry fails { wire.Misfit 
     }
 }
 
-fn read_served_model(node: wire.Node) -> domain.ServedModelEntry fails { wire.Misfit } {
+pub fn read_served_model(node: wire.Node) -> domain.ServedModelEntry fails { wire.Misfit } {
     node.only_fields("struct ServedModelEntry", ["id", "description", "best_for", "benchmark"])?
     domain.ServedModelEntry {
         id: node.need("id", wire.read_text)?
@@ -80,7 +80,7 @@ fn read_served_model(node: wire.Node) -> domain.ServedModelEntry fails { wire.Mi
     }
 }
 
-fn read_catalog_entry(node: wire.Node) -> domain.CatalogEntry fails { wire.Misfit } {
+pub fn read_catalog_entry(node: wire.Node) -> domain.CatalogEntry fails { wire.Misfit } {
     node.only_fields("struct CatalogEntry", [
         "name", "description", "best_for", "class", "benchmark", "models", "efforts"
     ])?
@@ -95,9 +95,9 @@ fn read_catalog_entry(node: wire.Node) -> domain.CatalogEntry fails { wire.Misfi
     }
 }
 
-fn read_text_map(node: wire.Node) -> std.BTreeMap<str, str> fails { wire.Misfit } { node.values(wire.read_text)? }
+pub fn read_text_map(node: wire.Node) -> std.BTreeMap<str, str> fails { wire.Misfit } { node.values(wire.read_text)? }
 
-fn read_account_entry(node: wire.Node) -> domain.AccountEntry fails { wire.Misfit } {
+pub fn read_account_entry(node: wire.Node) -> domain.AccountEntry fails { wire.Misfit } {
     node.only_fields("struct AccountEntry", [
         "name", "enabled", "disabled_agents", "harness", "agents", "agent", "max_runs", "models_url", "env", "args"
     ])?
@@ -115,7 +115,7 @@ fn read_account_entry(node: wire.Node) -> domain.AccountEntry fails { wire.Misfi
     }
 }
 
-fn read_own_agent(node: wire.Node) -> domain.OwnAgent fails { wire.Misfit } {
+pub fn read_own_agent(node: wire.Node) -> domain.OwnAgent fails { wire.Misfit } {
     node.only_fields("struct OwnAgent", [
         "name", "harness", "model", "effort", "efforts", "description", "best_for", "class", "benchmark", "env", "args"
     ])?

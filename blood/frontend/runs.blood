@@ -4,21 +4,21 @@ namespace frontend
 
 /// How often a foreground run says what holds it, when that changed. It's as often as the worker looks for
 /// a slot. A run can wait hours for a limit.
-const SAY_WHAT_HOLDS_SECS: u64 = 2
+pub const SAY_WHAT_HOLDS_SECS: u64 = 2
 /// A look at whoever started this process runs `ps`; every couple of seconds is plenty.
-const ORPHAN_CHECK_MS: u64 = 2_000
+pub const ORPHAN_CHECK_MS: u64 = 2_000
 
 /// Tells when whoever started this process is gone. A waiter whose forwarder was killed outright lives on
 /// as an orphan, and must stop renewing the lease so the run is cancelled. It doesn't cancel by itself: a
 /// harness's shell timeout kills the waiter's callers too, and the forwarder then waits again.
-struct OrphanWatch {
+pub struct OrphanWatch {
     /// None when the processes can't be listed. A waiter that can't tell keeps the lease.
-    lineage: Option<port.Lineage>,
-    checked_at: u64,
-    is_orphaned: bool,
+    pub lineage: Option<port.Lineage>,
+    pub checked_at: u64,
+    pub is_orphaned: bool,
 }
 
-fn OrphanWatch.start() -> OrphanWatch needs { port.Caller, port.Clock, std.sys.Stdio } {
+pub fn OrphanWatch.start() -> OrphanWatch needs { port.Caller, port.Clock, std.sys.Stdio } {
     let lineage: Option<port.Lineage> = match try port.Caller.lineage() {
         .Ok(lineage) => .Some(lineage)
         .Err(unlisted) => {
@@ -29,7 +29,7 @@ fn OrphanWatch.start() -> OrphanWatch needs { port.Caller, port.Clock, std.sys.S
     OrphanWatch { lineage, checked_at: port.Clock.uptime_ms(), is_orphaned: false }
 }
 
-fn OrphanWatch.look(mut watch: OrphanWatch) -> bool needs { port.Caller, port.Clock, std.sys.Stdio } {
+pub fn OrphanWatch.look(mut watch: OrphanWatch) -> bool needs { port.Caller, port.Clock, std.sys.Stdio } {
     let now = port.Clock.uptime_ms()
     if watch.is_orphaned || now.saturating_sub(watch.checked_at) < ORPHAN_CHECK_MS { return watch.is_orphaned }
     watch.checked_at = now
@@ -44,17 +44,17 @@ fn OrphanWatch.look(mut watch: OrphanWatch) -> bool needs { port.Caller, port.Cl
     watch.is_orphaned
 }
 
-fn say_cant_tell(unlisted: port.Unlisted) needs { std.sys.Stdio } {
+pub fn say_cant_tell(unlisted: port.Unlisted) needs { std.sys.Stdio } {
     say(
         "brigade: can't tell when whoever started this wait is gone, so it holds the run until it ends: ${unlisted.why}\n"
     )
 }
 
 /// What the commands over a run use.
-bundle RunServices = { port.Accounts, port.Caller, port.Clock, port.Runs, std.sys.Stdio }
+pub bundle RunServices = { port.Accounts, port.Caller, port.Clock, port.Runs, std.sys.Stdio }
 
 /// `brigade run`.
-fn run_agent(asked: RunCommand) -> u8 needs { RunServices } fails { Failed } {
+pub fn run_agent(asked: RunCommand) -> u8 needs { RunServices } fails { Failed } {
     let roster = read_roster()?
     let request = run_request(asked)?
     let new = port.Runs.plan(roster, request) catch { e => fail failed(e) }
@@ -80,12 +80,12 @@ fn run_agent(asked: RunCommand) -> u8 needs { RunServices } fails { Failed } {
     if signal is .Some(number) { status_of_signal(number) } else { status }
 }
 
-fn untrapped(error: std.sys.IoError) -> Failed { Failed { why: "can't trap signals: ${port.in_words(error)}" } }
+pub fn untrapped(error: std.sys.IoError) -> Failed { Failed { why: "can't trap signals: ${port.in_words(error)}" } }
 
 /// A shell's own convention: 128 plus the signal's number.
-fn status_of_signal(signal: i32) -> u8 { (128 + signal).to_u8() }
+pub fn status_of_signal(signal: i32) -> u8 { (128 + signal).to_u8() }
 
-fn run_request(asked: RunCommand) -> port.RunRequest needs { port.Caller } fails { Failed } {
+pub fn run_request(asked: RunCommand) -> port.RunRequest needs { port.Caller } fails { Failed } {
     let fallback = fallback_choice(asked.fallback, asked.no_fallback) catch { e => fail failed(e) }
     let cwd = match asked.cwd {
         .Some(cwd) => cwd.clone()
@@ -105,7 +105,7 @@ fn run_request(asked: RunCommand) -> port.RunRequest needs { port.Caller } fails
 }
 
 /// The task as the command line has it, or as stdin does when it has none.
-fn read_task(words: Vec<str>) -> str needs { std.sys.Stdio } fails { Failed } {
+pub fn read_task(words: Vec<str>) -> str needs { std.sys.Stdio } fails { Failed } {
     if !words.is_empty() && words != ["-"] { return std.text.join(words, " ") }
     if std.sys.Stdio.is_tty(0) { fail Failed { why: "give the task as arguments or on stdin" } }
     let given = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch {
@@ -116,7 +116,7 @@ fn read_task(words: Vec<str>) -> str needs { std.sys.Stdio } fails { Failed } {
     }
 }
 
-fn start_run(new: port.NewRun, task: port.Task) -> port.Standing needs { port.Runs, std.sys.Stdio } fails { Failed } {
+pub fn start_run(new: port.NewRun, task: port.Task) -> port.Standing needs { port.Runs, std.sys.Stdio } fails { Failed } {
     let warnings: Vec<port.Warning> = []
     let started = try port.Runs.start(new, task, mut warnings)
     warn(warnings)
@@ -127,7 +127,7 @@ fn start_run(new: port.NewRun, task: port.Task) -> port.Standing needs { port.Ru
 }
 
 /// Starts the run and waits until it ends, a signal has it cancelled, or whoever asked for it is gone.
-fn wait_in_foreground(
+pub fn wait_in_foreground(
     new: port.NewRun, task: port.Task, json: bool, mut trap: port.SignalTrap,
 ) -> u8 needs { RunServices } fails { Failed } {
     let run = start_run(new, task)?.run.id
@@ -158,7 +158,7 @@ fn wait_in_foreground(
 }
 
 /// Waits on the run, saying what went wrong on the way.
-fn hold_run(
+pub fn hold_run(
     run: domain.RunId, secs: Option<u64>, stopped: () -> bool,
 ) -> domain.RunState needs { port.Runs, std.sys.Stdio } fails { Failed } {
     let warnings: Vec<port.Warning> = []
@@ -170,7 +170,7 @@ fn hold_run(
     }
 }
 
-fn stop_run(
+pub fn stop_run(
     run: domain.RunId, reason: domain.CancelReason,
 ) -> port.CancelOutcome needs { port.Runs, std.sys.Stdio } fails { Failed } {
     let warnings: Vec<port.Warning> = []
@@ -183,7 +183,7 @@ fn stop_run(
 }
 
 /// `brigade wait`.
-fn wait_for_run(run: domain.RunId, timeout: Option<u64>, json: bool) -> u8 needs { RunServices } fails { Failed } {
+pub fn wait_for_run(run: domain.RunId, timeout: Option<u64>, json: bool) -> u8 needs { RunServices } fails { Failed } {
     let started = port.Clock.uptime_ms()
     let watch = OrphanWatch.start()
     let _ = hold_run(run, timeout, { => watch.look() })?
@@ -193,7 +193,7 @@ fn wait_for_run(run: domain.RunId, timeout: Option<u64>, json: bool) -> u8 needs
 }
 
 /// `brigade cancel`.
-fn cancel_run(run: domain.RunId, json: bool) -> u8 needs { RunServices } fails { Failed } {
+pub fn cancel_run(run: domain.RunId, json: bool) -> u8 needs { RunServices } fails { Failed } {
     let outcome = stop_run(run, .User)?
     let standing = port.Runs.standing(run) catch { e => fail failed(e) }
     if standing.warning is .Some(warning) { warn([warning.clone()]) }
@@ -219,7 +219,7 @@ fn cancel_run(run: domain.RunId, json: bool) -> u8 needs { RunServices } fails {
 }
 
 /// `waited` is how long the caller has waited on the run, in seconds.
-fn print_standing(
+pub fn print_standing(
     standing: port.Standing, json: bool, waited: u64,
 ) needs { port.Clock, std.sys.Stdio } fails { Failed } {
     if standing.warning is .Some(warning) { warn([warning.clone()]) }
@@ -227,7 +227,7 @@ fn print_standing(
 }
 
 /// A reply, or that there's none yet, goes to stdout, and how a run ended without one to stderr.
-fn print_run(standing: port.Standing, waited: u64) needs { port.Clock, std.sys.Stdio } fails { Failed } {
+pub fn print_run(standing: port.Standing, waited: u64) needs { port.Clock, std.sys.Stdio } fails { Failed } {
     let port.Standing { run, state, logs, worktree, hold, account_limited, .. } = standing
     match state {
         .Finished(.Done { message, .. }) => print(done_text(run, run.follow_up(state), message, worktree))?
@@ -240,7 +240,7 @@ fn print_run(standing: port.Standing, waited: u64) needs { port.Clock, std.sys.S
     }
 }
 
-fn exit_status(state: domain.RunState) -> u8 {
+pub fn exit_status(state: domain.RunState) -> u8 {
     match state {
         .Finished(.Done) => 0
         .Finished(.Limited(_)) => EXIT_LIMITED

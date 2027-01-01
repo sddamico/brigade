@@ -33,7 +33,7 @@ pub fn read_cancel_reason(text: [u8]) -> domain.CancelReason fails { wire.Unread
 
 pub fn write_cancel_reason(reason: domain.CancelReason) -> str { write_reason(reason).compact() }
 
-fn outcome_of(node: wire.Node) -> domain.Outcome fails { wire.Misfit } {
+pub fn outcome_of(node: wire.Node) -> domain.Outcome fails { wire.Misfit } {
     let names: Vec<str> = []
     for status in domain.FINISHED_STATUSES { names.push(status.name()) }
     let outcome = node.tag("Outcome", "status", names)?
@@ -57,7 +57,7 @@ fn outcome_of(node: wire.Node) -> domain.Outcome fails { wire.Misfit } {
 /// A run's error: `error` is the whole sentence, which is all that a brigade from before `cause`
 /// reads, and `cause` what it says. The cause of a `State`, which brigades kept before any other,
 /// is `unreadable`.
-fn put_error(mut record: wire.Record, error: domain.RunError) {
+pub fn put_error(mut record: wire.Record, error: domain.RunError) {
     record.put("error", wire.Node.text("$error"))
     match error {
         .Said(_) => {}
@@ -67,7 +67,7 @@ fn put_error(mut record: wire.Record, error: domain.RunError) {
     }
 }
 
-fn read_error(fields: wire.Node) -> domain.RunError fails { wire.Misfit } {
+pub fn read_error(fields: wire.Node) -> domain.RunError fails { wire.Misfit } {
     let said = fields.need("error", wire.read_text)?
     let unreadable = fields.maybe("unreadable", read_unreadable)?
     // Unless a later brigade kept a cause this one doesn't know.
@@ -78,7 +78,7 @@ fn read_error(fields: wire.Node) -> domain.RunError fails { wire.Misfit } {
 
 /// The cause by its name with what it holds, or its name alone. None for the ones `put_error` keeps
 /// another way.
-fn write_cause(cause: domain.RunError) -> Option<wire.Node> {
+pub fn write_cause(cause: domain.RunError) -> Option<wire.Node> {
     let held = wire.Record.new()
     let name = match cause {
         .Said(_) => { return .None }
@@ -159,7 +159,7 @@ fn write_cause(cause: domain.RunError) -> Option<wire.Node> {
     .Some(wire.Node.under(name, held.node()))
 }
 
-fn read_cause(node: wire.Node) -> domain.RunError fails { wire.Misfit } {
+pub fn read_cause(node: wire.Node) -> domain.RunError fails { wire.Misfit } {
     let cause = node.variant([
         "file", "unreadable_file", "unreadable_task", "unset_var", "task_too_long", "logs", "cwd_gone", "not_on_path"
         "cant_start", "lost_track", "other_session", "no_result", "worker_died", "never_started"
@@ -209,7 +209,7 @@ fn read_cause(node: wire.Node) -> domain.RunError fails { wire.Misfit } {
     }
 }
 
-fn read_unreadable(node: wire.Node) -> domain.UnreadableState fails { wire.Misfit } {
+pub fn read_unreadable(node: wire.Node) -> domain.UnreadableState fails { wire.Misfit } {
     node.fields("struct Unreadable", ["account", "file", "error"])?
     domain.UnreadableState {
         account: node.need("account", read_account_name)?
@@ -218,7 +218,7 @@ fn read_unreadable(node: wire.Node) -> domain.UnreadableState fails { wire.Misfi
     }
 }
 
-fn write_unreadable(unreadable: domain.UnreadableState) -> wire.Node {
+pub fn write_unreadable(unreadable: domain.UnreadableState) -> wire.Node {
     let record = wire.Record.new()
     record.put("account", write_account_name(unreadable.account))
     record.put("file", wire.Node.text(unreadable.file))
@@ -226,7 +226,7 @@ fn write_unreadable(unreadable: domain.UnreadableState) -> wire.Node {
     record.node()
 }
 
-fn read_needed_by(node: wire.Node) -> domain.NeededBy fails { wire.Misfit } {
+pub fn read_needed_by(node: wire.Node) -> domain.NeededBy fails { wire.Misfit } {
     let needed_by = node.variant(["route", "account", "harness", "models_url"])?
     match needed_by.name {
         "route" => .Route {
@@ -239,7 +239,7 @@ fn read_needed_by(node: wire.Node) -> domain.NeededBy fails { wire.Misfit } {
     }
 }
 
-fn write_needed_by(needed_by: domain.NeededBy) -> wire.Node {
+pub fn write_needed_by(needed_by: domain.NeededBy) -> wire.Node {
     match needed_by {
         .Route { agent, account } => {
             let route = wire.Record.new()
@@ -253,11 +253,11 @@ fn write_needed_by(needed_by: domain.NeededBy) -> wire.Node {
     }
 }
 
-fn read_gap(node: wire.Node) -> domain.VarGap fails { wire.Misfit } {
+pub fn read_gap(node: wire.Node) -> domain.VarGap fails { wire.Misfit } {
     if node.variant(["unset", "blank"])?.name == "unset" { .Unset } else { .Blank }
 }
 
-fn read_harness_end(node: wire.Node) -> domain.HarnessEnd fails { wire.Misfit } {
+pub fn read_harness_end(node: wire.Node) -> domain.HarnessEnd fails { wire.Misfit } {
     let ended = node.variant(["code", "signal", "other"])?
     match ended.name {
         "code" => .Code(wire.read_i32(ended.node)?)
@@ -266,7 +266,7 @@ fn read_harness_end(node: wire.Node) -> domain.HarnessEnd fails { wire.Misfit } 
     }
 }
 
-fn write_harness_end(ended: domain.HarnessEnd) -> wire.Node {
+pub fn write_harness_end(ended: domain.HarnessEnd) -> wire.Node {
     match ended {
         .Code(code) => wire.Node.under("code", wire.Node.signed(code.to_i64()))
         .Signal(signal) => wire.Node.under("signal", wire.Node.signed(signal.to_i64()))
@@ -274,13 +274,13 @@ fn write_harness_end(ended: domain.HarnessEnd) -> wire.Node {
     }
 }
 
-fn read_left_running(node: wire.Node) -> domain.LeftRunning fails { wire.Misfit } {
+pub fn read_left_running(node: wire.Node) -> domain.LeftRunning fails { wire.Misfit } {
     let left = node.variant(["stopped", "cant_stop"])?
     if left.name == "stopped" { return .Stopped(wire.read_usize(left.node)?) }
     .CantStop { error: left.node.need("error", wire.read_text)? }
 }
 
-fn read_reason(node: wire.Node) -> domain.CancelReason fails { wire.Misfit } {
+pub fn read_reason(node: wire.Node) -> domain.CancelReason fails { wire.Misfit } {
     let reason = node.tag("CancelReason", "kind", [
         "user", "interrupted", "lease_lapsed", "worker_signal", "turned_off"
     ])?
@@ -293,7 +293,7 @@ fn read_reason(node: wire.Node) -> domain.CancelReason fails { wire.Misfit } {
     }
 }
 
-fn write_reason(reason: domain.CancelReason) -> wire.Node {
+pub fn write_reason(reason: domain.CancelReason) -> wire.Node {
     let record = wire.Record.new()
     match reason {
         .User => record.put("kind", wire.Node.text("user"))
@@ -317,7 +317,7 @@ fn write_reason(reason: domain.CancelReason) -> wire.Node {
     record.node()
 }
 
-fn read_turned_off_route(node: wire.Node) -> domain.TurnedOffRoute fails { wire.Misfit } {
+pub fn read_turned_off_route(node: wire.Node) -> domain.TurnedOffRoute fails { wire.Misfit } {
     node.fields("struct TurnedOffRoute", ["agent", "account", "key", "file"])?
     domain.TurnedOffRoute {
         agent: node.need("agent", read_agent)?
@@ -329,7 +329,7 @@ fn read_turned_off_route(node: wire.Node) -> domain.TurnedOffRoute fails { wire.
     }
 }
 
-fn write_turned_off_route(route: domain.TurnedOffRoute) -> wire.Node {
+pub fn write_turned_off_route(route: domain.TurnedOffRoute) -> wire.Node {
     let record = wire.Record.new()
     record.put("agent", write_agent(route.agent))
     record.put("account", wire.Node.text(route.by.account))

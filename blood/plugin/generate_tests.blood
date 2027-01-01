@@ -1,9 +1,9 @@
 namespace plugin
 
 /// The repo root from `blood/`, where `blood test` runs.
-const REPO_ROOT: str = ".."
+pub const REPO_ROOT: str = ".."
 
-fn templates() -> Vec<(Skill, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+pub fn templates() -> Vec<(Skill, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let loaded: Vec<(Skill, str)> = []
     for skill in SKILLS {
         loaded.push((skill, std.sys.Fs.read_text(std.path.join(REPO_ROOT, skill.template()))?))
@@ -11,12 +11,12 @@ fn templates() -> Vec<(Skill, str)> needs { std.sys.Fs } fails { std.sys.IoError
     loaded
 }
 
-fn roster_from(text: str) -> domain.Roster {
+pub fn roster_from(text: str) -> domain.Roster {
     stored.read_roster(text, .None) catch { _ => assert false }
 }
 
 /// One agent of its own on each built-in harness, and two on Codex.
-fn three_hosts() -> domain.Roster {
+pub fn three_hosts() -> domain.Roster {
     roster_from(r#"
 [[account]]
 name = "claude"
@@ -48,28 +48,28 @@ description = "Test agent for agy"
 "#)
 }
 
-fn file_contents(files: Vec<PlannedFile>, path: str) -> str {
+pub fn file_contents(files: Vec<PlannedFile>, path: str) -> str {
     for file in files { if file.path == path { return file.contents.clone() } }
     assert false
 }
 
-fn file_stem(path: str) -> str {
+pub fn file_stem(path: str) -> str {
     let parts = path.split("/")
     let leaf = parts[parts.len() - 1].clone()
     let dot_parts = leaf.split(".")
     dot_parts[0].clone()
 }
 
-fn parent_dir(path: str) -> str { (try std.path.parent(path)).ok() ?? "" }
+pub fn parent_dir(path: str) -> str { (try std.path.parent(path)).ok() ?? "" }
 
-fn write_file_at(root: str, rel: str, contents: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn write_file_at(root: str, rel: str, contents: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let full = std.path.join(root, rel)
     if (try std.path.parent(full)).ok() is .Some(parent) { std.sys.Fs.make_dir_all(parent)? }
     std.sys.write_text(full, contents)?
 }
 
 /// A repo with nothing in it but the skills' templates, which is gone afterwards.
-fn with_templates<R>(
+pub fn with_templates<R>(
     check: str -> R fails E,
 ) -> R needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, std.Malformed, E } {
     let dir = std.r#test.TempDir.with_prefix("brigade-plugin")?
@@ -91,7 +91,7 @@ test "the committed plugin is current" {
     }
 }
 
-fn names_in(files: Vec<PlannedFile>, dir: str) -> Vec<str> {
+pub fn names_in(files: Vec<PlannedFile>, dir: str) -> Vec<str> {
     let found: Vec<str> = []
     for file in files {
         if parent_dir(file.path) == dir { found.push(file_stem(file.path)) }
@@ -100,7 +100,7 @@ fn names_in(files: Vec<PlannedFile>, dir: str) -> Vec<str> {
     found
 }
 
-fn value_of(values: Vec<(str, str)>, name: str) -> str {
+pub fn value_of(values: Vec<(str, str)>, name: str) -> str {
     let .Some(found) = lookup_value(values, name) else { assert false }
     found
 }

@@ -12,7 +12,7 @@ pub struct FileFault {
 pub fn FileFault.of(what: str, error: std.sys.IoError) -> FileFault { FileFault { why: failed(what, error) } }
 
 /// The sentence `FileFault.of` has.
-fn failed(what: str, error: std.sys.IoError) -> str { "$what: ${port.in_words(error)}" }
+pub fn failed(what: str, error: std.sys.IoError) -> str { "$what: ${port.in_words(error)}" }
 
 /// What the file `path` says, or None when there isn't one.
 pub fn text_in(path: str) -> Option<str> needs { std.sys.Fs } fails { domain.FileError } {

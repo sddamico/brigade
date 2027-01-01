@@ -3,7 +3,7 @@ namespace cli_suite
 
 /// The agents these documents name. The built-in roster's own would change them with every new model or
 /// score.
-const CATALOG: str = r#"
+pub const CATALOG: str = r#"
 [benchmark_sources.example]
 name = "Example Index v1"
 url = "https://example.com/index"
@@ -37,14 +37,14 @@ description = "Example Spare"
 models = { claude = "example-spare" }
 "#
 
-const CLAUDE: str = r#"
+pub const CLAUDE: str = r#"
 [[account]]
 name = "claude"
 harness = "claude"
 agents = ["planner"]
 "#
 
-const CODEX: str = r#"
+pub const CODEX: str = r#"
 [[account]]
 name = "codex"
 harness = "codex"
@@ -52,34 +52,34 @@ agents = ["builder"]
 max_runs = 1
 "#
 
-const AGY: str = r#"
+pub const AGY: str = r#"
 [[account]]
 name = "agy"
 harness = "agy"
 agents = ["scout", "planner"]
 "#
 
-const ONE_RUN_AT_A_TIME: str = "max_runs = 1\n"
+pub const ONE_RUN_AT_A_TIME: str = "max_runs = 1\n"
 
-const TURNED_OFF: str = "enabled = false\n"
+pub const TURNED_OFF: str = "enabled = false\n"
 
 /// A time after which these documents' limits and quotas reset.
-const YEARS_AHEAD: u64 = 1_900_000_000
+pub const YEARS_AHEAD: u64 = 1_900_000_000
 
 /// planner in Claude Code, then in agy; builder in Codex, one run at a time; scout in agy.
-fn usual_roster() -> Vec<str> { [CATALOG.clone(), CLAUDE.clone(), CODEX.clone(), AGY.clone()] }
+pub fn usual_roster() -> Vec<str> { [CATALOG.clone(), CLAUDE.clone(), CODEX.clone(), AGY.clone()] }
 
-fn limit_until_years_ahead(message: str) -> domain.Limit needs { std.sys.Clock } {
+pub fn limit_until_years_ahead(message: str) -> domain.Limit needs { std.sys.Clock } {
     let now = sandbox.now()
     domain.Limit { since: now, last_hit: now, message: message.clone(), reset: .At(YEARS_AHEAD) }
 }
 
-fn weekly_quota_used_up(window: domain.Window) -> domain.Quota {
+pub fn weekly_quota_used_up(window: domain.Window) -> domain.Quota {
     domain.Quota { name: "Weekly", window: window.clone(), used: 1.0, resets_at: .Some(YEARS_AHEAD), covers: .All }
 }
 
 /// The arguments of a tool that takes a run alone.
-fn of_run(run: str) -> str { "{\"run\": \"$run\"}" }
+pub fn of_run(run: str) -> str { "{\"run\": \"$run\"}" }
 
 test "a run that is done" {
     provide { sandbox.OnMachine } {
@@ -360,7 +360,7 @@ test "the list of runs" {
 }
 
 /// An account with one agent of its own, on a model server.
-fn local_account(name: str, url: str, model: str) -> str {
+pub fn local_account(name: str, url: str, model: str) -> str {
     """
     [[account]]
     name = "$name"
@@ -378,7 +378,7 @@ fn local_account(name: str, url: str, model: str) -> str {
 
 /// Every account as it can stand: free, full, limited, with a limit on some models, unable to start, turned
 /// off, and without agents. `of_codex` is more of its codex account, and `fallbacks` more fallbacks.
-fn accounts_of_every_kind(box: sandbox.Sandbox, of_codex: str, fallbacks: str) -> str {
+pub fn accounts_of_every_kind(box: sandbox.Sandbox, of_codex: str, fallbacks: str) -> str {
     std.text.join([
         // Its usage names a reset only by its hour, so it'd differ from day to day.
         CATALOG, CLAUDE, TURNED_OFF, CODEX, of_codex.clone(), AGY
@@ -401,7 +401,7 @@ scout = "unset-agent"
 }
 
 /// Writes down both listings, as text and `--json`.
-fn Document.listings(mut d: Document) needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn Document.listings(mut d: Document) needs { sandbox.Machine } fails { std.sys.IoError } {
     for command in ["agents", "capacity"] {
         d.brigade([command.clone()])?
         d.brigade([command.clone(), "--json"])?
@@ -448,7 +448,7 @@ test "agents and capacity" {
 }
 
 /// An agent of the account above it.
-fn own_agent(name: str, model: str) -> str {
+pub fn own_agent(name: str, model: str) -> str {
     "[[account.agent]]\nname = \"$name\"\nmodel = \"$model\"\ndescription = \"Example $name\"\n"
 }
 
@@ -556,7 +556,7 @@ test "a refresh or a clear that fails" {
 }
 
 /// Runs of these are refused for every reason there is.
-const REFUSING: str = r#"
+pub const REFUSING: str = r#"
 [[catalog]]
 name = "sleeper"
 description = "Turned off"
@@ -695,7 +695,7 @@ test "refused runs" {
 }
 
 /// Writes down what comes of listing the agents with `roster`, as a command and as a tool.
-fn Document.listed_with(
+pub fn Document.listed_with(
     mut d: Document, mut mcp: sandbox.Mcp, roster: str,
 ) needs { sandbox.Machine } fails { std.sys.IoError } {
     d.box.user_roster(roster)?
@@ -780,7 +780,7 @@ test "state that can't be read" {
 }
 
 /// An account with an agent of its own, with `more` said of it.
-fn account_with_agent(more: str) -> str {
+pub fn account_with_agent(more: str) -> str {
     """
     [[account]]
     name = "local"

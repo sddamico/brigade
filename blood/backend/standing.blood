@@ -4,7 +4,7 @@
 namespace backend
 
 /// Where the run in `dir` stands now.
-fn standing_of(
+pub fn standing_of(
     settings: Settings, mut seen: Seen, dir: RunDir,
 ) -> port.Standing needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.StandingError } {
     let state = dir.state()
@@ -32,7 +32,7 @@ fn standing_of(
 /// Where a run that was just started in `dir` stands: waiting, with what holds it, when it will wait for
 /// a route, and otherwise running, since its worker takes a free route on its first look, or ends it as
 /// limited.
-fn standing_at_start(
+pub fn standing_at_start(
     settings: Settings, run: domain.Run, dir: RunDir,
 ) -> port.Standing needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     // An account state that can't be read leaves the hold out rather than the run's id: the run has
@@ -53,7 +53,7 @@ fn standing_at_start(
 }
 
 /// The runs in `status`, or every run when none is asked for, oldest first.
-fn listed_runs(
+pub fn listed_runs(
     settings: Settings, status: Option<domain.RunStatus>,
 ) -> Vec<port.Listed> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
     let listed: Vec<port.Listed> = []
@@ -76,7 +76,7 @@ fn listed_runs(
     listed
 }
 
-fn is_in(state: domain.RunState, status: Option<domain.RunStatus>) -> bool {
+pub fn is_in(state: domain.RunState, status: Option<domain.RunStatus>) -> bool {
     match status {
         .Some(asked) => state.status() == asked
         .None => true
@@ -84,15 +84,15 @@ fn is_in(state: domain.RunState, status: Option<domain.RunStatus>) -> bool {
 }
 
 /// A run, its state and what holds it, all true at one time.
-struct Settled {
-    run: domain.Run,
-    state: domain.RunState,
-    hold: Option<port.Hold>,
+pub struct Settled {
+    pub run: domain.Run,
+    pub state: domain.RunState,
+    pub hold: Option<port.Hold>,
 }
 
 /// What holds the run in `dir` back, given its state and then its record as just read, with the state and
 /// record that are true along with it.
-fn settle(
+pub fn settle(
     settings: Settings, mut seen: Seen, dir: RunDir, run: domain.Run, state: domain.RunState,
 ) -> Settled needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.StandingError } {
     if state != .Waiting { return Settled { run: run.clone(), state: state.clone(), hold: .None } }
@@ -111,7 +111,7 @@ fn settle(
     Settled { run: taken, state: moved_on, hold: .None }
 }
 
-fn is_account_limited_too(
+pub fn is_account_limited_too(
     settings: Settings, run: domain.Run, state: domain.RunState,
 ) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let .Finished(.Limited(limited)) = state else { return false }

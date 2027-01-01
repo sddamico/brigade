@@ -1,7 +1,7 @@
 // The event log, `limit_hit`/`limit_lifted`, `next_event` and the MCP Events extension.
 namespace cli_suite
 
-fn used_up_codex_quota(minutes: u64, resets_at: u64) -> domain.Quota {
+pub fn used_up_codex_quota(minutes: u64, resets_at: u64) -> domain.Quota {
     domain.Quota {
         name: "codex"
         window: .Minutes(minutes)
@@ -11,29 +11,29 @@ fn used_up_codex_quota(minutes: u64, resets_at: u64) -> domain.Quota {
     }
 }
 
-fn record_codex_quotas(box: sandbox.Sandbox, quotas: Vec<domain.Quota>) needs {
+pub fn record_codex_quotas(box: sandbox.Sandbox, quotas: Vec<domain.Quota>) needs {
     std.sys.Clock, std.sys.Fs
 } fails { std.sys.IoError } {
     let at = sandbox.now()
     box.edit_account("codex", { mut state => state.record_quotas(quotas, at) })?
 }
 
-fn proc_io_first_line(path: str) -> str needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+pub fn proc_io_first_line(path: str) -> str needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let lines = std.sys.Fs.read_text(path)?.lines()
     lines[0].clone()
 }
 
-fn is_proc_io_quiet(path: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+pub fn is_proc_io_quiet(path: str) -> bool needs { std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let before = proc_io_first_line(path)?
     std.sys.Clock.sleep(std.time.Duration { ns: 2_500_000_000 })
     proc_io_first_line(path)? == before
 }
 
-fn event_lifted_line(id: u64, at: u64) -> str {
+pub fn event_lifted_line(id: u64, at: u64) -> str {
     "{\"id\":$id,\"at\":$at,\"name\":\"limit_lifted\",\"data\":{\"account\":\"agy\"}}\n"
 }
 
-fn poll_count(mut mcp: sandbox.Mcp, params: str) -> u64 needs { std.sys.Clock } fails { std.sys.IoError } {
+pub fn poll_count(mut mcp: sandbox.Mcp, params: str) -> u64 needs { std.sys.Clock } fails { std.sys.IoError } {
     sandbox.list_at(mcp.request("events/poll", params)?, "result.events").len()
 }
 

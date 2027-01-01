@@ -3,16 +3,16 @@
 // marketplaces install the plugin straight from git.
 namespace plugin
 
-const PLUGIN_DIR: str = "plugin"
+pub const PLUGIN_DIR: str = "plugin"
 
 /// The plugin's skills: `brigade`, how to start the agents, and `orchestrate`, how to share work out
 /// across all of them.
 @derive(Copy, std.Eq)
-enum Skill { Brigade, Orchestrate }
+pub enum Skill { Brigade, Orchestrate }
 
-const SKILLS: [Skill; 2] = [.Brigade, .Orchestrate]
+pub const SKILLS: [Skill; 2] = [.Brigade, .Orchestrate]
 
-fn Skill.name(s: Skill) -> str {
+pub fn Skill.name(s: Skill) -> str {
     match s {
         .Brigade => "brigade"
         .Orchestrate => "orchestrate"
@@ -20,28 +20,28 @@ fn Skill.name(s: Skill) -> str {
 }
 
 /// The skill as written, with `{{name}}` where the generator fills in a roster fact or a constant.
-fn Skill.template(s: Skill) -> str { "skills/${s.name()}/SKILL.template.md" }
+pub fn Skill.template(s: Skill) -> str { "skills/${s.name()}/SKILL.template.md" }
 
-fn Skill.file(s: Skill) -> str { plugin_path("skills/${s.name()}/SKILL.md") }
+pub fn Skill.file(s: Skill) -> str { plugin_path("skills/${s.name()}/SKILL.md") }
 
 /// What the generator fills the template's placeholders with.
-fn Skill.values(s: Skill, agents: Vec<frontend.Listed>) -> Vec<(str, str)> {
+pub fn Skill.values(s: Skill, agents: Vec<frontend.Listed>) -> Vec<(str, str)> {
     match s {
         .Brigade => brigade_skill_values(agents)
         .Orchestrate => orchestrate_skill_values()
     }
 }
 
-const REPOSITORY: str = "https://github.com/sddamico/brigade"
-const LICENSE: str = "MIT"
-const AUTHOR: str = "Stephen D'Amico"
-const AUTHOR_URL: str = "https://github.com/sddamico"
-const KEYWORDS: [str; 5] = ["subagents", "multi-agent", "codex", "antigravity", "claude-code"]
+pub const REPOSITORY: str = "https://github.com/sddamico/brigade"
+pub const LICENSE: str = "MIT"
+pub const AUTHOR: str = "Stephen D'Amico"
+pub const AUTHOR_URL: str = "https://github.com/sddamico"
+pub const KEYWORDS: [str; 5] = ["subagents", "multi-agent", "codex", "antigravity", "claude-code"]
 
 /// Claude Code and agy each find a plugin's MCP servers in a file by its name alone, and agy ignores
 /// a manifest that points elsewhere.
-const CLAUDE_MCP_FILE: str = ".mcp.json"
-const AGY_MCP_FILE: str = "mcp_config.json"
+pub const CLAUDE_MCP_FILE: str = ".mcp.json"
+pub const AGY_MCP_FILE: str = "mcp_config.json"
 
 /// Why generating or syncing the plugin failed.
 @derive(std.Eq)
@@ -64,7 +64,7 @@ pub fn built_in_roster() -> domain.Roster fails { GenerateError } {
 }
 
 /// Where the plugin keeps `host`'s forwarders, under `plugin/`.
-fn forwarders_dir(host: domain.BuiltIn) -> str {
+pub fn forwarders_dir(host: domain.BuiltIn) -> str {
     match host {
         .Claude => "claude/agents"
         .Codex => "codex/agents"
@@ -73,7 +73,7 @@ fn forwarders_dir(host: domain.BuiltIn) -> str {
 }
 
 /// Directories whose every file is generated, so the generator deletes what it no longer writes.
-fn generated_dirs() -> Vec<str> {
+pub fn generated_dirs() -> Vec<str> {
     let dirs: Vec<str> = []
     for host in domain.BUILT_INS { dirs.push(plugin_path(forwarders_dir(host))) }
     dirs
@@ -123,7 +123,7 @@ pub fn SyncPlan.apply(
     }
 }
 
-fn write_line(line: str) needs { std.sys.Stdio } fails { GenerateError } {
+pub fn write_line(line: str) needs { std.sys.Stdio } fails { GenerateError } {
     std.sys.Stdio.write_out("$line\n") catch {
         e => fail GenerateError { why: "can't write to stdout: ${port.in_words(e)}" }
     }
@@ -171,18 +171,18 @@ pub fn sync_plan(
     SyncPlan { write, remove, remove_skills }
 }
 
-fn has_file(files: Vec<PlannedFile>, path: str) -> bool {
+pub fn has_file(files: Vec<PlannedFile>, path: str) -> bool {
     for file in files { if file.path == path { return true } }
     false
 }
 
-fn has_file_under(files: Vec<PlannedFile>, dir: str) -> bool {
+pub fn has_file_under(files: Vec<PlannedFile>, dir: str) -> bool {
     let prefix = "$dir/"
     for file in files { if file.path == dir || file.path.starts_with(prefix) { return true } }
     false
 }
 
-fn entries(root: str, dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { GenerateError } {
+pub fn entries(root: str, dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fails { GenerateError } {
     let full = std.path.join(root, dir)
     std.sys.Fs.list(full) catch {
         e => {
@@ -193,7 +193,7 @@ fn entries(root: str, dir: str) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } fa
     }
 }
 
-fn plugin_files(
+pub fn plugin_files(
     roster: domain.Roster, version: str, skill_templates: Vec<(Skill, str)>,
 ) -> Vec<PlannedFile> fails { GenerateError } {
     let agents = frontend.listed(roster)
@@ -226,37 +226,37 @@ fn plugin_files(
     files
 }
 
-fn plugin_path(rel: str) -> str { std.path.join(PLUGIN_DIR, rel) }
+pub fn plugin_path(rel: str) -> str { std.path.join(PLUGIN_DIR, rel) }
 
 /// Where the plugin keeps `host`'s forwarder `name`, under `plugin/`.
-fn plugin_rel(host: domain.BuiltIn, name: str) -> str {
+pub fn plugin_rel(host: domain.BuiltIn, name: str) -> str {
     "${forwarders_dir(host)}/${frontend.file_name(host, name)}"
 }
 
-fn plugin_file(host: domain.BuiltIn, name: str) -> str { plugin_path(plugin_rel(host, name)) }
+pub fn plugin_file(host: domain.BuiltIn, name: str) -> str { plugin_path(plugin_rel(host, name)) }
 
-fn pretty(node: wire.Node) -> str { "${node.in_key_order().pretty()}\n" }
+pub fn pretty(node: wire.Node) -> str { "${node.in_key_order().pretty()}\n" }
 
-fn keywords_node() -> wire.Node {
+pub fn keywords_node() -> wire.Node {
     let items: Vec<str> = []
     for keyword in KEYWORDS { items.push(keyword.clone()) }
     wire.Node.texts(items)
 }
 
-fn passed_vars_node() -> wire.Node {
+pub fn passed_vars_node() -> wire.Node {
     let items: Vec<str> = []
     for name in port.PASSED_VARS { items.push(name.clone()) }
     wire.Node.texts(items)
 }
 
-fn author() -> wire.Node {
+pub fn author() -> wire.Node {
     let record = wire.Record.new()
     record.put("name", wire.Node.text(AUTHOR))
     record.put("url", wire.Node.text(AUTHOR_URL))
     record.node()
 }
 
-fn marketplace(version: str) -> str {
+pub fn marketplace(version: str) -> str {
     let entry = wire.Record.new()
     entry.put("description", wire.Node.text(frontend.DESCRIPTION))
     entry.put("name", wire.Node.text("brigade"))
@@ -271,7 +271,7 @@ fn marketplace(version: str) -> str {
     pretty(record.node())
 }
 
-fn claude_manifest(version: str, agents: Vec<frontend.Listed>) -> str {
+pub fn claude_manifest(version: str, agents: Vec<frontend.Listed>) -> str {
     let files = frontend.forwarded(.BuiltIn(.Claude), agents).map { agent =>
         "./${plugin_rel(.Claude, agent.name())}"
     }
@@ -291,7 +291,7 @@ fn claude_manifest(version: str, agents: Vec<frontend.Listed>) -> str {
     pretty(record.node())
 }
 
-fn codex_manifest(version: str) -> str {
+pub fn codex_manifest(version: str) -> str {
     let ui = wire.Record.new()
     ui.put("capabilities", wire.Node.texts(["Skills", "Subagents"]))
     ui.put("category", wire.Node.text("Developer Tools"))
@@ -327,14 +327,14 @@ fn codex_manifest(version: str) -> str {
     pretty(record.node())
 }
 
-fn mcp_servers() -> str {
+pub fn mcp_servers() -> str {
     let server = wire.Record.new()
     server.put("args", wire.Node.texts(["mcp"]))
     server.put("command", wire.Node.text("brigade"))
     pretty(wire.Node.under("mcpServers", wire.Node.under("brigade", server.node())))
 }
 
-fn agy_manifest(version: str) -> str {
+pub fn agy_manifest(version: str) -> str {
     let record = wire.Record.new()
     record.put("author", author())
     record.put("description", wire.Node.text(frontend.DESCRIPTION))
@@ -348,7 +348,7 @@ fn agy_manifest(version: str) -> str {
     pretty(record.node())
 }
 
-fn generic_forwarder(host: domain.BuiltIn, agents: Vec<frontend.Listed>) -> str {
+pub fn generic_forwarder(host: domain.BuiltIn, agents: Vec<frontend.Listed>) -> str {
     let as_host = domain.Host.BuiltIn(host)
     frontend.forwarder_file(
         host, domain.FORWARD, frontend.forward_description(as_host, agents),
@@ -356,21 +356,21 @@ fn generic_forwarder(host: domain.BuiltIn, agents: Vec<frontend.Listed>) -> str 
     )
 }
 
-fn own_of(host: domain.BuiltIn, agents: Vec<frontend.Listed>) -> Vec<frontend.Listed> {
+pub fn own_of(host: domain.BuiltIn, agents: Vec<frontend.Listed>) -> Vec<frontend.Listed> {
     frontend.own_family(.BuiltIn(host), agents)
 }
 
-fn own_names_of(host: domain.BuiltIn, agents: Vec<frontend.Listed>) -> Vec<str> {
+pub fn own_names_of(host: domain.BuiltIn, agents: Vec<frontend.Listed>) -> Vec<str> {
     frontend.names(own_of(host, agents))
 }
 
-fn own_models_of(host: domain.BuiltIn, agents: Vec<frontend.Listed>) -> str {
+pub fn own_models_of(host: domain.BuiltIn, agents: Vec<frontend.Listed>) -> str {
     let models = own_of(host, agents).map { agent => agent.family_route().model }
     model_choice(models)
 }
 
 /// The roster facts and constants the brigade skill's template names.
-fn brigade_skill_values(agents: Vec<frontend.Listed>) -> Vec<(str, str)> {
+pub fn brigade_skill_values(agents: Vec<frontend.Listed>) -> Vec<(str, str)> {
     let agy_own = own_of(.Agy, agents)
     let agy_effort_id = if agy_own.is_empty() { "" } else { frontend.effort_id_example(agy_own[0]) }
     let agy_offered = if agy_own.is_empty() { "" } else { frontend.offered_model_example(agy_own[0]) }
@@ -402,7 +402,7 @@ fn brigade_skill_values(agents: Vec<frontend.Listed>) -> Vec<(str, str)> {
 }
 
 /// The output states and report fields the orchestrate skill's template names.
-fn orchestrate_skill_values() -> Vec<(str, str)> {
+pub fn orchestrate_skill_values() -> Vec<(str, str)> {
     [
         ("agents_report_fields", described_report_fields("agents", frontend.report_companions()))
         ("classes", classes())
@@ -411,14 +411,14 @@ fn orchestrate_skill_values() -> Vec<(str, str)> {
 }
 
 /// Output states for prose: `` `a` (...), `b` (...) or `c` (...) ``.
-fn described_states(states: Vec<frontend.Described>) -> str {
+pub fn described_states(states: Vec<frontend.Described>) -> str {
     let items = states.map { state => "`${state.name}` (${state.meaning})" }
     domain.listing(items, "or")
 }
 
 /// A report's fields for prose: `` `primary`, `a` and `b`. `a` lists .... `b` lists ... `` with no
 /// trailing full stop so the template supplies the sentence's own.
-fn described_report_fields(primary: str, rest: Vec<frontend.ReportField>) -> str {
+pub fn described_report_fields(primary: str, rest: Vec<frontend.ReportField>) -> str {
     let names: Vec<str> = ["`$primary`"]
     for field in rest { names.push("`${field.name}`") }
     let parts: Vec<str> = [domain.listing(names, "and")]
@@ -427,7 +427,7 @@ fn described_report_fields(primary: str, rest: Vec<frontend.ReportField>) -> str
 }
 
 /// `model: "<first>"` (or `<second>`, ...), for a subagent tool's model.
-fn model_choice(models: Vec<str>) -> str {
+pub fn model_choice(models: Vec<str>) -> str {
     if models.is_empty() { return "" }
     let first = models[0].clone()
     if models.len() == 1 { return "`model: \"$first\"`" }
@@ -436,13 +436,13 @@ fn model_choice(models: Vec<str>) -> str {
 }
 
 /// The classes an agent can be, most capable first.
-fn classes() -> str {
+pub fn classes() -> str {
     let names: Vec<str> = []
     for c in domain.CLASSES { names.push("`${c.name()}`") }
     domain.listing(names, "or")
 }
 
-fn roster_table(agents: Vec<frontend.Listed>) -> str {
+pub fn roster_table(agents: Vec<frontend.Listed>) -> str {
     let rows: Vec<str> = [
         "| Agent | Class | Runs in | Model | What it is |"
         "|---|---|---|---|---|"
@@ -456,12 +456,12 @@ fn roster_table(agents: Vec<frontend.Listed>) -> str {
     std.text.join(rows, "\n")
 }
 
-fn placeholder(name: str) -> str { "{{$name}}" }
+pub fn placeholder(name: str) -> str { "{{$name}}" }
 
 /// A skill's template, read from `at`, with its placeholders filled. A placeholder nothing fills, or
 /// a value the template doesn't use, is an error, so a fact can't drop out of the skill or be left
 /// as written.
-fn fill(at: str, template: str, values: Vec<(str, str)>) -> str fails { GenerateError } {
+pub fn fill(at: str, template: str, values: Vec<(str, str)>) -> str fails { GenerateError } {
     let out = ""
     let used: Set<str> = Set.new()
     let rest = template.clone()
@@ -485,6 +485,6 @@ fn fill(at: str, template: str, values: Vec<(str, str)>) -> str fails { Generate
     out
 }
 
-fn lookup_value(values: Vec<(str, str)>, name: str) -> Option<str> {
+pub fn lookup_value(values: Vec<(str, str)>, name: str) -> Option<str> {
     values.find({ pair => pair.0 == name }).map({ move pair => pair.1.clone() })
 }

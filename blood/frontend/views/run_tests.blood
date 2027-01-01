@@ -1,7 +1,7 @@
 namespace frontend
 
 /// What `--json` prints of a run, after its `run`.
-fn printed(standing: port.Standing) -> str {
+pub fn printed(standing: port.Standing) -> str {
     let run = "{\"run\":${run_summary(standing.run).compact()},"
     let view = run_view(standing, .CommandLine).compact()
     assert view.starts_with(run)
@@ -9,16 +9,16 @@ fn printed(standing: port.Standing) -> str {
 }
 
 /// What `--json` prints of a run whose state is in `fields`, after its `run`.
-fn with_logs(fields: str) -> str { "$fields,\"logs\":\"/runs/neon-00000a\"}" }
+pub fn with_logs(fields: str) -> str { "$fields,\"logs\":\"/runs/neon-00000a\"}" }
 
 /// What `--json` prints of `run`, when `fields` come after the ones every run has.
-fn run_with(fields: str) -> str {
+pub fn run_with(fields: str) -> str {
     "{\"id\":\"neon-00000a\",\"agent\":\"neon\",\"account\":\"agy\",\"harness\":\"agy\",\"model\":\"gemini-4-neon\",\"access\":\"read-only\",\"cwd\":\"/\",\"started_at\":0,$fields}"
 }
 
-fn on_neons_model() -> domain.Scope { .Model("gemini-4-neon") }
+pub fn on_neons_model() -> domain.Scope { .Model("gemini-4-neon") }
 
-fn used_up(window: domain.Window) -> domain.Cause {
+pub fn used_up(window: domain.Window) -> domain.Cause {
     .Quota(domain.UsedUp { name: "Example models", window: window.clone() })
 }
 
@@ -131,21 +131,21 @@ test "a waiting run prints the route it waits on and what holds it" {
     for (state, status) in unheld { assert printed(standing_in(state)) == with_logs("\"status\":\"$status\"") }
 }
 
-fn left_as(worktree: domain.WorktreeState) -> domain.WorktreeReport {
+pub fn left_as(worktree: domain.WorktreeState) -> domain.WorktreeReport {
     domain.WorktreeReport { worktree: worktree.clone(), agent_branch: .None, checkout_changed: .None }
 }
 
-fn left_off_branch(on_branch: Option<str>, reason: domain.OffBranchReason) -> domain.WorktreeReport {
+pub fn left_off_branch(on_branch: Option<str>, reason: domain.OffBranchReason) -> domain.WorktreeReport {
     left_as(.OffBranch(domain.OffBranch { commit: "4d6e8f0", on_branch: on_branch.clone(), reason }))
 }
 
-fn left_a_branch(diverged: [str]) -> domain.WorktreeReport {
+pub fn left_a_branch(diverged: [str]) -> domain.WorktreeReport {
     let report = left_as(.Unchanged)
     report.agent_branch = .Some(domain.AgentBranch { name: "fix", made: true, diverged: diverged.to_vec() })
     report
 }
 
-fn moved_the_checkout(change: domain.CheckoutChange) -> domain.WorktreeReport {
+pub fn moved_the_checkout(change: domain.CheckoutChange) -> domain.WorktreeReport {
     let report = left_as(.Unchanged)
     report.checkout_changed = .Some(change.clone())
     report

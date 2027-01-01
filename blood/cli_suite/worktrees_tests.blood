@@ -1,13 +1,13 @@
 // `--worktree` runs, branch recovery, follow-ups and worktree pruning.
 namespace cli_suite
 
-struct StartedWorktree {
-    id: str,
-    path: str,
-    branch: str,
+pub struct StartedWorktree {
+    pub id: str,
+    pub path: str,
+    pub branch: str,
 }
 
-fn started_worktree(run: wire.Node) -> StartedWorktree {
+pub fn started_worktree(run: wire.Node) -> StartedWorktree {
     StartedWorktree {
         id: sandbox.text_at(run, "id"),
         path: sandbox.text_at(run, "worktree.path"),
@@ -15,16 +15,16 @@ fn started_worktree(run: wire.Node) -> StartedWorktree {
     }
 }
 
-fn detach_worktree(
+pub fn detach_worktree(
     box: sandbox.Sandbox, args: Vec<str>, env: Vec<(str, str)>,
 ) -> StartedWorktree needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     started_worktree(detach(box, args, env)?)
 }
 
-fn run_worktree_json(ran: wire.Node) -> StartedWorktree { started_worktree(sandbox.json(sandbox.at(ran, "run"))) }
+pub fn run_worktree_json(ran: wire.Node) -> StartedWorktree { started_worktree(sandbox.json(sandbox.at(ran, "run"))) }
 
 /// A `codex` that does `work`, a shell script, in its worktree before it goes on as the fake does.
-fn codex_that(
+pub fn codex_that(
     box: sandbox.Sandbox, work: str,
 ) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let fakes = "${box.root}/fakes"
@@ -35,12 +35,12 @@ fn codex_that(
     box.stand_in("codex", "$work\nexec \"$$HOME/fakes/codex\" \"$$@\"\n")?
 }
 
-fn is_dir_at(path: str) -> bool needs { std.sys.Fs } {
+pub fn is_dir_at(path: str) -> bool needs { std.sys.Fs } {
     if (try std.sys.Fs.stat(path)).ok() is .Some(st) { st.kind is .Dir } else { false }
 }
 
 /// The table without `key`.
-fn without_key(table: wire.Node, key: str) -> wire.Node {
+pub fn without_key(table: wire.Node, key: str) -> wire.Node {
     let record = wire.Record.new()
     for name in table.keys() {
         if name != key && table.get(name) is .Some(kept) { record.put(name, kept.to_owned()) }
@@ -48,7 +48,7 @@ fn without_key(table: wire.Node, key: str) -> wire.Node {
     record.node()
 }
 
-fn worktree_repo_snapshot(
+pub fn worktree_repo_snapshot(
     box: sandbox.Sandbox, repo: str,
 ) -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let not_brigades = [
@@ -61,7 +61,7 @@ fn worktree_repo_snapshot(
     ].to_vec()
 }
 
-fn worktree_repos_snapshot(
+pub fn worktree_repos_snapshot(
     box: sandbox.Sandbox, repos: Vec<str>,
 ) -> Vec<Vec<str>> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let out: Vec<Vec<str>> = []
@@ -70,7 +70,7 @@ fn worktree_repos_snapshot(
 }
 
 /// A worktree run whose agent switched to branch `own` and committed nothing, with its reply.
-fn switched_branch_and_committed_nothing(
+pub fn switched_branch_and_committed_nothing(
     box: sandbox.Sandbox,
 ) -> (str, StartedWorktree) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let wt = detach_worktree(box, ["neon", "--write", "--worktree", "go"], [("FAKE_BRANCH", "own")])?
@@ -80,7 +80,7 @@ fn switched_branch_and_committed_nothing(
 
 /// A worktree run whose agent commits on the run's branch and then switches to a new branch, `leave`, from the
 /// commit before, with `more` env on top.
-fn left_after_committing(
+pub fn left_after_committing(
     box: sandbox.Sandbox, leave: str, more: Vec<(str, str)>,
 ) -> (std.sys.Output, StartedWorktree) needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let env = [("FAKE_COMMIT", "self.txt"), ("FAKE_LEAVE", leave.clone())].to_vec()
@@ -91,7 +91,7 @@ fn left_after_committing(
 }
 
 /// A finished worktree run that changed nothing, and its worktree.
-fn unchanged_worktree_run(
+pub fn unchanged_worktree_run(
     box: sandbox.Sandbox,
 ) -> (str, str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let wt = run_worktree_json(box.brigade(["run", "helium", "--write", "--worktree", "--json", "look"]).json()?)
@@ -975,7 +975,7 @@ test "runs started at once make their worktrees one at a time" {
     }
 }
 
-fn start_listed_run(
+pub fn start_listed_run(
     box: sandbox.Sandbox, cwd: str, more: Vec<str>,
 ) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let args = joined(joined(["neon", "--cwd", cwd.clone()], more), ["go"])

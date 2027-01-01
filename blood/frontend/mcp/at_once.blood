@@ -5,7 +5,7 @@
 namespace frontend
 
 /// Queues `thing`, and tells whether that takes another task.
-fn takes_another<T: std.Portable>(queue: std.sync.Channel<T>, free: std.sync.Atomic<i64>, move thing: T) -> bool {
+pub fn takes_another<T: std.Portable>(queue: std.sync.Channel<T>, free: std.sync.Atomic<i64>, move thing: T) -> bool {
     let _ = queue.try_send(move thing).is_ok()
     if free.fetch_sub(1, .AcqRel) > 0 { return false }
     let _ = free.fetch_add(1, .AcqRel)
@@ -13,7 +13,7 @@ fn takes_another<T: std.Portable>(queue: std.sync.Channel<T>, free: std.sync.Ato
 }
 
 /// What each task does, until the queue is closed and empty.
-fn work_through<T: std.Portable>(
+pub fn work_through<T: std.Portable>(
     queue: std.sync.Channel<T>, free: std.sync.Atomic<i64>, work: T -> () from {},
 ) {
     while (try queue.recv()).ok() is .Some(thing) {

@@ -2,22 +2,22 @@
 // none, which is the one it works in.
 namespace frontend
 
-const CLIENT_INFO: str = "io.modelcontextprotocol/clientInfo"
-const CLIENT_CAPABILITIES: str = "io.modelcontextprotocol/clientCapabilities"
+pub const CLIENT_INFO: str = "io.modelcontextprotocol/clientInfo"
+pub const CLIENT_CAPABILITIES: str = "io.modelcontextprotocol/clientCapabilities"
 
 /// How long a `run` waits for the host to list its roots. The answer comes from the host's own process,
 /// with no network or person in the way, so one that hasn't come by then won't: Claude Code declares roots
 /// and doesn't answer in print mode. The refusal that follows tells the session to pass `cwd`, so a
 /// session pays the wait about once.
-const ROOTS_ANSWER_MS: u64 = 2_000
+pub const ROOTS_ANSWER_MS: u64 = 2_000
 
 /// What the host said of itself.
-struct HostSaid {
+pub struct HostSaid {
     /// As it named itself.
-    name: Option<str>,
+    pub name: Option<str>,
     /// Whether it offers its roots, the directories it works in, as its `initialize` or the latest
     /// request that named its capabilities said.
-    offers_roots: bool,
+    pub offers_roots: bool,
 }
 
 pub shareable service Host {
@@ -49,11 +49,11 @@ pub layer Host.AsHeard: Host {
 
 /// Whoever reads what a tool says: the session in the host, as it named itself. A host that didn't still
 /// gets messages worded for a tool call rather than for the command line.
-fn session_reader() -> Reader needs { Host } { .Session { host: Host.said().name ?? "the MCP host" } }
+pub fn session_reader() -> Reader needs { Host } { .Session { host: Host.said().name ?? "the MCP host" } }
 
 /// Where a run starts: the absolute `cwd` the call gives, or else the one directory the host works in.
 /// Never the server's own directory, which is wherever the host keeps its plugins.
-fn run_cwd(given: Option<str>) -> str needs { Client, Host, std.sys.Stdio } fails { CwdRefusal } {
+pub fn run_cwd(given: Option<str>) -> str needs { Client, Host, std.sys.Stdio } fails { CwdRefusal } {
     if given is .Some(cwd) {
         if !cwd.starts_with("/") { fail .Relative(cwd.clone()) }
         return cwd.clone()
@@ -70,7 +70,7 @@ fn run_cwd(given: Option<str>) -> str needs { Client, Host, std.sys.Stdio } fail
 /// roots needs no tracking. Revision 2026-07-28 deprecates roots and would ask through an input_required
 /// result, but hosts speaking it (agy, Claude Code) still declare roots and agy answers a plain
 /// `roots/list`, so that's how it's asked in every revision.
-fn host_roots() -> Vec<str> needs { Client, Host, std.sys.Stdio } fails { CwdRefusal } {
+pub fn host_roots() -> Vec<str> needs { Client, Host, std.sys.Stdio } fails { CwdRefusal } {
     if !Host.said().offers_roots { fail .RootsNotOffered }
     let host = Host.said().name ?? "the MCP host"
     let .Some(answer) = Client.ask("roots/list", ROOTS_ANSWER_MS) else {
@@ -91,7 +91,7 @@ fn host_roots() -> Vec<str> needs { Client, Host, std.sys.Stdio } fails { CwdRef
 
 /// Why a `run` that names no usable directory is refused.
 @derive(std.Eq)
-enum CwdRefusal {
+pub enum CwdRefusal {
     Relative(str),
     RootsNotOffered,
     /// The host offers roots, and answered with an error or not in time.
@@ -100,7 +100,7 @@ enum CwdRefusal {
     SeveralRoots(Vec<str>),
 }
 
-fn CwdRefusal.message_for(refusal: CwdRefusal, host: str) -> str {
+pub fn CwdRefusal.message_for(refusal: CwdRefusal, host: str) -> str {
     let give = "give the absolute path of the directory to run in"
     let instead = "without one, brigade runs in the one directory $host names as an MCP root"
     match refusal {
@@ -114,7 +114,7 @@ fn CwdRefusal.message_for(refusal: CwdRefusal, host: str) -> str {
 
 /// The path a root's `file://` URI names on this machine. MCP has roots be file URIs; any other names no
 /// directory here.
-fn file_path(uri: str) -> Option<str> {
+pub fn file_path(uri: str) -> Option<str> {
     let rest = after(uri, "file://")?
     let path = after(rest, "localhost") ?? rest
     if !path.starts_with("/") { return .None }
@@ -123,6 +123,6 @@ fn file_path(uri: str) -> Option<str> {
     .Some(decoded)
 }
 
-fn after(text: str, start: str) -> Option<str> {
+pub fn after(text: str, start: str) -> Option<str> {
     if text.starts_with(start) { .Some(text[start.len()..text.len()].clone()) } else { .None }
 }

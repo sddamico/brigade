@@ -1,7 +1,7 @@
 namespace backend
 
 /// What stops a host's directory taking a forwarder for `lab`, and what changed before it did.
-fn stopped(dir: str) -> (str, Vec<port.InstallChange>) needs { std.sys.Fs } {
+pub fn stopped(dir: str) -> (str, Vec<port.InstallChange>) needs { std.sys.Fs } {
     let forwarder = port.InstalledFile { file: "lab.md", contents: "# ${port.INSTALLED_MARK}\n" }
     let changes: Vec<port.InstallChange> = []
     let .Some(error) = (try sync(dir, [forwarder], mut changes)).err() else { assert false }
@@ -39,7 +39,7 @@ test "a file that might be an old forwarder but can't be read stops the install"
 }
 
 /// Claude Code's own agents directory, which is given `files`.
-fn given(files: Vec<(str, str)>) -> Vec<port.HostFiles> {
+pub fn given(files: Vec<(str, str)>) -> Vec<port.HostFiles> {
     let installed = files.map { file => port.InstalledFile { file: file.0.clone(), contents: file.1.clone() } }
     [port.HostFiles { host: .BuiltIn(.Claude), files: installed }]
 }

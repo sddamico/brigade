@@ -33,10 +33,10 @@ pub enum Unnamed {
 }
 
 /// Every mark of a value of a TOML file, or of one that is in no text yet.
-fn Marks.all(at: Span) -> Marks { Marks { wrong: at, inside: at, refused: at, unnamed: .InToml } }
+pub fn Marks.all(at: Span) -> Marks { Marks { wrong: at, inside: at, refused: at, unnamed: .InToml } }
 
 /// The marks of a value read from a copy that has lost its places.
-fn Marks.at(marks: Marks, at: Span) -> Marks {
+pub fn Marks.at(marks: Marks, at: Span) -> Marks {
     let unnamed: Unnamed = if marks.unnamed is .InJson { .InJson { at: at.start } } else { .InToml }
     Marks { wrong: at, inside: at, refused: at, unnamed }
 }
@@ -163,7 +163,7 @@ pub fn Node.get(node: Node, key: str) -> Option<view Node> {
 /// from a copy that has lost its places, and says a mistake in it is where the record ends.
 pub fn Node.blurred(node: Node) -> Node { node.marked(node.marks.at(node.marks.inside)) }
 
-fn Node.marked(node: Node, marks: Marks) -> Node {
+pub fn Node.marked(node: Node, marks: Marks) -> Node {
     let value = match node.value {
         .List { items } => {
             let marked: Vec<Node> = []

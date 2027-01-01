@@ -4,7 +4,7 @@ namespace backend
 
 /// Becomes the CLI `request` asks for, given `args` after brigade's own, so whoever started this process
 /// has the CLI itself for a child. It returns only when it can't.
-fn open_cli(
+pub fn open_cli(
     settings: Settings, roster: domain.Roster, request: domain.InteractiveRequest, args: Vec<str>,
 ) needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.CantOpen } {
     let routes = roster.interactive_routes(settings.env, request) catch { e => fail .Refused(e) }
@@ -20,7 +20,7 @@ fn open_cli(
     }
 }
 
-fn cant_open(program: str, e: std.sys.IoError) -> port.CantOpen {
+pub fn cant_open(program: str, e: std.sys.IoError) -> port.CantOpen {
     if e.kind == .NotFound { return .NotOnPath { program: program.clone() } }
     .Start { program: program.clone(), error: port.in_words(e) }
 }
@@ -28,7 +28,7 @@ fn cant_open(program: str, e: std.sys.IoError) -> port.CantOpen {
 /// The first route no limit holds back, or the first of all when one holds back each. A person may still
 /// want a limited agent's CLI, as to read a session, so a limit decides only between routes. A full
 /// account doesn't: its `max_runs` is for runs.
-fn first_unlimited(
+pub fn first_unlimited(
     settings: Settings, routes: Vec<domain.InteractiveRoute>,
 ) -> domain.InteractiveRoute needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
     if routes.len() == 1 { return routes[0].clone() }

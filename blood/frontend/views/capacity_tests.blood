@@ -1,7 +1,7 @@
 namespace frontend
 
 /// What `write` says of `state`, with nothing around it.
-fn alone<T>(state: T, write: (mut wire.Record, T) -> ()) -> str {
+pub fn alone<T>(state: T, write: (mut wire.Record, T) -> ()) -> str {
     let record = wire.Record.new()
     write(mut record, state)
     record.node().compact()
@@ -29,7 +29,7 @@ test "a share with any room left never reads as all used" {
 }
 
 /// An account with nothing to say but its name.
-fn lab() -> domain.AccountCapacity {
+pub fn lab() -> domain.AccountCapacity {
     domain.AccountCapacity {
         account: account_named("lab")
         agents: []
@@ -219,7 +219,7 @@ test "a refresh that failed says for which account, reading what and why" {
 }
 
 /// A phrase the skills can put in parentheses in a list.
-fn fits_in_a_list(meaning: str) -> bool {
+pub fn fits_in_a_list(meaning: str) -> bool {
     !meaning.is_empty() && !meaning.contains("(") && !meaning.contains(")") && !meaning.contains(";")
 }
 
@@ -256,7 +256,7 @@ test "every state is described, in the words its listings print" {
 }
 
 /// The keys of an object, in order.
-fn keys_of(node: wire.Node) -> str {
+pub fn keys_of(node: wire.Node) -> str {
     let .Table { entries } = node.value else { return "" }
     std.text.join(entries.map({ entry => entry.key.clone() }), " ")
 }

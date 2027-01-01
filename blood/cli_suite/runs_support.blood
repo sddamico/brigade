@@ -2,14 +2,14 @@
 namespace cli_suite
 
 /// `first` and then `more`.
-fn joined(first: Vec<str>, more: Vec<str>) -> Vec<str> {
+pub fn joined(first: Vec<str>, more: Vec<str>) -> Vec<str> {
     let all = first.clone()
     for arg in more { all.push(arg.clone()) }
     all
 }
 
 /// Starts `brigade run --detach` with `args` and these variables set, and gives the run, as `--json` has it.
-fn detach(
+pub fn detach(
     box: sandbox.Sandbox, args: Vec<str>, env: Vec<(str, str)>,
 ) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let ran = box.brigade(joined(["run", "--detach", "--json"], args)).with_all(env).json()?
@@ -22,19 +22,19 @@ fn detach(
 }
 
 /// The id of the run `detach` starts.
-fn detached(
+pub fn detached(
     box: sandbox.Sandbox, args: Vec<str>, env: Vec<(str, str)>,
 ) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     sandbox.text_at(detach(box, args, env)?, "id")
 }
 
 /// What `brigade wait --json` gives for a run, however it ended.
-fn waited(box: sandbox.Sandbox, run: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn waited(box: sandbox.Sandbox, run: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     sandbox.json(box.brigade(["wait", run.clone(), "--json"]).output()?.stdout)
 }
 
 /// The run's view once `is_ready` holds for it.
-fn view_once(
+pub fn view_once(
     box: sandbox.Sandbox, run: str, is_ready: wire.Node -> bool,
 ) -> wire.Node needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let view = sandbox.json("null")
@@ -48,7 +48,7 @@ fn view_once(
 }
 
 /// `brigade run` with `args` while the account of `cli` is at its limit, which has to end the run as limited.
-fn hit_limit(
+pub fn hit_limit(
     box: sandbox.Sandbox, cli: str, args: Vec<str>, env: Vec<(str, str)>,
 ) -> std.sys.Output needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let ran = box.brigade(joined(["run"], args)).with("FAKE_LIMIT", cli).with_all(env).output()?
@@ -57,17 +57,17 @@ fn hit_limit(
 }
 
 /// `name` as `agents --json` has it.
-fn agent_json(box: sandbox.Sandbox, name: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn agent_json(box: sandbox.Sandbox, name: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     sandbox.named(sandbox.list_at(box.brigade(["agents", "--json"]).json()?, "agents"), name)
 }
 
 /// The account `name` as `capacity --json` has it.
-fn account_json(box: sandbox.Sandbox, name: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn account_json(box: sandbox.Sandbox, name: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     account_in(box.brigade(["capacity", "--json"]).json()?, name)
 }
 
 /// The account `name` in what `capacity --json` printed.
-fn account_in(report: wire.Node, name: str) -> wire.Node {
+pub fn account_in(report: wire.Node, name: str) -> wire.Node {
     let accounts = sandbox.list_at(report, "accounts")
     let .Some(account) = accounts.find({ account => sandbox.at(account, "account") == "\"$name\"" }) else {
         return sandbox.fail_with("no $name in ${report.compact()}")
@@ -76,11 +76,11 @@ fn account_in(report: wire.Node, name: str) -> wire.Node {
 }
 
 /// An account's state as this version stores it, but with a limit missing most of its fields.
-fn unparseable_state() -> str {
+pub fn unparseable_state() -> str {
     sandbox.json(stored.write_account(domain.AccountState.new())).with("limit", sandbox.json("{\"since\": 1}")).compact()
 }
 
-const MUSE_ROSTER: str = """
+pub const MUSE_ROSTER: str = """
 [[harness]]
 name = "muse"
 product = "Muse Code"
@@ -123,12 +123,12 @@ description = "Muse 2"
 """
 
 /// The runs `runs --json` lists.
-fn run_rows(box: sandbox.Sandbox) -> Vec<wire.Node> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn run_rows(box: sandbox.Sandbox) -> Vec<wire.Node> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     sandbox.list_at(box.brigade(["runs", "--json"]).json()?, "")
 }
 
 /// The run as `runs --json` lists it.
-fn run_row(box: sandbox.Sandbox, run: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn run_row(box: sandbox.Sandbox, run: str) -> wire.Node needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let rows = run_rows(box)?
     let .Some(row) = rows.find({ row => sandbox.at(row, "id") == "\"$run\"" }) else {
         return sandbox.fail_with("no run $run among ${rows.len()}")
@@ -137,12 +137,12 @@ fn run_row(box: sandbox.Sandbox, run: str) -> wire.Node needs { std.sys.Env, std
 }
 
 /// The state `runs --json` gives the run.
-fn run_state(box: sandbox.Sandbox, run: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn run_state(box: sandbox.Sandbox, run: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     sandbox.text_at(run_row(box, run)?, "state")
 }
 
 /// The keys of a JSON table, in order.
-fn sorted_keys(table: wire.Node) -> Vec<str> {
+pub fn sorted_keys(table: wire.Node) -> Vec<str> {
     assert table.value is .Table
     let names = table.keys()
     names.sort()
@@ -150,14 +150,14 @@ fn sorted_keys(table: wire.Node) -> Vec<str> {
 }
 
 /// How many runs `runs --prune` deletes.
-fn pruned_runs(box: sandbox.Sandbox) -> u64 needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn pruned_runs(box: sandbox.Sandbox) -> u64 needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let before = run_rows(box)?.len()
     let _ = box.brigade(["runs", "--prune"]).prints()?
     before - run_rows(box)?.len()
 }
 
 /// Has the run's record say it started this many days earlier.
-fn age_run(box: sandbox.Sandbox, run: str, days: u64) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+pub fn age_run(box: sandbox.Sandbox, run: str, days: u64) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let path = "${box.run_dir(run)}/run.json"
     let record = sandbox.json(std.sys.Fs.read_text(path)?)
     let started = sandbox.number_at(record, "started_at") - days * 24 * 60 * 60
@@ -166,7 +166,7 @@ fn age_run(box: sandbox.Sandbox, run: str, days: u64) needs { std.sys.Fs } fails
 
 /// Winds back the backoff of every limit on the account's models so it has run out, with `probe` as the run
 /// trying each.
-fn run_out_backoffs(
+pub fn run_out_backoffs(
     box: sandbox.Sandbox, account: str, probe: Option<str>,
 ) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let probing: Option<domain.RunId> = if probe is .Some(id) { (try domain.RunId.parse(id)).ok() } else { .None }
@@ -184,7 +184,7 @@ fn run_out_backoffs(
 }
 
 /// Moves the reset time of the limit on the whole account into the past.
-fn pass_reset(box: sandbox.Sandbox, account: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+pub fn pass_reset(box: sandbox.Sandbox, account: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let past = sandbox.now() - 1
     box.edit_account(account, { mut state =>
         let .Some(limit) = state.limit else { return sandbox.fail_with("$account has no limit") }
@@ -195,7 +195,7 @@ fn pass_reset(box: sandbox.Sandbox, account: str) needs { std.sys.Clock, std.sys
 
 /// Kills a run's worker, and its minder if it has one, once the harness's pid is noted, which a reaper needs to
 /// find the harness.
-fn kill_worker(box: sandbox.Sandbox, run: str) needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+pub fn kill_worker(box: sandbox.Sandbox, run: str) needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let worker = sandbox.await_pid("${box.run_dir(run)}/pid")
     let _ = sandbox.await_pid("${box.run_dir(run)}/harness.pid")
     sandbox.send_group(worker, std.sys.SIGKILL)
@@ -204,7 +204,7 @@ fn kill_worker(box: sandbox.Sandbox, run: str) needs { std.sys.Clock, std.sys.Fs
 
 /// A detached run whose worker is killed once its harness has started the sleep that outlives it, and that
 /// harness.
-fn lose_worker(box: sandbox.Sandbox) -> (str, i32) needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn lose_worker(box: sandbox.Sandbox) -> (str, i32) needs { sandbox.Machine } fails { std.sys.IoError } {
     let run = detached(box, ["astra", "job"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
     let harness = box.harness_pid("codex")
     let _ = sandbox.await_pid("${box.root}/calls/codex/sleep")
@@ -215,7 +215,7 @@ fn lose_worker(box: sandbox.Sandbox) -> (str, i32) needs { sandbox.Machine } fai
 
 /// Starts a child in a session of its own, which holds none of the script's output open, and goes on once the
 /// child has noted its pid in `away`.
-const START_AWAY: str = """
+pub const START_AWAY: str = """
 
 python3 -c '
 import os, time
@@ -230,13 +230,13 @@ until [ -e "$$HOME/away" ]; do sleep 0.05; done
 
 """
 
-fn away_is_gone(box: sandbox.Sandbox) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+pub fn away_is_gone(box: sandbox.Sandbox) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let away = sandbox.await_pid("${box.root}/away")
     sandbox.eventually({ => !sandbox.is_alive(away) })
 }
 
 /// sol falls back to an agent whose env and args, and its account's, hold literal secrets.
-const SECRET_ROSTER: str = """
+pub const SECRET_ROSTER: str = """
 [[account]]
 name = "local"
 args = ["--account-flag", "account-arg-secret"]
@@ -254,7 +254,7 @@ sol = "local-claude"
 """
 
 /// Checks that `text`, which is `what` has, holds none of the secrets in `SECRET_ROSTER`.
-fn check_carries_no_secret(what: str, text: str) {
+pub fn check_carries_no_secret(what: str, text: str) {
     for secret in ["env-secret", "account-arg-secret", "agent-arg-secret"] {
         if text.contains(secret) { return sandbox.fail_with("$what carries $secret: $text") }
     }
@@ -262,4 +262,4 @@ fn check_carries_no_secret(what: str, text: str) {
 
 /// A server renews its runs' leases three times in one, so this is 5 seconds between renewals, with 10 to
 /// spare.
-const MCP_LEASE_SECS: str = "15"
+pub const MCP_LEASE_SECS: str = "15"

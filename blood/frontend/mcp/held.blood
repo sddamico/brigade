@@ -3,7 +3,7 @@
 namespace frontend
 
 /// How often the server renews its runs' leases, at most: a third of the lease.
-const LEASE_RENEWAL_MS: u64 = 10_000
+pub const LEASE_RENEWAL_MS: u64 = 10_000
 
 pub shareable service Held {
     fn add(run: domain.RunId);
@@ -42,16 +42,16 @@ pub layer Held.InMemory: Held {
     }
 }
 
-struct HeldRuns {
-    runs: Map<str, HeldRun>,
-    in_hand: Set<str>,
+pub struct HeldRuns {
+    pub runs: Map<str, HeldRun>,
+    pub in_hand: Set<str>,
 }
 
-fn HeldRuns.let_go(mut held: HeldRuns, run: domain.RunId) {
+pub fn HeldRuns.let_go(mut held: HeldRuns, run: domain.RunId) {
     if held.runs.contains("$run") { held.runs.insert("$run", HeldRun { id: run.clone(), is_let_go: true }) }
 }
 
-fn HeldRuns.take_in_hand(mut held: HeldRuns) -> Vec<HeldRun> {
+pub fn HeldRuns.take_in_hand(mut held: HeldRuns) -> Vec<HeldRun> {
     let taken: Vec<HeldRun> = []
     for key in held.runs.keys_view().to_vec() {
         if !held.in_hand.insert(key.clone()) { continue }
@@ -62,7 +62,7 @@ fn HeldRuns.take_in_hand(mut held: HeldRuns) -> Vec<HeldRun> {
 
 /// Keeps the runs alive until the session is over. Each is seen to in a task of its own, since reaping one
 /// whose worker died can take longer than the other runs' leases last.
-fn keep_held() needs { Client, Held, port.Runs, std.sys.Stdio, std.tasks.Tasks } {
+pub fn keep_held() needs { Client, Held, port.Runs, std.sys.Stdio, std.tasks.Tasks } {
     let every = std.num.min(LEASE_RENEWAL_MS, port.Runs.lease_secs().saturating_mul(1_000) / 3)
     let queue = std.sync.Channel.unbounded<HeldRun>()
     let free = std.sync.Atomic.new(1i64)
@@ -84,13 +84,13 @@ fn keep_held() needs { Client, Held, port.Runs, std.sys.Stdio, std.tasks.Tasks }
     std.sync.Channel.release(move queue)
 }
 
-fn see_to(held: HeldRun) needs { Held, port.Runs, std.sys.Stdio } {
+pub fn see_to(held: HeldRun) needs { Held, port.Runs, std.sys.Stdio } {
     if !held.is_let_go && !renew(held.id) { Held.let_go(held.id) }
     if held.is_let_go && !port.Runs.has_worker_here(held.id) { Held.forget(held.id) } else { Held.put_back(held.id) }
 }
 
 /// Whether the run is still going.
-fn renew(run: domain.RunId) -> bool needs { port.Runs, std.sys.Stdio } {
+pub fn renew(run: domain.RunId) -> bool needs { port.Runs, std.sys.Stdio } {
     let warnings: Vec<port.Warning> = []
     let kept = try port.Runs.keep(run, mut warnings)
     warn(warnings)

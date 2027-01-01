@@ -53,7 +53,7 @@ pub fn agents_text(agents: Vec<domain.ListedAgent>, now: u64) -> str needs { por
 /// Why a run that names only the agent is refused, and the option that runs without the route that
 /// needs the variable. An agent's only route says what it needs on its own line, and that is all there
 /// is to say.
-fn refused_text(agent: domain.ListedAgent, refused: domain.UnsetRoute) -> str {
+pub fn refused_text(agent: domain.ListedAgent, refused: domain.UnsetRoute) -> str {
     let needs = domain.needs_var(refused.var.name, refused.var.gap)
     let (whose, without) = match refused.role {
         .First if agent.routes.rest.is_empty() => return ""
@@ -70,7 +70,7 @@ fn refused_text(agent: domain.ListedAgent, refused: domain.UnsetRoute) -> str {
     " A run is refused while $whose on the ${refused.account} account $needs$without."
 }
 
-fn route_line(listed: domain.ListedRoute, now: u64) -> str needs { port.Clock } {
+pub fn route_line(listed: domain.ListedRoute, now: u64) -> str needs { port.Clock } {
     let source = match listed.account.source {
         .BuiltIn => ""
         .User => ", from your roster"
@@ -98,7 +98,7 @@ fn route_line(listed: domain.ListedRoute, now: u64) -> str needs { port.Clock } 
     "${listed.account.name} account: ${listed.route.harness.product()} (${listed.model}, ${effort_label(listed.route.effort)}$source$serves): $state$quotas"
 }
 
-fn score_text(benchmark: domain.Benchmark) -> str {
+pub fn score_text(benchmark: domain.Benchmark) -> str {
     let effort = match benchmark.effort {
         .Some(e) => " at effort $e"
         .None => ""
@@ -176,7 +176,7 @@ pub fn capacity_text(accounts: Vec<domain.AccountCapacity>, now: u64) -> str nee
 }
 
 /// What a limit in effect says for itself: the harness's own words, or which quota is used up.
-fn said(cause: domain.Cause) -> str {
+pub fn said(cause: domain.Cause) -> str {
     match cause {
         .Message(message) => message.clone()
         .Quota(quota) => "${quota_label(quota.name, quota.window)} is used up"
@@ -185,12 +185,12 @@ fn said(cause: domain.Cause) -> str {
 
 /// How much of a quota is gone: "codex, 5-hour: 40% used". It's the use `--json` shows that is
 /// rounded, so the two agree.
-fn quota_used(quota: domain.Quota) -> str {
+pub fn quota_used(quota: domain.Quota) -> str {
     "${quota_label(quota.name, quota.window)}: ${percent_used(shown_use(quota.used))}"
 }
 
 /// What people call a quota: "codex, 5-hour", "Gemini Models, weekly".
-fn quota_label(name: str, window: domain.Window) -> str {
+pub fn quota_label(name: str, window: domain.Window) -> str {
     match window_label(window) {
         .Some(label) => "$name, $label"
         .None => name.clone()
@@ -199,7 +199,7 @@ fn quota_label(name: str, window: domain.Window) -> str {
 
 /// What people call a window: "5-hour", "weekly", or the harness's own word when it doesn't say how
 /// long the window is.
-fn window_label(window: domain.Window) -> Option<str> {
+pub fn window_label(window: domain.Window) -> Option<str> {
     let minutes = match window {
         .Unnamed => return .None
         .Minutes(minutes) => minutes
@@ -218,13 +218,13 @@ fn window_label(window: domain.Window) -> Option<str> {
 }
 
 /// The length of a window a harness names by its hours, as agy's "5h" is.
-fn hours_of(word: str) -> Option<u64> {
+pub fn hours_of(word: str) -> Option<u64> {
     let prefix = (try word.strip_suffix("h")).ok()?
     (try std.num.parse_u64(prefix)).ok()
 }
 
 /// The account's latest usage report: "weekly window: 82% used, resets ...".
-fn usage_line(usage: domain.Usage, now: u64) -> str needs { port.Clock } {
+pub fn usage_line(usage: domain.Usage, now: u64) -> str needs { port.Clock } {
     let window = match window_label(usage.window) {
         .Some(label) => "$label window"
         .None => "usage"
@@ -246,15 +246,15 @@ fn usage_line(usage: domain.Usage, now: u64) -> str needs { port.Clock } {
 }
 
 /// How long ago brigade got a quota or usage reading from its harness.
-fn read_age(now: u64, at: u64) -> str { "read ${age(now.saturating_sub(at))}" }
+pub fn read_age(now: u64, at: u64) -> str { "read ${age(now.saturating_sub(at))}" }
 
 /// A limit on one model, by when it lifts and what it says for itself.
-fn held_by(limit: domain.LimitInEffect) -> str needs { port.Clock } {
+pub fn held_by(limit: domain.LimitInEffect) -> str needs { port.Clock } {
     "${held_until(limit.lifts)}: ${said(limit.cause)}"
 }
 
 /// A limit holding a route or an account back, by when it lifts.
-fn held_until(lifts: domain.Lifts) -> str needs { port.Clock } {
+pub fn held_until(lifts: domain.Lifts) -> str needs { port.Clock } {
     match lifts {
         .Until(until) => "limited until ${port.Clock.local_time(until)}"
         .RetryAt(retry) => "limited, tries again after ${port.Clock.local_time(retry)}"
@@ -278,7 +278,7 @@ pub fn cleared_text(account: str, cleared: port.Cleared) -> str {
     "forgot ${domain.listing(parts, "and")} on the $account account\n"
 }
 
-fn counted(n: u64, what: str) -> Option<str> {
+pub fn counted(n: u64, what: str) -> Option<str> {
     if n == 0 {
         .None
     } else if n == 1 {
@@ -348,13 +348,13 @@ pub fn runs_text(runs: Vec<port.Listed>, status: Option<domain.RunStatus>, now: 
     out
 }
 
-fn char_count(text: str) -> u64 {
+pub fn char_count(text: str) -> u64 {
     let count: u64 = 0
     for _ in text.chars() { count += 1 }
     count
 }
 
-fn pad_right(text: str, width: u64) -> str {
+pub fn pad_right(text: str, width: u64) -> str {
     let count = char_count(text)
     if count >= width { return text.clone() }
     let out = text.clone()
@@ -362,7 +362,7 @@ fn pad_right(text: str, width: u64) -> str {
     out
 }
 
-fn age(secs: u64) -> str {
+pub fn age(secs: u64) -> str {
     if secs < 60 {
         "${secs}s ago"
     } else if secs < 3_600 {

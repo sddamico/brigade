@@ -35,13 +35,13 @@ priv enum Unreclaimed {
 
 /// How long brigade waits for its turn at a repo's worktrees. Making one can take minutes in a large
 /// repo, or start a hook that itself waits for brigade, and going ahead anyway rarely fails.
-const TURN: std.time.Duration = std.time.Duration { ns: 10_000_000_000 }
+pub const TURN: std.time.Duration = std.time.Duration { ns: 10_000_000_000 }
 
 /// Held while brigade adds or removes one of `repo`'s worktrees, or moves a branch: git reads every
 /// worktree's files for each of those, and fails on ones another git is halfway through writing.
-fn turn_at(repo: str) -> Option<FileLock> needs { std.sys.Clock, std.sys.Fs } { lock_dir_within(repo, TURN) }
+pub fn turn_at(repo: str) -> Option<FileLock> needs { std.sys.Clock, std.sys.Fs } { lock_dir_within(repo, TURN) }
 
-fn end_turn(move turn: Option<FileLock>) needs { std.sys.Fs } {
+pub fn end_turn(move turn: Option<FileLock>) needs { std.sys.Fs } {
     match move turn {
         .Some(held) => FileLock.release(move held)
         .None => {}

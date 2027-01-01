@@ -2,7 +2,7 @@
 namespace backend
 
 /// The options for a model and an effort.
-fn codex_on_model(model: str, effort: Option<domain.Effort>) -> Vec<str> {
+pub fn codex_on_model(model: str, effort: Option<domain.Effort>) -> Vec<str> {
     let args: Vec<str> = ["-m", model.clone()]
     if effort is .Some(e) {
         args.push("-c")

@@ -2,7 +2,7 @@ namespace backend
 
 /// Claims the slot on the run's first route as the worker does: what holds it back, or None once it has
 /// taken the slot.
-fn claim_first_route(
+pub fn claim_first_route(
     settings: Settings, dir: RunDir,
 ) -> Option<domain.Held> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.RunError, port.OpenError } {
     let run = dir.run()?
@@ -12,7 +12,7 @@ fn claim_first_route(
 
 /// Records a backoff limit on the route's model now, as a run that hit it does, and returns when it runs
 /// out.
-fn back_off_on(
+pub fn back_off_on(
     settings: Settings, route: domain.RunRoute,
 ) -> u64 needs { std.sys.Clock, std.sys.Fs } fails { port.ChangeError } {
     let at = now()
@@ -23,18 +23,18 @@ fn back_off_on(
     runs_out
 }
 
-fn is_backed_off(held: Option<domain.Held>) -> bool {
+pub fn is_backed_off(held: Option<domain.Held>) -> bool {
     held is .Some(.Limited(limit)) && limit.lifts is .RetryAt(_)
 }
 
 /// neon's route on an account that takes one run at a time.
-fn one_at_a_time(account: str) -> domain.RunRoute {
+pub fn one_at_a_time(account: str) -> domain.RunRoute {
     domain.RunRoute { account: account_named(account), max_runs: .Some(1), ..neon() }
 }
 
 /// Two runs look at an open account's last slot at once, both having last run on another that's now full.
 /// How many took it.
-fn both_look_at_the_last_slot(
+pub fn both_look_at_the_last_slot(
     settings: Settings,
 ) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.tasks.Tasks } fails { FileFault, port.OpenError } {
     let open = one_at_a_time("open")

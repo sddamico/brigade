@@ -7,20 +7,20 @@
 // nothing like it: a run has no minder there, and its worker lists the harness's processes every so often.
 namespace backend
 
-const PR_SET_CHILD_SUBREAPER: i32 = 36
+pub const PR_SET_CHILD_SUBREAPER: i32 = 36
 
 /// Whether a run's worker has a minder on this system. Around a call that only Linux has, the system is
 /// tested for by name instead: the compiler leaves the call out elsewhere only when the `if` says so.
-fn has_minder() -> bool { std.os.target() is .Linux }
+pub fn has_minder() -> bool { std.os.target() is .Linux }
 
 /// Has the kernel make this process the parent of everything below it that loses its own, in sessions of
 /// their own too.
-fn adopt_orphans() needs { Native } fails { std.os.Errno } {
+pub fn adopt_orphans() needs { Native } fails { std.os.Errno } {
     if std.os.target() is .Linux { let _ = Native.prctl(PR_SET_CHILD_SUBREAPER, 1)? }
 }
 
 /// Has this process told to stop, by SIGTERM, when `minder`, its parent, dies.
-fn follow(minder: i32) needs { Native, std.sys.ProcSys, std.sys.Process } fails { std.os.Errno } {
+pub fn follow(minder: i32) needs { Native, std.sys.ProcSys, std.sys.Process } fails { std.os.Errno } {
     if std.os.target() is .Linux {
         let _ = Native.prctl(PR_SET_PDEATHSIG, SIGTERM.to_u64())?
         // It may have died before this was asked for.
@@ -67,7 +67,7 @@ pub fn mind_run(
 }
 
 /// Sleeps until the child `pid` ends, reaping what this process is given meanwhile.
-fn outlive(pid: i32) -> std.sys.Exit needs { std.sys.ProcSys } {
+pub fn outlive(pid: i32) -> std.sys.Exit needs { std.sys.ProcSys } {
     let status = std.sys.SpawnStatus { value: 0 }
     loop {
         match try std.sys.ProcSys.wait(-1, mut status, 0) {

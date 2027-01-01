@@ -6,7 +6,7 @@
 namespace frontend
 
 /// The roster file something is from; null for the built-in roster.
-fn put_file(mut record: wire.Record, origin: domain.Origin) {
+pub fn put_file(mut record: wire.Record, origin: domain.Origin) {
     record.put("file", match origin {
         .BuiltIn => wire.Node.of(.Null)
         .User(file) => wire.Node.text(file)
@@ -14,12 +14,12 @@ fn put_file(mut record: wire.Record, origin: domain.Origin) {
 }
 
 /// The `model` a limit is on; left out when it's on the whole account.
-fn put_model(mut record: wire.Record, scope: domain.Scope) {
+pub fn put_model(mut record: wire.Record, scope: domain.Scope) {
     if scope is .Model(model) { record.put("model", wire.Node.text(model)) }
 }
 
 /// The harness's own `message` about a limit, or the `quota` that is used up.
-fn put_cause(mut record: wire.Record, cause: domain.Cause) {
+pub fn put_cause(mut record: wire.Record, cause: domain.Cause) {
     match cause {
         .Message(message) => record.put("message", wire.Node.text(message))
         .Quota(quota) => record.put("quota", used_up_view(quota))
@@ -27,7 +27,7 @@ fn put_cause(mut record: wire.Record, cause: domain.Cause) {
 }
 
 /// The quota a limit comes from, by the harness's name for it.
-fn used_up_view(quota: domain.UsedUp) -> wire.Node {
+pub fn used_up_view(quota: domain.UsedUp) -> wire.Node {
     let record = wire.Record.new()
     record.put("name", wire.Node.text(quota.name))
     put_window(mut record, quota.window)
@@ -35,7 +35,7 @@ fn used_up_view(quota: domain.UsedUp) -> wire.Node {
 }
 
 /// The length of a quota's or usage report's window: its `minutes`, or as the harness `named` it.
-fn put_window(mut record: wire.Record, window: domain.Window) {
+pub fn put_window(mut record: wire.Record, window: domain.Window) {
     match window {
         .Minutes(minutes) => record.put("window", wire.Node.under("minutes", wire.Node.whole(minutes)))
         .Named(name) => record.put("window", wire.Node.under("named", wire.Node.text(name)))
@@ -45,7 +45,7 @@ fn put_window(mut record: wire.Record, window: domain.Window) {
 
 /// When a limit lifts: `until`, when the harness said it resets, `retry_at`, when brigade lets one run
 /// try it again, or `probe`, the run trying it now, which holds the rest until it ends.
-fn put_lifts(mut record: wire.Record, lifts: domain.Lifts) {
+pub fn put_lifts(mut record: wire.Record, lifts: domain.Lifts) {
     match lifts {
         .Until(at) => record.put("until", wire.Node.whole(at))
         .RetryAt(at) => record.put("retry_at", wire.Node.whole(at))
@@ -60,7 +60,7 @@ pub fn limit_state(limit: domain.LimitInEffect) -> str { if limit.lifts is .Prob
 pub fn limit_states() -> Vec<str> { ["limited", "probing"] }
 
 /// The state a limit or used-up quota gives what it holds back, and the limit.
-fn put_limit(mut record: wire.Record, limit: domain.LimitInEffect) {
+pub fn put_limit(mut record: wire.Record, limit: domain.LimitInEffect) {
     record.put("state", wire.Node.text(limit_state(limit)))
     let on = wire.Record.new()
     put_model(mut on, limit.scope)
@@ -70,14 +70,14 @@ fn put_limit(mut record: wire.Record, limit: domain.LimitInEffect) {
     record.put("limit", on.node())
 }
 
-fn limit_view(limit: domain.LimitInEffect) -> wire.Node {
+pub fn limit_view(limit: domain.LimitInEffect) -> wire.Node {
     let record = wire.Record.new()
     put_limit(mut record, limit)
     record.node()
 }
 
 /// A usage window the models on an account share, as its harness reports it.
-fn quota_view(quota: domain.Quota) -> wire.Node {
+pub fn quota_view(quota: domain.Quota) -> wire.Node {
     let record = wire.Record.new()
     record.put("name", wire.Node.text(quota.name))
     put_window(mut record, quota.window)
@@ -103,7 +103,7 @@ pub fn percent_used(share: f64) -> str {
 }
 
 /// The harness's latest word on how much of a usage window the account has used.
-fn usage_view(usage: domain.Usage) -> wire.Node {
+pub fn usage_view(usage: domain.Usage) -> wire.Node {
     let record = wire.Record.new()
     record.put("at", wire.Node.whole(usage.at))
     record.put("status", match usage.status {

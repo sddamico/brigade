@@ -2,31 +2,31 @@
 namespace harness_suite
 
 /// One built-in harness: an agent it runs, and how the mock's model calls its tools.
-struct Case {
-    agent: str,
-    harness: domain.BuiltIn,
+pub struct Case {
+    pub agent: str,
+    pub harness: domain.BuiltIn,
     /// How its interactive CLI takes a first prompt.
-    prompt: Vec<str>,
+    pub prompt: Vec<str>,
     /// Its limit holds back every agent on the account, not just the run's model.
-    limits_whole_account: bool,
+    pub limits_whole_account: bool,
     /// Its limit says when it lifts.
-    gives_reset: bool,
+    pub gives_reset: bool,
 }
 
-fn claude() -> Case {
+pub fn claude() -> Case {
     Case { agent: "opus", harness: .Claude, prompt: [TASK], limits_whole_account: true, gives_reset: true }
 }
 
-fn codex() -> Case {
+pub fn codex() -> Case {
     Case { agent: "sol", harness: .Codex, prompt: [TASK], limits_whole_account: true, gives_reset: true }
 }
 
-fn agy() -> Case {
+pub fn agy() -> Case {
     Case { agent: "neon", harness: .Agy, prompt: ["-i", TASK], limits_whole_account: false, gives_reset: false }
 }
 
 /// Has the model write `written` to this file.
-fn Case.write(case: Case, file: str) -> Step {
+pub fn Case.write(case: Case, file: str) -> Step {
     match case.harness {
         .Claude => .Call { tool: "Write", arguments: "{\"file_path\": ${quoted(file)}, \"content\": \"written\"}" }
         .Codex => {
@@ -38,7 +38,7 @@ fn Case.write(case: Case, file: str) -> Step {
 }
 
 /// The model and the effort a request asks for.
-fn Case.asks_for(case: Case, request: wire.Node) -> (str, str) {
+pub fn Case.asks_for(case: Case, request: wire.Node) -> (str, str) {
     let effort = match case.harness {
         .Claude => request.text_at(["output_config", "effort"])
         .Codex => request.text_at(["reasoning", "effort"])
@@ -48,16 +48,16 @@ fn Case.asks_for(case: Case, request: wire.Node) -> (str, str) {
 }
 
 /// The model requests that have taken a step.
-fn so_far(asked: Mutex<Vec<wire.Node>>) -> Vec<wire.Node> { asked.with({ mut asked => asked.clone() }) }
+pub fn so_far(asked: Mutex<Vec<wire.Node>>) -> Vec<wire.Node> { asked.with({ mut asked => asked.clone() }) }
 
 /// The last of them, as JSON. There has to be one.
-fn last_asked(asked: Mutex<Vec<wire.Node>>) -> str {
+pub fn last_asked(asked: Mutex<Vec<wire.Node>>) -> str {
     let requests = so_far(asked)
     if requests.is_empty() { return sandbox.fail_with("the harness asked its model for nothing") }
     requests[requests.len() - 1].compact()
 }
 
-fn check_replies_and_resumes(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+pub fn check_replies_and_resumes(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
     at_home([.Say { text: "first answer" }, .Say { text: "second answer" }], { home, asked => try {
         let first = home.run(case.agent, [])?
         first.gives("status", "\"done\"")
@@ -76,7 +76,7 @@ fn check_replies_and_resumes(case: Case) needs { Machine } fails { std.os.Errno,
     } })?
 }
 
-fn check_writes_only_when_let(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+pub fn check_writes_only_when_let(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
     // A sandboxed harness may write in the system's temporary directory even on a read-only run.
     let scratch = "${std.sys.cwd()?}/.blood/scratch"
     std.sys.Fs.make_dir_all(scratch)?
@@ -96,7 +96,7 @@ fn check_writes_only_when_let(case: Case) needs { Machine } fails { std.os.Errno
     }
 }
 
-fn check_reports_a_refused_request(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+pub fn check_reports_a_refused_request(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
     at_home([.Refuse { why: "the mock refused this" }], { home, _ => try {
         let ran = home.run(case.agent, [])?
         ran.gives("status", "\"failed\"")
@@ -104,7 +104,7 @@ fn check_reports_a_refused_request(case: Case) needs { Machine } fails { std.os.
     } })?
 }
 
-fn check_reports_a_usage_limit(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+pub fn check_reports_a_usage_limit(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
     at_home([.Limit], { home, _ => try {
         let ran = home.run(case.agent, ["--no-fallback"])?
         ran.gives("status", "\"limited\"")
@@ -122,7 +122,7 @@ fn check_reports_a_usage_limit(case: Case) needs { Machine } fails { std.os.Errn
 
 /// Runs its arguments in a terminal of their own until its stdin ends, and then prints what they showed. Codex
 /// asks the terminal where its cursor is.
-const TERMINAL: str = r#"
+pub const TERMINAL: str = r#"
 import fcntl, os, pty, select, signal, struct, sys, termios
 pid, terminal = pty.fork()
 if pid == 0:
@@ -148,7 +148,7 @@ sys.stdout.buffer.write(shown)
 "#
 
 /// Has no harness ask about a new home or directory before anything else.
-fn Home.settle_in(home: Home) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Home.settle_in(home: Home) needs { std.sys.Fs } fails { std.sys.IoError } {
     let work = home.box.work
     std.sys.write_text("${home.box.root}/.claude.json", """
     {"hasCompletedOnboarding": true, "projects": {"$work": {"hasTrustDialogAccepted": true}}}
@@ -163,7 +163,7 @@ fn Home.settle_in(home: Home) needs { std.sys.Fs } fails { std.sys.IoError } {
         "{\"onboardingComplete\": true, \"consumerOnboardingComplete\": true}")?
 }
 
-fn check_opens_its_own_cli(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
+pub fn check_opens_its_own_cli(case: Case) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
     at_home([.Say { text: "an answer" }], { home, asked => try {
         home.settle_in()?
         let args = ["-c", TERMINAL, "${home.box.root}/bin/brigade", "open", case.agent.clone(), "--effort", "low", "--"].to_vec()
@@ -182,7 +182,7 @@ fn check_opens_its_own_cli(case: Case) needs { Machine } fails { std.os.Errno, s
 
 /// Claude Code asks for more than the task, such as a name for the session, and picks the effort of that
 /// itself.
-fn Case.asked_for_the_task(case: Case, asked: Mutex<Vec<wire.Node>>) -> bool {
+pub fn Case.asked_for_the_task(case: Case, asked: Mutex<Vec<wire.Node>>) -> bool {
     so_far(asked).any { request =>
         let (model, effort) = case.asks_for(request)
         model.contains(case.agent) && effort == "low"

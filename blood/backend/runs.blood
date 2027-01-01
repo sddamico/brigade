@@ -15,26 +15,26 @@ pub bundle Machine = {
 
 /// How often whoever watches a run looks at all there is to see of it: its lease, its worker and
 /// whether it's to stop.
-const POLL: std.time.Duration = std.time.Duration { ns: 500_000_000 }
+pub const POLL: std.time.Duration = std.time.Duration { ns: 500_000_000 }
 
 /// How often it looks whether the run, or its harness, has ended, which takes the system one call.
-const END_POLL: std.time.Duration = std.time.Duration { ns: 50_000_000 }
+pub const END_POLL: std.time.Duration = std.time.Duration { ns: 50_000_000 }
 
 /// How long whoever starts a run has, from writing its request to recording its worker, which takes
 /// milliseconds. A run with no worker after that lost its starter before it got one.
-const START_WINDOW_SECS: u64 = 30
+pub const START_WINDOW_SECS: u64 = 30
 
 /// A run's directory. It keeps its file names to itself, and changes where the run stands.
 pub struct RunDir {
-    path: str,
+    pub path: str,
     /// Where its end is logged.
-    events: EventStore,
+    pub events: EventStore,
 }
 
 /// Where one harness attempt writes.
-struct HarnessLogs {
-    stdout: str,
-    stderr: str,
+pub struct HarnessLogs {
+    pub stdout: str,
+    pub stderr: str,
 }
 
 /// Where keeping a run alive left it, and what couldn't be done for it.
@@ -45,7 +45,7 @@ pub struct Kept {
 
 /// Claims a fresh run id for `agent` and creates its directory. Run dirs hold the task and the
 /// harness's whole transcript, so only the user can read them.
-fn allocate_run(
+pub fn allocate_run(
     settings: Settings, agent: domain.AgentName,
 ) -> (domain.RunId, RunDir) needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
     let runs = settings.runs_dir()
@@ -64,14 +64,14 @@ fn allocate_run(
     }
 }
 
-fn make_private(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn make_private(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(dir, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.set_file_mode(fd, 0o700)?
 }
 
 /// It only has to differ from the last run's.
-fn short_token() -> u32 needs { std.sys.Clock } {
+pub fn short_token() -> u32 needs { std.sys.Clock } {
     let nanos = (std.sys.Clock.wall().ns.abs() % 1_000_000_000).to_u64()
     ((nanos ^ (std.os.current_pid().to_u64() << 13)) & 0xffffffff).to_u32()
 }
@@ -97,12 +97,12 @@ pub fn RunDir.run(dir: RunDir) -> domain.Run needs { std.sys.Fs } fails { port.O
 }
 
 /// The run's id, as its directory has it.
-fn RunDir.name(dir: RunDir) -> str { std.path.file_name(dir.path) ?? "" }
+pub fn RunDir.name(dir: RunDir) -> str { std.path.file_name(dir.path) ?? "" }
 
-fn RunDir.file(dir: RunDir, name: str) -> str { "${dir.path}/$name" }
+pub fn RunDir.file(dir: RunDir, name: str) -> str { "${dir.path}/$name" }
 
 /// How long ago, in seconds, the run's directory was made or last had a file added.
-fn RunDir.age(dir: RunDir) -> u64 needs { std.sys.Clock, std.sys.Fs } {
+pub fn RunDir.age(dir: RunDir) -> u64 needs { std.sys.Clock, std.sys.Fs } {
     let .Some(stat) = (try std.sys.Fs.stat(dir.path)).ok() else { return 0 }
     let .Some(made) = since_epoch(stat.modified.ns / 1_000_000_000) else { return 0 }
     now().saturating_sub(made)
@@ -110,7 +110,7 @@ fn RunDir.age(dir: RunDir) -> u64 needs { std.sys.Clock, std.sys.Fs } {
 
 /// Deletes the run, and says whether it could. Its record goes first: with that and no outcome, what a
 /// kill left would read as a lost run.
-fn RunDir.delete(dir: RunDir) -> bool needs { std.sys.Fs } {
+pub fn RunDir.delete(dir: RunDir) -> bool needs { std.sys.Fs } {
     if (try std.sys.Fs.remove(dir.file("run.json"))).err() is .Some(e) { if e.kind != .NotFound { return false } }
     (try std.sys.Fs.remove_tree(dir.path)).is_ok()
 }
@@ -124,7 +124,7 @@ pub fn RunDir.worktree_report(
 
 /// A new run waits until its worker takes a slot on the account, so it isn't counted against the
 /// account's runs before then.
-fn RunDir.write_request(
+pub fn RunDir.write_request(
     dir: RunDir, run: domain.Run, task: port.Task,
 ) needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
     dir.renew_lease()?
@@ -135,14 +135,14 @@ fn RunDir.write_request(
 
 /// Moves the run from waiting to running, with `run` naming the route it takes. The record is written
 /// first, so whoever counts an account's runs never sees the run running under its earlier route.
-fn RunDir.take_slot(dir: RunDir, run: domain.Run) needs { std.sys.Fs } fails { FileFault } {
+pub fn RunDir.take_slot(dir: RunDir, run: domain.Run) needs { std.sys.Fs } fails { FileFault } {
     dir.write_run(run)?
     std.sys.Fs.remove(dir.file("waiting")) catch { e => fail FileFault.of("can't take a slot", e) }
 }
 
 /// Gives up the run's slot to wait for one again. Until it takes a route or ends on one, run.json has
 /// it leaving the one it's on, as `left` says.
-fn RunDir.give_up_slot(
+pub fn RunDir.give_up_slot(
     dir: RunDir, run: domain.Run, left: domain.LeftBehind,
 ) needs { std.sys.Fs } fails { FileFault } {
     let leaving = run.clone()
@@ -151,13 +151,13 @@ fn RunDir.give_up_slot(
     write_atomic(dir.file("waiting"), "")?
 }
 
-fn RunDir.is_waiting(dir: RunDir) -> bool needs { std.sys.Fs } { is_there(dir.file("waiting")) }
+pub fn RunDir.is_waiting(dir: RunDir) -> bool needs { std.sys.Fs } { is_there(dir.file("waiting")) }
 
-fn RunDir.write_run(dir: RunDir, run: domain.Run) needs { std.sys.Fs } fails { FileFault } {
+pub fn RunDir.write_run(dir: RunDir, run: domain.Run) needs { std.sys.Fs } fails { FileFault } {
     write_atomic(dir.file("run.json"), stored.write_run(run))?
 }
 
-fn RunDir.task(dir: RunDir) -> str needs { std.sys.Fs } fails { domain.RunError } {
+pub fn RunDir.task(dir: RunDir) -> str needs { std.sys.Fs } fails { domain.RunError } {
     let task = text_in(dir.file("task.txt")) catch { e => fail .UnreadableTask { error: e.error } }
     let .Some(task) = task else {
         fail .UnreadableTask { error: port.in_words(std.sys.io_of(std.os.ENOENT, "")) }
@@ -167,7 +167,7 @@ fn RunDir.task(dir: RunDir) -> str needs { std.sys.Fs } fails { domain.RunError 
 
 /// Logs for a new attempt. A run that moved to another route keeps each earlier attempt's logs,
 /// numbered.
-fn RunDir.fresh_harness_logs(
+pub fn RunDir.fresh_harness_logs(
     dir: RunDir, mut warnings: Vec<port.Warning>,
 ) -> HarnessLogs needs { std.sys.Fs } {
     let logs = HarnessLogs { stdout: dir.file("stdout.log"), stderr: dir.file("stderr.log") }
@@ -183,40 +183,40 @@ fn RunDir.fresh_harness_logs(
 }
 
 /// The harness process the worker started, whose group a reaper stops.
-fn RunDir.save_harness(dir: RunDir, pid: i32) needs { std.sys.Fs } fails { FileFault } {
+pub fn RunDir.save_harness(dir: RunDir, pid: i32) needs { std.sys.Fs } fails { FileFault } {
     write_atomic(dir.file("harness.pid"), "$pid")?
 }
 
 /// When the worker last started a harness, if it's known.
-fn RunDir.began(dir: RunDir) -> Option<u64> needs { std.sys.Fs } {
+pub fn RunDir.began(dir: RunDir) -> Option<u64> needs { std.sys.Fs } {
     (try std.sys.Fs.stat(dir.file("harness.pid"))).ok().map { move stat => std.num.max(stat.modified.ns, 0).to_u64() / SECOND }
 }
 
 /// The harness's process tree, for a reaper to stop if the worker dies.
-fn RunDir.save_tree(dir: RunDir, tree: Tree) needs { Calendar, std.sys.Fs } fails { FileFault } {
+pub fn RunDir.save_tree(dir: RunDir, tree: Tree) needs { Calendar, std.sys.Fs } fails { FileFault } {
     write_atomic(dir.file("tree.json"), stored.write_tree(tree.saved()))?
 }
 
 /// How many processes the run's minder stopped when the worker died, for a reaper to tell.
-fn RunDir.save_stopped(dir: RunDir, count: u64) needs { std.sys.Fs } fails { FileFault } {
+pub fn RunDir.save_stopped(dir: RunDir, count: u64) needs { std.sys.Fs } fails { FileFault } {
     write_atomic(dir.file("stopped"), "$count")?
 }
 
-fn RunDir.stopped(dir: RunDir) -> u64 needs { std.sys.Fs } {
+pub fn RunDir.stopped(dir: RunDir) -> u64 needs { std.sys.Fs } {
     let .Some(.Some(count)) = (try text_in(dir.file("stopped"))).ok() else { return 0 }
     (try std.num.parse_u64(count)).ok() ?? 0
 }
 
-fn RunDir.write_pid(dir: RunDir, pid: i32) needs { std.sys.Fs } fails { FileFault } {
+pub fn RunDir.write_pid(dir: RunDir, pid: i32) needs { std.sys.Fs } fails { FileFault } {
     write_atomic(dir.file("pid"), "$pid")?
 }
 
-fn RunDir.pid(dir: RunDir, name: str) -> Option<i32> needs { std.sys.Fs } fails { domain.FileError } {
+pub fn RunDir.pid(dir: RunDir, name: str) -> Option<i32> needs { std.sys.Fs } fails { domain.FileError } {
     read_stored(dir.file(name), { text => try stored.read_pid(text) })?
 }
 
 /// Records the run's outcome, and then logs it as an event.
-fn RunDir.write_outcome(
+pub fn RunDir.write_outcome(
     dir: RunDir, outcome: domain.Outcome, mut warnings: Vec<port.Warning>,
 ) needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
     write_atomic(dir.file("result.json"), stored.write_outcome(outcome))?
@@ -225,7 +225,7 @@ fn RunDir.write_outcome(
 
 /// Logs the run's `run_finished`, unless it's logged already. Whoever recorded the outcome may have
 /// been killed before it got to this, so anyone who finds the run finished may call it.
-fn RunDir.log_outcome(
+pub fn RunDir.log_outcome(
     dir: RunDir, outcome: domain.Outcome,
 ) needs { std.sys.Clock, std.sys.Fs } fails { port.LogError } {
     let .Some(run) = (try dir.run()).ok() else { return }
@@ -241,7 +241,7 @@ pub fn RunDir.outcome(dir: RunDir) -> Option<domain.Outcome> needs { std.sys.Fs 
 }
 
 /// Commits or tidies the run's worktree, if it owns one, and records what became of it.
-fn RunDir.finish_worktree(
+pub fn RunDir.finish_worktree(
     dir: RunDir, run: domain.Run, finish: Finish, mut warnings: Vec<port.Warning>,
 ) needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } {
     let .Some(worktree) = run.owned_worktree() else { return }
@@ -252,14 +252,14 @@ fn RunDir.finish_worktree(
 }
 
 /// The lease says when it was renewed to the second, so one renewed this second is left as it is.
-fn RunDir.renew_lease(dir: RunDir) needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
+pub fn RunDir.renew_lease(dir: RunDir) needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
     let now = now()
     if dir.lease_renewed() != .Some(now) { write_atomic(dir.file("lease"), "$now")? }
 }
 
 /// Whether nobody renewed the lease for longer than `lease_secs`. One renewed "in the future", after
 /// the clock stepped back, counts as just renewed.
-fn RunDir.lease_lapsed(dir: RunDir, lease_secs: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
+pub fn RunDir.lease_lapsed(dir: RunDir, lease_secs: u64) -> bool needs { std.sys.Clock, std.sys.Fs } {
     let .Some(renewed) = dir.lease_renewed() else { return true }
     let now = now()
     if renewed > now {
@@ -270,13 +270,13 @@ fn RunDir.lease_lapsed(dir: RunDir, lease_secs: u64) -> bool needs { std.sys.Clo
     now.saturating_sub(renewed) > lease_secs
 }
 
-fn RunDir.lease_renewed(dir: RunDir) -> Option<u64> needs { std.sys.Fs } {
+pub fn RunDir.lease_renewed(dir: RunDir) -> Option<u64> needs { std.sys.Fs } {
     let text = ((try text_in(dir.file("lease"))).ok()?)?
     (try std.num.parse_u64(domain.trimmed(text))).ok()
 }
 
 /// Asks the worker to stop the run, for `reason`.
-fn RunDir.request_cancel(
+pub fn RunDir.request_cancel(
     dir: RunDir, reason: domain.CancelReason,
 ) needs { std.sys.Fs } fails { FileFault } {
     write_atomic(dir.file("cancel"), stored.write_cancel_reason(reason))?
@@ -284,7 +284,7 @@ fn RunDir.request_cancel(
 
 /// Why the run was asked to stop, if it was. The file is only there once someone asked, so one that
 /// can't be read still stops the run.
-fn RunDir.cancel_reason(
+pub fn RunDir.cancel_reason(
     dir: RunDir, mut warnings: Vec<port.Warning>,
 ) -> Option<domain.CancelReason> needs { std.sys.Fs } {
     read_stored(dir.file("cancel"), { text => try stored.read_cancel_reason(text) }) catch {
@@ -312,7 +312,7 @@ pub fn RunDir.state(dir: RunDir) -> domain.RunState needs { std.sys.Clock, std.s
 /// Whether the run's worker is there, or None when it never got one. Its lock tells: a pid may by now
 /// be another process's, as after a reboot, and isn't recorded when the starter is killed as it starts
 /// the worker.
-fn RunDir.worker_lives(dir: RunDir) -> Option<bool> needs { std.sys.Fs, std.sys.ProcSys } {
+pub fn RunDir.worker_lives(dir: RunDir) -> Option<bool> needs { std.sys.Fs, std.sys.ProcSys } {
     if is_held(dir.file("worker.lock")) is .Some(held) { return .Some(held) }
     // A run an earlier brigade started has only its worker's pid. One that can't be read doesn't show
     // the worker is gone, and a live worker's run must not be reaped.
@@ -324,13 +324,13 @@ fn RunDir.worker_lives(dir: RunDir) -> Option<bool> needs { std.sys.Fs, std.sys.
 }
 
 /// Takes the lock its worker holds as long as it lives.
-fn RunDir.hold_worker_lock(dir: RunDir) -> FileLock needs { std.sys.Fs } fails { FileFault } {
+pub fn RunDir.hold_worker_lock(dir: RunDir) -> FileLock needs { std.sys.Fs } fails { FileFault } {
     lock(dir.file("worker.lock"))?
 }
 
 /// Whether a run with no worker won't get one: its start window has passed, or it ended and was deleted
 /// while someone waited on it.
-fn RunDir.never_got_a_worker(dir: RunDir) -> bool needs { std.sys.Clock, std.sys.Fs } {
+pub fn RunDir.never_got_a_worker(dir: RunDir) -> bool needs { std.sys.Clock, std.sys.Fs } {
     if (try std.sys.Fs.exists(dir.path)).ok() == .Some(false) { return true }
     let .Some(run) = (try dir.run()).ok() else { return false }
     now().saturating_sub(run.started_at) > START_WINDOW_SECS
@@ -377,7 +377,7 @@ pub fn RunDir.wait(
 }
 
 /// Waits until it's time to look at the run again, which is at once when it ends.
-fn RunDir.pause(dir: RunDir) needs { std.sys.Clock, std.sys.Fs } {
+pub fn RunDir.pause(dir: RunDir) needs { std.sys.Clock, std.sys.Fs } {
     let from = std.sys.Clock.now()
     loop {
         std.sys.Clock.sleep(END_POLL)
@@ -386,17 +386,17 @@ fn RunDir.pause(dir: RunDir) needs { std.sys.Clock, std.sys.Fs } {
 }
 
 /// Whether it's `every` since `last`, or there was no last time.
-fn is_due(last: Option<u64>, every: std.time.Duration) -> bool needs { std.sys.Clock } {
+pub fn is_due(last: Option<u64>, every: std.time.Duration) -> bool needs { std.sys.Clock } {
     let .Some(at) = last else { return true }
     std.sys.Clock.now().saturating_sub(at) >= every.ns.to_u64()
 }
 
 /// Whether `secs` have passed since `started`, as the clock that only goes forward has it.
-fn has_passed(started: u64, secs: u64) -> bool needs { std.sys.Clock } {
+pub fn has_passed(started: u64, secs: u64) -> bool needs { std.sys.Clock } {
     std.sys.Clock.now().saturating_sub(started) / SECOND >= secs
 }
 
-fn is_going_in(state: domain.RunState) -> bool {
+pub fn is_going_in(state: domain.RunState) -> bool {
     match state {
         .Running | .Waiting => true
         .Finished(_) | .Lost => false
@@ -430,7 +430,7 @@ pub fn RunDir.cancel(
 /// started that are still running (an agent's commands run in sessions of their own, so they outlive
 /// the harness), tidies its worktree unless the worker had, and records the run as failed. Returns the
 /// run's outcome, which is the worker's if it wrote one after all.
-fn RunDir.reap_lost(
+pub fn RunDir.reap_lost(
     dir: RunDir, mut warnings: Vec<port.Warning>,
 ) -> domain.Outcome needs { Machine } fails { FileFault } {
     // Waiters, a cancel, an MCP server and every run's start may reap the same run at once. One after
@@ -452,7 +452,7 @@ fn RunDir.reap_lost(
 }
 
 /// Stops what the harness left running when the worker died.
-fn RunDir.stop_left(
+pub fn RunDir.stop_left(
     dir: RunDir, mut warnings: Vec<port.Warning>,
 ) -> domain.LeftRunning needs { Machine } {
     // The worker saves the harness's pid before its tree, so with no pid only a minder can have found
@@ -474,7 +474,7 @@ fn RunDir.stop_left(
 }
 
 /// What brigade's own JSON file at `path` holds, as `read` has it; None only when there's no such file.
-fn read_stored<T>(
+pub fn read_stored<T>(
     path: str, read: [u8] -> Result<T, wire.Unreadable>,
 ) -> Option<T> needs { std.sys.Fs } fails { domain.FileError } {
     let bytes = std.sys.Fs.read(path) catch {
@@ -489,7 +489,7 @@ fn read_stored<T>(
     }
 }
 
-fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(path)).ok() == .Some(true) }
+pub fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(path)).ok() == .Some(true) }
 
 /// A run that was started, with its worker.
 pub struct Started {
@@ -509,7 +509,7 @@ pub fn start_run(
 }
 
 /// `start_run`, with the worker `spawn` starts, which gives its pid.
-fn start_with(
+pub fn start_with(
     settings: Settings,
     new: port.NewRun,
     task: port.Task,
@@ -541,7 +541,7 @@ fn start_with(
 
 /// The run `new` is once it has its id and a directory to run in: a worktree of its own if it asked
 /// for one, or else its cwd. `started_in` is the run's.
-fn place_run(
+pub fn place_run(
     settings: Settings, new: port.NewRun, id: domain.RunId, started_in: Option<str>,
 ) -> domain.Run needs { std.sys.Clock, Environment, std.sys.Fs, std.sys.Process } fails { port.StartError } {
     let cwd = new.cwd.clone()
@@ -577,7 +577,7 @@ fn place_run(
 }
 
 /// The `started_in` of a run asked to start in `cwd`.
-fn started_in(
+pub fn started_in(
     settings: Settings, cwd: str,
 ) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     if !path_starts_with(cwd, settings.worktrees_dir()) { return .Some(cwd.clone()) }
@@ -590,7 +590,7 @@ fn started_in(
 }
 
 /// Writes the run's request, and starts its worker with `spawn`.
-fn give_worker(
+pub fn give_worker(
     dir: RunDir,
     run: domain.Run,
     task: port.Task,
@@ -618,7 +618,7 @@ fn give_worker(
 }
 
 /// Kills the child `pid` and the rest of the process group it leads.
-fn kill_child(pid: i32) needs { std.sys.ProcSys } fails { std.os.Errno } {
+pub fn kill_child(pid: i32) needs { std.sys.ProcSys } fails { std.os.Errno } {
     let _ = std.sys.ProcSys.kill(-pid, std.sys.SIGKILL)
     std.sys.ProcSys.send_signal(pid, std.sys.SIGKILL)?
     let _ = wait_for(pid)?
@@ -626,7 +626,7 @@ fn kill_child(pid: i32) needs { std.sys.ProcSys } fails { std.os.Errno } {
 
 /// Starts the worker for a run, or the minder that starts it, in a session of its own, so it outlives the
 /// shell call that started it. `held` is its lock, which it keeps for as long as it lives.
-fn spawn_worker(
+pub fn spawn_worker(
     run: domain.Run, dir: RunDir, move held: FileLock,
 ) -> Result<i32, FileFault> needs { Environment, std.sys.Fs, std.sys.ProcSys, std.sys.Process } {
     let command = if has_minder() { "__mind" } else { "__exec" }
@@ -634,7 +634,7 @@ fn spawn_worker(
 }
 
 /// The event of a run that ended with `outcome`.
-fn finished(run: domain.Run, outcome: domain.Outcome) -> domain.EventKind {
+pub fn finished(run: domain.Run, outcome: domain.Outcome) -> domain.EventKind {
     let on = run.route()
     .RunFinished {
         run: run.id.clone(), agent: on.agent.clone(), account: on.account.clone(), state: outcome.status()
@@ -642,7 +642,7 @@ fn finished(run: domain.Run, outcome: domain.Outcome) -> domain.EventKind {
 }
 
 /// How many runs are running on each account, each on its current route.
-fn running(
+pub fn running(
     settings: Settings, mut ended: EndedRuns,
 ) -> std.BTreeMap<domain.AccountName, u64> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let running = std.BTreeMap.new<domain.AccountName, u64>()
@@ -664,14 +664,14 @@ pub fn is_run_going(
 }
 
 /// A run found in the runs directory.
-struct FoundRun {
-    run: domain.Run,
-    dir: RunDir,
-    state: domain.RunState,
+pub struct FoundRun {
+    pub run: domain.Run,
+    pub dir: RunDir,
+    pub state: domain.RunState,
 }
 
 /// `RunDir.keep_alive` for a process that holds runs nobody waits on: whether it has to go on.
-fn keep_run(dir: RunDir, mut warnings: Vec<port.Warning>) -> bool needs { Machine } fails { port.KeepError } {
+pub fn keep_run(dir: RunDir, mut warnings: Vec<port.Warning>) -> bool needs { Machine } fails { port.KeepError } {
     // A worker that died is reaped before its run is, which can wait on another reaper.
     let _ = dir.has_worker_here()
     let state = dir.state()
@@ -682,19 +682,19 @@ fn keep_run(dir: RunDir, mut warnings: Vec<port.Warning>) -> bool needs { Machin
 
 /// Whether the run's worker is a child of this process that is still there, reaping one that has exited.
 /// It's no child of a process that didn't start the run, or that has reaped it.
-fn RunDir.has_worker_here(dir: RunDir) -> bool needs { std.sys.Fs, std.sys.ProcSys } {
+pub fn RunDir.has_worker_here(dir: RunDir) -> bool needs { std.sys.Fs, std.sys.ProcSys } {
     (try dir.pid("pid")).ok() is .Some(.Some(pid)) && reaped(pid) is .Ok(.None)
 }
 
 /// Every run brigade can read, oldest first.
-fn list_runs(settings: Settings) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+pub fn list_runs(settings: Settings) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     read_runs(run_dirs(settings))
 }
 
 /// Those of `list_runs` that had no outcome when it looked, for a caller that goes by their state, since
 /// one may have ended meanwhile. An outcome that can't be read ends a run too, so whether the file is
 /// there tells, and brigade needn't read every run it keeps.
-fn list_unfinished(
+pub fn list_unfinished(
     settings: Settings, mut ended: EndedRuns,
 ) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     read_runs(ended.leave_out(run_dirs(settings)))
@@ -702,14 +702,14 @@ fn list_unfinished(
 
 /// The runs that had an outcome at the last look, for whoever looks over and over: a run that has one
 /// keeps it, so it isn't looked for again.
-struct EndedRuns {
-    paths: Set<str>,
+pub struct EndedRuns {
+    pub paths: Set<str>,
 }
 
-fn EndedRuns.none_yet() -> EndedRuns { EndedRuns { paths: Set.new<str>() } }
+pub fn EndedRuns.none_yet() -> EndedRuns { EndedRuns { paths: Set.new<str>() } }
 
 /// Those of `dirs` whose runs have no outcome.
-fn EndedRuns.leave_out(mut ended: EndedRuns, dirs: Vec<RunDir>) -> Vec<RunDir> needs { std.sys.Fs } {
+pub fn EndedRuns.leave_out(mut ended: EndedRuns, dirs: Vec<RunDir>) -> Vec<RunDir> needs { std.sys.Fs } {
     let unfinished: Vec<RunDir> = []
     // Made anew, so that a run that was pruned is forgotten.
     let paths = Set.new<str>()
@@ -724,7 +724,7 @@ fn EndedRuns.leave_out(mut ended: EndedRuns, dirs: Vec<RunDir>) -> Vec<RunDir> n
     unfinished
 }
 
-fn read_runs(dirs: Vec<RunDir>) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+pub fn read_runs(dirs: Vec<RunDir>) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let runs: Vec<FoundRun> = []
     for dir in dirs {
         // A run that takes a slot writes its record first, so a record read after the state names the
@@ -736,7 +736,7 @@ fn read_runs(dirs: Vec<RunDir>) -> Vec<FoundRun> needs { std.sys.Clock, std.sys.
     runs
 }
 
-fn run_dirs(settings: Settings) -> Vec<RunDir> needs { std.sys.Fs } {
+pub fn run_dirs(settings: Settings) -> Vec<RunDir> needs { std.sys.Fs } {
     let runs = settings.runs_dir()
     // There's no such directory until the first run.
     let entries = (try std.sys.Fs.list(runs)).ok() ?? []
@@ -794,21 +794,21 @@ pub fn prune_runs(
 }
 
 /// What still uses a worktree that pruning may remove.
-struct InUse {
+pub struct InUse {
     /// The worktrees of the runs that stay.
-    worktrees: Vec<str>,
+    pub worktrees: Vec<str>,
     /// The cwd of a run about to start.
-    cwd: Option<str>,
+    pub cwd: Option<str>,
 }
 
-fn InUse.has(in_use: InUse, worktree: str) -> bool {
+pub fn InUse.has(in_use: InUse, worktree: str) -> bool {
     if in_use.cwd is .Some(cwd) { if path_starts_with(cwd, worktree) { return true } }
     in_use.worktrees.contains(worktree)
 }
 
 /// A run whose worker and waiter both died has nobody left to stop what it started, so its first chance
 /// is the next run's start.
-fn reap_every_lost_run(
+pub fn reap_every_lost_run(
     settings: Settings, mut warnings: Vec<port.Warning>,
 ) needs { Machine } {
     let ended = EndedRuns.none_yet()
@@ -821,7 +821,7 @@ fn reap_every_lost_run(
 /// Whether brigade can't wait on, cancel or count the run, as one another version wrote. A directory
 /// with no record yet is a run being started, which can take as long as checking out its worktree, so
 /// it only counts once a finished run would go.
-fn RunDir.is_unreadable(dir: RunDir) -> bool needs { std.sys.Clock, std.sys.Fs } {
+pub fn RunDir.is_unreadable(dir: RunDir) -> bool needs { std.sys.Clock, std.sys.Fs } {
     match try dir.run() {
         .Ok(_) => false
         .Err(.OtherVersion | .Unreadable) => true

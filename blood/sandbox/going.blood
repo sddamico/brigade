@@ -5,14 +5,14 @@ namespace sandbox
 /// long.
 pub const SOON_SECS: u64 = 60
 
-const NS: u64 = 1_000_000_000
+pub const NS: u64 = 1_000_000_000
 
 /// Whether `is_so` holds before long.
 pub fn eventually(is_so: () -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
     std.test.wait_until(std.time.seconds(SOON_SECS.to_i64()), LOOK_AGAIN, is_so)?
 }
 
-const LOOK_AGAIN: std.time.Duration = std.time.Duration { ns: 50_000_000 }
+pub const LOOK_AGAIN: std.time.Duration = std.time.Duration { ns: 50_000_000 }
 
 /// Whether `is_so` holds now and for the next third of a second, which gives what shouldn't happen time to.
 pub fn stays(is_so: () -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
@@ -40,7 +40,7 @@ pub fn Call.while_going<R>(
     check(mut going)?
 }
 
-fn Call.start(call: Call) -> Going needs { std.sys.Process } fails { std.sys.IoError } {
+pub fn Call.start(call: Call) -> Going needs { std.sys.Process } fails { std.sys.IoError } {
     let command = call.command()
     let stderr: std.sys.Stream = if call.log is .Some(path) { .File { path: path.clone(), append: true } } else { .Capture }
     command.stderr = stderr.clone()
@@ -54,7 +54,7 @@ fn Call.start(call: Call) -> Going needs { std.sys.Process } fails { std.sys.IoE
     Going { child: move child, unread: std.bytes.Bytes.new(), has_stderr: call.log is .None }
 }
 
-fn Going.stop(move going: Going) needs { std.sys.Process } {
+pub fn Going.stop(move going: Going) needs { std.sys.Process } {
     let Going { child, .. } = move going
     std.sys.IoChild.abort(move child)
 }
@@ -75,7 +75,7 @@ pub fn Going.output(mut going: Going) -> std.sys.Output fails { std.sys.IoError 
 }
 
 /// What came of it, if it's done within `secs`, however much it says meanwhile. `out` and `err` gather that.
-fn Going.output_within(
+pub fn Going.output_within(
     mut going: Going, secs: u64, mut out: std.bytes.Bytes, mut err: std.bytes.Bytes,
 ) -> Option<std.sys.Exit> needs { std.sys.Clock } fails { std.sys.IoError } {
     let deadline = std.sys.Clock.now() + secs * NS
@@ -90,7 +90,7 @@ fn Going.output_within(
 }
 
 /// Whether what was `read` within a moment was anything but the end.
-fn may_say_more(read: Result<u64, std.sys.IoError>) -> bool fails { std.sys.IoError } {
+pub fn may_say_more(read: Result<u64, std.sys.IoError>) -> bool fails { std.sys.IoError } {
     match read {
         .Ok(count) => count > 0
         .Err(e) => if e.kind == .TimedOut { true } else { fail e.clone() }
@@ -132,7 +132,7 @@ pub fn Going.close_stdin(mut going: Going) needs { std.sys.Process } { going.chi
 
 /// The next line it prints, if that's before the clock reads `deadline`. One that's there already is given
 /// however late it is.
-fn Going.line_until(mut going: Going, deadline: u64) -> Option<str> needs { std.sys.Clock } fails { std.sys.IoError } {
+pub fn Going.line_until(mut going: Going, deadline: u64) -> Option<str> needs { std.sys.Clock } fails { std.sys.IoError } {
     loop {
         let unread = std.text.from_utf8_lossy(going.unread.view_of())
         if (try unread.find("\n")).ok() is .Some(end) {

@@ -2,7 +2,7 @@
 namespace cli_suite
 
 /// A CLI that notes its process, arguments and environment, then exits as an interactive one might.
-const OPEN_CLI: str = """
+pub const OPEN_CLI: str = """
 log="$$FAKE_LOG/$${0##*/}"
 mkdir -p "$$log"
 echo "$$$$" > "$$log/pid"
@@ -12,14 +12,14 @@ exit 7
 """
 
 /// The arguments the stand-in for `cli` got, one a line.
-fn open_args_of(
+pub fn open_args_of(
     box: sandbox.Sandbox, cli: str,
 ) -> Vec<str> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     box.call_file(cli, "args")?.lines()
 }
 
 /// reader is offered by two accounts, on two servers.
-const OPEN_TWO_ACCOUNTS: str = """
+pub const OPEN_TWO_ACCOUNTS: str = """
 [[account]]
 name = "first"
 harness = "claude"
@@ -41,7 +41,7 @@ model = "example-model-70b"
 description = "A test agent"
 """
 
-fn opened_on(
+pub fn opened_on(
     box: sandbox.Sandbox, args: Vec<str>,
 ) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.Malformed, std.sys.IoError } {
     let ran = box.brigade(args).output()?

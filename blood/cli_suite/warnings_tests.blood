@@ -2,16 +2,16 @@
 // run's worker in the run's worker.log.
 namespace cli_suite
 
-const WARNING_NOT_JSON: str = "not json"
-const WARNING_REAPED_TREE: str = "can't tell all the harness had started: can't read "
-const WARNING_UNLOGGED: str = "couldn't log the run's outcome as an event: can't read the event log "
+pub const WARNING_NOT_JSON: str = "not json"
+pub const WARNING_REAPED_TREE: str = "can't tell all the harness had started: can't read "
+pub const WARNING_UNLOGGED: str = "couldn't log the run's outcome as an event: can't read the event log "
 /// The event log is a directory from now on, so nothing can be read from it or added to it.
-fn block_warning_event_log(box: sandbox.Sandbox) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn block_warning_event_log(box: sandbox.Sandbox) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("${box.state()}/events.jsonl")?
 }
 
 /// Whether one of the lines a command or a server printed is `warning`, as brigade's own.
-fn warning_says(err: str, warning: str) -> bool {
+pub fn warning_says(err: str, warning: str) -> bool {
     let prefix = "brigade: $warning"
     for line in err.lines() {
         if line.starts_with(prefix) { return true }
@@ -19,7 +19,7 @@ fn warning_says(err: str, warning: str) -> bool {
     false
 }
 
-fn warning_stamp_shape(stamp: str) -> str {
+pub fn warning_stamp_shape(stamp: str) -> str {
     let out = std.bytes.Bytes.new()
     for i in 0..stamp.len() {
         let b = stamp.byte(i)
@@ -29,7 +29,7 @@ fn warning_stamp_shape(stamp: str) -> str {
 }
 
 /// The lines of the run's worker.log, without the local time each starts with.
-fn read_worker_log(
+pub fn read_worker_log(
     box: sandbox.Sandbox, run: str,
 ) -> Vec<str> needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let text = std.sys.Fs.read_text("${box.run_dir(run)}/worker.log")?
@@ -44,7 +44,7 @@ fn read_worker_log(
 }
 
 /// Waits for the run's worker to log each of `expected`, by how it starts.
-fn await_worker_logged(
+pub fn await_worker_logged(
     box: sandbox.Sandbox, run: str, expected: Vec<str>,
 ) needs { std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     for want in expected {
@@ -59,7 +59,7 @@ fn await_worker_logged(
     }
 }
 
-fn await_mcp_stderr(
+pub fn await_mcp_stderr(
     mut mcp: sandbox.Mcp, mut err: std.bytes.Bytes, warning: str,
 ) needs { std.sys.Clock } fails { std.sys.IoError } {
     let said = sandbox.eventually({ =>
@@ -69,7 +69,7 @@ fn await_mcp_stderr(
     if !said { return sandbox.fail_with("$warning: ${std.text.from_utf8_lossy(err.view_of())}") }
 }
 
-fn start_mcp_job(
+pub fn start_mcp_job(
     box: sandbox.Sandbox, mut mcp: sandbox.Mcp, agent: str,
 ) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
     let started = mcp.call("run", "{\"agent\": \"$agent\", \"cwd\": \"${box.work}\", \"task\": \"job\"}")?

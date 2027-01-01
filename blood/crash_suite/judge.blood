@@ -2,7 +2,7 @@
 namespace crash_suite
 
 /// Does `check` in a sandbox with a repo, and an agent to fall back to. Whatever it leaves going is killed.
-fn in_crash_box<R>(
+pub fn in_crash_box<R>(
     check: sandbox.Sandbox -> R from {} fails E,
 ) -> R needs { sandbox.Machine } fails { std.os.Errno, std.sys.IoError, E } {
     sandbox.in_sandbox({ box =>
@@ -14,19 +14,19 @@ fn in_crash_box<R>(
     })?
 }
 
-fn kill_left(box: sandbox.Sandbox) needs { std.sys.Fs, std.sys.ProcSys } {
+pub fn kill_left(box: sandbox.Sandbox) needs { std.sys.Fs, std.sys.ProcSys } {
     // One can end by itself meanwhile.
     for (pid, _) in processes(box) { let _ = std.sys.ProcSys.kill(pid, std.sys.SIGKILL) }
 }
 
 /// Every run directory, with a record or without.
-fn run_dirs(box: sandbox.Sandbox) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn run_dirs(box: sandbox.Sandbox) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let runs = "${box.state()}/runs"
     if !std.sys.Fs.exists(runs)? { return [] }
     std.sys.Fs.list(runs)?.map { entry => entry.name.clone() }
 }
 
-fn recorded_runs(box: sandbox.Sandbox) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn recorded_runs(box: sandbox.Sandbox) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let recorded: Vec<str> = []
     for run in run_dirs(box)? {
         if std.sys.Fs.exists("${box.run_dir(run)}/run.json")? { recorded.push(run.clone()) }
@@ -35,20 +35,20 @@ fn recorded_runs(box: sandbox.Sandbox) -> Vec<str> needs { std.sys.Fs } fails { 
 }
 
 /// How a run ended: its status and its reply, as JSON.
-fn ended_as(outcome: wire.Node) -> (str, str) {
+pub fn ended_as(outcome: wire.Node) -> (str, str) {
     let message = sandbox.at(outcome, "message")
     (sandbox.at(outcome, "status"), if message == "null" { "nothing" } else { message })
 }
 
 /// The outcome in a run's result.json.
-fn outcome(box: sandbox.Sandbox, run: str) -> Option<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn outcome(box: sandbox.Sandbox, run: str) -> Option<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = "${box.run_dir(run)}/result.json"
     if !std.sys.Fs.exists(file)? { return .None }
     .Some(ended_as(sandbox.json(std.text.from_utf8_lossy(std.sys.Fs.read(file)?))))
 }
 
 /// The processes still going that were started from this sandbox, with their command lines.
-fn processes(box: sandbox.Sandbox) -> Vec<(i32, str)> needs { std.sys.Fs } {
+pub fn processes(box: sandbox.Sandbox) -> Vec<(i32, str)> needs { std.sys.Fs } {
     let home = "HOME=${box.root}\0"
     let found: Vec<(i32, str)> = []
     let .Some(entries) = (try std.sys.Fs.list("/proc")).ok() else { return sandbox.fail_with("can't list /proc") }
@@ -61,14 +61,14 @@ fn processes(box: sandbox.Sandbox) -> Vec<(i32, str)> needs { std.sys.Fs } {
     found
 }
 
-fn proc_text(pid: u64, file: str) -> str needs { std.sys.Fs } {
+pub fn proc_text(pid: u64, file: str) -> str needs { std.sys.Fs } {
     let .Some(bytes) = (try std.sys.Fs.read("/proc/$pid/$file")).ok() else { return "" }
     std.text.from_utf8_lossy(bytes)
 }
 
 /// Waits until no worker is going. One holds its run's lock for as long as it lives. `/proc` would miss one
 /// that has just started, which has no environment there yet.
-fn await_no_worker(box: sandbox.Sandbox) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+pub fn await_no_worker(box: sandbox.Sandbox) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     assert sandbox.eventually({ =>
         for run in run_dirs(box)? {
             let lock = "${box.run_dir(run)}/worker.lock"
@@ -79,7 +79,7 @@ fn await_no_worker(box: sandbox.Sandbox) needs { std.sys.Clock, std.sys.Fs } fai
 }
 
 /// Runs the commands that come next, and gives what's wrong with what they made of it.
-fn judged(box: sandbox.Sandbox) -> Vec<str> needs { sandbox.Machine } fails { std.Malformed, std.sys.IoError } {
+pub fn judged(box: sandbox.Sandbox) -> Vec<str> needs { sandbox.Machine } fails { std.Malformed, std.sys.IoError } {
     let problems: Vec<str> = []
     // The worker, when it wasn't the one killed.
     await_no_worker(box)?
@@ -109,7 +109,7 @@ fn judged(box: sandbox.Sandbox) -> Vec<str> needs { sandbox.Machine } fails { st
 }
 
 /// Each run that ended is in the event log once, as it ended.
-fn check_events(
+pub fn check_events(
     box: sandbox.Sandbox, mut problems: Vec<str>,
 ) needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let events: Vec<wire.Node> = []
@@ -132,7 +132,7 @@ fn check_events(
 
 /// Once every run is old enough to go, the only worktrees and branches left are the ones with an agent's
 /// work, and none of that is lost.
-fn check_worktrees(box: sandbox.Sandbox, mut problems: Vec<str>) needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn check_worktrees(box: sandbox.Sandbox, mut problems: Vec<str>) needs { sandbox.Machine } fails { std.sys.IoError } {
     let worked = branches(box, true)?.len()
     let long_ago = std.time.Timestamp { ns: std.sys.Clock.wall().ns - 8 * 24 * 60 * 60 * 1_000_000_000 }
     for run in run_dirs(box)? { std.sys.Fs.set_times(box.run_dir(run), .Omit, .At(long_ago))? }
@@ -146,7 +146,7 @@ fn check_worktrees(box: sandbox.Sandbox, mut problems: Vec<str>) needs { sandbox
 }
 
 /// The branches brigade made that have an agent's work on them or in their worktree, or the ones that don't.
-fn branches(
+pub fn branches(
     box: sandbox.Sandbox, with_work: bool,
 ) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let found: Vec<str> = []

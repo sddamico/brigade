@@ -1,14 +1,14 @@
 namespace frontend
 
-fn unset_route(role: domain.RouteRole) -> domain.Refusal {
+pub fn unset_route(role: domain.RouteRole) -> domain.Refusal {
     let (agent, account) = (agent_named("lab"), account_named("second"))
     let var = unset_var("LAB_MODEL", .Route { agent, account })
     .UnsetVar(domain.UnsetRoute { agent: agent_named("lab"), account: account_named("second"), var, role: role.clone() })
 }
 
-fn readers_fallback(named_by: domain.NamedBy) -> domain.RouteRole { .Fallback { of: agent_named("reader"), named_by } }
+pub fn readers_fallback(named_by: domain.NamedBy) -> domain.RouteRole { .Fallback { of: agent_named("reader"), named_by } }
 
-fn doesnt_offer(offered_by: [str], turned_off: Option<domain.TurnOff>) -> domain.Refusal {
+pub fn doesnt_offer(offered_by: [str], turned_off: Option<domain.TurnOff>) -> domain.Refusal {
     .AccountDoesntOffer {
         account: account_named("side")
         agent: agent_named("reader")
@@ -86,7 +86,7 @@ test "an effort no route takes is answered with what each takes" {
     assert one.message(.CommandLine) == "reader takes effort low, medium, high in Antigravity"
 }
 
-fn says_no_flag<K: Kinded>(error: K) -> bool { !error.message(CODEX).contains("--") }
+pub fn says_no_flag<K: Kinded>(error: K) -> bool { !error.message(CODEX).contains("--") }
 
 test "a refusal for an MCP host names the tool's arguments, not the command's flags" {
     let reader = agent_named("reader")

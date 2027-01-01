@@ -1,7 +1,7 @@
 namespace backend
 
 /// neon on `account`, which serves one run at a time.
-fn neon_on(account: str) -> domain.RunRoute {
+pub fn neon_on(account: str) -> domain.RunRoute {
     let route = neon()
     route.account = account_named(account)
     route.max_runs = .Some(1)
@@ -9,13 +9,13 @@ fn neon_on(account: str) -> domain.RunRoute {
 }
 
 /// What a run's worker does.
-enum Act {
+pub enum Act {
     TakeSlot { route: u64 },
     GiveUpSlot,
     End(domain.Outcome, domain.WorktreeReport),
 }
 
-fn Act.do_to(act: Act, dir: RunDir) needs { std.sys.Clock, std.sys.Fs } {
+pub fn Act.do_to(act: Act, dir: RunDir) needs { std.sys.Clock, std.sys.Fs } {
     let run = dir.run() catch { _ => assert false }
     let warnings: Vec<port.Warning> = []
     let done = match act {
@@ -33,17 +33,17 @@ fn Act.do_to(act: Act, dir: RunDir) needs { std.sys.Clock, std.sys.Fs } {
 }
 
 /// Has a run's worker do something while the run is read.
-shareable service Meanwhile {
+pub shareable service Meanwhile {
     /// Has the worker of the run in `dir` do `act` as the clock is read for the `nth` time from now, which is
     /// partway through whatever reads it.
     fn worker_does(dir: RunDir, act: Act, nth: u64);
 }
 
 /// What a run's worker is about to do, after `reads` more readings of the clock.
-struct Pending { dir: RunDir, act: Act, reads: u64 }
+pub struct Pending { pub dir: RunDir, pub act: Act, pub reads: u64 }
 
 /// Counts a reading of the clock, and gives what happens at it.
-fn due(mut pending: Option<Pending>) -> Option<Pending> {
+pub fn due(mut pending: Option<Pending>) -> Option<Pending> {
     let .Some(next) = pending.clone() else { return .None }
     if next.reads == 1 {
         pending = .None
@@ -54,7 +54,7 @@ fn due(mut pending: Option<Pending>) -> Option<Pending> {
     .None
 }
 
-layer Interrupted: std.sys.Clock, Meanwhile needs { std.sys.Clock, std.sys.Fs } {
+pub layer Interrupted: std.sys.Clock, Meanwhile needs { std.sys.Clock, std.sys.Fs } {
     let pending: std.sync.Shared<std.sync.Mutex<Option<Pending>>> = std.sync.Shared.new_mutex<Option<Pending>>(.None)
     fn wall() -> std.time.Timestamp {
         if pending.with_mutex({ mut each => due(mut each) }) is .Some(now) { now.act.do_to(now.dir) }
@@ -69,7 +69,7 @@ layer Interrupted: std.sys.Clock, Meanwhile needs { std.sys.Clock, std.sys.Fs } 
 }
 
 /// Hits a limit on `account` until `until`.
-fn hit_limit(
+pub fn hit_limit(
     settings: Settings, account: str, scope: domain.Scope, until: u64,
 ) -> domain.Limited needs { std.sys.Clock, std.sys.Fs } fails { port.ChangeError } {
     let at = now()
@@ -81,13 +81,13 @@ fn hit_limit(
     domain.Limited.by(limit, true)
 }
 
-fn damage(settings: Settings, account: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn damage(settings: Settings, account: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("${settings.state_dir}/accounts")?
     std.sys.write_text("${settings.state_dir}/accounts/$account.json", "{")?
 }
 
 /// The state of a run and what holds it.
-fn stands(standing: port.Standing) -> (domain.RunState, Option<domain.Held>) {
+pub fn stands(standing: port.Standing) -> (domain.RunState, Option<domain.Held>) {
     (standing.state.clone(), standing.hold.clone().map({ move hold => hold.held }))
 }
 

@@ -9,7 +9,7 @@ pub service WorkerLog {
 }
 
 /// Keeps the log in the file `path`.
-layer WorkerLog.InFile(path: str): WorkerLog needs { Calendar, port.Wording, std.sys.Clock, std.sys.Fs } {
+pub layer WorkerLog.InFile(path: str): WorkerLog needs { Calendar, port.Wording, std.sys.Clock, std.sys.Fs } {
     fn note(line: str) {
         // There's nowhere left to say that the log can't be written, and a run mustn't end over it.
         let _ = (try append(path, log_line(line, now()))).is_ok()
@@ -19,15 +19,15 @@ layer WorkerLog.InFile(path: str): WorkerLog needs { Calendar, port.Wording, std
     }
 }
 
-fn log_line(line: str, at: u64) -> str needs { Calendar } { "${local_timestamp(at)} $line\n" }
+pub fn log_line(line: str, at: u64) -> str needs { Calendar } { "${local_timestamp(at)} $line\n" }
 
-fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .Append)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.write_all(fd, text)?
 }
 
 /// Writes each of `warnings` in the log.
-fn note_all(warnings: Vec<port.Warning>) needs { WorkerLog } {
+pub fn note_all(warnings: Vec<port.Warning>) needs { WorkerLog } {
     for warning in warnings { WorkerLog.note("$warning") }
 }

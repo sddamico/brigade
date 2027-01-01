@@ -22,7 +22,7 @@ pub fn done_text(
     out
 }
 
-fn continue_with(follow_up: domain.FollowUp) -> str {
+pub fn continue_with(follow_up: domain.FollowUp) -> str {
     let choices = ""
     if follow_up.model is .Some(model) { choices.push(" --model ${shell_quote(model)}") }
     if follow_up.effort is .Some(effort) { choices.push(" --effort $effort") }
@@ -31,7 +31,7 @@ fn continue_with(follow_up: domain.FollowUp) -> str {
 }
 
 /// A session that starts with a dash would read as an option in a word of its own.
-fn resume_option(session: str) -> str {
+pub fn resume_option(session: str) -> str {
     let joined_by = if session.starts_with("-") { "=" } else { " " }
     "--resume$joined_by${shell_quote(session)}"
 }
@@ -45,7 +45,7 @@ pub fn failed_text(
 
 /// The session a run that didn't finish left behind, so it can be resumed or deleted. One from a route
 /// the run has since left names that route's account.
-fn harness_session(run: domain.Run) -> str {
+pub fn harness_session(run: domain.Run) -> str {
     let .Some(session) = run.harness_session else { return "" }
     let route = run.routes[session.route].clone()
     let product = route.harness.product()
@@ -72,7 +72,7 @@ pub fn shell_quote(word: str) -> str {
     "'$escaped'"
 }
 
-fn is_shell_plain(b: u8) -> bool {
+pub fn is_shell_plain(b: u8) -> bool {
     (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
         b == '_' || b == '-' || b == '.' || b == '/' || b == ':' || b == '@' ||
         b == '%' || b == '+' || b == '=' || b == ','
@@ -113,7 +113,7 @@ pub fn limited_text(
 
 /// Every route the run left behind and why, one line each, and how long it waited for capacity. Where it
 /// went is the run's own line.
-fn fell_back(run: domain.Run) -> str {
+pub fn fell_back(run: domain.Run) -> str {
     let out = ""
     for from in run.fell_back_from {
         let agent = from.agent
@@ -167,7 +167,7 @@ pub fn cancelled_text(
 
 /// Where a run's changes ended up, so an orchestrator relaying only the text still knows what to merge
 /// or clean up.
-fn worktree_lines(run: domain.Run, report: Option<domain.WorktreeReport>) -> str {
+pub fn worktree_lines(run: domain.Run, report: Option<domain.WorktreeReport>) -> str {
     let .Some(worktree) = run.worktree else { return "" }
     let path = worktree.path
     let branch = worktree.branch
@@ -220,21 +220,21 @@ fn worktree_lines(run: domain.Run, report: Option<domain.WorktreeReport>) -> str
 }
 
 /// What a checkout's HEAD is on: a branch, or None for a detached HEAD.
-fn head_of(branch: Option<str>) -> str {
+pub fn head_of(branch: Option<str>) -> str {
     match branch {
         .Some(name) => "branch $name"
         .None => "a detached HEAD"
     }
 }
 
-fn checkout_change(change: domain.CheckoutChange) -> str {
+pub fn checkout_change(change: domain.CheckoutChange) -> str {
     match change {
         .Branch { was, now } => "it's on ${head_of(now)} now, not ${head_of(was)}"
         .Head { was, now } => "its HEAD moved from ${domain.short_sha(was)} to ${domain.short_sha(now)}"
     }
 }
 
-fn effort_label(effort: Option<domain.Effort>) -> str {
+pub fn effort_label(effort: Option<domain.Effort>) -> str {
     match effort {
         .Some(level) => "effort $level"
         .None => "the harness's default effort"
@@ -288,7 +288,7 @@ pub fn waiting_text(run: domain.Run, hold: Option<port.Hold>) -> Option<str> nee
 
 /// What a waiting run waits for, by the scope of what holds it: "for the agy account, ...", or
 /// "for gemini-4-neon on the agy account, ..." when the limit is on that model alone.
-fn what_holds(hold: Option<port.Hold>) -> str needs { port.Clock } {
+pub fn what_holds(hold: Option<port.Hold>) -> str needs { port.Clock } {
     let .Some(h) = hold else { return "for a slot" }
     let account = h.route.account
     match h.held {
@@ -309,7 +309,7 @@ fn what_holds(hold: Option<port.Hold>) -> str needs { port.Clock } {
 }
 
 /// What a limit covers, as replies name it.
-fn limited_on(scope: domain.Scope, account: domain.AccountName) -> str {
+pub fn limited_on(scope: domain.Scope, account: domain.AccountName) -> str {
     match scope {
         .Model(model) => "$model on the $account account"
         .Account => "the $account account"

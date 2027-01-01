@@ -1,8 +1,8 @@
 namespace backend
 
-const SOON: u64 = 60 * SECOND
+pub const SOON: u64 = 60 * SECOND
 
-fn sh(script: str) -> std.sys.Command {
+pub fn sh(script: str) -> std.sys.Command {
     let command = std.sys.command("sh")
     command.args.push("-c")
     command.args.push(script.clone())
@@ -10,7 +10,7 @@ fn sh(script: str) -> std.sys.Command {
 }
 
 /// Starts `command` in a process group of its own, as a harness is, and gives its pid.
-fn start(command: std.sys.Command) -> i32 needs { std.sys.Process } fails { std.sys.IoError } {
+pub fn start(command: std.sys.Command) -> i32 needs { std.sys.Process } fails { std.sys.IoError } {
     let child = std.sys.spawn_io(command, std.sys.SpawnOptions {
         stdin: .Null
         stdout: .Null
@@ -24,18 +24,18 @@ fn start(command: std.sys.Command) -> i32 needs { std.sys.Process } fails { std.
 }
 
 /// Kills and reaps a child `start` started.
-fn finish(pid: i32) needs { std.sys.ProcSys } {
+pub fn finish(pid: i32) needs { std.sys.ProcSys } {
     let _ = std.sys.ProcSys.kill(pid, std.sys.SIGKILL)
     let _ = try wait_for(pid)
 }
 
-fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
+pub fn pause(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 }) }
 
-fn wait_until_gone(pid: i32) -> bool needs { std.sys.Clock, std.sys.ProcSys } {
+pub fn wait_until_gone(pid: i32) -> bool needs { std.sys.Clock, std.sys.ProcSys } {
     std.test.wait_until(std.time.seconds(10), std.time.millis(20), { => !is_alive(pid) })
 }
 
-fn earlier(than: std.time.Timestamp, secs: i64) -> std.time.Timestamp {
+pub fn earlier(than: std.time.Timestamp, secs: i64) -> std.time.Timestamp {
     std.time.Timestamp { ns: than.ns - secs * 1_000_000_000 }
 }
 
@@ -57,7 +57,7 @@ test "a harness its worker never saved in a tree is stopped unless its pid was r
 
 /// How many processes `kill_listed` stops for a harness started `late` seconds after its worker noted
 /// the pid, when `script` runs `ps`.
-fn stopped_by(
+pub fn stopped_by(
     script: str, late: i64,
 ) -> u64 needs { Calendar, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError, port.Unlisted } {
     let recorded = earlier(std.sys.Clock.wall(), late)
@@ -79,7 +79,7 @@ test "a harness is told from a later process with its pid, however long ps takes
 }
 
 /// `script`, which runs `ps` as `ps "$@"`.
-fn sh_ps(script: str) -> std.sys.Command {
+pub fn sh_ps(script: str) -> std.sys.Command {
     let command = sh(script)
     command.args.push("sh")
     command
@@ -150,7 +150,7 @@ test "the elapsed time ps prints is read" {
 }
 
 /// A harness that does `on_term` when it's told to stop, once it's ready to.
-fn harness(
+pub fn harness(
     dir: str, on_term: str,
 ) -> i32 needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let command = sh("trap '$on_term' TERM; touch up; while :; do sleep 0.05; done")
@@ -207,9 +207,9 @@ test "a relisted tree keeps a known process only while it's still the same one" 
     }
 }
 
-fn number(line: str) -> Option<i64> { (try std.num.parse_i64(line.trim())).ok() }
+pub fn number(line: str) -> Option<i64> { (try std.num.parse_i64(line.trim())).ok() }
 
-fn nothing(line: str) -> Option<i64> { .None }
+pub fn nothing(line: str) -> Option<i64> { .None }
 
 test "a program is stopped at the line that answers, with its stdin open until then" {
     provide { OnMachine } {

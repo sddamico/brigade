@@ -1,10 +1,10 @@
 namespace backend
 
-fn roster_in(text: str) -> domain.Roster {
+pub fn roster_in(text: str) -> domain.Roster {
     stored.read_roster(text, .None) catch { _ => assert false }
 }
 
-const TWO_ACCOUNTS: str = """
+pub const TWO_ACCOUNTS: str = """
 [[catalog]]
 name = "reader"
 description = "A test agent"
@@ -27,7 +27,7 @@ description = "A test agent"
 """
 
 /// A run on the first route of `agent`.
-fn run_of(
+pub fn run_of(
     settings: Settings, roster: domain.Roster, agent: str,
 ) -> RunDir needs { std.sys.Clock, std.sys.Fs } fails { FileFault, domain.NoAgent } {
     let route = roster.find_agent(agent)?.routes.first
@@ -77,7 +77,7 @@ test "agents come in roster order, each with its account's state as stored" {
 }
 
 /// What a clear of `account` is refused with, when the built-in roster doesn't have it.
-fn no_such(account: str) -> port.ClearError {
+pub fn no_such(account: str) -> port.ClearError {
     let known: Vec<domain.AccountName> = [account_named("claude"), account_named("codex"), account_named("agy")]
     .NoAccount(.Unknown { name: account.clone(), known })
 }

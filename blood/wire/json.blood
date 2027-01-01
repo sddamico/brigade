@@ -3,7 +3,7 @@
 namespace wire
 
 /// How many lists and tables deep a text can go.
-const DEEPEST: u64 = 127
+pub const DEEPEST: u64 = 127
 
 /// What `text` holds.
 pub fn parse_json(text: [u8]) -> Node fails { Unreadable } {
@@ -25,28 +25,28 @@ pub fn Misfit.in_json(misfit: Misfit, text: [u8]) -> Unreadable {
     Unreadable { why: "${misfit.problem} at line $line column ${at - line_start}" }
 }
 
-fn whole_text(text: [u8], mut at: u64) -> Node fails { Misfit } {
+pub fn whole_text(text: [u8], mut at: u64) -> Node fails { Misfit } {
     let node = value(text, mut at, DEEPEST)?
     if next_token(text, mut at) is .Some(_) { fail before_next(text, at, "trailing characters") }
     node
 }
 
 /// A mistake found by looking at the next character, which is said to be after it.
-fn before_next(text: [u8], at: u64, problem: str) -> Misfit {
+pub fn before_next(text: [u8], at: u64, problem: str) -> Misfit {
     Misfit { problem: problem.clone(), at: Span.point(std.num.min(text.len, at + 1)) }
 }
 
-fn here(at: u64, problem: str) -> Misfit { Misfit { problem: problem.clone(), at: Span.point(at) } }
+pub fn here(at: u64, problem: str) -> Misfit { Misfit { problem: problem.clone(), at: Span.point(at) } }
 
-fn peek(text: [u8], at: u64) -> Option<u8> { if at < text.len { .Some(text[at]) } else { .None } }
+pub fn peek(text: [u8], at: u64) -> Option<u8> { if at < text.len { .Some(text[at]) } else { .None } }
 
 /// Moves past any space, and gives the character there, which is still to be read.
-fn next_token(text: [u8], mut at: u64) -> Option<u8> {
+pub fn next_token(text: [u8], mut at: u64) -> Option<u8> {
     while at < text.len && (text[at] == ' ' || text[at] == '\n' || text[at] == '\t' || text[at] == '\r') { at += 1 }
     peek(text, at)
 }
 
-fn value(text: [u8], mut at: u64, depth: u64) -> Node fails { Misfit } {
+pub fn value(text: [u8], mut at: u64, depth: u64) -> Node fails { Misfit } {
     let .Some(first) = next_token(text, mut at) else { fail before_next(text, at, "EOF while parsing a value") }
     let start = at
     match first {
@@ -70,7 +70,7 @@ fn value(text: [u8], mut at: u64, depth: u64) -> Node fails { Misfit } {
 }
 
 /// The marks of a value from `start` to `end`.
-fn marks(start: u64, wrong: u64, end: u64) -> Marks {
+pub fn marks(start: u64, wrong: u64, end: u64) -> Marks {
     Marks {
         wrong: Span.point(wrong)
         inside: Span.point(end)
@@ -79,7 +79,7 @@ fn marks(start: u64, wrong: u64, end: u64) -> Marks {
     }
 }
 
-fn scalar(text: [u8], mut at: u64, first: u8) -> Value fails { Misfit } {
+pub fn scalar(text: [u8], mut at: u64, first: u8) -> Value fails { Misfit } {
     match first {
         'n' => {
             word(text, mut at, "null")?
@@ -105,7 +105,7 @@ fn scalar(text: [u8], mut at: u64, first: u8) -> Value fails { Misfit } {
 }
 
 /// Reads the rest of `word`, whose first character is there.
-fn word(text: [u8], mut at: u64, word: str) fails { Misfit } {
+pub fn word(text: [u8], mut at: u64, word: str) fails { Misfit } {
     at += 1
     for i in 1..word.len() {
         let .Some(next) = peek(text, at) else { fail here(at, "EOF while parsing a value") }
@@ -114,7 +114,7 @@ fn word(text: [u8], mut at: u64, word: str) fails { Misfit } {
     }
 }
 
-fn list(text: [u8], mut at: u64, depth: u64) -> Vec<Node> fails { Misfit } {
+pub fn list(text: [u8], mut at: u64, depth: u64) -> Vec<Node> fails { Misfit } {
     let items: Vec<Node> = []
     while true {
         let .Some(next) = next_token(text, mut at) else { fail before_next(text, at, "EOF while parsing a list") }
@@ -138,7 +138,7 @@ fn list(text: [u8], mut at: u64, depth: u64) -> Vec<Node> fails { Misfit } {
     items
 }
 
-fn table(text: [u8], mut at: u64, depth: u64) -> Vec<Entry> fails { Misfit } {
+pub fn table(text: [u8], mut at: u64, depth: u64) -> Vec<Entry> fails { Misfit } {
     let entries: Vec<Entry> = []
     while true {
         let .Some(next) = next_token(text, mut at) else { fail before_next(text, at, "EOF while parsing an object") }
@@ -168,7 +168,7 @@ fn table(text: [u8], mut at: u64, depth: u64) -> Vec<Entry> fails { Misfit } {
 }
 
 /// The string whose opening quote was just read.
-fn string(text: [u8], mut at: u64) -> str fails { Misfit } {
+pub fn string(text: [u8], mut at: u64) -> str fails { Misfit } {
     let read = std.bytes.Bytes.new()
     while true {
         let run = at
@@ -184,7 +184,7 @@ fn string(text: [u8], mut at: u64) -> str fails { Misfit } {
 }
 
 /// What the escape whose `\` was just read stands for.
-fn escape(text: [u8], mut at: u64, mut read: std.bytes.Bytes) fails { Misfit } {
+pub fn escape(text: [u8], mut at: u64, mut read: std.bytes.Bytes) fails { Misfit } {
     let .Some(next) = peek(text, at) else { fail here(at, "EOF while parsing a string") }
     at += 1
     match next {
@@ -205,7 +205,7 @@ fn escape(text: [u8], mut at: u64, mut read: std.bytes.Bytes) fails { Misfit } {
 }
 
 /// The character `\u` and what follows it name, which may take a second `\u`.
-fn code_point(text: [u8], mut at: u64) -> u32 fails { Misfit } {
+pub fn code_point(text: [u8], mut at: u64) -> u32 fails { Misfit } {
     let first = hex(text, mut at)?
     if first < 0xD800 || first > 0xDFFF { return first }
     if first >= 0xDC00 { fail here(at, "lone leading surrogate in hex escape") }
@@ -219,7 +219,7 @@ fn code_point(text: [u8], mut at: u64) -> u32 fails { Misfit } {
     0x10000 + (first - 0xD800) * 0x400 + (second - 0xDC00)
 }
 
-fn hex(text: [u8], mut at: u64) -> u32 fails { Misfit } {
+pub fn hex(text: [u8], mut at: u64) -> u32 fails { Misfit } {
     if text.len - at < 4 {
         at = text.len
         fail here(at, "EOF while parsing a string")
@@ -234,9 +234,9 @@ fn hex(text: [u8], mut at: u64) -> u32 fails { Misfit } {
     read
 }
 
-fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+pub fn is_digit(b: u8) -> bool { b >= '0' && b <= '9' }
 
-fn number(text: [u8], mut at: u64) -> Value fails { Misfit } {
+pub fn number(text: [u8], mut at: u64) -> Value fails { Misfit } {
     let start = at
     let below = text[at] == '-'
     if below { at += 1 }
@@ -279,12 +279,12 @@ fn number(text: [u8], mut at: u64) -> Value fails { Misfit } {
     .Real { x }
 }
 
-fn skip_digits(text: [u8], mut at: u64) {
+pub fn skip_digits(text: [u8], mut at: u64) {
     while at < text.len && is_digit(text[at]) { at += 1 }
 }
 
 /// Bytes that were just checked to be a number's.
-fn ascii(bytes: [u8]) -> str {
+pub fn ascii(bytes: [u8]) -> str {
     let read = std.bytes.Bytes.new()
     read.push_bytes(bytes)
     read.to_str() ?? ""
@@ -305,7 +305,7 @@ pub fn Node.pretty(node: Node) -> str {
 }
 
 /// `level` is how far in the value's own line is, and None to keep it on one.
-fn write(node: Node, level: Option<u64>, mut out: str) {
+pub fn write(node: Node, level: Option<u64>, mut out: str) {
     let inner: Option<u64> = if level is .Some(outer) { .Some(outer + 1) } else { .None }
     match node.value {
         .Null => out.push("null")
@@ -337,7 +337,7 @@ fn write(node: Node, level: Option<u64>, mut out: str) {
     }
 }
 
-fn next_line(level: Option<u64>, after_another: bool, mut out: str) {
+pub fn next_line(level: Option<u64>, after_another: bool, mut out: str) {
     if after_another { out.push(",") }
     if level is .Some(deep) {
         out.push("\n")

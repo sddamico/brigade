@@ -1,7 +1,7 @@
 namespace stored
 
 /// reader runs on two accounts, and falls back to writer, which falls back to checker.
-const KITCHEN: str = r#"
+pub const KITCHEN: str = r#"
     [[catalog]]
     name = "reader"
     description = "A test agent"
@@ -40,7 +40,7 @@ const KITCHEN: str = r#"
 
 /// Every route needs a variable of its own: lab's on two accounts, and those of spare, which it
 /// falls back to, and of other.
-const NEEDS_VARIABLES: str = r#"
+pub const NEEDS_VARIABLES: str = r#"
     [[account]]
     name = "first"
     harness = "claude"
@@ -69,7 +69,7 @@ const NEEDS_VARIABLES: str = r#"
     lab = "spare"
 "#
 
-fn call(agent: str) -> domain.Request {
+pub fn call(agent: str) -> domain.Request {
     domain.Request {
         agent: agent.clone()
         model: .None
@@ -82,19 +82,19 @@ fn call(agent: str) -> domain.Request {
     }
 }
 
-fn no_env() -> domain.Env { domain.Env.from_pairs([]) }
+pub fn no_env() -> domain.Env { domain.Env.from_pairs([]) }
 
 /// The environment with each of `names` set.
-fn set(names: Vec<str>) -> domain.Env {
+pub fn set(names: Vec<str>) -> domain.Env {
     domain.Env.from_pairs(names.map { name => (name.clone(), "example-model-30b") })
 }
 
 /// The agent and account of each route the run may take, in order.
-fn routes_in(plan: domain.Plan) -> Vec<str> {
+pub fn routes_in(plan: domain.Plan) -> Vec<str> {
     plan.routes.map { planned => "${planned.route.agent} on ${planned.route.account}" }
 }
 
-fn refusal_of(roster: domain.Roster, env: domain.Env, request: domain.Request) -> domain.Refusal {
+pub fn refusal_of(roster: domain.Roster, env: domain.Env, request: domain.Request) -> domain.Refusal {
     let .Some(refusal) = (try roster.plan(env, request)).err() else { assert false }
     refusal
 }
@@ -366,7 +366,7 @@ test "a bare run is planned or refused as a call with no options is" {
 
 /// `lab` runs on first, whose harness can't continue a session, and on second, and falls back to
 /// `spare`. Each route needs a variable of its own, and none takes the ultra effort.
-const REFUSES: str = r#"
+pub const REFUSES: str = r#"
     [[harness]]
     name = "plain"
     program = "plain-cli"
@@ -408,7 +408,7 @@ const REFUSES: str = r#"
 
 /// Something wrong with a call of `lab`, in the order `plan` looks.
 @derive(Copy, std.Eq)
-enum Wrong {
+pub enum Wrong {
     BlankModel,
     BlankSession,
     ReadOnlyWorktree,
@@ -426,14 +426,14 @@ enum Wrong {
     FallbacksVariable,
 }
 
-const WRONGS: [Wrong; 15] = [
+pub const WRONGS: [Wrong; 15] = [
     .BlankModel, .BlankSession, .ReadOnlyWorktree, .WorktreeForSession, .FallbackForSession, .Agent, .Account
     .AccountWithoutAgent, .SessionOnEither, .Effort, .FirstVariable, .LaterVariable, .CantResume, .Fallback
     .FallbacksVariable
 ]
 
 /// Makes the call wrong, or leaves one of the variables it needs out of `names`.
-fn Wrong.put(wrong: Wrong, mut call: domain.Request, mut names: Vec<str>) {
+pub fn Wrong.put(wrong: Wrong, mut call: domain.Request, mut names: Vec<str>) {
     match wrong {
         .BlankModel => { call.model = .Some(" ") }
         .BlankSession => { call.resume = .Some(" ") }
@@ -469,7 +469,7 @@ fn Wrong.put(wrong: Wrong, mut call: domain.Request, mut names: Vec<str>) {
 }
 
 /// Whether `refusal` is the one for a call with nothing else wrong.
-fn Wrong.gets(wrong: Wrong, refusal: domain.Refusal) -> bool {
+pub fn Wrong.gets(wrong: Wrong, refusal: domain.Refusal) -> bool {
     match wrong {
         .BlankModel => refusal == .Blank(.Model)
         .BlankSession => refusal == .Blank(.Resume)

@@ -9,7 +9,7 @@ priv const AGY_LIMIT_SIGNS: [str; 3] = [
 ]
 
 /// The options for a model and an effort.
-fn agy_on_model(model: str, effort: Option<domain.Effort>) -> Vec<str> {
+pub fn agy_on_model(model: str, effort: Option<domain.Effort>) -> Vec<str> {
     let args: Vec<str> = ["--model", model.clone()]
     if effort is .Some(e) {
         args.push("--effort")

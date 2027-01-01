@@ -58,7 +58,7 @@ pub fn Node.in_key_order(node: Node) -> Node {
 }
 
 /// The last of two entries with one key is the one that counts, as it is to `get`.
-fn by_key(entries: Vec<Entry>) -> std.BTreeMap<str, Node> {
+pub fn by_key(entries: Vec<Entry>) -> std.BTreeMap<str, Node> {
     let sorted = std.BTreeMap.new<str, Node>()
     for entry in entries { sorted.insert(entry.key.clone(), entry.node.clone()) }
     sorted

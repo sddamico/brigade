@@ -1,7 +1,7 @@
 // Account and model limits, quotas, backoff, probes, `capacity` and `agents`.
 namespace cli_suite
 
-fn limits_roster(box: sandbox.Sandbox) -> domain.Roster needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
+pub fn limits_roster(box: sandbox.Sandbox) -> domain.Roster needs { std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let path = "${box.root}/config/brigade/roster.toml"
     let user: Option<stored.UserRoster> = if std.sys.Fs.exists(path)? {
         .Some(stored.UserRoster { path: path.clone(), text: std.sys.Fs.read_text(path)? })
@@ -14,23 +14,23 @@ fn limits_roster(box: sandbox.Sandbox) -> domain.Roster needs { std.sys.Fs } fai
     }
 }
 
-fn limits_agent_model(roster: domain.Roster, agent: str) -> str {
+pub fn limits_agent_model(roster: domain.Roster, agent: str) -> str {
     let .Some(found) = (try roster.find_agent(agent)).ok() else { return sandbox.fail_with("no agent $agent") }
     found.routes.first.model.clone()
 }
 
-fn limits_account_agents(roster: domain.Roster, account: str) -> str {
+pub fn limits_account_agents(roster: domain.Roster, account: str) -> str {
     let .Some(found) = (try roster.find_account(account)).ok() else { return sandbox.fail_with("no account $account") }
     let names = roster.routes_on(found.name).map { route => "${route.agent}" }
     std.text.join(names, ", ")
 }
 
-fn limits_built_in_account_agents(account: str) -> str {
+pub fn limits_built_in_account_agents(account: str) -> str {
     limits_account_agents(sandbox.built_in_roster(), account)
 }
 
 /// The reset time stored with the limit on the whole account.
-fn limits_stored_reset(
+pub fn limits_stored_reset(
     box: sandbox.Sandbox, account: str,
 ) -> Option<u64> needs { std.sys.Fs } fails { std.sys.IoError } {
     let .Some(limit) = box.account(account)?.limit else { return .None }
@@ -41,7 +41,7 @@ fn limits_stored_reset(
 }
 
 /// Has neon's model on an agy limit with no reset time, hit a minute ago, whose used-up quota resets at `resets_at`.
-fn limits_back_off_over_a_quota(
+pub fn limits_back_off_over_a_quota(
     box: sandbox.Sandbox, resets_at: u64,
 ) needs { std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let model = limits_agent_model(limits_roster(box)?, "neon")
@@ -60,17 +60,17 @@ fn limits_back_off_over_a_quota(
 }
 
 /// How many times brigade read agy's usage.
-fn limits_agy_usage_reads(box: sandbox.Sandbox) -> u64 needs { std.sys.Fs } {
+pub fn limits_agy_usage_reads(box: sandbox.Sandbox) -> u64 needs { std.sys.Fs } {
     ((try std.sys.Fs.read_text("${box.root}/calls/agy/usage-reads")).ok() ?? "").lines().len()
 }
 
-fn limits_newline_count(bytes: [u8]) -> u64 {
+pub fn limits_newline_count(bytes: [u8]) -> u64 {
     let n: u64 = 0
     for b in bytes { if b == '\n' { n += 1 } }
     n
 }
 
-fn limits_await_stderr_lines(
+pub fn limits_await_stderr_lines(
     mut going: sandbox.Going, mut err: std.bytes.Bytes, count: u64,
 ) needs { std.sys.Clock } fails { std.sys.IoError } {
     let got = sandbox.eventually({ =>
@@ -80,7 +80,7 @@ fn limits_await_stderr_lines(
     if !got { return sandbox.fail_with("fewer than $count lines: ${std.text.from_utf8_lossy(err.view_of())}") }
 }
 
-fn limits_unset_state(view: wire.Node) -> str {
+pub fn limits_unset_state(view: wire.Node) -> str {
     let state = sandbox.at(view, "state")
     let var = sandbox.at(view, "var")
     if var == "nothing" { sandbox.same("{\"state\": $state}") } else {
@@ -89,7 +89,7 @@ fn limits_unset_state(view: wire.Node) -> str {
 }
 
 /// What `capacity --refresh` couldn't read: each account, with its message.
-fn limits_refresh_failures(
+pub fn limits_refresh_failures(
     box: sandbox.Sandbox,
 ) -> Vec<(str, str)> needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let report = box.brigade(["capacity", "--refresh", "--json"]).json()?
@@ -100,7 +100,7 @@ fn limits_refresh_failures(
     out
 }
 
-fn limits_meet_script(own: str, other: str, print: str) -> str {
+pub fn limits_meet_script(own: str, other: str, print: str) -> str {
     """
     touch "$$HOME/$own"
     left=400

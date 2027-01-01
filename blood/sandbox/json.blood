@@ -19,7 +19,7 @@ pub fn at(node: wire.Node, path: str) -> str {
     found.in_key_order().compact()
 }
 
-fn inside(node: wire.Node, key: str) -> Option<view wire.Node> {
+pub fn inside(node: wire.Node, key: str) -> Option<view wire.Node> {
     if node.value is .List { items } { return items.get_view((try std.num.parse_u64(key)).ok() ?? std.u64.MAX) }
     node.get(key)
 }

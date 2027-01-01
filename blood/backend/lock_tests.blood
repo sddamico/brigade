@@ -1,14 +1,14 @@
 namespace backend
 
 /// Does `check` in a directory of its own, which is gone afterwards.
-fn in_temp_dir<R>(check: str -> R fails E) -> R needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
+pub fn in_temp_dir<R>(check: str -> R fails E) -> R needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
     let dir = std.r#test.TempDir.with_prefix("brigade")?
     defer std.r#test.TempDir.close_quiet(move dir)
     check(dir.path().clone())?
 }
 
 /// Whether nobody holds the lock on the file `path`, which this takes for a moment.
-fn can_lock(path: str) -> bool needs { std.sys.Fs } {
+pub fn can_lock(path: str) -> bool needs { std.sys.Fs } {
     match try try_lock(path) {
         .Ok(.Some(held)) => {
             assert is_held(path) == .Some(true)

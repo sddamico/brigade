@@ -14,7 +14,7 @@ pub fn write_worktree_report(report: domain.WorktreeReport) -> str {
     record.node().pretty()
 }
 
-fn read_worktree(node: wire.Node) -> domain.Worktree fails { wire.Misfit } {
+pub fn read_worktree(node: wire.Node) -> domain.Worktree fails { wire.Misfit } {
     node.fields("struct Worktree", [
         "path", "branch", "repo", "base", "left_out_uncommitted", "reused", "off_branch", "started_on", "checkout"
         "checkout_head", "checkout_branch"
@@ -34,7 +34,7 @@ fn read_worktree(node: wire.Node) -> domain.Worktree fails { wire.Misfit } {
     }
 }
 
-fn write_worktree(worktree: domain.Worktree) -> wire.Node {
+pub fn write_worktree(worktree: domain.Worktree) -> wire.Node {
     let record = wire.Record.new()
     record.put("path", wire.Node.text(worktree.path))
     record.put("branch", wire.Node.text(worktree.branch))
@@ -50,7 +50,7 @@ fn write_worktree(worktree: domain.Worktree) -> wire.Node {
     record.node()
 }
 
-fn worktree_report(node: wire.Node) -> domain.WorktreeReport fails { wire.Misfit } {
+pub fn worktree_report(node: wire.Node) -> domain.WorktreeReport fails { wire.Misfit } {
     node.fields("struct WorktreeReport", ["worktree", "agent_branch", "checkout_changed"])?
     domain.WorktreeReport {
         worktree: node.need("worktree", read_worktree_state)?
@@ -59,7 +59,7 @@ fn worktree_report(node: wire.Node) -> domain.WorktreeReport fails { wire.Misfit
     }
 }
 
-fn read_worktree_state(node: wire.Node) -> domain.WorktreeState fails { wire.Misfit } {
+pub fn read_worktree_state(node: wire.Node) -> domain.WorktreeState fails { wire.Misfit } {
     let state = node.tag("WorktreeState", "state", [
         "committed", "unchanged", "uncommitted", "removed", "kept", "off_branch"
     ])?
@@ -77,7 +77,7 @@ fn read_worktree_state(node: wire.Node) -> domain.WorktreeState fails { wire.Mis
     }
 }
 
-fn write_worktree_state(state: domain.WorktreeState) -> wire.Node {
+pub fn write_worktree_state(state: domain.WorktreeState) -> wire.Node {
     let record = wire.Record.new()
     match state {
         .Committed { commit } => {
@@ -107,12 +107,12 @@ fn write_worktree_state(state: domain.WorktreeState) -> wire.Node {
     record.node()
 }
 
-fn read_off_branch_reason(node: wire.Node) -> domain.OffBranchReason fails { wire.Misfit } {
+pub fn read_off_branch_reason(node: wire.Node) -> domain.OffBranchReason fails { wire.Misfit } {
     let reason = node.variant(["detached_commits", "uncommitted_in_the_way"])?
     if reason.name == "detached_commits" { .DetachedCommits } else { .UncommittedInTheWay }
 }
 
-fn read_agent_branch(node: wire.Node) -> domain.AgentBranch fails { wire.Misfit } {
+pub fn read_agent_branch(node: wire.Node) -> domain.AgentBranch fails { wire.Misfit } {
     node.fields("struct AgentBranch", ["name", "made", "diverged"])?
     domain.AgentBranch {
         name: node.need("name", wire.read_text)?
@@ -121,7 +121,7 @@ fn read_agent_branch(node: wire.Node) -> domain.AgentBranch fails { wire.Misfit 
     }
 }
 
-fn write_agent_branch(branch: domain.AgentBranch) -> wire.Node {
+pub fn write_agent_branch(branch: domain.AgentBranch) -> wire.Node {
     let record = wire.Record.new()
     record.put("name", wire.Node.text(branch.name))
     if branch.made { record.put("made", wire.Node.flag(true)) }
@@ -129,7 +129,7 @@ fn write_agent_branch(branch: domain.AgentBranch) -> wire.Node {
     record.node()
 }
 
-fn read_checkout_change(node: wire.Node) -> domain.CheckoutChange fails { wire.Misfit } {
+pub fn read_checkout_change(node: wire.Node) -> domain.CheckoutChange fails { wire.Misfit } {
     let change = node.tag("CheckoutChange", "kind", ["branch", "head"])?
     if change.name == "branch" {
         return .Branch { was: change.node.maybe("was", wire.read_text)?, now: change.node.maybe("now", wire.read_text)? }
@@ -138,7 +138,7 @@ fn read_checkout_change(node: wire.Node) -> domain.CheckoutChange fails { wire.M
 }
 
 /// A checkout that was on no branch has null for it, rather than leaving it out.
-fn write_checkout_change(change: domain.CheckoutChange) -> wire.Node {
+pub fn write_checkout_change(change: domain.CheckoutChange) -> wire.Node {
     let record = wire.Record.new()
     match change {
         .Branch { was, now } => {
@@ -155,7 +155,7 @@ fn write_checkout_change(change: domain.CheckoutChange) -> wire.Node {
     record.node()
 }
 
-fn text_or_null(maybe: Option<str>) -> wire.Node {
+pub fn text_or_null(maybe: Option<str>) -> wire.Node {
     match maybe {
         .Some(text) => wire.Node.text(text)
         .None => wire.Node.of(.Null)

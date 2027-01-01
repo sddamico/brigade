@@ -1,24 +1,24 @@
 namespace backend
 
 /// Settings for a state directory under `dir`.
-fn settings_in(dir: str) -> Settings {
+pub fn settings_in(dir: str) -> Settings {
     let env = domain.Env.from_pairs([("HOME", dir.clone())])
     Settings.of(env) catch { _ => assert false }
 }
 
-fn agy() -> domain.AccountName { domain.AccountName.parse("agy") catch { _ => assert false } }
+pub fn agy() -> domain.AccountName { domain.AccountName.parse("agy") catch { _ => assert false } }
 
-fn no_run_lives(_run: domain.RunId) -> bool { false }
+pub fn no_run_lives(_run: domain.RunId) -> bool { false }
 
 /// Writes `text` where the agy account's state is kept.
-fn keep(settings: Settings, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn keep(settings: Settings, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(settings.accounts_dir())?
     std.sys.write_text(settings.state_file(agy()), text)?
 }
 
 /// Stores a limit on the agy account, then breaks the file: a limit without the reset this version's
 /// limits have. Returns what the file now holds.
-fn break_state(settings: Settings) -> str needs { std.sys.Fs } fails { port.ChangeError, std.sys.IoError, std.Malformed } {
+pub fn break_state(settings: Settings) -> str needs { std.sys.Fs } fails { port.ChangeError, std.sys.IoError, std.Malformed } {
     Update.saved(update_account(settings, agy(), { mut state =>
         state.record_limit(.Account, "try again later", .Some(9_000), 1_000)
     }))?

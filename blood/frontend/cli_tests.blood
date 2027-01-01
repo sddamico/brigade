@@ -1,6 +1,6 @@
 namespace frontend
 
-layer NoPrograms: port.Launcher {
+pub layer NoPrograms: port.Launcher {
     fn launch(_worker: i32, _fault: str, _path: str, _argv: Vec<str>) fails { std.os.Errno } {
         fail std.os.Errno { code: std.os.ENOENT }
     }

@@ -62,7 +62,7 @@ pub fn lock_dir_within(
     }
 }
 
-const TRY_AGAIN: std.time.Duration = std.time.Duration { ns: 10_000_000 }
+pub const TRY_AGAIN: std.time.Duration = std.time.Duration { ns: 10_000_000 }
 
 /// Does `change` while holding the lock on the file `path`.
 pub fn locked<R>(path: str, change: () -> R fails E) -> R needs { std.sys.Fs } fails { FileFault, E } {
@@ -79,7 +79,7 @@ pub fn is_held(path: str) -> Option<bool> needs { std.sys.Fs } {
     .Some(!free)
 }
 
-fn open_to_lock(path: str) -> std.os.Fd needs { std.sys.Fs } fails { FileFault } {
+pub fn open_to_lock(path: str) -> std.os.Fd needs { std.sys.Fs } fails { FileFault } {
     if (try std.path.parent(path)).ok() is .Some(dir) {
         make_dirs(dir) catch { e => fail FileFault.of("can't create $dir", e) }
     }
@@ -88,7 +88,7 @@ fn open_to_lock(path: str) -> std.os.Fd needs { std.sys.Fs } fails { FileFault }
 
 /// Makes `dir` and the directories above it. `std` says a file in the way of one above it already
 /// exists; what is wrong with it is that it's not a directory.
-fn make_dirs(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn make_dirs(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(dir) catch {
         e => {
             let above = (try std.path.parent(dir)).ok() ?? "/"

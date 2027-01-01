@@ -5,7 +5,7 @@ namespace backend
 /// process's environment. The program is asked for last, since an update can replace this one's file at
 /// any moment. `held` is a lock it keeps as its stdin for as long as it lives;
 /// its stdout is dropped, and its stderr replaces what `log` holds. Gives its pid.
-fn start_worker(
+pub fn start_worker(
     program: () -> Result<str, std.sys.IoError>, argv: Vec<str>, move held: FileLock, log: str,
 ) -> i32 needs { Environment, std.sys.Fs, std.sys.ProcSys } fails { FileFault } {
     let FileLock { fd: lock_fd } = move held
@@ -28,7 +28,7 @@ fn start_worker(
 
 /// Starts `argv` as the program `path` in a session of its own, with `streams` as its first three
 /// descriptors and none of this process's others.
-fn start_session(
+pub fn start_session(
     path: str, argv: Vec<str>, streams: [i32; 3],
 ) -> i32 needs { Environment, std.sys.ProcSys } fails { std.os.Errno } {
     let actions = std.sys.SpawnActions { words: [0; 12] }
@@ -56,7 +56,7 @@ fn start_session(
 
 /// This program's file, to start again. On Linux it's the one that runs now even once an update has
 /// replaced it, as in a long session of the MCP server.
-fn own_program() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+pub fn own_program() -> str needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let path = std.sys.Process.self_path()?
     if std.os.target() is .Linux && !std.sys.Fs.exists(path)? { "/proc/self/exe" } else { path }
 }
@@ -71,23 +71,23 @@ pub enum CantStart {
 }
 
 /// A program to start in the background, in a process group of its own.
-struct Background {
-    program: str,
-    args: Vec<str>,
+pub struct Background {
+    pub program: str,
+    pub args: Vec<str>,
     /// All of its environment, as `NAME=value`.
-    env: Vec<str>,
-    cwd: str,
+    pub env: Vec<str>,
+    pub cwd: str,
     /// Whether it reads something on its stdin, which is empty otherwise.
-    has_input: bool,
-    stdout: str,
-    stderr: str,
+    pub has_input: bool,
+    pub stdout: str,
+    pub stderr: str,
     /// Where `launch` leaves why it couldn't become the program.
-    fault: str,
+    pub fault: str,
 }
 
 /// Starts it. On Linux it goes through `launch`, so it dies when this process does; `launch_fault` tells
 /// whether that worked, once it has exited.
-fn Background.start(b: Background) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { CantStart } {
+pub fn Background.start(b: Background) -> std.sys.IoChild needs { std.sys.Fs, std.sys.Process } fails { CantStart } {
     // A task that is an argument can have one, and the system's own error for it says only "Invalid argument".
     if b.args.any(has_nul) || b.env.any(has_nul) { fail .Refused(FileFault { why: "nul byte found in provided data" }) }
     let path = b.program_path()?
@@ -112,27 +112,27 @@ fn Background.start(b: Background) -> std.sys.IoChild needs { std.sys.Fs, std.sy
 }
 
 /// Why it isn't running after all, once its process has exited; None when the program started.
-fn Background.launch_fault(b: Background) -> Option<CantStart> needs { std.sys.Fs } {
+pub fn Background.launch_fault(b: Background) -> Option<CantStart> needs { std.sys.Fs } {
     let told = ((try text_in(b.fault)).ok()?)?
     let code = (try std.num.parse_i64(told.trim())).ok()?
     .Some(b.cant_start(std.sys.io_of(code.to_i32(), b.program)))
 }
 
-fn has_nul(text: str) -> bool { text.contains("\0") }
+pub fn has_nul(text: str) -> bool { text.contains("\0") }
 
-fn Background.cant_start(b: Background, e: std.sys.IoError) -> CantStart needs { std.sys.Fs } {
+pub fn Background.cant_start(b: Background, e: std.sys.IoError) -> CantStart needs { std.sys.Fs } {
     if e.kind != .NotFound { return .Refused(FileFault { why: port.in_words(e) }) }
     if is_dir(b.cwd) { .NotOnPath } else { .NoCwd }
 }
 
 /// The file that runs when its program is asked for.
-fn Background.program_path(b: Background) -> str needs { std.sys.Fs } fails { CantStart } {
+pub fn Background.program_path(b: Background) -> str needs { std.sys.Fs } fails { CantStart } {
     program_file(b.program, b.env, b.cwd) catch { e => fail b.cant_start(e) }
 }
 
 /// The file that runs when `program` is asked for in `cwd`: one named by a path as it is, and any other
 /// the first on the $PATH of `env`, given as `NAME=value`, that may be run.
-fn program_file(program: str, env: Vec<str>, cwd: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn program_file(program: str, env: Vec<str>, cwd: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if program.contains("/") { return program.clone() }
     let path = "/usr/local/bin:/bin:/usr/bin"
     for entry in env { if entry.starts_with("PATH=") { path = entry[5..entry.len()].clone() } }

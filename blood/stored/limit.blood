@@ -3,11 +3,11 @@
 namespace stored
 
 /// A scope is the `model` it's on, which is left out for the whole account.
-fn put_scope(mut record: wire.Record, scope: domain.Scope) {
+pub fn put_scope(mut record: wire.Record, scope: domain.Scope) {
     if scope is .Model(model) { record.put("model", wire.Node.text(model)) }
 }
 
-fn scope_in(record: wire.Node) -> domain.Scope fails { wire.Misfit } {
+pub fn scope_in(record: wire.Node) -> domain.Scope fails { wire.Misfit } {
     match record.maybe("model", wire.read_text)? {
         .Some(model) => .Model(model.clone())
         .None => .Account
@@ -16,25 +16,25 @@ fn scope_in(record: wire.Node) -> domain.Scope fails { wire.Misfit } {
 
 /// A cause is a `message` or a `quota`, beside the record's other fields. A run's outcome has the
 /// harness's words under `error` instead, where a failed run has its error, so `words` says which.
-fn put_cause(mut record: wire.Record, words: str, cause: domain.Cause) {
+pub fn put_cause(mut record: wire.Record, words: str, cause: domain.Cause) {
     match cause {
         .Message(message) => record.put(words, wire.Node.text(message))
         .Quota(used_up) => record.put("quota", write_used_up(used_up))
     }
 }
 
-fn cause_in(record: wire.Node, words: str) -> domain.Cause fails { wire.Misfit } {
+pub fn cause_in(record: wire.Node, words: str) -> domain.Cause fails { wire.Misfit } {
     let cause = record.flattened("Cause", [words.clone(), "quota"])?
     if cause.name == words { return .Message(wire.read_text(cause.node)?) }
     .Quota(read_used_up(cause.node)?)
 }
 
-fn read_used_up(node: wire.Node) -> domain.UsedUp fails { wire.Misfit } {
+pub fn read_used_up(node: wire.Node) -> domain.UsedUp fails { wire.Misfit } {
     node.fields("struct UsedUp", ["name", "window"])?
     domain.UsedUp { name: node.need("name", wire.read_text)?, window: window_in(node)? }
 }
 
-fn write_used_up(used_up: domain.UsedUp) -> wire.Node {
+pub fn write_used_up(used_up: domain.UsedUp) -> wire.Node {
     let record = wire.Record.new()
     record.put("name", wire.Node.text(used_up.name))
     put_window(mut record, used_up.window)
@@ -42,7 +42,7 @@ fn write_used_up(used_up: domain.UsedUp) -> wire.Node {
 }
 
 /// When a limit lifts is one of `until`, `retry_at` and `probe`, beside the record's other fields.
-fn put_lifts(mut record: wire.Record, lifts: domain.Lifts) {
+pub fn put_lifts(mut record: wire.Record, lifts: domain.Lifts) {
     match lifts {
         .Until(at) => record.put("until", wire.Node.whole(at))
         .RetryAt(at) => record.put("retry_at", wire.Node.whole(at))
@@ -50,7 +50,7 @@ fn put_lifts(mut record: wire.Record, lifts: domain.Lifts) {
     }
 }
 
-fn lifts_in(record: wire.Node) -> domain.Lifts fails { wire.Misfit } {
+pub fn lifts_in(record: wire.Node) -> domain.Lifts fails { wire.Misfit } {
     let lifts = record.flattened("Lifts", ["until", "retry_at", "probe"])?
     match lifts.name {
         "until" => .Until(wire.read_u64(lifts.node)?)
@@ -60,7 +60,7 @@ fn lifts_in(record: wire.Node) -> domain.Lifts fails { wire.Misfit } {
 }
 
 /// A window is left out where the harness named none.
-fn put_window(mut record: wire.Record, window: domain.Window) {
+pub fn put_window(mut record: wire.Record, window: domain.Window) {
     match window {
         .Minutes(minutes) => record.put("window", wire.Node.under("minutes", wire.Node.whole(minutes)))
         .Named(name) => record.put("window", wire.Node.under("named", wire.Node.text(name)))
@@ -68,11 +68,11 @@ fn put_window(mut record: wire.Record, window: domain.Window) {
     }
 }
 
-fn window_in(record: wire.Node) -> domain.Window fails { wire.Misfit } {
+pub fn window_in(record: wire.Node) -> domain.Window fails { wire.Misfit } {
     record.or("window", domain.Window.Unnamed, read_window)?
 }
 
-fn read_window(node: wire.Node) -> domain.Window fails { wire.Misfit } {
+pub fn read_window(node: wire.Node) -> domain.Window fails { wire.Misfit } {
     let window = node.variant(["minutes", "named", "unnamed"])?
     match window.name {
         "minutes" => .Minutes(wire.read_u64(window.node)?)

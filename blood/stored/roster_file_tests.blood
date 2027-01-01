@@ -1,7 +1,7 @@
 namespace stored
 
 /// Checks that a roster of `before` and then `line` is refused with `problem`, at `at` in the line.
-fn is_unreadable(before: str, line: str, at: str, problem: str) needs { std.test.Asserts } fails { NotFound } {
+pub fn is_unreadable(before: str, line: str, at: str, problem: str) needs { std.test.Asserts } fails { NotFound } {
     let text = "$before$line\n"
     let number = "${text.lines().len()}"
     let gutter = std.text.repeat(" ", number.len())
@@ -12,7 +12,7 @@ fn is_unreadable(before: str, line: str, at: str, problem: str) needs { std.test
 }
 
 /// Why the roster `text` writes doesn't load.
-fn refusal(text: str) -> str {
+pub fn refusal(text: str) -> str {
     let _ = read_roster(text, .None) catch {
         NotARoster { origin, why } => return "${NotARoster { origin, why }}"
         domain.RosterError { problem, .. } => return problem
@@ -20,12 +20,12 @@ fn refusal(text: str) -> str {
     "it loads"
 }
 
-fn no_such_effort(name: str) -> str {
+pub fn no_such_effort(name: str) -> str {
     "unknown variant `$name`, expected one of `low`, `medium`, `high`, `xhigh`, `max`, `ultra`"
 }
 
-const CATALOG: str = "[[catalog]]\nname = \"n\"\ndescription = \"d\"\n"
-const ACCOUNT: str = "[[account]]\nname = \"x\"\n"
+pub const CATALOG: str = "[[catalog]]\nname = \"n\"\ndescription = \"d\"\n"
+pub const ACCOUNT: str = "[[account]]\nname = \"x\"\n"
 
 test "an effort brigade doesn't know is refused by its place in the file" {
     let catalog = "${CATALOG}models = { claude = \"m\" }\n"

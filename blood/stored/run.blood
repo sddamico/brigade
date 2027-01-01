@@ -4,7 +4,7 @@ namespace stored
 /// The format of run.json, and of the outcome in result.json, which only a run of this version is
 /// read for. A run another version wrote is dropped, not read, so this goes up whenever either
 /// changes in a way the other can't parse: an older brigade would otherwise misreport such a run.
-const RUN_VERSION: u64 = 2
+pub const RUN_VERSION: u64 = 2
 
 /// A file another brigade version wrote.
 @derive(Copy, std.Eq)
@@ -43,7 +43,7 @@ pub fn write_run(run: domain.Run) -> str {
     record.node().pretty()
 }
 
-fn run_of(node: wire.Node) -> domain.Run fails { wire.Misfit } {
+pub fn run_of(node: wire.Node) -> domain.Run fails { wire.Misfit } {
     node.fields("struct RunRecord", [
         "version", "id", "routes", "current", "asked_model", "asked_effort", "access", "cwd", "started_in"
         "worktree", "resume", "depth", "started_at", "fell_back_from", "waited", "harness_session", "wait"
@@ -68,7 +68,7 @@ fn run_of(node: wire.Node) -> domain.Run fails { wire.Misfit } {
     }
 }
 
-fn read_run_route(node: wire.Node) -> domain.RunRoute fails { wire.Misfit } {
+pub fn read_run_route(node: wire.Node) -> domain.RunRoute fails { wire.Misfit } {
     node.fields("struct StoredRoute", [
         "agent", "account", "max_runs", "harness", "model", "effort", "efforts", "env", "args"
     ])?
@@ -85,7 +85,7 @@ fn read_run_route(node: wire.Node) -> domain.RunRoute fails { wire.Misfit } {
     }
 }
 
-fn write_run_route(route: domain.RunRoute) -> wire.Node {
+pub fn write_run_route(route: domain.RunRoute) -> wire.Node {
     let record = wire.Record.new()
     record.put("agent", write_agent(route.agent))
     record.put("account", write_account_name(route.account))
@@ -100,7 +100,7 @@ fn write_run_route(route: domain.RunRoute) -> wire.Node {
 }
 
 /// Why the run left the route is a `why` beside its other fields, with fields of its own.
-fn read_left_behind(node: wire.Node) -> domain.LeftBehind fails { wire.Misfit } {
+pub fn read_left_behind(node: wire.Node) -> domain.LeftBehind fails { wire.Misfit } {
     node.fields("struct LeftBehind", ["agent", "account", "harness"])?
     domain.LeftBehind {
         agent: node.need("agent", read_agent)?
@@ -110,7 +110,7 @@ fn read_left_behind(node: wire.Node) -> domain.LeftBehind fails { wire.Misfit } 
     }
 }
 
-fn read_why(record: wire.Node) -> domain.Why fails { wire.Misfit } {
+pub fn read_why(record: wire.Node) -> domain.Why fails { wire.Misfit } {
     let why = record.tag("Why", "why", ["limited", "full", "turned_off"])?
     match why.name {
         "limited" => .Limited(cause_in(why.node, "message")?)
@@ -119,7 +119,7 @@ fn read_why(record: wire.Node) -> domain.Why fails { wire.Misfit } {
     }
 }
 
-fn write_left_behind(left: domain.LeftBehind) -> wire.Node {
+pub fn write_left_behind(left: domain.LeftBehind) -> wire.Node {
     let record = wire.Record.new()
     record.put("agent", write_agent(left.agent))
     record.put("account", write_account_name(left.account))
@@ -139,7 +139,7 @@ fn write_left_behind(left: domain.LeftBehind) -> wire.Node {
 }
 
 /// What turned something off is the `key` and the `file`, which is null for the built-in roster.
-fn put_turned_off_by(mut record: wire.Record, by: domain.Switch, origin: domain.Origin) {
+pub fn put_turned_off_by(mut record: wire.Record, by: domain.Switch, origin: domain.Origin) {
     record.put("key", wire.Node.text(match by {
         .Enabled => "enabled"
         .DisabledAgents => "disabled_agents"
@@ -150,12 +150,12 @@ fn put_turned_off_by(mut record: wire.Record, by: domain.Switch, origin: domain.
     })
 }
 
-fn read_switch(node: wire.Node) -> domain.Switch fails { wire.Misfit } {
+pub fn read_switch(node: wire.Node) -> domain.Switch fails { wire.Misfit } {
     let key = node.variant(["enabled", "disabled_agents"])?
     if key.name == "enabled" { .Enabled } else { .DisabledAgents }
 }
 
-fn read_origin(node: wire.Node) -> domain.Origin fails { wire.Misfit } {
+pub fn read_origin(node: wire.Node) -> domain.Origin fails { wire.Misfit } {
     match node.value {
         .Null => .BuiltIn
         .Text { text } => .User(text.clone())
@@ -163,7 +163,7 @@ fn read_origin(node: wire.Node) -> domain.Origin fails { wire.Misfit } {
     }
 }
 
-fn read_waited(node: wire.Node) -> domain.Waited fails { wire.Misfit } {
+pub fn read_waited(node: wire.Node) -> domain.Waited fails { wire.Misfit } {
     node.fields("struct Waited", ["secs"])?
     let on = node.blurred().tag("WaitedOn", "on", ["slot", "limit_reset", "probe"])?
     domain.Waited {
@@ -176,7 +176,7 @@ fn read_waited(node: wire.Node) -> domain.Waited fails { wire.Misfit } {
     }
 }
 
-fn write_waited(waited: domain.Waited) -> wire.Node {
+pub fn write_waited(waited: domain.Waited) -> wire.Node {
     let record = wire.Record.new()
     record.put("secs", wire.Node.whole(waited.secs))
     match waited.on {
@@ -190,12 +190,12 @@ fn write_waited(waited: domain.Waited) -> wire.Node {
     record.node()
 }
 
-fn read_harness_session(node: wire.Node) -> domain.HarnessSession fails { wire.Misfit } {
+pub fn read_harness_session(node: wire.Node) -> domain.HarnessSession fails { wire.Misfit } {
     node.fields("struct HarnessSession", ["route", "id"])?
     domain.HarnessSession { route: node.need("route", wire.read_usize)?, id: node.need("id", wire.read_text)? }
 }
 
-fn write_harness_session(session: domain.HarnessSession) -> wire.Node {
+pub fn write_harness_session(session: domain.HarnessSession) -> wire.Node {
     let record = wire.Record.new()
     record.put("route", wire.Node.whole(session.route))
     record.put("id", wire.Node.text(session.id))

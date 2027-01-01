@@ -2,49 +2,49 @@
 namespace backend
 
 /// Does `check` with settings whose state is in a directory of its own.
-fn with_state<R>(check: Settings -> R fails E) -> R needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
+pub fn with_state<R>(check: Settings -> R fails E) -> R needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, E } {
     in_temp_dir({ dir => check(settings_in(dir))? })?
 }
 
 /// The machine as it is.
-layer OnMachine = { Calendar, Native, std.sys.Host, std.sys.ProcSys }
+pub layer OnMachine = { Calendar, Native, std.sys.Host, std.sys.ProcSys }
 
 /// The machine, on a clock the test sets.
-layer OnSetClock = {
+pub layer OnSetClock = {
     Calendar, Native, std.sys.ProcSys, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Test
 }
 
 /// Sets the clock to `secs` since the epoch.
-fn set_clock(secs: i64) needs { std.sys.Clock.TestControl } {
+pub fn set_clock(secs: i64) needs { std.sys.Clock.TestControl } {
     std.sys.Clock.Test.reset()
     std.sys.Clock.Test.advance(std.time.Duration { ns: secs * 1_000_000_000 })
 }
 
-fn account_named(name: str) -> domain.AccountName { domain.AccountName.parse(name) catch { _ => assert false } }
+pub fn account_named(name: str) -> domain.AccountName { domain.AccountName.parse(name) catch { _ => assert false } }
 
-fn agent_named(name: str) -> domain.AgentName { domain.AgentName.parse(name) catch { _ => assert false } }
+pub fn agent_named(name: str) -> domain.AgentName { domain.AgentName.parse(name) catch { _ => assert false } }
 
-fn run_named(id: str) -> domain.RunId { domain.RunId.parse(id) catch { _ => assert false } }
+pub fn run_named(id: str) -> domain.RunId { domain.RunId.parse(id) catch { _ => assert false } }
 
-fn is_going(_run: domain.RunId) -> bool { true }
+pub fn is_going(_run: domain.RunId) -> bool { true }
 
-fn has_ended(_run: domain.RunId) -> bool { false }
+pub fn has_ended(_run: domain.RunId) -> bool { false }
 
 /// Changes the state of `account`.
-fn change_account(
+pub fn change_account(
     settings: Settings, account: str, change: (mut domain.AccountState) -> (),
 ) needs { std.sys.Fs } fails { port.ChangeError } {
     Update.saved(update_account(settings, account_named(account), change))?
 }
 
-fn chmod(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn chmod(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open(path, .WriteOnly)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.set_file_mode(fd, mode)?
 }
 
 /// The built-in roster's route for neon.
-fn neon() -> domain.RunRoute {
+pub fn neon() -> domain.RunRoute {
     let roster = built_in_roster()
     let agent = roster.find_agent("neon") catch { _ => assert false }
     let route = agent.routes.first
@@ -53,7 +53,7 @@ fn neon() -> domain.RunRoute {
 }
 
 /// A read-only run `id` on `routes`, that hasn't run yet.
-fn run_on(id: domain.RunId, routes: Vec<domain.RunRoute>) -> domain.Run {
+pub fn run_on(id: domain.RunId, routes: Vec<domain.RunRoute>) -> domain.Run {
     domain.Run {
         id: id.clone()
         routes: routes.clone()
@@ -74,14 +74,14 @@ fn run_on(id: domain.RunId, routes: Vec<domain.RunRoute>) -> domain.Run {
     }
 }
 
-fn go() -> port.Task {
+pub fn go() -> port.Task {
     let .Some(task) = port.Task.of("go") else { assert false }
     task
 }
 
 /// A run brigade accepted on `routes` now, waiting for a slot, with this test's process standing in as
 /// its worker.
-fn waiting_run_on(
+pub fn waiting_run_on(
     settings: Settings, routes: Vec<domain.RunRoute>,
 ) -> (domain.RunId, RunDir) needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
     let allocated = allocate_run(settings, routes[0].agent)?
@@ -93,12 +93,12 @@ fn waiting_run_on(
 }
 
 /// The same, on neon's route.
-fn waiting_run(settings: Settings) -> RunDir needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
+pub fn waiting_run(settings: Settings) -> RunDir needs { std.sys.Clock, std.sys.Fs } fails { FileFault } {
     waiting_run_on(settings, [neon()])?.1.clone()
 }
 
 /// An environment with nothing of the user's in it, their git config included.
-fn clean_env() -> domain.Env {
+pub fn clean_env() -> domain.Env {
     domain.Env.from_pairs([
         ("PATH", "/usr/local/bin:/usr/bin:/bin")
         ("GIT_CONFIG_NOSYSTEM", "1")
@@ -107,7 +107,7 @@ fn clean_env() -> domain.Env {
 }
 
 /// What git prints for `args` in `dir`, trimmed, or what it says when it refuses.
-fn try_git(dir: str, args: Vec<str>) -> Result<str, str> needs { Environment, std.sys.Process } {
+pub fn try_git(dir: str, args: Vec<str>) -> Result<str, str> needs { Environment, std.sys.Process } {
     let command = git_command(dir, args)
     command.env = .Some(without_repo_vars(clean_env()).assignments())
     let output = std.sys.Process.run_status(command) catch { e => return .Err(port.in_words(e)) }
@@ -119,7 +119,7 @@ fn try_git(dir: str, args: Vec<str>) -> Result<str, str> needs { Environment, st
 }
 
 /// What git prints for `args` in `dir`, which it can't refuse.
-fn git(dir: str, args: Vec<str>) -> str needs { Environment, std.sys.Process } {
+pub fn git(dir: str, args: Vec<str>) -> str needs { Environment, std.sys.Process } {
     match try_git(dir, args) {
         .Ok(printed) => printed
         .Err(refusal) => {
@@ -131,7 +131,7 @@ fn git(dir: str, args: Vec<str>) -> str needs { Environment, std.sys.Process } {
 
 /// Makes the directory `path` a repo with no commit yet, on `branch`. brigade's own git commits in it
 /// too, as someone made up, with no hooks and nothing of the user's.
-fn init_repo(
+pub fn init_repo(
     path: str, branch: str,
 ) needs { Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     std.sys.Fs.make_dir_all(path)?
@@ -141,7 +141,7 @@ fn init_repo(
     std.sys.write_text(file, "$config$REPO_CONFIG")?
 }
 
-const REPO_CONFIG: str = """
+pub const REPO_CONFIG: str = """
 [user]
     name = t
     email = t@example.com
@@ -157,7 +157,7 @@ const REPO_CONFIG: str = """
 """
 
 /// A repo in `dir`, on main, with one commit, which has `file.txt` in it.
-fn repo_in(
+pub fn repo_in(
     dir: str,
 ) -> str needs { Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let repo = "$dir/repo"
@@ -169,7 +169,7 @@ fn repo_in(
 }
 
 /// Makes the hooks of the repo at `path` refuse every commit, saying `why`.
-fn refuse_commits(
+pub fn refuse_commits(
     path: str, why: str,
 ) needs { Environment, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let hooks = "$path/.git/refusing"

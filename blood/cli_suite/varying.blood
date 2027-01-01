@@ -4,21 +4,21 @@ namespace cli_suite
 /// What's written the same way each time: the sandbox's directory, run ids, commits, the version, the
 /// binary's name, and times the test's own clock explains. A time any other distance from now, such as a
 /// backoff of another length, stays as it is, and so does everything else.
-struct Varying {
-    root: str,
+pub struct Varying {
+    pub root: str,
     /// The name of the binary the suite judges.
-    binary: str,
+    pub binary: str,
     /// When the document was begun and when it ended.
-    began: u64,
-    ended: u64,
-    runs: Vec<str>,
-    commits: Vec<str>,
+    pub began: u64,
+    pub ended: u64,
+    pub runs: Vec<str>,
+    pub commits: Vec<str>,
 }
 
 /// What the times brigade works out lie apart by.
-const HALF_HOUR: u64 = 30 * 60
+pub const HALF_HOUR: u64 = 30 * 60
 
-fn Varying.settled(v: Varying, text: str) -> str {
+pub fn Varying.settled(v: Varying, text: str) -> str {
     // Times half an hour apart would look alike.
     assert v.elapsed() < HALF_HOUR
     let named = text
@@ -28,11 +28,11 @@ fn Varying.settled(v: Varying, text: str) -> str {
     v.settle_times(v.number_commits(v.number_runs(named)))
 }
 
-fn Varying.elapsed(v: Varying) -> u64 { v.ended - v.began }
+pub fn Varying.elapsed(v: Varying) -> u64 { v.ended - v.began }
 
 /// Runs count up from `<agent>-000001`, in the order they're named, and keep the length of their ids, which
 /// tables are laid out by.
-fn Varying.number_runs(v: Varying, text: str) -> str {
+pub fn Varying.number_runs(v: Varying, text: str) -> str {
     let named: Vec<(u64, str)> = []
     for run in v.runs {
         if (try text.find(run)).ok() is .Some(at) { named.push((at, run.clone())) }
@@ -49,7 +49,7 @@ fn Varying.number_runs(v: Varying, text: str) -> str {
 }
 
 /// The first commit named is all ones, the next all twos, each as long as brigade wrote it.
-fn Varying.number_commits(v: Varying, text: str) -> str {
+pub fn Varying.number_commits(v: Varying, text: str) -> str {
     let numbered: Vec<str> = []
     by_word(text, { start, end =>
         let word = text[start..end]
@@ -65,7 +65,7 @@ fn Varying.number_commits(v: Varying, text: str) -> str {
     })
 }
 
-fn Varying.settle_times(v: Varying, text: str) -> str {
+pub fn Varying.settle_times(v: Varying, text: str) -> str {
     let out = ""
     // From where on `text` isn't in `out` yet.
     let kept: u64 = 0
@@ -87,16 +87,16 @@ fn Varying.settle_times(v: Varying, text: str) -> str {
         .replace("<a moment> min", "<a moment>")
 }
 
-fn ends_a_word(text: str) -> bool { !text.is_empty() && is_alphanumeric(text.byte(text.len() - 1)) }
+pub fn ends_a_word(text: str) -> bool { !text.is_empty() && is_alphanumeric(text.byte(text.len() - 1)) }
 
-fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+pub fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
 
-fn is_alphanumeric(byte: u8) -> bool {
+pub fn is_alphanumeric(byte: u8) -> bool {
     is_digit(byte) || byte >= 'a' && byte <= 'z' || byte >= 'A' && byte <= 'Z'
 }
 
 /// The time written out at `at`, by how long it is, and how a document has it.
-fn Varying.time_at(v: Varying, text: str, at: u64) -> Option<(u64, str)> {
+pub fn Varying.time_at(v: Varying, text: str, at: u64) -> Option<(u64, str)> {
     for length in [20u64, 19] {
         if at + length > text.len() || !text.is_char_boundary(at + length) { continue }
         if v.time_of_day(text[at..at + length]) is .Some(settled) { return .Some((length, settled)) }
@@ -106,7 +106,7 @@ fn Varying.time_at(v: Varying, text: str, at: u64) -> Option<(u64, str)> {
 
 /// Reads "2026-01-02T03:04:05Z", as JSON has it, "2026-01-02 03:04 UTC", as text does, and
 /// "2026-01-02 03:04:05", as a note in a log does.
-fn Varying.time_of_day(v: Varying, time: str) -> Option<str> {
+pub fn Varying.time_of_day(v: Varying, time: str) -> Option<str> {
     if (try time.strip_suffix(" UTC")).ok() is .Some(minute) {
         let .Some(start) = utc_epoch("${minute.replace(" ", "T")}:00Z") else { return .None }
         for second in 0..60 {
@@ -121,14 +121,14 @@ fn Varying.time_of_day(v: Varying, time: str) -> Option<str> {
 }
 
 /// Reads "2026-01-02T03:04:05Z".
-fn utc_epoch(text: str) -> Option<u64> {
+pub fn utc_epoch(text: str) -> Option<u64> {
     if text.len() != 20 || !text.ends_with("Z") || text.byte(10) != 'T' { return .None }
     let .Some(time) = (try std.time.parse_rfc3339(text)).ok() else { return .None }
     if time.ns < 0 { return .None }
     .Some((time.ns / 1_000_000_000).to_u64())
 }
 
-fn Varying.epoch_or_length(v: Varying, word: str, before: str, after: str) -> Option<str> {
+pub fn Varying.epoch_or_length(v: Varying, word: str, before: str, after: str) -> Option<str> {
     if word.len() == 10 {
         let .Some(at) = (try std.text.parse_u64(word)).ok() else { return .None }
         return v.moment(at)
@@ -147,7 +147,7 @@ fn Varying.epoch_or_length(v: Varying, word: str, before: str, after: str) -> Op
 }
 
 /// Whether what comes next is the `secs` of a `waited`.
-fn is_secs_waited(before: str) -> bool {
+pub fn is_secs_waited(before: str) -> bool {
     let .Some(members) = (try before.strip_suffix("\"secs\": ")).ok() else { return false }
     let .Some(brace) = (try members.rfind("{")).ok() else { return false }
     members[0..brace].ends_with("\"waited\": ")
@@ -155,7 +155,7 @@ fn is_secs_waited(before: str) -> bool {
 
 /// A time by how far from now it is, when that's a whole number of half hours, as every time brigade works
 /// out is.
-fn Varying.moment(v: Varying, at: u64) -> Option<str> {
+pub fn Varying.moment(v: Varying, at: u64) -> Option<str> {
     for half_hours in 0..=7 * 48 {
         let away = half_hours * HALF_HOUR
         let sign = if at >= v.began + away && at <= v.ended + away {
@@ -175,7 +175,7 @@ fn Varying.moment(v: Varying, at: u64) -> Option<str> {
 
 /// `text` with each word, a run of letters and digits, that `change` gives something for replaced by it.
 /// `change` is told where the word starts and ends.
-fn by_word(text: str, change: (u64, u64) -> Option<str>) -> str {
+pub fn by_word(text: str, change: (u64, u64) -> Option<str>) -> str {
     let out = ""
     let at: u64 = 0
     while at < text.len() {

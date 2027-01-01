@@ -1,10 +1,10 @@
 namespace frontend
 
 /// How long anything that should happen gets.
-const SOON_NS: u64 = 60_000_000_000
+pub const SOON_NS: u64 = 60_000_000_000
 
 /// The client at the other end of the server's stdio.
-shareable service FarEnd {
+pub shareable service FarEnd {
     fn says(text: str);
     /// Closes its end.
     fn leaves();
@@ -14,7 +14,7 @@ shareable service FarEnd {
     fn unheard() -> u64;
 }
 
-layer Pipes: std.sys.Stdio, FarEnd {
+pub layer Pipes: std.sys.Stdio, FarEnd {
     let input: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
     defer drop_lines(move input)
     let output: std.sync.Channel<str> = std.sync.Channel.unbounded<str>()
@@ -41,25 +41,25 @@ layer Pipes: std.sys.Stdio, FarEnd {
     fn unheard() -> u64 { output.len() }
 }
 
-fn drop_lines(move lines: std.sync.Channel<str>) { let _ = std.sync.Channel.into_vec(move lines) }
+pub fn drop_lines(move lines: std.sync.Channel<str>) { let _ = std.sync.Channel.into_vec(move lines) }
 
-fn asks(id: u64, method: str) needs { FarEnd } {
+pub fn asks(id: u64, method: str) needs { FarEnd } {
     FarEnd.says("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\"}\n")
 }
 
 /// The client's answer to the server's question.
-fn replies(question: wire.Node, result: str) needs { FarEnd } {
+pub fn replies(question: wire.Node, result: str) needs { FarEnd } {
     let id = question.get("id") ?? wire.Node.of(.Null)
     FarEnd.says("{\"jsonrpc\":\"2.0\",\"id\":${id.compact()},\"result\":\"$result\"}\n")
 }
 
 /// The answer to the request `id` whose result is what `relay` heard, as JSON.
-fn relayed(id: u64, heard: str) -> str {
+pub fn relayed(id: u64, heard: str) -> str {
     "{\"id\":$id,\"jsonrpc\":\"2.0\",\"result\":{\"heard\":$heard,\"resultType\":\"complete\"}}"
 }
 
 /// Has the client asked, and answers with what it said.
-fn relay(within_ms: u64) -> Option<wire.Node> needs { Client } {
+pub fn relay(within_ms: u64) -> Option<wire.Node> needs { Client } {
     let answer = Client.ask("question", within_ms) ?? wire.Node.table([])
     .Some(wire.Node.table([("heard", (answer.get("result") ?? wire.Node.of(.Null)).to_owned())]))
 }

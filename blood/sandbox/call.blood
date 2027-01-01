@@ -5,10 +5,10 @@ pub struct Call {
     pub program: str,
     pub args: Vec<str>,
     pub cwd: str,
-    stdin: std.sys.StdinMode,
+    pub stdin: std.sys.StdinMode,
     /// The file its stderr goes to while it's going, if not to whoever reads its output.
-    log: Option<str>,
-    env: std.BTreeMap<str, str>,
+    pub log: Option<str>,
+    pub env: std.BTreeMap<str, str>,
 }
 
 /// `program`, to run in the sandbox's work directory.
@@ -67,7 +67,7 @@ pub fn Call.in_dir(move call: Call, dir: str) -> Call {
     call
 }
 
-fn Call.command(call: Call) -> std.sys.Command {
+pub fn Call.command(call: Call) -> std.sys.Command {
     let command = std.sys.command(call.program)
     command.args = call.args.clone()
     command.cwd = call.cwd.clone()

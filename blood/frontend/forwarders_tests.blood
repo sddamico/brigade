@@ -1,20 +1,20 @@
 namespace frontend
 
-fn built_in_roster_for_test() -> domain.Roster {
+pub fn built_in_roster_for_test() -> domain.Roster {
     stored.read_roster(stored.BUILT_IN_ROSTER, .None) catch { _ => assert false }
 }
 
-fn roster_with_user(user_toml: str) -> domain.Roster {
+pub fn roster_with_user(user_toml: str) -> domain.Roster {
     let user = stored.UserRoster { path: "/roster.toml", text: user_toml.clone() }
     stored.read_roster(stored.BUILT_IN_ROSTER, .Some(user)) catch { _ => assert false }
 }
 
-fn host_files(all: Vec<port.HostFiles>, name: str) -> Vec<port.InstalledFile> {
+pub fn host_files(all: Vec<port.HostFiles>, name: str) -> Vec<port.InstalledFile> {
     let .Some(found) = all.find({ each => each.host.name() == name }) else { assert false }
     found.files.clone()
 }
 
-fn file_named(files: Vec<port.InstalledFile>, name: str) -> str {
+pub fn file_named(files: Vec<port.InstalledFile>, name: str) -> str {
     let .Some(found) = files.find({ each => each.file == name }) else { assert false }
     found.contents.clone()
 }

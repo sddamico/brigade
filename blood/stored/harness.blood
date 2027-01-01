@@ -4,20 +4,20 @@ namespace stored
 
 /// A built-in harness by its name and a custom one in full, since the worker runs it from the
 /// record.
-fn write_harness(harness: domain.Harness) -> wire.Node {
+pub fn write_harness(harness: domain.Harness) -> wire.Node {
     match harness {
         .BuiltIn(built_in) => wire.Node.text(built_in.name())
         .Custom(custom) => write_custom(custom)
     }
 }
 
-fn read_harness(node: wire.Node) -> domain.Harness fails { wire.Misfit } {
+pub fn read_harness(node: wire.Node) -> domain.Harness fails { wire.Misfit } {
     if node.value is .Text { text } && domain.BuiltIn.parse(text) is .Some(built_in) { return .BuiltIn(built_in) }
     if (try read_custom(node)).ok() is .Some(custom) { return .Custom(custom.clone()) }
     fail node.refuse("data did not match any variant of untagged enum Harness")
 }
 
-fn read_custom(node: wire.Node) -> domain.CustomHarness fails { wire.Misfit } {
+pub fn read_custom(node: wire.Node) -> domain.CustomHarness fails { wire.Misfit } {
     node.only_fields("struct CustomHarness", [
         "name", "product", "program", "args", "efforts", "effort_args", "read_only_args", "write_args", "resume_args"
         "output", "host"
@@ -37,7 +37,7 @@ fn read_custom(node: wire.Node) -> domain.CustomHarness fails { wire.Misfit } {
     }
 }
 
-fn write_custom(harness: domain.CustomHarness) -> wire.Node {
+pub fn write_custom(harness: domain.CustomHarness) -> wire.Node {
     let record = wire.Record.new()
     record.put("name", wire.Node.text(harness.name))
     record.put_some("product", harness.product, wire.Node.text)
@@ -54,11 +54,11 @@ fn write_custom(harness: domain.CustomHarness) -> wire.Node {
 }
 
 /// The texts, unless there are none.
-fn put_texts(mut record: wire.Record, key: str, texts: Vec<str>) {
+pub fn put_texts(mut record: wire.Record, key: str, texts: Vec<str>) {
     if !texts.is_empty() { record.put(key, wire.Node.texts(texts)) }
 }
 
-fn read_output(node: wire.Node) -> domain.OutputSpec fails { wire.Misfit } {
+pub fn read_output(node: wire.Node) -> domain.OutputSpec fails { wire.Misfit } {
     let output = node.tag("OutputSpec", "format", ["text", "json", "jsonl"])?
     if output.name == "text" {
         output.node.only_fields("struct variant OutputSpec::Text", ["limit_signs"])?
@@ -74,7 +74,7 @@ fn read_output(node: wire.Node) -> domain.OutputSpec fails { wire.Misfit } {
     if output.name == "json" { .Json(pointers) } else { .Jsonl(pointers) }
 }
 
-fn write_output(output: domain.OutputSpec) -> wire.Node {
+pub fn write_output(output: domain.OutputSpec) -> wire.Node {
     let record = wire.Record.new()
     match output {
         .Text(limit_signs) => {
@@ -93,14 +93,14 @@ fn write_output(output: domain.OutputSpec) -> wire.Node {
     record.node()
 }
 
-fn put_pointers(mut record: wire.Record, pointers: domain.Pointers) {
+pub fn put_pointers(mut record: wire.Record, pointers: domain.Pointers) {
     record.put("reply", wire.Node.text(pointers.reply))
     record.put_some("session", pointers.session, wire.Node.text)
     record.put_some("error", pointers.error, wire.Node.text)
     put_texts(mut record, "limit_signs", pointers.limit_signs)
 }
 
-fn read_host(node: wire.Node) -> domain.HostSpec fails { wire.Misfit } {
+pub fn read_host(node: wire.Node) -> domain.HostSpec fails { wire.Misfit } {
     node.only_fields("struct HostSpec", ["agents_dir", "file", "template", "shell_tool"])?
     domain.HostSpec {
         agents_dir: node.need("agents_dir", wire.read_text)?
@@ -110,7 +110,7 @@ fn read_host(node: wire.Node) -> domain.HostSpec fails { wire.Misfit } {
     }
 }
 
-fn write_host(host: domain.HostSpec) -> wire.Node {
+pub fn write_host(host: domain.HostSpec) -> wire.Node {
     let record = wire.Record.new()
     record.put("agents_dir", wire.Node.text(host.agents_dir))
     record.put("file", wire.Node.text(host.file))

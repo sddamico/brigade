@@ -46,7 +46,7 @@ pub fn load_account(
     }
 }
 
-fn save_account(
+pub fn save_account(
     settings: Settings, account: domain.AccountName, state: domain.AccountState,
 ) needs { std.sys.Fs } fails { FileFault } {
     write_atomic(settings.state_file(account), stored.write_account(state))?
@@ -65,7 +65,7 @@ pub fn update_account<T>(
 }
 
 /// Runs `change` on the account's state, loaded under its lock, and saves the state if it changed.
-fn changed<T>(
+pub fn changed<T>(
     settings: Settings,
     account: domain.AccountName,
     state: domain.AccountState,
@@ -99,14 +99,14 @@ pub fn clear_account(
     }
 }
 
-fn Settings.accounts_dir(settings: Settings) -> str { std.path.join(settings.state_dir, "accounts") }
+pub fn Settings.accounts_dir(settings: Settings) -> str { std.path.join(settings.state_dir, "accounts") }
 
-fn Settings.state_file(settings: Settings, account: domain.AccountName) -> str {
+pub fn Settings.state_file(settings: Settings, account: domain.AccountName) -> str {
     "${settings.accounts_dir()}/$account.json"
 }
 
 /// Only one brigade process at a time reads and changes an account's state or claims one of its
 /// slots.
-fn Settings.lock_file(settings: Settings, account: domain.AccountName) -> str {
+pub fn Settings.lock_file(settings: Settings, account: domain.AccountName) -> str {
     "${settings.accounts_dir()}/$account.lock"
 }

@@ -3,7 +3,7 @@
 namespace wire
 
 /// Checks every text of a file against what `answer` gives for it.
-fn are_answered(file: str, answer: str -> str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
+pub fn are_answered(file: str, answer: str -> str) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed } {
     let cases = std.sys.Fs.read_text("../tests/fixtures/wire/$file")?.split("\n%%\n")
     assert cases.len() > 30
     for case in cases {

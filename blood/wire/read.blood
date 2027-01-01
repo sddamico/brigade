@@ -49,7 +49,7 @@ pub fn read_f64(node: Node) -> f64 fails { Misfit } {
     }
 }
 
-fn whole(node: Node, wanted: str, most: u64) -> u64 fails { Misfit } {
+pub fn whole(node: Node, wanted: str, most: u64) -> u64 fails { Misfit } {
     match node.value {
         .Whole { n } if n <= most => n
         .Whole => fail node.out_of_range(wanted)
@@ -188,7 +188,7 @@ pub fn Node.tag(node: Node, what: str, tag: str, names: [str]) -> Variant fails 
     Variant { name, node: rest.marked(node.marks.at(node.marks.refused)) }
 }
 
-fn tag_name(node: Node, names: [str]) -> str fails { Misfit } {
+pub fn tag_name(node: Node, names: [str]) -> str fails { Misfit } {
     let .Text { text: name } = node.value else { fail node.wrong_type("variant identifier") }
     if !is_one_of(name, names) { fail unknown_variant(name, names, node.marks.wrong) }
     name.clone()
@@ -198,26 +198,26 @@ pub fn Node.wrong_type(node: Node, wanted: str) -> Misfit {
     Misfit { problem: "invalid type: ${node.found()}, expected $wanted", at: node.marks.wrong }
 }
 
-fn Node.not_a_name(node: Node) -> Misfit {
+pub fn Node.not_a_name(node: Node) -> Misfit {
     match node.marks.unnamed {
         .InJson { at } => Misfit { problem: "expected value", at: Span.point(at) }
         .InToml => Misfit { problem: "wanted string or table", at: node.marks.wrong }
     }
 }
 
-fn Node.out_of_range(node: Node, wanted: str) -> Misfit {
+pub fn Node.out_of_range(node: Node, wanted: str) -> Misfit {
     Misfit { problem: "invalid value: ${node.found()}, expected $wanted", at: node.marks.wrong }
 }
 
 /// Text of the right type that `problem` says is no good.
 pub fn Node.refuse(node: Node, problem: str) -> Misfit { Misfit { problem: problem.clone(), at: node.marks.refused } }
 
-fn unknown_variant(name: str, names: [str], at: Span) -> Misfit {
+pub fn unknown_variant(name: str, names: [str], at: Span) -> Misfit {
     Misfit { problem: "unknown variant `$name`, expected ${one_of(names)}", at }
 }
 
 /// What the value is, to be told apart from what was wanted.
-fn Node.found(node: Node) -> str {
+pub fn Node.found(node: Node) -> str {
     match node.value {
         .Null => "null"
         .Flag { is } => "boolean `$is`"
@@ -231,7 +231,7 @@ fn Node.found(node: Node) -> str {
 }
 
 /// The text in quotes, with what wouldn't show escaped.
-fn quoted(text: str) -> str {
+pub fn quoted(text: str) -> str {
     let out = "\""
     for c in text.chars() {
         match c {
@@ -249,7 +249,7 @@ fn quoted(text: str) -> str {
     out
 }
 
-fn is_one_of(name: str, names: [str]) -> bool {
+pub fn is_one_of(name: str, names: [str]) -> bool {
     for each in names { if each == name { return true } }
     false
 }

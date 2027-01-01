@@ -74,8 +74,8 @@ test "a claude reply has the answer of each turn" {
     }
 }
 
-const START_GOAL: str = "text(JSON.stringify(await tools.goals__create_goal({objective: 'finish'})))"
-const END_GOAL: str = "text(JSON.stringify(await tools.goals__update_goal({status: 'complete'})))"
+pub const START_GOAL: str = "text(JSON.stringify(await tools.goals__create_goal({objective: 'finish'})))"
+pub const END_GOAL: str = "text(JSON.stringify(await tools.goals__update_goal({status: 'complete'})))"
 
 /// Codex starts another turn while a goal the model set isn't finished.
 test "a codex goal replies with its last turn" {

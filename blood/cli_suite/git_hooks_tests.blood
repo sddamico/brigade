@@ -3,7 +3,7 @@
 namespace cli_suite
 
 /// Makes a repo whose hook starts brigade, and gives where it is.
-fn hooked_repo(box: sandbox.Sandbox) -> str needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn hooked_repo(box: sandbox.Sandbox) -> str needs { sandbox.Machine } fails { std.sys.IoError } {
     let path = "${box.root}/hooked"
     std.sys.Fs.make_dir_all(path)?
     let _ = box.git_in(path, ["init", "-q", "-b", "main"])?
@@ -12,7 +12,7 @@ fn hooked_repo(box: sandbox.Sandbox) -> str needs { sandbox.Machine } fails { st
 }
 
 /// `brigade run` as the hook of the repo `hooked` would start it, to work in the sandbox's work directory.
-fn from_hook(box: sandbox.Sandbox, hooked: str, args: Vec<str>) -> sandbox.Call needs { std.sys.Env } {
+pub fn from_hook(box: sandbox.Sandbox, hooked: str, args: Vec<str>) -> sandbox.Call needs { std.sys.Env } {
     let all = ["run", "--cwd", box.work.clone()].to_vec()
     for arg in args { all.push(arg.clone()) }
     box.brigade(all).in_dir(hooked)
@@ -20,7 +20,7 @@ fn from_hook(box: sandbox.Sandbox, hooked: str, args: Vec<str>) -> sandbox.Call 
 }
 
 /// A repo's branches with their commits, its settings, and what it has staged.
-fn repo_state(box: sandbox.Sandbox, path: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn repo_state(box: sandbox.Sandbox, path: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let refs = box.git_in(path, ["for-each-ref"])?
     let config = box.git_in(path, ["config", "--local", "--list"])?
     let staged = box.git_in(path, ["ls-files", "--stage"])?

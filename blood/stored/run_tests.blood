@@ -1,12 +1,12 @@
 // What a run's files say when something in them is wrong.
 namespace stored
 
-fn kept(file: str) -> wire.Node needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, wire.Unreadable } {
+pub fn kept(file: str) -> wire.Node needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, wire.Unreadable } {
     wire.parse_json(std.sys.Fs.read_text("$FIXTURES/$file")?)?
 }
 
 /// `node` with `value` where `path` leads, or with nothing there. What the path goes through is there.
-fn changed(node: wire.Node, path: [str], move value: Option<wire.Node>) -> wire.Node {
+pub fn changed(node: wire.Node, path: [str], move value: Option<wire.Node>) -> wire.Node {
     if path.len == 0 { return value ?? wire.Node.of(.Null) }
     let at = path[0].clone()
     match node.value {
@@ -37,7 +37,7 @@ fn changed(node: wire.Node, path: [str], move value: Option<wire.Node>) -> wire.
 }
 
 /// What reading a run says, without the place, once `path` has `value`, or None once it's read.
-fn refused(run: wire.Node, path: str, move value: Option<wire.Node>) -> Option<str> {
+pub fn refused(run: wire.Node, path: str, move value: Option<wire.Node>) -> Option<str> {
     let text = changed(run, path.split("/"), move value).pretty()
     let _ = read_run(text) catch {
         OtherVersion {} => return .Some("another version")
@@ -46,7 +46,7 @@ fn refused(run: wire.Node, path: str, move value: Option<wire.Node>) -> Option<s
     .None
 }
 
-fn json(text: str) -> Option<wire.Node> fails { wire.Unreadable } { .Some(wire.parse_json(text)?) }
+pub fn json(text: str) -> Option<wire.Node> fails { wire.Unreadable } { .Some(wire.parse_json(text)?) }
 
 test "a run's value brigade doesn't know is refused with the ones it does" {
     provide { std.sys.Host } {
@@ -111,7 +111,7 @@ test "a run with a session on a route it doesn't have is refused" {
 }
 
 /// The error a failed run's result.json with `cause` in it is read as.
-fn failure(cause: str) -> domain.RunError fails { wire.Unreadable } {
+pub fn failure(cause: str) -> domain.RunError fails { wire.Unreadable } {
     let text = "{\"status\": \"failed\", \"error\": \"`codex` isn't on PATH\", \"cause\": $cause, \"since\": 1}"
     match read_outcome(text)? {
         .Failed(error) => error

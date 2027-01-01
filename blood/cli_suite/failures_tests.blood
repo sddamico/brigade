@@ -3,7 +3,7 @@
 namespace cli_suite
 
 /// `lab`, on an account of its own that takes one run and needs $LAB_TOKEN.
-const LAB_ROSTER: str = """
+pub const LAB_ROSTER: str = """
 [[account]]
 name = "lab"
 harness = "codex"
@@ -17,7 +17,7 @@ description = "Needs a token"
 """
 
 /// Why the run failed, once it has: what `wait` says and its `--json` has.
-fn why_failed(box: sandbox.Sandbox, id: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+pub fn why_failed(box: sandbox.Sandbox, id: str) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let view = waited(box, id)?
     assert sandbox.at(view, "status") == "\"failed\""
     let error = sandbox.text_at(view, "error")
@@ -30,7 +30,7 @@ fn why_failed(box: sandbox.Sandbox, id: str) -> str needs { std.sys.Env, std.sys
 
 /// Has a run of `agent` wait behind one that has its account's only slot, and lets the first one finish once
 /// `meddle` has done what it does to the waiting run. Gives the waiting run's id.
-fn meddled_while_waiting(
+pub fn meddled_while_waiting(
     box: sandbox.Sandbox, agent: str, args: Vec<str>, meddle: str -> () fails E,
 ) -> str needs { sandbox.Machine } fails { std.sys.IoError, E } {
     let token = ("LAB_TOKEN", "a-token")
@@ -45,14 +45,14 @@ fn meddled_while_waiting(
 }
 
 /// Kills the worker of a waiting run, which has no harness yet.
-fn kill_waiting_worker(box: sandbox.Sandbox, id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
+pub fn kill_waiting_worker(box: sandbox.Sandbox, id: str) needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let worker = sandbox.await_pid("${box.run_dir(id)}/pid")
     sandbox.send_group(worker, std.sys.SIGKILL)
     assert sandbox.eventually({ => sandbox.group_is_gone(worker) })
 }
 
 /// A run of `lab` whose worker has no $LAB_TOKEN, though its start had.
-fn run_without_its_token(box: sandbox.Sandbox) -> str needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn run_without_its_token(box: sandbox.Sandbox) -> str needs { sandbox.Machine } fails { std.sys.IoError } {
     box.user_roster(LAB_ROSTER)?
     let id = meddled_while_waiting(box, "lab", [], { waiting => kill_waiting_worker(box, waiting) })?
     let _ = box.brigade(["__exec", id.clone()]).prints()?
@@ -60,7 +60,7 @@ fn run_without_its_token(box: sandbox.Sandbox) -> str needs { sandbox.Machine } 
 }
 
 /// A run of helium whose task is too long to be an argument.
-fn run_with_a_task_too_long(
+pub fn run_with_a_task_too_long(
     box: sandbox.Sandbox,
 ) -> str needs { std.sys.Env, std.sys.Process } fails { std.Malformed, std.sys.IoError } {
     let long = std.text.from_utf8(Vec.filled(128 * 1024, 'a'))?
@@ -69,7 +69,7 @@ fn run_with_a_task_too_long(
 }
 
 /// A roster whose one agent, `lab`, runs `program`.
-fn runs_program(program: str) -> str {
+pub fn runs_program(program: str) -> str {
     """
     [[harness]]
     name = "lab"
@@ -88,12 +88,12 @@ fn runs_program(program: str) -> str {
     """
 }
 
-fn too_long_message() -> str {
+pub fn too_long_message() -> str {
     let bytes = "131175 bytes, where the system takes fewer than 131072"
     "`agy` takes the task as a command-line argument, and this one is $bytes"
 }
 
-const NO_TOKEN: str = "`lab` on the lab account needs $$LAB_TOKEN, which isn't set"
+pub const NO_TOKEN: str = "`lab` on the lab account needs $$LAB_TOKEN, which isn't set"
 
 test "a task too long for an argument is told to go in a file" {
     provide { sandbox.OnMachine } {
@@ -114,7 +114,7 @@ test "a variable the worker lacks is named" {
     }
 }
 
-fn read_stored_and_mcp(
+pub fn read_stored_and_mcp(
     box: sandbox.Sandbox, mut mcp: sandbox.Mcp, id: str,
 ) -> (str, str) needs { std.sys.Clock, std.sys.Fs } fails { std.Malformed, std.sys.IoError } {
     let stored = sandbox.json(std.sys.Fs.read_text("${box.run_dir(id)}/result.json")?)
@@ -154,7 +154,7 @@ test "an mcp host reads a failure's advice in its own terms and the file has non
     }
 }
 
-fn read_earlier_failure(
+pub fn read_earlier_failure(
     box: sandbox.Sandbox, mut mcp: sandbox.Mcp, id: str, stored_json: str,
 ) -> (str, str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let record = sandbox.replaced(sandbox.json(stored_json), "status", wire.Node.text("failed"))
@@ -225,7 +225,7 @@ test "a directory that went while the run waited is named" {
     }
 }
 
-fn put_dir_in_the_way(box: sandbox.Sandbox, id: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn put_dir_in_the_way(box: sandbox.Sandbox, id: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = "${box.run_dir(id)}/$name"
     if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
     // One with something in it, since an empty directory can be removed as a file is.

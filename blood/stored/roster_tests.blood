@@ -1,29 +1,29 @@
 namespace stored
 
-const FILE: str = "/home/me/roster.toml"
+pub const FILE: str = "/home/me/roster.toml"
 
-fn agent_named(name: str) -> domain.AgentName {
+pub fn agent_named(name: str) -> domain.AgentName {
     let .Some(agent) = (try domain.AgentName.parse(name)).ok() else { assert false }
     agent
 }
 
-fn account_named(name: str) -> domain.AccountName {
+pub fn account_named(name: str) -> domain.AccountName {
     let .Some(account) = (try domain.AccountName.parse(name)).ok() else { assert false }
     account
 }
 
 /// The built-in roster with a user's laid over it.
-fn with_user(text: str) -> domain.Roster fails { NotARoster, domain.RosterError } {
+pub fn with_user(text: str) -> domain.Roster fails { NotARoster, domain.RosterError } {
     read_roster(BUILT_IN_ROSTER, .Some(UserRoster { path: FILE, text: text.clone() }))?
 }
 
-fn built_in() -> domain.Roster fails { NotARoster, domain.RosterError } { read_roster(BUILT_IN_ROSTER, .None)? }
+pub fn built_in() -> domain.Roster fails { NotARoster, domain.RosterError } { read_roster(BUILT_IN_ROSTER, .None)? }
 
 /// The roster `text` writes with nothing laid over it.
-fn alone(text: str) -> domain.Roster fails { NotARoster, domain.RosterError } { read_roster(text, .None)? }
+pub fn alone(text: str) -> domain.Roster fails { NotARoster, domain.RosterError } { read_roster(text, .None)? }
 
 /// The error a user's roster doesn't load with, which has to be about something in that file.
-fn invalid(text: str) -> domain.RosterError {
+pub fn invalid(text: str) -> domain.RosterError {
     let _ = with_user(text) catch {
         NotARoster { why, .. } => {
             assert why == "a roster"
@@ -37,31 +37,31 @@ fn invalid(text: str) -> domain.RosterError {
     assert false
 }
 
-fn is_invalid(text: str, subject: domain.Subject, problem: str) {
+pub fn is_invalid(text: str, subject: domain.Subject, problem: str) {
     let error = invalid(text)
     assert error.subject == subject
     assert error.problem == problem
 }
 
-fn routes_of(roster: domain.Roster, name: str) -> Vec<domain.Route> fails { domain.NoAgent } {
+pub fn routes_of(roster: domain.Roster, name: str) -> Vec<domain.Route> fails { domain.NoAgent } {
     roster.find_agent(name)?.routes.all()
 }
 
-fn accounts_offering(roster: domain.Roster, name: str) -> Vec<str> fails { domain.NoAgent } {
+pub fn accounts_offering(roster: domain.Roster, name: str) -> Vec<str> fails { domain.NoAgent } {
     routes_of(roster, name)?.map { route => "${route.account}" }
 }
 
-fn names_of(names: Vec<domain.AgentName>) -> Vec<str> { names.map { name => "$name" } }
+pub fn names_of(names: Vec<domain.AgentName>) -> Vec<str> { names.map { name => "$name" } }
 
-fn account_names(roster: domain.Roster) -> Vec<str> { roster.accounts().map { account => "${account.name}" } }
+pub fn account_names(roster: domain.Roster) -> Vec<str> { roster.accounts().map { account => "${account.name}" } }
 
 /// Why the roster has no such agent.
-fn no_agent(roster: domain.Roster, name: str) -> domain.NoAgent {
+pub fn no_agent(roster: domain.Roster, name: str) -> domain.NoAgent {
     let .Some(why) = (try roster.find_agent(name)).err() else { assert false }
     why
 }
 
-fn no_account(roster: domain.Roster, name: str) -> domain.NoAccount {
+pub fn no_account(roster: domain.Roster, name: str) -> domain.NoAccount {
     let .Some(why) = (try roster.find_account(name)).err() else { assert false }
     why
 }
@@ -519,7 +519,7 @@ test "a route's limit model and an account's model ids expand variables and leav
 }
 
 /// The agents a built-in host gets a forwarder for.
-fn forwarded_in(roster: domain.Roster, host: domain.BuiltIn) -> Vec<str> {
+pub fn forwarded_in(roster: domain.Roster, host: domain.BuiltIn) -> Vec<str> {
     names_of(roster.agents().filter({ agent => agent.forwarded_in(.BuiltIn(host)) }).map { agent => agent.name.clone() })
 }
 
@@ -593,7 +593,7 @@ test "an agent its env or args set apart keeps its forwarder in its own family" 
 }
 
 /// An agent whose model, env and args all need variables.
-const LAB: str = r#"
+pub const LAB: str = r#"
     [[account]]
     name = "lab"
     harness = "claude"

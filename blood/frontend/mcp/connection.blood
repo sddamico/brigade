@@ -3,10 +3,10 @@
 // its caller's to say.
 namespace frontend
 
-const PARSE_ERROR: i64 = -32_700
-const METHOD_NOT_FOUND: i64 = -32_601
-const INVALID_PARAMS: i64 = -32_602
-const INTERNAL_ERROR: i64 = -32_603
+pub const PARSE_ERROR: i64 = -32_700
+pub const METHOD_NOT_FOUND: i64 = -32_601
+pub const INVALID_PARAMS: i64 = -32_602
+pub const INTERNAL_ERROR: i64 = -32_603
 
 /// A JSON-RPC error.
 pub struct Failure {
@@ -15,11 +15,11 @@ pub struct Failure {
     pub data: Option<wire.Node>,
 }
 
-fn Failure.of(code: i64, message: str) -> Failure { Failure { code, message: message.clone(), data: .None } }
+pub fn Failure.of(code: i64, message: str) -> Failure { Failure { code, message: message.clone(), data: .None } }
 
-fn Failure.invalid(message: str) -> Failure { Failure.of(INVALID_PARAMS, message) }
+pub fn Failure.invalid(message: str) -> Failure { Failure.of(INVALID_PARAMS, message) }
 
-fn Failure.internal(message: str) -> Failure { Failure.of(INTERNAL_ERROR, message) }
+pub fn Failure.internal(message: str) -> Failure { Failure.of(INTERNAL_ERROR, message) }
 
 pub struct Request {
     /// As the client wrote it, which can be any JSON value.
@@ -48,14 +48,14 @@ pub shareable service Client {
 }
 
 /// What this end asked the client.
-struct Questions {
-    last: u64,
+pub struct Questions {
+    pub last: u64,
     /// The questions still open, by their id, each with its answer once it's here.
-    open: Map<str, Option<wire.Node>>,
+    pub open: Map<str, Option<wire.Node>>,
 }
 
 /// How often whoever asked the client something looks for the answer.
-const ANSWER_POLL_MS: u64 = 10
+pub const ANSWER_POLL_MS: u64 = 10
 
 pub layer Client.OnStdio: Client needs { std.sys.Stdio } {
     /// Held while a message is written, so two of them don't mix.
@@ -121,9 +121,9 @@ pub layer Client.OnStdio: Client needs { std.sys.Stdio } {
 }
 
 /// An id under `key`, as text to know it by: `7` and `"7"` are two ids.
-fn id_text(node: wire.Node, key: str) -> str { (node.get(key) ?? wire.Node.of(.Null)).compact() }
+pub fn id_text(node: wire.Node, key: str) -> str { (node.get(key) ?? wire.Node.of(.Null)).compact() }
 
-fn write_message(writing: std.sync.Shared<std.sync.Mutex<()>>, message: wire.Node) needs { std.sys.Stdio } {
+pub fn write_message(writing: std.sync.Shared<std.sync.Mutex<()>>, message: wire.Node) needs { std.sys.Stdio } {
     let line = "${message.in_key_order().compact()}\n"
     writing.with_mutex({ mut _ =>
         // A client that has gone closes its end too, which ends the session.
@@ -132,9 +132,9 @@ fn write_message(writing: std.sync.Shared<std.sync.Mutex<()>>, message: wire.Nod
 }
 
 /// Whether to stop waiting: the client cancelled the request, or closed the session.
-fn should_stop(request: Request) -> bool needs { Client } { Client.is_cancelled(request) || Client.is_closed() }
+pub fn should_stop(request: Request) -> bool needs { Client } { Client.is_cancelled(request) || Client.is_closed() }
 
-fn notify(method: str, params: wire.Node) needs { Client } {
+pub fn notify(method: str, params: wire.Node) needs { Client } {
     Client.send(wire.Node.table([
         ("jsonrpc", wire.Node.text("2.0"))
         ("method", wire.Node.text(method))
@@ -165,7 +165,7 @@ pub fn serve_requests(
 
 /// The next request on stdin. At its end there's none, and the session is closed: a client may send its
 /// requests and close its end at once, so each request read is answered, and the ones that wait stop waiting.
-fn next_request(mut unread: std.bytes.Bytes) -> Option<Request> needs { Client, std.sys.Stdio } {
+pub fn next_request(mut unread: std.bytes.Bytes) -> Option<Request> needs { Client, std.sys.Stdio } {
     while next_line(mut unread) is .Some(line) {
         if domain.trimmed(line).is_empty() { continue }
         match try wire.parse_json(line) {
@@ -183,7 +183,7 @@ fn next_request(mut unread: std.bytes.Bytes) -> Option<Request> needs { Client, 
     .None
 }
 
-fn answer(request: Request, handle: Request -> Result<Option<wire.Node>, Failure> from {}) needs { Client } {
+pub fn answer(request: Request, handle: Request -> Result<Option<wire.Node>, Failure> from {}) needs { Client } {
     let reply = handle(request)
     if Client.is_cancelled(request) { return }
     let answer = wire.Record.new()
@@ -197,7 +197,7 @@ fn answer(request: Request, handle: Request -> Result<Option<wire.Node>, Failure
     Client.send(answer.node())
 }
 
-fn error_node(failure: Failure) -> wire.Node {
+pub fn error_node(failure: Failure) -> wire.Node {
     let error = wire.Record.new()
     error.put("code", wire.Node.signed(failure.code))
     error.put("message", wire.Node.text(failure.message))
@@ -207,7 +207,7 @@ fn error_node(failure: Failure) -> wire.Node {
 
 /// The next line of stdin, without its "\n" or "\r\n", or None at its end. The last one may have neither. Input that can't be read
 /// or isn't text ends it too. `unread` keeps what was read after the line.
-fn next_line(mut unread: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } {
+pub fn next_line(mut unread: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } {
     let searched: u64 = 0
     loop {
         for i in searched..unread.len() {

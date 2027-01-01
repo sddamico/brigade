@@ -7,31 +7,31 @@
 namespace backend
 
 /// Where the event log is kept, which is all that a run's directory needs to log how the run ended.
-struct EventStore {
-    dir: str,
+pub struct EventStore {
+    pub dir: str,
 }
 
-fn Settings.event_store(settings: Settings) -> EventStore { EventStore { dir: settings.state_dir.clone() } }
+pub fn Settings.event_store(settings: Settings) -> EventStore { EventStore { dir: settings.state_dir.clone() } }
 
-fn EventStore.log(store: EventStore) -> str { std.path.join(store.dir, "events.jsonl") }
+pub fn EventStore.log(store: EventStore) -> str { std.path.join(store.dir, "events.jsonl") }
 
-fn EventStore.lock(store: EventStore) -> str { std.path.join(store.dir, "events.lock") }
+pub fn EventStore.lock(store: EventStore) -> str { std.path.join(store.dir, "events.lock") }
 
 /// The log's file, read.
-struct LogFile {
-    log: domain.EventLog,
+pub struct LogFile {
+    pub log: domain.EventLog,
     /// The last line was cut short, as by a disk that filled up, so the next event has to start a
     /// line of its own.
-    cut_short: bool,
+    pub cut_short: bool,
 }
 
 /// A line of the log with what every line has. One without that is left out.
-struct Stamped {
-    line: str,
-    stamp: stored.Stamp,
+pub struct Stamped {
+    pub line: str,
+    pub stamp: stored.Stamp,
 }
 
-fn stamped(text: str) -> Vec<Stamped> {
+pub fn stamped(text: str) -> Vec<Stamped> {
     let lines: Vec<Stamped> = []
     for line in text.lines() {
         if stored.read_stamp(line) is .Some(stamp) { lines.push(Stamped { line: line.clone(), stamp }) }
@@ -41,7 +41,7 @@ fn stamped(text: str) -> Vec<Stamped> {
 
 /// The log's text, empty before the first event. A line cut short inside a character isn't UTF-8, and
 /// mustn't cost the lines around it.
-fn log_text(store: EventStore) -> str needs { std.sys.Fs } fails { port.LogError } {
+pub fn log_text(store: EventStore) -> str needs { std.sys.Fs } fails { port.LogError } {
     let path = store.log()
     match try std.sys.Fs.read(path) {
         .Ok(bytes) => std.text.from_utf8_lossy(bytes)
@@ -55,22 +55,22 @@ fn log_text(store: EventStore) -> str needs { std.sys.Fs } fails { port.LogError
 /// The log as it was when last read, for whoever reads it over and over: it's parsed again only once it
 /// has changed.
 pub struct LogSeen {
-    text: str,
-    file: LogFile,
+    pub text: str,
+    pub file: LogFile,
 }
 
 pub fn LogSeen.nothing() -> LogSeen { LogSeen { text: "", file: parse_log("") } }
 
-fn LogSeen.reread(mut seen: LogSeen, store: EventStore) needs { std.sys.Fs } fails { port.LogError } {
+pub fn LogSeen.reread(mut seen: LogSeen, store: EventStore) needs { std.sys.Fs } fails { port.LogError } {
     let text = log_text(store)?
     if text == seen.text { return }
     seen.file = parse_log(text)
     seen.text = text
 }
 
-fn read_log(store: EventStore) -> LogFile needs { std.sys.Fs } fails { port.LogError } { parse_log(log_text(store)?) }
+pub fn read_log(store: EventStore) -> LogFile needs { std.sys.Fs } fails { port.LogError } { parse_log(log_text(store)?) }
 
-fn parse_log(text: str) -> LogFile {
+pub fn parse_log(text: str) -> LogFile {
     let newest: u64 = 0
     let events: Vec<domain.Event> = []
     for each in stamped(text) {
@@ -84,7 +84,7 @@ fn parse_log(text: str) -> LogFile {
 }
 
 /// Does `change` while no other process reads or changes the log.
-fn with_log_locked<T>(
+pub fn with_log_locked<T>(
     store: EventStore, change: () -> T fails E,
 ) -> T needs { std.sys.Fs } fails { port.LogError, E } {
     let held = lock(store.lock()) catch { fault => fail .Unwritten(fault.why) }
@@ -114,7 +114,7 @@ pub fn events_after(
 }
 
 /// Appends events for what happened, leaving out a run already reported.
-fn append_events(
+pub fn append_events(
     store: EventStore, file: LogFile, kinds: Vec<domain.EventKind>, at: u64,
 ) needs { std.sys.Fs } fails { port.LogError } {
     if kinds.is_empty() { return }
@@ -168,12 +168,12 @@ pub fn reconcile(
 
 /// What holds runs back now on each scope of the roster's accounts, one limit a scope, and the
 /// accounts whose state can't be read.
-struct LimitsFound {
-    limits: std.BTreeMap<domain.LimitKey, domain.LimitInEffect>,
-    unreadable: Vec<domain.UnreadableState>,
+pub struct LimitsFound {
+    pub limits: std.BTreeMap<domain.LimitKey, domain.LimitInEffect>,
+    pub unreadable: Vec<domain.UnreadableState>,
 }
 
-fn limits_in_effect(
+pub fn limits_in_effect(
     settings: Settings, roster: domain.Roster, at: u64, alive: domain.RunId -> bool,
 ) -> LimitsFound needs { std.sys.Fs } {
     let limits = std.BTreeMap.new<domain.LimitKey, domain.LimitInEffect>()

@@ -1,6 +1,6 @@
 namespace backend
 
-fn settings_with(pairs: Vec<(str, str)>) -> Settings fails { BadSetting } {
+pub fn settings_with(pairs: Vec<(str, str)>) -> Settings fails { BadSetting } {
     let all: Vec<(str, str)> = [("HOME", "/home/me")]
     all.append_cloned(pairs)
     Settings.of(domain.Env.from_pairs(all))?
@@ -28,7 +28,7 @@ test "a blank variable is as good as one that isn't set" {
     assert settings.depth == 0
 }
 
-fn agents_dirs(settings: Settings) -> Vec<str> {
+pub fn agents_dirs(settings: Settings) -> Vec<str> {
     let hosts: Vec<domain.Host> = [.BuiltIn(.Claude), .BuiltIn(.Codex), .BuiltIn(.Agy)]
     hosts.map { host => settings.agents_dir(host) ?? "" }
 }

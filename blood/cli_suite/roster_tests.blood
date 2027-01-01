@@ -1,19 +1,19 @@
 // User rosters, variable expansion, turned-off entries and custom harnesses.
 namespace cli_suite
 
-fn roster_stderr(
+pub fn roster_stderr(
     box: sandbox.Sandbox, args: Vec<str>,
 ) -> str needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     box.brigade(args).output()?.stderr.clone()
 }
 
 @derive(std.Eq)
-struct TypedNameAnswers {
-    commands: Vec<(std.sys.Exit, str, str)>,
-    calls: Vec<(str, bool)>,
+pub struct TypedNameAnswers {
+    pub commands: Vec<(std.sys.Exit, str, str)>,
+    pub calls: Vec<(str, bool)>,
 }
 
-fn typed_name_answers(
+pub fn typed_name_answers(
     box: sandbox.Sandbox, mut mcp: sandbox.Mcp, typed: str,
 ) -> TypedNameAnswers needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let commands: Vec<(std.sys.Exit, str, str)> = []

@@ -1,6 +1,6 @@
 namespace backend
 
-fn write_run_of(agent: str, cwd: str) -> port.RunRequest {
+pub fn write_run_of(agent: str, cwd: str) -> port.RunRequest {
     port.RunRequest {
         options: domain.Request {
             agent: agent.clone()
@@ -17,7 +17,7 @@ fn write_run_of(agent: str, cwd: str) -> port.RunRequest {
     }
 }
 
-fn refusal_of(
+pub fn refusal_of(
     settings: Settings, request: port.RunRequest,
 ) -> Option<port.PlanError> needs { Environment, std.sys.Fs, std.sys.Process } {
     (try plan_run(settings, built_in_roster(), request)).err()
@@ -54,7 +54,7 @@ test "a run needs a directory to run in" {
 }
 
 /// Why a run can't have a worktree when it starts in `cwd`, if it can't.
-fn worktree_refusal(
+pub fn worktree_refusal(
     settings: Settings, cwd: str,
 ) -> Option<port.PlanError> needs { Environment, std.sys.Fs, std.sys.Process } {
     let request = write_run_of("neon", cwd)

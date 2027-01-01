@@ -4,32 +4,32 @@ namespace backend
 /// How often the worker lists the harness's processes, and saves them if they changed, where a run has no
 /// minder, so whoever finds the
 /// worker gone can stop what it left behind.
-const TREE_SAVE: std.time.Duration = std.time.Duration { ns: 2_000_000_000 }
+pub const TREE_SAVE: std.time.Duration = std.time.Duration { ns: 2_000_000_000 }
 
 /// How long a harness gets to exit after SIGTERM before it is killed.
-const TERM_GRACE: u64 = 5 * SECOND
+pub const TERM_GRACE: u64 = 5 * SECOND
 
 /// How soon a harness that hasn't read all of its input yet is offered more.
-const FEED_POLL: std.time.Duration = std.time.Duration { ns: 10_000_000 }
+pub const FEED_POLL: std.time.Duration = std.time.Duration { ns: 10_000_000 }
 
 /// Linux's limit on one command-line argument. agy takes the whole task as one.
-const MAX_ARG_BYTES: u64 = 128 * 1024
+pub const MAX_ARG_BYTES: u64 = 128 * 1024
 
 /// What a worker has to hand while it runs its run.
-linear struct Worker {
-    settings: Settings,
-    dir: RunDir,
-    signals: port.SignalTrap,
+pub linear struct Worker {
+    pub settings: Settings,
+    pub dir: RunDir,
+    pub signals: port.SignalTrap,
     /// Whether the log says that the harness's processes can't be listed.
-    said_unlisted: bool,
+    pub said_unlisted: bool,
     /// The processes in tree.json, once this worker has written it.
-    saved_tree: Option<Vec<(i32, Start)>>,
+    pub saved_tree: Option<Vec<(i32, Start)>>,
 }
 
 /// An attempt's outcome, and the session the harness reported, if any.
-struct Ran {
-    outcome: domain.Outcome,
-    session: Option<str>,
+pub struct Ran {
+    pub outcome: domain.Outcome,
+    pub session: Option<str>,
 }
 
 /// The worker's job: takes a slot on the first of the run's routes that has capacity, its fallback's
@@ -57,7 +57,7 @@ pub fn execute_run(
     release_trap(move signals)
 }
 
-fn Worker.execute(mut w: Worker, run: domain.Run) needs { Machine, std.sys.Signals, WorkerLog } {
+pub fn Worker.execute(mut w: Worker, run: domain.Run) needs { Machine, std.sys.Signals, WorkerLog } {
     let going = run.clone()
     let task = ""
     let outcome: domain.Outcome = match try w.dir.task() {
@@ -83,7 +83,7 @@ fn Worker.execute(mut w: Worker, run: domain.Run) needs { Machine, std.sys.Signa
 
 /// Runs the harness on one route after another until the run has its outcome. A limit hit during the
 /// run sends it back to look at its routes again.
-fn Worker.attempts(
+pub fn Worker.attempts(
     mut w: Worker, mut run: domain.Run, task: str,
 ) -> domain.Outcome needs { Machine, std.sys.Signals, WorkerLog } {
     // The limit the run hit on its route, which it ends with if it looks again and no route can take it.
@@ -122,11 +122,11 @@ fn Worker.attempts(
 
 /// Saves what a run that's ending came to know: the session to resume, or the route it ends on. The
 /// outcome is still to be written, so a failure is only the log's to tell.
-fn Worker.save(w: Worker, run: domain.Run) needs { std.sys.Fs, WorkerLog } {
+pub fn Worker.save(w: Worker, run: domain.Run) needs { std.sys.Fs, WorkerLog } {
     w.dir.write_run(run) catch { FileFault { why } => WorkerLog.note("couldn't save the run's record: $why") }
 }
 
-fn Worker.stop_reason(
+pub fn Worker.stop_reason(
     mut w: Worker,
 ) -> Option<domain.CancelReason> needs { std.sys.Clock, std.sys.Fs, std.sys.Signals, WorkerLog } {
     if trapped(mut w.signals) is .Some(signal) { return .Some(.WorkerSignal { signal: signal.number() }) }
@@ -139,7 +139,7 @@ fn Worker.stop_reason(
 }
 
 /// Runs the harness once.
-fn Worker.run_harness(
+pub fn Worker.run_harness(
     mut w: Worker, run: domain.Run, task: str,
 ) -> Ran needs { Machine, std.sys.Signals, WorkerLog } {
     let ran = w.attempt(run, task) catch { e => Ran { outcome: .Failed(e), session: .None } }
@@ -149,7 +149,7 @@ fn Worker.run_harness(
     ran
 }
 
-fn Worker.attempt(
+pub fn Worker.attempt(
     mut w: Worker, run: domain.Run, task: str,
 ) -> Ran needs { Machine, std.sys.Signals, WorkerLog } fails { domain.RunError } {
     let warnings: Vec<port.Warning> = []
@@ -215,7 +215,7 @@ fn Worker.attempt(
 }
 
 /// The command line for the run on its route, with the route's variables expanded.
-fn invocation_of(
+pub fn invocation_of(
     run: domain.Run, task: str, env: domain.Env, run_dir: str,
 ) -> Invocation fails { domain.RunError } {
     let resolved = run.resolve(env) catch { e => fail .UnsetVar(e) }
@@ -240,11 +240,11 @@ fn invocation_of(
 
 /// The agent's git commands are for the run's directory. A route's own env, which is set after that,
 /// can still name a repo.
-fn harness_env(env: domain.Env, run: domain.Run, invocation: Invocation) -> domain.Env {
+pub fn harness_env(env: domain.Env, run: domain.Run, invocation: Invocation) -> domain.Env {
     without_repo_vars(env).with(invocation.env).with([(port.DEPTH_VAR.clone(), "${run.depth}")])
 }
 
-fn not_started(e: CantStart, invocation: Invocation) -> domain.RunError {
+pub fn not_started(e: CantStart, invocation: Invocation) -> domain.RunError {
     let program = invocation.program.clone()
     match e {
         .NoCwd => .CwdGone { cwd: invocation.cwd.clone() }
@@ -254,7 +254,7 @@ fn not_started(e: CantStart, invocation: Invocation) -> domain.RunError {
 }
 
 /// How watching a harness came to an end.
-enum Watched {
+pub enum Watched {
     Exited(std.sys.Exit),
     /// brigade couldn't tell whether it's still running, with why.
     Lost(str),
@@ -264,7 +264,7 @@ enum Watched {
 
 /// Watches the harness `child` until it exits or the run is to stop, giving it `input` as it takes it
 /// and, where the run has no minder, keeping what it started in `tree`.
-fn Worker.watch(
+pub fn Worker.watch(
     mut w: Worker, mut child: std.sys.IoChild, input: str, mut tree: Tree,
 ) -> Watched needs { Machine, std.sys.Signals, WorkerLog } {
     let pid = child.pid().to_i32()
@@ -294,7 +294,7 @@ fn Worker.watch(
 /// Gives the harness as much of `input` as it takes now, from `sent` on, and closes its stdin after the
 /// last of it. Whether there's nothing left to give it. One that exits early closes the pipe, and its
 /// exit status tells the story.
-fn feed(mut child: std.sys.IoChild, input: str, mut sent: u64) -> bool needs { std.sys.Process } {
+pub fn feed(mut child: std.sys.IoChild, input: str, mut sent: u64) -> bool needs { std.sys.Process } {
     if sent == input.len() { return true }
     let bytes = std.bytes.of_str(input)
     while sent < bytes.len() {
@@ -310,7 +310,7 @@ fn feed(mut child: std.sys.IoChild, input: str, mut sent: u64) -> bool needs { s
     true
 }
 
-fn Worker.save_tree(mut w: Worker, pid: i32, mut tree: Tree) needs { Machine, WorkerLog } {
+pub fn Worker.save_tree(mut w: Worker, pid: i32, mut tree: Tree) needs { Machine, WorkerLog } {
     match try tree.relisted(pid) {
         .Ok(relisted) => tree = relisted
         .Err(unlisted) => w.note_unlisted(unlisted)
@@ -327,7 +327,7 @@ fn Worker.save_tree(mut w: Worker, pid: i32, mut tree: Tree) needs { Machine, Wo
     w.saved_tree = .Some(processes)
 }
 
-fn Worker.stop_harness(mut w: Worker, pid: i32, reason: domain.CancelReason) needs { Machine, WorkerLog } {
+pub fn Worker.stop_harness(mut w: Worker, pid: i32, reason: domain.CancelReason) needs { Machine, WorkerLog } {
     WorkerLog.note("stopping it: ${stored.write_cancel_reason(reason)}")
     let stopped = stop(pid, TERM_GRACE, { => try Tree.of_harness(pid) })
     if stopped.unlisted is .Some(unlisted) { w.note_unlisted(unlisted) }
@@ -341,13 +341,13 @@ fn Worker.stop_harness(mut w: Worker, pid: i32, reason: domain.CancelReason) nee
 }
 
 /// Says in the worker's log, the first time, that the harness's processes can't be listed.
-fn Worker.note_unlisted(mut w: Worker, unlisted: port.Unlisted) needs { WorkerLog } {
+pub fn Worker.note_unlisted(mut w: Worker, unlisted: port.Unlisted) needs { WorkerLog } {
     if w.said_unlisted { return }
     w.said_unlisted = true
     WorkerLog.note("can't list the harness's processes, so only its process group is stopped: ${unlisted.why}")
 }
 
-fn harness_end(exit: std.sys.Exit) -> domain.HarnessEnd {
+pub fn harness_end(exit: std.sys.Exit) -> domain.HarnessEnd {
     match exit {
         .Code { code } => .Code(code.to_i32())
         .Signal { number } => .Signal(number.to_i32())
@@ -356,13 +356,13 @@ fn harness_end(exit: std.sys.Exit) -> domain.HarnessEnd {
 }
 
 /// How a harness attempt ended, as its reply showed.
-enum Attempt {
+pub enum Attempt {
     Ended(domain.Outcome),
     /// On a usage limit, which the account's state then says when it lifts.
     HitLimit(HarnessLimit),
 }
 
-fn attempt_of(
+pub fn attempt_of(
     run: domain.Run,
     result: Result<Reply, ParseFailure>,
     session: Option<str>,
@@ -391,7 +391,7 @@ fn attempt_of(
 
 /// Records what an attempt that began at `started` and hit no limit showed about the run's account, and
 /// gives the run's outcome.
-fn ended_on_account(
+pub fn ended_on_account(
     settings: Settings, run: domain.Run, outcome: domain.Outcome, started: u64, reported: Option<RunUsage>,
 ) -> domain.Outcome needs { std.sys.Clock, std.sys.Fs, WorkerLog } {
     let model = run.model_meant_on(run.current)
@@ -405,7 +405,7 @@ fn ended_on_account(
 
 /// Records the limit an attempt hit on the run's account, and gives the run's outcome, with when the
 /// limit lifts.
-fn limited_on_account(
+pub fn limited_on_account(
     settings: Settings, run: domain.Run, limit: HarnessLimit, reported: Option<RunUsage>,
 ) -> domain.Outcome needs { Machine, WorkerLog } {
     let model = run.model_meant_on(run.current)
@@ -431,7 +431,7 @@ fn limited_on_account(
 /// and records them, so that a used-up quota covering `model` holds runs back until it resets instead
 /// of only for the backoff. Returns what holds a run on `model` back once they're recorded; None when
 /// the account's quotas can't be read, which leaves the backoff.
-fn holding_after_quotas(
+pub fn holding_after_quotas(
     settings: Settings, run: domain.Run, model: str, at: u64,
 ) -> Option<domain.LimitInEffect> needs { Machine, WorkerLog } {
     let account = run.route().account
@@ -443,7 +443,7 @@ fn holding_after_quotas(
 }
 
 /// What the account's state keeps of the harness's usage report.
-fn stored_usage(reported: Option<RunUsage>, at: u64) -> Option<domain.Usage> {
+pub fn stored_usage(reported: Option<RunUsage>, at: u64) -> Option<domain.Usage> {
     let .Some(usage) = reported else { return .None }
     let window: domain.Window = match usage.window {
         .Some(.FiveHour) => .Minutes(domain.FIVE_HOURS_MINS)
@@ -459,7 +459,7 @@ fn stored_usage(reported: Option<RunUsage>, at: u64) -> Option<domain.Usage> {
 /// Changes the stored state of a run's account as an attempt ends. The run's outcome doesn't wait on
 /// the change reaching the file: a failure goes to the worker's log, and the caller still gets what
 /// `change` made of the attempt, worked out against no earlier state when the account's can't be read.
-fn record_on_account<T>(
+pub fn record_on_account<T>(
     settings: Settings, account: domain.AccountName, change: (mut domain.AccountState) -> T,
 ) -> T needs { std.sys.Fs, WorkerLog } {
     match update_account(settings, account, change) {
@@ -476,7 +476,7 @@ fn record_on_account<T>(
     }
 }
 
-fn tail_lines(text: str, n: u64) -> str {
+pub fn tail_lines(text: str, n: u64) -> str {
     let trimmed = domain.trimmed_end(text)
     let lines = domain.lines_of(trimmed)
     let kept: Vec<str> = []

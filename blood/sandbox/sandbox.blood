@@ -15,7 +15,7 @@ pub struct Sandbox {
     /// Where brigade is started, and a run works unless it's told otherwise.
     pub work: str,
     /// The checkout the suites are in.
-    repo: str,
+    pub repo: str,
 }
 
 /// Does `check` in a sandbox of its own.

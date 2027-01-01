@@ -6,21 +6,21 @@ pub const DAY_SECS: u64 = 24 * 60 * 60
 /// A time as C's `struct tm` has it, with its fields in glibc's and macOS's order.
 @repr(C)
 @derive(Copy)
-struct BrokenDown {
-    sec: i32,
-    min: i32,
-    hour: i32,
-    day: i32,
+pub struct BrokenDown {
+    pub sec: i32,
+    pub min: i32,
+    pub hour: i32,
+    pub day: i32,
     /// Counted from 0.
-    month: i32,
+    pub month: i32,
     /// Counted from 1900.
-    year: i32,
-    weekday: i32,
-    yearday: i32,
+    pub year: i32,
+    pub weekday: i32,
+    pub yearday: i32,
     /// Below 0 for a time whose zone's clock change is to be looked up.
-    is_dst: i32,
-    zone_offset: i64,
-    zone_name: u64,
+    pub is_dst: i32,
+    pub zone_offset: i64,
+    pub zone_name: u64,
 }
 
 /// The C library's calendar. brigade reads local times as every other program on the machine does,
@@ -37,7 +37,7 @@ pub shareable extern service Calendar {
     fn set_variable(name: std.ffi.CStr, value: std.ffi.CStr, overwrite: i32) -> i32 = "setenv";
 }
 
-fn BrokenDown.zero() -> BrokenDown {
+pub fn BrokenDown.zero() -> BrokenDown {
     BrokenDown {
         sec: 0
         min: 0
@@ -56,9 +56,9 @@ fn BrokenDown.zero() -> BrokenDown {
 /// The time in epoch seconds.
 pub fn now() -> u64 needs { std.sys.Clock } { since_epoch(std.sys.Clock.wall().ns / 1_000_000_000) ?? 0 }
 
-fn since_epoch(secs: i64) -> Option<u64> { if secs < 0 { .None } else { .Some(secs.to_u64()) } }
+pub fn since_epoch(secs: i64) -> Option<u64> { if secs < 0 { .None } else { .Some(secs.to_u64()) } }
 
-fn broken_down(epoch: u64, utc: bool) -> BrokenDown needs { Calendar } {
+pub fn broken_down(epoch: u64, utc: bool) -> BrokenDown needs { Calendar } {
     let at = [if epoch > std.i64.MAX.to_u64() { 0 } else { epoch.to_i64() }]
     let parts = BrokenDown.zero()
     let _ = if utc { Calendar.gmtime(at, mut parts) } else { Calendar.localtime(at, mut parts) }
@@ -110,7 +110,7 @@ pub fn utc_epoch(text: str) -> Option<u64> needs { Calendar } {
     since_epoch(Calendar.timegm(mut parts))
 }
 
-fn whole(digits: str) -> Option<i32> {
+pub fn whole(digits: str) -> Option<i32> {
     let n = (try std.num.parse_i64(digits)).ok()?
     if n < std.i32.MIN.to_i64() || n > std.i32.MAX.to_i64() { .None } else { .Some(n.to_i32()) }
 }
@@ -128,7 +128,7 @@ pub fn settle_zone(env: domain.Env) needs { Calendar } {
 }
 
 /// A POSIX zone that names its summer time without its dates, with the US ones.
-fn with_us_dates(zone: str) -> Option<str> {
+pub fn with_us_dates(zone: str) -> Option<str> {
     let summer = after_offset(zone, after_name(zone, 0)?)?
     let named = after_name(zone, summer)?
     let end = after_offset(zone, named) ?? named
@@ -136,7 +136,7 @@ fn with_us_dates(zone: str) -> Option<str> {
 }
 
 /// Where the zone's name that starts at `from` ends.
-fn after_name(zone: str, from: u64) -> Option<u64> {
+pub fn after_name(zone: str, from: u64) -> Option<u64> {
     if from < zone.len() && zone.byte(from) == '<' {
         return (try zone.find_from(">", from)).ok().map({ move close => close + 1 })
     }
@@ -146,7 +146,7 @@ fn after_name(zone: str, from: u64) -> Option<u64> {
 }
 
 /// Where the offset that starts at `from` ends.
-fn after_offset(zone: str, from: u64) -> Option<u64> {
+pub fn after_offset(zone: str, from: u64) -> Option<u64> {
     let signed = from < zone.len() && (zone.byte(from) == '+' || zone.byte(from) == '-')
     let hours = if signed { from + 1 } else { from }
     let end = hours
@@ -166,11 +166,11 @@ pub fn local_time(epoch: u64) -> str needs { Calendar } { formatted(broken_down(
 pub fn utc_timestamp(epoch: u64) -> str needs { Calendar } { formatted(broken_down(epoch, true), c"%Y-%m-%dT%H:%M:%SZ") }
 
 /// `LC_ALL_MASK`: the C library's six categories.
-const EVERY_CATEGORY: i32 = 63
+pub const EVERY_CATEGORY: i32 = 63
 
 /// A time in the words `locale` has for a date and time. An empty name is the user's own, and one the C
 /// library doesn't know leaves it with C's.
-fn in_words_of(locale: std.ffi.CStr, parts: BrokenDown) -> str needs { Calendar } {
+pub fn in_words_of(locale: std.ffi.CStr, parts: BrokenDown) -> str needs { Calendar } {
     let words = Calendar.new_locale(EVERY_CATEGORY, locale, 0)
     if words == 0 { return formatted(parts, c"%c") }
     let into: [u8; 128] = [0; 128]
@@ -179,7 +179,7 @@ fn in_words_of(locale: std.ffi.CStr, parts: BrokenDown) -> str needs { Calendar 
     std.text.from_utf8_lossy(into[0..written])
 }
 
-fn formatted(parts: BrokenDown, format: std.ffi.CStr) -> str needs { Calendar } {
+pub fn formatted(parts: BrokenDown, format: std.ffi.CStr) -> str needs { Calendar } {
     let into: [u8; 64] = [0; 64]
     let written = Calendar.strftime(mut into, format, parts)
     std.text.from_utf8_lossy(into[0..written])

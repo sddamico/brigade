@@ -1,7 +1,7 @@
 namespace frontend
 
 /// Events of one name that between them have every field it can have.
-fn events_named(name: domain.EventName) -> Vec<domain.EventKind> {
+pub fn events_named(name: domain.EventName) -> Vec<domain.EventKind> {
     let model = domain.Scope.Model("example-model-30b")
     let agy = account_named("agy")
     match name {

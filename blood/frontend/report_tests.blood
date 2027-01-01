@@ -1,6 +1,6 @@
 namespace frontend
 
-fn sample_route(state: domain.RouteState) -> domain.ListedRoute {
+pub fn sample_route(state: domain.RouteState) -> domain.ListedRoute {
     let roster = roster_from(r#"
         [[account]]
         name = "lab"
@@ -24,7 +24,7 @@ fn sample_route(state: domain.RouteState) -> domain.ListedRoute {
     }
 }
 
-fn sample_account(state: domain.AccountAvailability) -> domain.AccountCapacity {
+pub fn sample_account(state: domain.AccountAvailability) -> domain.AccountCapacity {
     domain.AccountCapacity {
         account: account_named("lab")
         agents: []
@@ -40,11 +40,11 @@ fn sample_account(state: domain.AccountAvailability) -> domain.AccountCapacity {
     }
 }
 
-fn sample_quota(name: str, window: domain.Window, used: f64) -> domain.Quota {
+pub fn sample_quota(name: str, window: domain.Window, used: f64) -> domain.Quota {
     domain.Quota { name: name.clone(), window: window.clone(), used, resets_at: .None, covers: .All }
 }
 
-fn probed_model(model: str) -> domain.LimitInEffect {
+pub fn probed_model(model: str) -> domain.LimitInEffect {
     domain.LimitInEffect {
         scope: .Model(model.clone())
         since: 0
@@ -53,7 +53,7 @@ fn probed_model(model: str) -> domain.LimitInEffect {
     }
 }
 
-fn sample_agent(description: str, best_for: Option<str>) -> domain.ListedAgent {
+pub fn sample_agent(description: str, best_for: Option<str>) -> domain.ListedAgent {
     domain.ListedAgent {
         name: agent_named("reader")
         description: description.clone()
@@ -177,7 +177,7 @@ test "a limit on a model no agent uses has a line under its account" {
 
 /// The first agent's line, with `$LAB_MODEL` as `lab_model` has it and a usage limit on the spare
 /// account.
-fn first_agents_line(toml: str, lab_model: Option<str>) -> str needs { port.Clock } {
+pub fn first_agents_line(toml: str, lab_model: Option<str>) -> str needs { port.Clock } {
     let roster = roster_from(toml)
     let pairs: Vec<(str, str)> = match lab_model {
         .Some(model) => [("LAB_MODEL", model.clone())]
@@ -197,7 +197,7 @@ fn first_agents_line(toml: str, lab_model: Option<str>) -> str needs { port.Cloc
 }
 
 /// An account that offers `agent` on `model`.
-fn offers_toml(account: str, agent: str, model: str) -> str {
+pub fn offers_toml(account: str, agent: str, model: str) -> str {
     "[[account]]\nname = \"$account\"\nharness = \"claude\"\n[[account.agent]]\nname = \"$agent\"\nmodel = \"$model\"\ndescription = \"A test agent\"\n"
 }
 
@@ -313,7 +313,7 @@ test "clear says when it replaced state it couldn't read" {
         "replaced the agy account's state in /state/accounts/agy.json, which brigade couldn't read (missing field `message`), so every limit and quota it held is forgotten\n"
 }
 
-fn hold_for(run: domain.Run, limit: domain.LimitInEffect) -> port.Hold {
+pub fn hold_for(run: domain.Run, limit: domain.LimitInEffect) -> port.Hold {
     port.Hold { route: run.routes[0].clone(), model: run.model(), held: .Limited(limit.clone()) }
 }
 
@@ -444,7 +444,7 @@ test "a route left for a limit isn't said to have been hit" {
     assert !reply.contains("hit")
 }
 
-fn listed_row(id: str, agent: str, account: str, state: domain.RunState, started_at: u64) -> port.Listed {
+pub fn listed_row(id: str, agent: str, account: str, state: domain.RunState, started_at: u64) -> port.Listed {
     let route = neon()
     route.agent = agent_named(agent)
     route.account = account_named(account)
@@ -566,7 +566,7 @@ test "a failed run names a session on another route or a new session instead of 
         "[brigade] planner failed on the claude account: wrong session\n[brigade] its Claude Code session is claude-session, a new one, not asked-session as asked\n[brigade] logs: /runs/neon-00000a\n"
 }
 
-fn sample_worktree(left_out: bool) -> domain.Worktree {
+pub fn sample_worktree(left_out: bool) -> domain.Worktree {
     domain.Worktree {
         path: "/wt/neon-00000a"
         branch: "brigade/neon-00000a"

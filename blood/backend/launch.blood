@@ -14,7 +14,7 @@ pub shareable extern service Native {
     ) -> i32 fails { std.os.Errno } = "sysctl";
 }
 
-const PR_SET_PDEATHSIG: i32 = 1
+pub const PR_SET_PDEATHSIG: i32 = 1
 
 /// Becomes the program at `path`, run as `argv` and keeping this process's id. On Linux it's killed when
 /// `worker`, the process that started it, dies, rather than running on unwatched. `posix_spawn` can't ask
@@ -32,7 +32,7 @@ pub fn launch(
     }
 }
 
-fn become(
+pub fn become(
     worker: i32, path: str, argv: Vec<str>,
 ) needs { Native, Environment, std.sys.ProcSys } fails { std.os.Errno } {
     if std.os.target() is .Linux {

@@ -2,14 +2,14 @@
 namespace harness_suite
 
 /// The checkout, whose plugin/ the harnesses load.
-fn repo() -> str needs { std.sys.FsSys } fails { std.sys.IoError } {
+pub fn repo() -> str needs { std.sys.FsSys } fails { std.sys.IoError } {
     // `blood test` runs in blood/.
     let .Some(repo) = (try std.path.parent(std.sys.cwd()?)).ok() else { assert false }
     repo
 }
 
 /// The subagents the plugin's manifest gives Claude Code.
-fn claude_agents() -> Vec<str> needs { std.sys.Fs, std.sys.FsSys } fails { std.sys.IoError } {
+pub fn claude_agents() -> Vec<str> needs { std.sys.Fs, std.sys.FsSys } fails { std.sys.IoError } {
     let manifest = sandbox.json(text_of("${repo()?}/plugin/.claude-plugin/plugin.json")?)
     let names: Vec<str> = []
     for file in manifest.items_at(["agents"]) ?? [] {
@@ -21,7 +21,7 @@ fn claude_agents() -> Vec<str> needs { std.sys.Fs, std.sys.FsSys } fails { std.s
     names
 }
 
-fn skills() -> Vec<str> needs { std.sys.Fs, std.sys.FsSys } fails { std.sys.IoError } {
+pub fn skills() -> Vec<str> needs { std.sys.Fs, std.sys.FsSys } fails { std.sys.IoError } {
     let names = std.sys.Fs.list("${repo()?}/plugin/skills")?.map { entry => entry.name.clone() }
     names.sort()
     assert !names.is_empty()
@@ -30,12 +30,12 @@ fn skills() -> Vec<str> needs { std.sys.Fs, std.sys.FsSys } fails { std.sys.IoEr
 
 /// Checks that the model was last told what the plugin's `agents` tool gave, which it called as the script had
 /// it. Only that report has `cost_per_task`.
-fn check_agents_tool_answered(asked: Mutex<Vec<wire.Node>>, ran: std.sys.Output) {
+pub fn check_agents_tool_answered(asked: Mutex<Vec<wire.Node>>, ran: std.sys.Output) {
     let last = last_asked(asked)
     if !last.contains("cost_per_task") { return sandbox.fail_with("$last\n${ran.stdout}\n${ran.stderr}") }
 }
 
-fn check_first_request_names(asked: Mutex<Vec<wire.Node>>, wanted: str) {
+pub fn check_first_request_names(asked: Mutex<Vec<wire.Node>>, wanted: str) {
     let requests = so_far(asked)
     assert !requests.is_empty()
     let first = requests[0].compact()
@@ -43,7 +43,7 @@ fn check_first_request_names(asked: Mutex<Vec<wire.Node>>, wanted: str) {
 }
 
 /// Runs a harness's own command, which has to work.
-fn Home.sets_up(
+pub fn Home.sets_up(
     home: Home, program: str, args: Vec<str>,
 ) needs { std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
     let ran = home.command(program, args).finish(TIMEOUT_SECS)?
@@ -75,12 +75,12 @@ test "claude code loads the plugin" {
     }
 }
 
-fn check_same(loaded: Vec<str>, wanted: Vec<str>) {
+pub fn check_same(loaded: Vec<str>, wanted: Vec<str>) {
     if loaded != wanted { return sandbox.fail_with("$loaded, not $wanted") }
 }
 
 /// What of the plugin's is in a list Claude Code starts with.
-fn brigades(init: wire.Node, list: str) -> Vec<str> {
+pub fn brigades(init: wire.Node, list: str) -> Vec<str> {
     let names: Vec<str> = []
     for name in init.items_at([list.clone()]) ?? [] {
         if (try (name.text_at([]) ?? "").strip_prefix("brigade:")).ok() is .Some(ours) { names.push(ours.clone()) }

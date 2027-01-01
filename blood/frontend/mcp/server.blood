@@ -4,16 +4,16 @@
 // happens to runs and limits) and the `initialize` handshake of the revisions before it.
 namespace frontend
 
-const MODERN: str = "2026-07-28"
-const LEGACY: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
-const EVENTS: str = "io.modelcontextprotocol/events"
-const PROTOCOL_VERSION: str = "io.modelcontextprotocol/protocolVersion"
+pub const MODERN: str = "2026-07-28"
+pub const LEGACY: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+pub const EVENTS: str = "io.modelcontextprotocol/events"
+pub const PROTOCOL_VERSION: str = "io.modelcontextprotocol/protocolVersion"
 
 /// MCP's own code, from revision 2026-07-28.
-const UNSUPPORTED_VERSION: i64 = -32_022
+pub const UNSUPPORTED_VERSION: i64 = -32_022
 
 /// How long a client may keep what the server said about itself and its tools.
-const CACHE_TTL_MS: u64 = 3_600_000
+pub const CACHE_TTL_MS: u64 = 3_600_000
 
 /// What a session remembers while it lasts.
 pub bundle McpSession = { Client.OnStdio, Held.InMemory, Host.AsHeard, LimitEvents.OfAccounts }
@@ -28,7 +28,7 @@ pub fn serve_mcp() needs { ToolServices, std.tasks.Tasks } {
 }
 
 /// The result, or None for a request answered by notifications alone.
-fn answer_request(request: Request) -> Option<wire.Node> needs { ToolServices } fails { Failure } {
+pub fn answer_request(request: Request) -> Option<wire.Node> needs { ToolServices } fails { Failure } {
     Host.hear(request)
     let params = request.params.clone()
     let empty = wire.Node.table([])
@@ -81,10 +81,10 @@ fn answer_request(request: Request) -> Option<wire.Node> needs { ToolServices } 
     .Some(result)
 }
 
-fn instructions() -> str needs { port.Runs } {
+pub fn instructions() -> str needs { port.Runs } {
     "brigade starts named agents (Claude, GPT and Gemini models, and the user's own) in their own CLIs. Call `agents` to see each agent, what it's best for and whether it can take a run now; `run` to start one; then `wait` for its reply, or `next_event` to hear as runs finish and usage limits change. Runs started here are cancelled about ${port.Runs.lease_secs()} seconds after this session ends. A tool that can't do what it was asked returns an `error` with a `kind` and a `message`; `invalid_arguments` means the call itself was wrong."
 }
 
-fn server_info() -> wire.Node {
+pub fn server_info() -> wire.Node {
     wire.Node.table([("name", wire.Node.text("brigade")), ("version", wire.Node.text(port.VERSION))])
 }

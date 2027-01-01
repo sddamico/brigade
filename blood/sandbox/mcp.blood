@@ -5,10 +5,10 @@ namespace sandbox
 pub linear struct Mcp {
     priv server: Going,
     /// Read past while looking for another.
-    unread: Vec<wire.Node>,
-    next_id: u64,
+    pub unread: Vec<wire.Node>,
+    pub next_id: u64,
     /// The `_meta` every request carries, as a 2026-07-28 host sends it.
-    meta: Option<wire.Node>,
+    pub meta: Option<wire.Node>,
 }
 
 /// How a host offers its roots: in `initialize` before 2026-07-28, in each request's `_meta` since, as agy
@@ -42,7 +42,7 @@ pub fn in_session<R>(move call: Call, check: (mut Mcp) -> R fails E) -> R needs 
     check(mut mcp)?
 }
 
-fn Mcp.stop(move mcp: Mcp) needs { std.sys.Process } {
+pub fn Mcp.stop(move mcp: Mcp) needs { std.sys.Process } {
     let Mcp { server, .. } = move mcp
     Going.stop(move server)
 }

@@ -2,7 +2,7 @@
 namespace crash_suite
 
 @derive(Copy, std.Eq)
-enum Scenario {
+pub enum Scenario {
     /// A run starting in a worktree of its own.
     Start,
     /// A worker that probes a limit, hits it again, falls back to another agent and commits what that one
@@ -18,7 +18,7 @@ enum Scenario {
 }
 
 /// The subcommand whose process is crashed; a run's worker is `__exec`.
-fn Scenario.process(s: Scenario) -> str {
+pub fn Scenario.process(s: Scenario) -> str {
     match s {
         .Start => "run"
         .Work => "__exec"
@@ -28,7 +28,7 @@ fn Scenario.process(s: Scenario) -> str {
     }
 }
 
-fn Scenario.prepare(s: Scenario, box: sandbox.Sandbox) needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn Scenario.prepare(s: Scenario, box: sandbox.Sandbox) needs { sandbox.Machine } fails { std.sys.IoError } {
     match s {
         .Start => {}
         .Work => {
@@ -71,7 +71,7 @@ fn Scenario.prepare(s: Scenario, box: sandbox.Sandbox) needs { sandbox.Machine }
 }
 
 /// The command that is, or starts, the process to crash.
-fn Scenario.command(
+pub fn Scenario.command(
     s: Scenario, box: sandbox.Sandbox,
 ) -> sandbox.Call needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     match s {
@@ -84,6 +84,6 @@ fn Scenario.command(
 }
 
 /// The start of a run of `agent` that goes on by itself, in a worktree of its own.
-fn started(agent: str, box: sandbox.Sandbox) -> sandbox.Call needs { std.sys.Env } {
+pub fn started(agent: str, box: sandbox.Sandbox) -> sandbox.Call needs { std.sys.Env } {
     box.brigade(["run", "--detach", "--write", "--worktree", agent.clone(), "job"])
 }

@@ -2,7 +2,7 @@
 namespace cli_suite
 
 /// opus on claude, which takes one run at a time, then on agy.
-const OPUS_ON_FULL_CLAUDE_THEN_AGY: str = """
+pub const OPUS_ON_FULL_CLAUDE_THEN_AGY: str = """
 [[account]]
 name = "claude"
 harness = "claude"
@@ -16,9 +16,9 @@ agents = ["neon", "helium", "opus"]
 """
 
 /// The agent and account the run took last.
-fn ran_on(view: wire.Node) -> (str, str) { (sandbox.text_at(view, "run.agent"), sandbox.text_at(view, "run.account")) }
+pub fn ran_on(view: wire.Node) -> (str, str) { (sandbox.text_at(view, "run.agent"), sandbox.text_at(view, "run.account")) }
 
-fn left_behind(view: wire.Node) -> Vec<(str, str)> {
+pub fn left_behind(view: wire.Node) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     if sandbox.at(view, "run.fell_back_from") == "nothing" { return out }
     for hop in sandbox.list_at(view, "run.fell_back_from") {
@@ -28,7 +28,7 @@ fn left_behind(view: wire.Node) -> Vec<(str, str)> {
 }
 
 /// Whether `args` has `flag` right before `value`.
-fn has_arg_pair(args: Vec<str>, flag: str, value: str) -> bool {
+pub fn has_arg_pair(args: Vec<str>, flag: str, value: str) -> bool {
     let i: u64 = 0
     while i + 1 < args.len() {
         if args[i] == flag && args[i + 1] == value { return true }
@@ -38,7 +38,7 @@ fn has_arg_pair(args: Vec<str>, flag: str, value: str) -> bool {
 }
 
 /// The non-empty space-separated words in `line`.
-fn row_words(line: str) -> Vec<str> { line.split(" ").filter { word => word != "" } }
+pub fn row_words(line: str) -> Vec<str> { line.split(" ").filter { word => word != "" } }
 
 test "a limited run switches to its fallback" {
     provide { sandbox.OnMachine } {

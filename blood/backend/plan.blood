@@ -3,7 +3,7 @@
 namespace backend
 
 /// The run `request` asks for, checked against the roster, with each route's model's variables expanded.
-fn plan_run(
+pub fn plan_run(
     settings: Settings, roster: domain.Roster, request: port.RunRequest,
 ) -> port.NewRun needs { Environment, std.sys.Fs, std.sys.Process } fails { port.PlanError } {
     if settings.in_codex_sandbox { fail .InCodexSandbox }
@@ -32,12 +32,12 @@ fn plan_run(
 }
 
 /// Why a path that's there couldn't be resolved. `std` calls one that isn't text invalid.
-fn unresolved(e: std.sys.IoError) -> str {
+pub fn unresolved(e: std.sys.IoError) -> str {
     if e.kind == .Invalid { "its path isn't valid UTF-8" } else { port.in_words(e) }
 }
 
 /// The directory `path` leads to, without symlinks.
-fn directory(path: str) -> str needs { std.sys.Fs } fails { port.PlanError } {
+pub fn directory(path: str) -> str needs { std.sys.Fs } fails { port.PlanError } {
     // What isn't there is refused here: `resolve` takes a path whose end isn't.
     let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
         e => fail .BadCwd { cwd: path.clone(), why: port.in_words(e) }

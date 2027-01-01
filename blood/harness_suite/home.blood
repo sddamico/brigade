@@ -2,23 +2,23 @@
 namespace harness_suite
 
 /// What a test of the real CLIs does to the machine.
-bundle Machine = { sandbox.Machine, std.sys.Net, std.tasks.Tasks }
+pub bundle Machine = { sandbox.Machine, std.sys.Net, std.tasks.Tasks }
 
-layer OnMachine = { sandbox.OnMachine, std.sys.Net.Live, std.tasks.PoolTasks }
+pub layer OnMachine = { sandbox.OnMachine, std.sys.Net.Live, std.tasks.PoolTasks }
 
 /// How long a harness gets for all it's asked.
-const TIMEOUT_SECS: u64 = 90
+pub const TIMEOUT_SECS: u64 = 90
 
-struct Home {
-    box: sandbox.Sandbox,
-    mock: Mock,
+pub struct Home {
+    pub box: sandbox.Sandbox,
+    pub mock: Mock,
     /// The environment the tests run in, which nothing done beside a task can read for itself.
-    env: std.sys.EnvMap,
+    pub env: std.sys.EnvMap,
 }
 
 /// Does `check` in a home whose harnesses play `script`. `check` is given the model requests that have taken a
 /// step too.
-fn at_home(
+pub fn at_home(
     script: Vec<Step>, check: (Home, Mutex<Vec<wire.Node>>) -> Result<(), std.sys.IoError> from {},
 ) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
     let env = std.sys.Env.snapshot()
@@ -51,13 +51,13 @@ fn at_home(
 }
 
 /// The text of a file, whatever's in it.
-fn text_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn text_of(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     std.text.from_utf8_lossy(std.sys.Fs.read(path)?)
 }
 
 /// Where a harness is found on PATH. mise's shims are passed over, since they need the home directory the tests
 /// take away.
-fn installed(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
+pub fn installed(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
     for dir in (std.sys.Env.var("PATH") ?? "").split(":") {
         if (try std.sys.Fs.exists("$dir/$program")).ok() != .Some(true) { continue }
         let .Some(file) = (try std.sys.Fs.resolve("$dir/$program")).ok() else { continue }
@@ -69,7 +69,7 @@ fn installed(program: str) -> str needs { std.sys.Env, std.sys.Fs } {
 }
 
 /// `program`, with nothing of the environment the tests run in.
-fn Home.command(home: Home, program: str, args: Vec<str>) -> sandbox.Call {
+pub fn Home.command(home: Home, program: str, args: Vec<str>) -> sandbox.Call {
     let call = provide { std.sys.Env.Fixed(home.env.clone()) } {
         home.box.program("${home.box.root}/bin/$program", args)
     }
@@ -86,25 +86,25 @@ fn Home.command(home: Home, program: str, args: Vec<str>) -> sandbox.Call {
 }
 
 /// What comes of `brigade run`, with what the harness itself said, for a failed test to show.
-struct Ran {
-    result: wire.Node,
-    said: str,
+pub struct Ran {
+    pub result: wire.Node,
+    pub said: str,
 }
 
-fn Home.run(
+pub fn Home.run(
     home: Home, agent: str, options: Vec<str>,
 ) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
     ran(move home.run_call(agent, options))?
 }
 
-fn Home.run_call(home: Home, agent: str, options: Vec<str>) -> sandbox.Call {
+pub fn Home.run_call(home: Home, agent: str, options: Vec<str>) -> sandbox.Call {
     let args = ["run", agent.clone(), "--json", "--effort", "low"].to_vec()
     for option in options { args.push(option.clone()) }
     args.push(TASK.clone())
     home.command("brigade", args)
 }
 
-fn ran(
+pub fn ran(
     move run: sandbox.Call,
 ) -> Ran needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
     let result = sandbox.json(run.finish(TIMEOUT_SECS)?.stdout)
@@ -117,7 +117,7 @@ fn ran(
 }
 
 /// Checks that the result has the JSON `wanted` under `path`.
-fn Ran.gives(ran: Ran, path: str, wanted: str) {
+pub fn Ran.gives(ran: Ran, path: str, wanted: str) {
     let found = sandbox.at(ran.result, path)
     if found != wanted { return sandbox.fail_with("$path is $found, not $wanted: ${ran.said}") }
 }

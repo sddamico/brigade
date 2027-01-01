@@ -4,12 +4,12 @@ namespace harness_suite
 
 /// In every task, so a request a harness makes for itself, such as one that titles the session, doesn't take a
 /// step of the script.
-const TASK: str = "BRIGADE-HARNESS-TEST"
+pub const TASK: str = "BRIGADE-HARNESS-TEST"
 
 /// How long after a limited request the mock's usage limit resets, in seconds.
-const RESETS_IN: u64 = 2 * 60 * 60
+pub const RESETS_IN: u64 = 2 * 60 * 60
 
-enum Step {
+pub enum Step {
     Say { text: str },
     /// A call to one of the harness's tools, by the name and the arguments, as JSON, it has there. Codex
     /// takes its tools as JavaScript, in `Codex`.
@@ -22,19 +22,19 @@ enum Step {
 }
 
 /// How many requests are answered at once, which a connection nothing is asked on counts for too.
-const AT_ONCE: u64 = 16
+pub const AT_ONCE: u64 = 16
 
-struct Mock {
-    port: u16,
+pub struct Mock {
+    pub port: u16,
     /// Its last step answers every request after it too.
-    script: Vec<Step>,
+    pub script: Vec<Step>,
 }
 
-fn Mock.url(mock: Mock) -> str { "http://127.0.0.1:${mock.port}" }
+pub fn Mock.url(mock: Mock) -> str { "http://127.0.0.1:${mock.port}" }
 
 /// Does `check` while a mock plays `script`. `check` is given the model requests that have taken a step, in
 /// order, to look at. Nothing done beside a task can fail through it, so `check` gives how it failed.
-fn while_playing(
+pub fn while_playing(
     script: Vec<Step>, check: (Mock, Mutex<Vec<wire.Node>>) -> Result<(), std.sys.IoError> from {},
 ) needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(.localhost(0), std.sys.ListenOptions {})?
@@ -51,7 +51,7 @@ fn while_playing(
 }
 
 /// Answers whoever connects, until it's cancelled.
-fn serve(
+pub fn serve(
     mock: Mock, asked: Mutex<Vec<wire.Node>>, listener: std.os.Fd,
 ) needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
     scope {
@@ -62,7 +62,7 @@ fn serve(
 }
 
 /// Answers one caller after another, until it's cancelled.
-fn answer_callers(
+pub fn answer_callers(
     mock: Mock, asked: Mutex<Vec<wire.Node>>, listener: std.os.Fd,
 ) needs { std.sys.Clock, std.sys.Net } {
     while (try std.sys.Net.accept(listener)).ok() is .Some(caller) {
@@ -72,7 +72,7 @@ fn answer_callers(
     }
 }
 
-fn answer(
+pub fn answer(
     mock: Mock, asked: Mutex<Vec<wire.Node>>, caller: std.os.Fd,
 ) needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {
     let heard = std.bytes.Bytes.new()
@@ -120,35 +120,35 @@ fn answer(
     std.sys.Net.send(caller, std.bytes.of_str(sent))?
 }
 
-fn lowercase(text: str) -> str {
+pub fn lowercase(text: str) -> str {
     let lower = std.bytes.Bytes.with_capacity(text.len())
     for byte in std.bytes.of_str(text) { lower.push_byte(if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }) }
     std.text.from_utf8_lossy(lower.view_of())
 }
 
 @derive(Copy, std.Eq)
-enum Api { Messages, Responses, GenerateContent }
+pub enum Api { Messages, Responses, GenerateContent }
 
-fn api_at(path: str) -> Option<Api> {
+pub fn api_at(path: str) -> Option<Api> {
     if path.ends_with("/v1/messages") { return .Some(.Messages) }
     if path.ends_with("/responses") { return .Some(.Responses) }
     if path.ends_with(":streamGenerateContent") { return .Some(.GenerateContent) }
     .None
 }
 
-struct Reply {
-    status: str,
-    content_type: str,
-    headers: Vec<(str, str)>,
-    body: str,
+pub struct Reply {
+    pub status: str,
+    pub content_type: str,
+    pub headers: Vec<(str, str)>,
+    pub body: str,
 }
 
-fn Reply.json(status: str, body: str) -> Reply {
+pub fn Reply.json(status: str, body: str) -> Reply {
     Reply { status: status.clone(), content_type: "application/json", headers: [], body: body.clone() }
 }
 
 /// Server-sent events, each named by its `type` when it has one.
-fn Reply.events(events: Vec<str>) -> Reply {
+pub fn Reply.events(events: Vec<str>) -> Reply {
     let body = ""
     for event in events {
         let data = sandbox.json(event)
@@ -159,12 +159,12 @@ fn Reply.events(events: Vec<str>) -> Reply {
 }
 
 /// `text` as JSON has it, in quotes.
-fn quoted(text: str) -> str { wire.Node.text(text).compact() }
+pub fn quoted(text: str) -> str { wire.Node.text(text).compact() }
 
 /// How many entries `list` has in the request, which grows by a turn.
-fn turn(request: wire.Node, list: str) -> u64 { (request.items_at([list.clone()]) ?? []).len() }
+pub fn turn(request: wire.Node, list: str) -> u64 { (request.items_at([list.clone()]) ?? []).len() }
 
-fn messages(step: Step, request: wire.Node) -> Reply needs { std.sys.Clock } {
+pub fn messages(step: Step, request: wire.Node) -> Reply needs { std.sys.Clock } {
     let (block, delta, stop) = match step {
         .Say { text } => (
             "{\"type\": \"text\", \"text\": \"\"}",
@@ -213,7 +213,7 @@ fn messages(step: Step, request: wire.Node) -> Reply needs { std.sys.Clock } {
     ])
 }
 
-fn responses(step: Step, request: wire.Node) -> Reply needs { std.sys.Clock } {
+pub fn responses(step: Step, request: wire.Node) -> Reply needs { std.sys.Clock } {
     let turn = turn(request, "input")
     let item = match step {
         .Say { text } => """
@@ -243,7 +243,7 @@ fn responses(step: Step, request: wire.Node) -> Reply needs { std.sys.Clock } {
     ])
 }
 
-fn generate_content(step: Step) -> Reply {
+pub fn generate_content(step: Step) -> Reply {
     let part = match step {
         .Say { text } => "{\"text\": ${quoted(text)}}"
         .Call { tool, arguments } => "{\"functionCall\": {\"name\": \"$tool\", \"args\": $arguments}}"

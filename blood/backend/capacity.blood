@@ -5,7 +5,7 @@ namespace backend
 
 /// What every account of the roster can take. State brigade holds for an account the roster no longer has
 /// is left alone.
-fn accounts_capacity(
+pub fn accounts_capacity(
     settings: Settings, roster: domain.Roster,
 ) -> Vec<domain.AccountCapacity> needs {
     std.sys.Clock, std.sys.Fs, std.sys.ProcSys
@@ -23,7 +23,7 @@ fn accounts_capacity(
 }
 
 /// How many runs wait on each account, each on the route holding it.
-fn waiting_on(
+pub fn waiting_on(
     settings: Settings,
 ) -> std.BTreeMap<domain.AccountName, u64> needs {
     std.sys.Clock, std.sys.Fs, std.sys.ProcSys
@@ -36,7 +36,7 @@ fn waiting_on(
     waiting
 }
 
-fn listed_agents(
+pub fn listed_agents(
     settings: Settings, roster: domain.Roster,
 ) -> Vec<domain.ListedAgent> needs {
     std.sys.Clock, std.sys.Fs, std.sys.ProcSys
@@ -55,7 +55,7 @@ fn listed_agents(
 }
 
 /// What a refresh read from an account.
-enum Fresh {
+pub enum Fresh {
     /// Nothing, since there's nothing to ask it.
     Nothing,
     Served(Result<Vec<str>, port.ReadError>),
@@ -66,7 +66,7 @@ enum Fresh {
 /// since each read takes a few seconds, and records them. Returns what it couldn't read or record, or None
 /// when `stopped` said to stop before it had read them all: whatever was reading is stopped then, and
 /// nothing is recorded.
-fn refresh_accounts(
+pub fn refresh_accounts(
     settings: Settings, roster: domain.Roster, stopped: () -> bool,
 ) -> Option<Vec<port.RefreshFailure>> needs { Machine, std.tasks.Tasks } {
     let at = now()
@@ -102,7 +102,7 @@ fn refresh_accounts(
     .Some(failures)
 }
 
-fn read_afresh(
+pub fn read_afresh(
     settings: Settings, roster: domain.Roster, account: domain.Account, what: port.Refreshed, at: u64,
     stopped: () -> bool,
 ) -> Fresh needs { Machine } {
@@ -118,7 +118,7 @@ fn read_afresh(
     }
 }
 
-fn record_fresh(
+pub fn record_fresh(
     settings: Settings, account: domain.AccountName, fresh: Fresh, at: u64,
 ) needs { std.sys.Fs } fails { port.RefreshError } {
     match fresh {
@@ -143,7 +143,7 @@ fn record_fresh(
 
 /// Forgets every limit and used-up quota on the account a caller names. State that can't be read is
 /// replaced.
-fn clear_named(
+pub fn clear_named(
     settings: Settings, roster: domain.Roster, named: str,
 ) -> port.Cleared needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.ClearError } {
     // The name becomes a file name, so it has to be an account's.

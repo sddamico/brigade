@@ -56,7 +56,7 @@ test "cancel reaches commands the harness started in their own session" {
 
 /// A run of astra and a process its harness has started in a session of its own. `work` is the variable that
 /// keeps the harness busy: `FAKE_SLEEP` for longer than any test, or `FAKE_HOLD` until it's released.
-fn with_detached_child(
+pub fn with_detached_child(
     box: sandbox.Sandbox, work: str,
 ) -> (str, i32) needs { sandbox.Machine } fails { std.sys.IoError } {
     let run = detached(box, ["astra", "job"], [(work.clone(), sandbox.LONG_SLEEP), ("FAKE_DETACHED_CHILD", "1")])?
@@ -96,7 +96,7 @@ test "waiting on a run keeps its lease" {
 }
 
 /// Sends `signal` to a `brigade run` once its harness is going, and gives what came of it.
-fn foreground_run_sent(
+pub fn foreground_run_sent(
     box: sandbox.Sandbox, signal: i32,
 ) -> std.sys.Output needs { sandbox.Machine } fails { std.sys.IoError } {
     let run = box.brigade(["run", "opus", "job"]).with("FAKE_SLEEP", sandbox.LONG_SLEEP)
@@ -167,7 +167,7 @@ test "a foreground run killed outright is cancelled once its lease lapses" {
 }
 
 /// A shell's script that waits on the run `$RUN` and notes the waiter's pid.
-const WAIT_ON_RUN: str = "\"$$BRIGADE\" wait \"$$RUN\" > /dev/null 2>&1 & echo $$! > \"$$WAITER_PID\"; wait"
+pub const WAIT_ON_RUN: str = "\"$$BRIGADE\" wait \"$$RUN\" > /dev/null 2>&1 & echo $$! > \"$$WAITER_PID\"; wait"
 
 test "a waiter whose caller was killed stops holding the run" {
     provide { sandbox.OnMachine } {
@@ -186,7 +186,7 @@ test "a waiter whose shell outlives its killed caller stops holding the run" {
 }
 
 /// Has a shell run `script`, which starts a `brigade wait` for a run, and kills that shell.
-fn check_waiter_stops_once_killed(
+pub fn check_waiter_stops_once_killed(
     box: sandbox.Sandbox, script: str,
 ) needs { sandbox.Machine } fails { std.sys.IoError } {
     let run = detached(box, ["neon", "job"], [("FAKE_SLEEP", sandbox.LONG_SLEEP)])?
@@ -243,7 +243,7 @@ test "a run whose worker died has what it left running stopped" {
 /// Waits until brigade can find `pid`, which the run's harness started, without its parent: at once where the
 /// run has a minder, which is given whatever loses its parent, and otherwise when the worker has saved it in its
 /// tree.
-fn await_findable(box: sandbox.Sandbox, run: str, pid: i32) needs {
+pub fn await_findable(box: sandbox.Sandbox, run: str, pid: i32) needs {
     std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process
 } fails { std.sys.IoError } {
     if box.minder(run)? is .Some(_) {
@@ -275,7 +275,7 @@ test "a harness that is killed has what it started stopped" {
 
 /// A run of astra whose harness has started a process whose own parent is gone, in a session of its own, which
 /// only a run with a minder keeps track of, and that harness.
-fn with_an_orphan(box: sandbox.Sandbox) -> Option<(str, i32)> needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn with_an_orphan(box: sandbox.Sandbox) -> Option<(str, i32)> needs { sandbox.Machine } fails { std.sys.IoError } {
     box.stand_in("codex", "($START_AWAY)\necho $$$$ > \"$$HOME/harness\"\nexec sleep 300\n")?
     let run = detached(box, ["astra", "job"], [])?
     let harness = sandbox.await_pid("${box.root}/harness")

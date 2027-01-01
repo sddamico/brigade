@@ -7,10 +7,10 @@ test "a wait longer than a tool call may take is cut to the limit" {
 }
 
 /// A call as a host sends it.
-fn call_of(text: str) -> wire.Node { wire.parse_json(text) catch { _ => assert false } }
+pub fn call_of(text: str) -> wire.Node { wire.parse_json(text) catch { _ => assert false } }
 
 /// The tool's arguments with every one of them given.
-fn every_argument(tool: Tool) -> wire.Node {
+pub fn every_argument(tool: Tool) -> wire.Node {
     call_of(match tool {
         .Agents | .Capacity => r#"{"refresh":true}"#
         .ClearLimits => r#"{"account":"codex"}"#
@@ -23,7 +23,7 @@ fn every_argument(tool: Tool) -> wire.Node {
 }
 
 /// Why the tool refuses the call, or None when it takes it.
-fn refusal_of(tool: Tool, given: wire.Node) -> Option<str> {
+pub fn refusal_of(tool: Tool, given: wire.Node) -> Option<str> {
     match try read_call(tool, given, CODEX) {
         .Ok(_) => .None
         .Err(ToolError { error }) => {
@@ -34,7 +34,7 @@ fn refusal_of(tool: Tool, given: wire.Node) -> Option<str> {
 }
 
 /// `given` with only the arguments `keep` says.
-fn with_only(given: wire.Node, keep: str -> bool) -> wire.Node {
+pub fn with_only(given: wire.Node, keep: str -> bool) -> wire.Node {
     let kept: Vec<(str, wire.Node)> = []
     for name in given.keys() {
         if keep(name) { if given.get(name) is .Some(value) { kept.push((name.clone(), value.to_owned())) } }

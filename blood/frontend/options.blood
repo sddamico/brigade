@@ -46,6 +46,6 @@ pub fn run_status_named(name: str) -> domain.RunStatus fails { NotOneOf } {
 }
 
 /// In the words `wire` has for a name that isn't one of a fixed set.
-fn not_one_of(name: str, names: Vec<str>) -> NotOneOf {
+pub fn not_one_of(name: str, names: Vec<str>) -> NotOneOf {
     NotOneOf { why: "unknown variant `$name`, expected ${wire.one_of(names)}" }
 }

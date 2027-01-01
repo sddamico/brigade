@@ -24,7 +24,7 @@ pub trait Kinded {
 pub enum RunOption { Account, Fallback, Model, NoFallback, Resume, Worktree, Write }
 
 /// The `run` tool's name for it. The command line's is the same in kebab case.
-fn RunOption.name(o: RunOption) -> str {
+pub fn RunOption.name(o: RunOption) -> str {
     match o {
         .Account => "account"
         .Fallback => "fallback"
@@ -36,7 +36,7 @@ fn RunOption.name(o: RunOption) -> str {
     }
 }
 
-fn RunOption.flag(o: RunOption) -> str { "--${o.name().replace("_", "-")}" }
+pub fn RunOption.flag(o: RunOption) -> str { "--${o.name().replace("_", "-")}" }
 
 /// The option as `reader` passes it.
 pub fn RunOption.named_for(o: RunOption, reader: Reader) -> str {

@@ -2,17 +2,17 @@
 // only for its syntax tree.
 namespace wire
 
-const BYTE_ORDER_MARK: str = "\u{feff}"
+pub const BYTE_ORDER_MARK: str = "\u{feff}"
 
 /// `text` without the byte order mark some editors begin a file with. Every place is counted from there.
-fn unmarked(text: str) -> view str {
+pub fn unmarked(text: str) -> view str {
     text[if text.starts_with(BYTE_ORDER_MARK) { BYTE_ORDER_MARK.len() } else { 0 }..text.len()]
 }
 
 /// What `text` holds.
 pub fn parse_toml(text: str) -> Node fails { Unreadable } { parse_unmarked(unmarked(text))? }
 
-fn parse_unmarked(text: str) -> Node fails { Unreadable } {
+pub fn parse_unmarked(text: str) -> Node fails { Unreadable } {
     let tree = toml.parse_cst_bytes_with(text, .V1_1) catch {
         error => fail syntax_error(text, error).in_unmarked_toml(text)
     }
@@ -33,21 +33,21 @@ fn parse_unmarked(text: str) -> Node fails { Unreadable } {
     Node { value: .Table { entries: root }, marks: Marks.all(Span.point(0)) }
 }
 
-struct Key {
-    name: str,
-    at: Span,
+pub struct Key {
+    pub name: str,
+    pub at: Span,
 }
 
-fn keys(segments: Vec<toml.KeySegment>) -> Vec<Key> {
+pub fn keys(segments: Vec<toml.KeySegment>) -> Vec<Key> {
     let keys: Vec<Key> = []
     for segment in segments { keys.push(Key { name: segment.name.clone(), at: span(segment.span) }) }
     keys
 }
 
-fn span(at: toml.Span) -> Span { Span { start: at.start, end: at.end } }
+pub fn span(at: toml.Span) -> Span { Span { start: at.start, end: at.end } }
 
 /// A header's line without the space around it or what follows it.
-fn trimmed(text: str, line: toml.Span, comment: Option<toml.Span>) -> Span {
+pub fn trimmed(text: str, line: toml.Span, comment: Option<toml.Span>) -> Span {
     let start = line.start
     let end = if comment is .Some(after) { after.start } else { line.end }
     while start < end && is_space(text.byte(start)) { start += 1 }
@@ -55,11 +55,11 @@ fn trimmed(text: str, line: toml.Span, comment: Option<toml.Span>) -> Span {
     Span { start, end }
 }
 
-fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
+pub fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\r' || b == '\n' }
 
 /// Puts `node` where `path` leads to from `table`, making the tables on the way. With `another`
 /// it's one more of the list there. The package has checked that nothing is in the way.
-fn set(mut table: Vec<Entry>, path: Vec<Key>, node: Node, another: bool) {
+pub fn set(mut table: Vec<Entry>, path: Vec<Key>, node: Node, another: bool) {
     let key = path[0].clone()
     let found = table.find_index({ entry => entry.key == key.name })
     let there: Option<Node> = if found is .Some(i) { .Some(table[i].node.clone()) } else { .None }
@@ -95,7 +95,7 @@ fn set(mut table: Vec<Entry>, path: Vec<Key>, node: Node, another: bool) {
 }
 
 /// The entries of a table, or of the last of a list of them, which is the one a header adds to.
-fn opened(node: Node) -> Vec<Entry> {
+pub fn opened(node: Node) -> Vec<Entry> {
     match node.value {
         .Table { entries } => entries.clone()
         .List { items } if items.len() > 0 => opened(items[items.len() - 1])
@@ -104,7 +104,7 @@ fn opened(node: Node) -> Vec<Entry> {
 }
 
 /// `node` with `entries` for those `opened` gave.
-fn closed(node: Node, entries: Vec<Entry>) -> Node {
+pub fn closed(node: Node, entries: Vec<Entry>) -> Node {
     if node.value is .List { items } {
         let kept = items.clone()
         let last = kept.len() - 1
@@ -115,7 +115,7 @@ fn closed(node: Node, entries: Vec<Entry>) -> Node {
     Node { value: .Table { entries: entries.clone() }, marks: node.marks }
 }
 
-fn value_of(text: str, written: toml.CstValue, at: toml.Span) -> Node {
+pub fn value_of(text: str, written: toml.CstValue, at: toml.Span) -> Node {
     let marks = Marks.all(span(at))
     let value = match written {
         .Scalar { span: scalar } => {
@@ -137,10 +137,10 @@ fn value_of(text: str, written: toml.CstValue, at: toml.Span) -> Node {
 }
 
 /// serde takes a date for a table with this key, so brigade refuses one in the words for that.
-const DATE_KEY: str = "$$__toml_private_datetime"
+pub const DATE_KEY: str = "$$__toml_private_datetime"
 
 /// The value `source` writes. The package reads one only as part of a document.
-fn scalar_value(source: str, marks: Marks) -> Value {
+pub fn scalar_value(source: str, marks: Marks) -> Value {
     let read = (try toml.parse("value = $source")).ok()
     let .Some(document) = read else { return .Null }
     match document.get("value") {

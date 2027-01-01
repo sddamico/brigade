@@ -5,14 +5,14 @@ namespace backend
 
 /// How often a waiting run looks for a slot on its account. Each look takes the account's lock and
 /// reads every run, so it's slower than the lease checks.
-const SLOT_POLL_SECS: u64 = 2
+pub const SLOT_POLL_SECS: u64 = 2
 
 /// How long a waiting run leaves an account's quotas alone after it couldn't read them, or couldn't
 /// record what it read.
-const REREAD_SECS: u64 = 10 * 60
+pub const REREAD_SECS: u64 = 10 * 60
 
 /// How a run's search for a slot came out.
-enum Slot {
+pub enum Slot {
     /// The run took a slot; its record names the route it's on.
     Taken,
     /// Every route is limited or turned off and the run won't wait: the limited route the run ends on,
@@ -22,18 +22,18 @@ enum Slot {
 }
 
 /// What one look at the routes leaves the next with nothing to read again of.
-struct Seen {
-    roster: RosterSeen,
-    ended: EndedRuns,
+pub struct Seen {
+    pub roster: RosterSeen,
+    pub ended: EndedRuns,
 }
 
-fn Seen.nothing() -> Seen { Seen { roster: RosterSeen.nothing(), ended: EndedRuns.none_yet() } }
+pub fn Seen.nothing() -> Seen { Seen { roster: RosterSeen.nothing(), ended: EndedRuns.none_yet() } }
 
 /// What the roster has turned off of each of the run's routes. A run keeps the routes it was planned
 /// with, so one the user turns off while the run waits stops being one it can take; a route that only
 /// changed is still taken as planned. A roster that doesn't load, as while the user is editing it,
 /// turns nothing off.
-fn turned_off(
+pub fn turned_off(
     settings: Settings, mut seen: RosterSeen, routes: Vec<domain.RunRoute>,
 ) -> Vec<Option<domain.TurnOff>> needs { std.sys.Fs } {
     match try seen.load(settings) {
@@ -44,7 +44,7 @@ fn turned_off(
 
 /// What a waiting run waits on now, by the rule its worker looks by; None when its worker's next look
 /// takes a free route, or ends the run because every route is limited and it won't wait them out.
-fn waiting_for(
+pub fn waiting_for(
     settings: Settings, mut seen: Seen, run: domain.Run,
 ) -> Option<port.Hold> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
     let .Some(holding) = holding_now(settings, mut seen, run)? else { return .None }
@@ -57,14 +57,14 @@ fn waiting_for(
 
 /// What a run that hasn't taken a slot yet will wait on: None when a route is free, and also when
 /// every route is limited and the run won't wait them out, since its worker then ends it as limited.
-fn will_wait_for(
+pub fn will_wait_for(
     settings: Settings, mut seen: Seen, run: domain.Run,
 ) -> Option<port.Hold> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
     let .Some(holding) = holding_now(settings, mut seen, run)? else { return .None }
     if holding.waits(run.wait) { .Some(hold_of(run, holding)) } else { .None }
 }
 
-fn holding_now(
+pub fn holding_now(
     settings: Settings, mut seen: Seen, run: domain.Run,
 ) -> Option<domain.Holding> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
     let off = turned_off(settings, mut seen.roster, run.routes)
@@ -79,7 +79,7 @@ fn holding_now(
     }
 }
 
-fn hold_of(run: domain.Run, holding: domain.Holding) -> port.Hold {
+pub fn hold_of(run: domain.Run, holding: domain.Holding) -> port.Hold {
     let on = holding.waits_on()
     port.Hold { route: run.routes[on.route].clone(), model: run.model_on(on.route), held: on.held.clone() }
 }
@@ -87,7 +87,7 @@ fn hold_of(run: domain.Run, holding: domain.Holding) -> port.Hold {
 /// Takes a slot on the first route that has capacity, looking at the run's routes afresh each time.
 /// Waits while a route is full, or when the run asked to wait out its limits. `hit` is the limit it hit
 /// on its route, if it's looking again, and `stopped` why the run is to stop looking, if it is.
-fn take_slot(
+pub fn take_slot(
     settings: Settings,
     mut run: domain.Run,
     hit: Option<domain.Cause>,
@@ -122,7 +122,7 @@ fn take_slot(
 
 /// How the run's search comes out when what holds its routes isn't something it waits for, and None
 /// while it waits.
-fn given_up(run: domain.Run, hit: Option<domain.Cause>, held: Vec<domain.Held>) -> Option<Slot> {
+pub fn given_up(run: domain.Run, hit: Option<domain.Cause>, held: Vec<domain.Held>) -> Option<Slot> {
     let holding = domain.Holding.of(held)
     if holding.waits(run.wait) { return .None }
     match holding {
@@ -146,7 +146,7 @@ fn given_up(run: domain.Run, hit: Option<domain.Cause>, held: Vec<domain.Held>) 
 /// quota behind it has reset, so a waiting run doesn't sit out the rest of a backoff. Whether an
 /// account has newer quotas for it, which may have freed a route. `failed` is when a read of an
 /// account's last came to nothing.
-fn reread_quotas(
+pub fn reread_quotas(
     settings: Settings, run: domain.Run, held: Vec<domain.Held>, mut failed: std.BTreeMap<domain.AccountName, u64>,
 ) -> bool needs { Machine, WorkerLog } {
     let is_newer = false
@@ -174,7 +174,7 @@ fn reread_quotas(
 }
 
 /// State that can't be read wants nothing here: it ends the run at its next look.
-fn wants_quotas(
+pub fn wants_quotas(
     settings: Settings, account: domain.AccountName, model: str,
 ) -> bool needs { std.sys.Clock, std.sys.Fs } {
     let .Some(state) = (try load_account(settings, account)).ok() else { return false }
@@ -182,7 +182,7 @@ fn wants_quotas(
 }
 
 /// Reads the account's quotas and records them. Whether both worked; the log says what didn't.
-fn record_quotas_now(
+pub fn record_quotas_now(
     settings: Settings, account: domain.AccountName,
 ) -> bool needs { Machine, WorkerLog } {
     WorkerLog.note("the quota behind the $account account's limit has reset: reading its usage")
@@ -200,7 +200,7 @@ fn record_quotas_now(
 
 /// The account's quotas as its harness gives them now. None when they can't be read, with why in the
 /// log, or when its harness reports none.
-fn read_quotas(
+pub fn read_quotas(
     settings: Settings, account: domain.AccountName, at: u64,
 ) -> Option<Vec<domain.Quota>> needs { Machine, WorkerLog } {
     let roster = load_roster(settings) catch {
@@ -219,14 +219,14 @@ fn read_quotas(
 }
 
 /// How long a run has waited since it started looking, and what held each route at its last look.
-struct WaitSoFar {
-    held: Vec<domain.Held>,
-    secs: u64,
+pub struct WaitSoFar {
+    pub held: Vec<domain.Held>,
+    pub secs: u64,
 }
 
 /// One look at the run's routes, taking a slot on the first that has capacity. `hit` is the limit the
 /// run hit on the route it's on, if it's looking again.
-fn look(
+pub fn look(
     settings: Settings,
     mut seen: Seen,
     mut run: domain.Run,
@@ -253,7 +253,7 @@ fn look(
 /// What a run that takes `routes[route]` waited for, given what held each route at its last look: what
 /// held that route, or a slot when the look stopped before it, as it does at the fallback's routes while
 /// an own route is full.
-fn waited_on(last: Vec<domain.Held>, route: u64) -> domain.WaitedOn {
+pub fn waited_on(last: Vec<domain.Held>, route: u64) -> domain.WaitedOn {
     if route >= last.len() { return .Slot }
     match last[route] {
         .Full | .TurnedOff(_) => .Slot
@@ -265,7 +265,7 @@ fn waited_on(last: Vec<domain.Held>, route: u64) -> domain.WaitedOn {
 }
 
 /// Why a run left a route held this way.
-fn why_left(held: domain.Held) -> domain.Why {
+pub fn why_left(held: domain.Held) -> domain.Why {
     match held {
         .Full => .Full
         .Limited(limit) => .Limited(limit.cause.clone())
@@ -275,7 +275,7 @@ fn why_left(held: domain.Held) -> domain.Why {
 
 /// What the run leaves behind if it moves on: the route it's on, if it hit a limit there, and then each
 /// route it looked at, in order.
-fn left_behind(run: domain.Run, hit: Option<domain.Cause>, looked: Vec<domain.Held>) -> Vec<domain.LeftBehind> {
+pub fn left_behind(run: domain.Run, hit: Option<domain.Cause>, looked: Vec<domain.Held>) -> Vec<domain.LeftBehind> {
     let left: Vec<domain.LeftBehind> = []
     if hit is .Some(cause) { left.push(left_on_hitting(run, cause)) }
     for route in 0..looked.len() { left.push(domain.LeftBehind.of(run.routes[route], why_left(looked[route]))) }
@@ -283,12 +283,12 @@ fn left_behind(run: domain.Run, hit: Option<domain.Cause>, looked: Vec<domain.He
 }
 
 /// The route the run is on, left over the limit it hit there.
-fn left_on_hitting(run: domain.Run, cause: domain.Cause) -> domain.LeftBehind {
+pub fn left_on_hitting(run: domain.Run, cause: domain.Cause) -> domain.LeftBehind {
     domain.LeftBehind.of(run.route(), .Limited(cause.clone()))
 }
 
 /// `routes[route]`'s availability to the run, given its account's state.
-fn availability(
+pub fn availability(
     settings: Settings, mut ended: EndedRuns, run: domain.Run, route: u64, state: domain.AccountState, at: u64,
 ) -> domain.Availability needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } {
     let on = run.routes[route].clone()
@@ -306,7 +306,7 @@ fn availability(
 /// can't both take the last slot. None when nothing does: the run becomes the probe of any backoff on
 /// the route that ran out, and `taking` moves it to the route and takes the slot, still in that update,
 /// so a run counting the account's runs next sees this one on it.
-fn claim(
+pub fn claim(
     settings: Settings, mut ended: EndedRuns, run: domain.Run, route: u64, taking: () -> Result<(), FileFault>,
 ) -> Option<domain.Held> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.RunError } {
     let at = now()

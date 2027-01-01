@@ -51,12 +51,12 @@ pub fn write_event(event: domain.Event) -> str {
     record.node().compact()
 }
 
-fn stamp_of(node: wire.Node) -> Stamp fails { wire.Misfit } {
+pub fn stamp_of(node: wire.Node) -> Stamp fails { wire.Misfit } {
     node.fields("struct Stamp", ["id", "at"])?
     Stamp { id: node.need("id", wire.read_u64)?, at: node.need("at", wire.read_u64)? }
 }
 
-fn event_of(node: wire.Node) -> domain.Event fails { wire.Misfit } {
+pub fn event_of(node: wire.Node) -> domain.Event fails { wire.Misfit } {
     node.fields("struct Event", ["id", "at", "name", "data"])?
     let stamp = stamp_of(node)?
     let name = node.need("name", read_event_name)?
@@ -64,13 +64,13 @@ fn event_of(node: wire.Node) -> domain.Event fails { wire.Misfit } {
     domain.Event { id: stamp.id, at: stamp.at, kind }
 }
 
-fn read_event_name(node: wire.Node) -> domain.EventName fails { wire.Misfit } {
+pub fn read_event_name(node: wire.Node) -> domain.EventName fails { wire.Misfit } {
     let names: Vec<str> = []
     for event in domain.EVENT_NAMES { names.push(event.name()) }
     node.named(names, domain.EventName.parse)?
 }
 
-fn read_event_data(name: domain.EventName, data: wire.Node) -> domain.EventKind fails { wire.Misfit } {
+pub fn read_event_data(name: domain.EventName, data: wire.Node) -> domain.EventKind fails { wire.Misfit } {
     match name {
         .RunFinished => .RunFinished {
             run: data.need("run", read_run_id)?

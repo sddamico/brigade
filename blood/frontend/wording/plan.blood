@@ -95,7 +95,7 @@ impl Kinded for domain.Refusal {
 }
 
 /// "effort low, high in Claude Code", with each route's account where there are several.
-fn efforts_taken(routes: Vec<domain.RouteEfforts>) -> str {
+pub fn efforts_taken(routes: Vec<domain.RouteEfforts>) -> str {
     let taken: Vec<str> = []
     for route in routes {
         let on = if routes.len() == 1 { "" } else { " on the ${route.account} account" }
@@ -105,7 +105,7 @@ fn efforts_taken(routes: Vec<domain.RouteEfforts>) -> str {
 }
 
 /// The variable, in whose environment, and how the run can go ahead without the route that needs it.
-fn without_route(unset: domain.UnsetRoute, reader: Reader) -> str {
+pub fn without_route(unset: domain.UnsetRoute, reader: Reader) -> str {
     let needs = unset.var.message(reader)
     match unset.role {
         .First => needs
@@ -122,7 +122,7 @@ fn without_route(unset: domain.UnsetRoute, reader: Reader) -> str {
 }
 
 /// "claude, codex and agy".
-fn and_list(accounts: Vec<domain.AccountName>) -> str { domain.listing(accounts.map({ name => "$name" }), "and") }
+pub fn and_list(accounts: Vec<domain.AccountName>) -> str { domain.listing(accounts.map({ name => "$name" }), "and") }
 
 impl Kinded for port.CantBranch {
     fn kind(x: port.CantBranch) -> str {

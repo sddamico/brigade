@@ -2,9 +2,9 @@
 namespace frontend
 
 /// Every tool, as `tools/list` gives them.
-fn tool_list() -> wire.Node { wire.Node.list(TOOLS.to_vec(), Tool.schema) }
+pub fn tool_list() -> wire.Node { wire.Node.list(TOOLS.to_vec(), Tool.schema) }
 
-fn Tool.schema(tool: Tool) -> wire.Node {
+pub fn Tool.schema(tool: Tool) -> wire.Node {
     let schema = wire.Node.table([
         ("name", wire.Node.text(tool.name()))
         ("title", wire.Node.text(tool.title()))
@@ -26,7 +26,7 @@ fn Tool.schema(tool: Tool) -> wire.Node {
     }
 }
 
-fn Tool.title(tool: Tool) -> str {
+pub fn Tool.title(tool: Tool) -> str {
     match tool {
         .Agents => "Agents"
         .Capacity => "Capacity"
@@ -39,7 +39,7 @@ fn Tool.title(tool: Tool) -> str {
     }
 }
 
-fn Tool.description(tool: Tool) -> str {
+pub fn Tool.description(tool: Tool) -> str {
     match tool {
         .Agents => "Every brigade agent, in `agents`: its `description` (what it is), what it's best for, its benchmark (an intelligence score, and the cost and minutes of one benchmark task), and its routes, each with the `product` it runs in there and its `state` (${in_a_sentence(route_states())}) and the quotas covering it. An agent's `free` is true when a run would start now: one of its routes is free, or they are all limited and one of its fallback's is free, and none of them, or of its fallback's, is unset_var. ${companions_listed()} Start here to pick an agent for a task."
         .Capacity => "Every account, in `accounts`: its `state` (${in_a_sentence(account_states())}), its agents and what holds each back (a limit, or unset_var with the `var` it needs), runs going against its max_runs, its quotas, and in `other_limits` the limits on models no route uses, each with its `state` (${domain.listing(limit_states(), "or")}) and `limit`: `model`, `since`, `message` or `quota`, and `until`, `retry_at` or `probe`. ${companions_listed()}"
@@ -53,7 +53,7 @@ fn Tool.description(tool: Tool) -> str {
 }
 
 /// What the tool takes.
-fn Tool.input(tool: Tool) -> wire.Node {
+pub fn Tool.input(tool: Tool) -> wire.Node {
     let run = described("string", "The run's id, as `run` or `runs` gave it")
     let timeout = described("integer", "Seconds to wait, at most $LONGEST_WAIT_SECS (the default)")
         .with("minimum", wire.Node.whole(0))
@@ -84,7 +84,7 @@ fn Tool.input(tool: Tool) -> wire.Node {
     }
 }
 
-fn run_input() -> wire.Node {
+pub fn run_input() -> wire.Node {
     object_schema([
         ("agent", described("string", "An agent's name, from `agents`"))
         ("task", described("string", "The whole task, as the agent should read it"))
@@ -125,13 +125,13 @@ fn run_input() -> wire.Node {
 }
 
 /// Every state a run can be in and what it means.
-fn statuses_described() -> str {
+pub fn statuses_described() -> str {
     let each = domain.RUN_STATUSES.to_vec().map({ status => "`${status.name()}`: ${status.described()}." })
     std.text.join(each, " ")
 }
 
 /// Output states for a parenthetical list: `` `a`: ...; `b`: ...; or `c`: ... ``.
-fn in_a_sentence(states: Vec<Described>) -> str {
+pub fn in_a_sentence(states: Vec<Described>) -> str {
     let last = states.len() - 1
     let out = ""
     for i in 0..states.len() {
@@ -142,7 +142,7 @@ fn in_a_sentence(states: Vec<Described>) -> str {
 }
 
 /// Sentences for a report's companion fields: `` `a` lists .... `b` lists .... ``.
-fn companions_listed() -> str {
+pub fn companions_listed() -> str {
     let each = report_companions().map({ field => "`${field.name}` lists ${field.described}." })
     std.text.join(each, " ")
 }

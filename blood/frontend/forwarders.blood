@@ -28,7 +28,7 @@ pub struct HostFacts {
 
 /// How a host runs its own family on its ordinary subagents.
 @derive(std.Eq)
-enum Native {
+pub enum Native {
     /// Its subagents pick a model, so they run the whole family, as this says.
     AnyModel(str),
     /// Its subagents pick from the models the session is offered, or run on the session's own, as
@@ -39,7 +39,7 @@ enum Native {
 
 /// How a host reads its subagent definitions.
 @derive(std.Eq)
-enum Format {
+pub enum Format {
     /// Markdown with YAML frontmatter.
     Markdown(Frontmatter),
     /// A TOML agent role, with Codex's keys, which runs the forwarder at `effort`.
@@ -48,22 +48,22 @@ enum Format {
 
 /// What a host's frontmatter holds beyond the forwarder's name, description and model.
 @derive(std.Eq)
-struct Frontmatter {
-    tools: ToolList,
+pub struct Frontmatter {
+    pub tools: ToolList,
     /// Further keys, in order, with their values as written.
-    settings: Vec<(str, str)>,
+    pub settings: Vec<(str, str)>,
 }
 
 /// How a host's frontmatter lists the tools a forwarder may use.
 @derive(Copy, std.Eq)
-enum ToolList {
+pub enum ToolList {
     /// A comma-separated string, as Claude Code reads it.
     Commas,
     /// A YAML list, as agy reads it.
     Yaml,
 }
 
-fn Format.extension(f: Format) -> str {
+pub fn Format.extension(f: Format) -> str {
     match f {
         .Markdown(_) => "md"
         .Toml => "toml"
@@ -121,7 +121,7 @@ pub fn host_facts(host: domain.BuiltIn) -> HostFacts {
 }
 
 /// The shell tool forwarders in `host` start runs with.
-fn shell_tool(host: domain.Host) -> str {
+pub fn shell_tool(host: domain.Host) -> str {
     match host {
         .BuiltIn(built_in) => host_facts(built_in).shell_tool
         .Custom { spec, .. } => spec.shell_tool.clone()
@@ -137,7 +137,7 @@ pub fn Listed.name(listed: Listed) -> str { "${listed.agent.name}" }
 
 pub fn Listed.family_route(listed: Listed) -> domain.Route { listed.agent.routes.first.clone() }
 
-fn Listed.forwarded_in(listed: Listed, host: domain.Host) -> bool { listed.agent.forwarded_in(host) }
+pub fn Listed.forwarded_in(listed: Listed, host: domain.Host) -> bool { listed.agent.forwarded_in(host) }
 
 /// The products a run may land in, in route order.
 pub fn Listed.products(listed: Listed) -> str {
@@ -146,7 +146,7 @@ pub fn Listed.products(listed: Listed) -> str {
 }
 
 /// Every effort a route takes, since a run that asks for one goes to the routes that take it.
-fn Listed.efforts(listed: Listed) -> Vec<domain.Effort> {
+pub fn Listed.efforts(listed: Listed) -> Vec<domain.Effort> {
     let efforts: Vec<domain.Effort> = []
     for route in listed.agent.routes.all() {
         for effort in route.efforts {
@@ -217,7 +217,7 @@ pub fn installed_forwarders(roster: domain.Roster, built_in_roster: domain.Roste
     }
 }
 
-fn custom_file(spec: domain.HostSpec, name: str, description: str, instructions: str) -> port.InstalledFile {
+pub fn custom_file(spec: domain.HostSpec, name: str, description: str, instructions: str) -> port.InstalledFile {
     port.InstalledFile {
         file: domain.fill(spec.file, [("name", name.clone())])
         contents: domain.fill(spec.template, [
@@ -231,11 +231,11 @@ fn custom_file(spec: domain.HostSpec, name: str, description: str, instructions:
 
 pub fn file_name(host: domain.BuiltIn, name: str) -> str { "$name.${host_facts(host).format.extension()}" }
 
-fn asks_for(name: str) -> str {
+pub fn asks_for(name: str) -> str {
     "Use when the user asks for $name by name: \"spin up $name\", \"ask $name\", \"have $name review this\", \"a team of $name subagents\"."
 }
 
-fn forwarder_description(agent: Listed, host: domain.Host) -> str {
+pub fn forwarder_description(agent: Listed, host: domain.Host) -> str {
     let best_for = match agent.agent.best_for {
         .Some(b) => " (best for $b)"
         .None => ""
@@ -249,7 +249,7 @@ fn forwarder_description(agent: Listed, host: domain.Host) -> str {
     ], "")
 }
 
-fn worktree_hint(host: domain.Host) -> str {
+pub fn worktree_hint(host: domain.Host) -> str {
     match host {
         .BuiltIn(built_in) => host_facts(built_in).worktree_hint
         .Custom => r#" For its own worktree, write "use your own worktree" in the prompt."#
@@ -259,7 +259,7 @@ fn worktree_hint(host: domain.Host) -> str {
 /// The host's own family, when its ordinary subagents run all of it, and how. brigade doesn't know
 /// whether a custom host's subagents can pick a model, so its forwarders cover its own family too, as
 /// agy's do (neon from a session that isn't offered its model).
-fn native_family(host: domain.Host, agents: Vec<Listed>) -> Option<(domain.BuiltIn, Vec<str>, str)> {
+pub fn native_family(host: domain.Host, agents: Vec<Listed>) -> Option<(domain.BuiltIn, Vec<str>, str)> {
     let .BuiltIn(built_in) = host else { return .None }
     let .AnyModel(how) = host_facts(built_in).native else { return .None }
     .Some((built_in, names(own_family(host, agents)), how))
@@ -407,7 +407,7 @@ pub fn forwarder_body(agent: Option<Listed>, host: domain.Host, agents: Vec<List
 
 /// JSON strings are valid YAML double-quoted scalars, which keeps colons and quotes in descriptions
 /// from breaking the frontmatter.
-fn yaml_str(value: str) -> str { wire.Node.text(value).compact() }
+pub fn yaml_str(value: str) -> str { wire.Node.text(value).compact() }
 
 pub fn agent_forwarder(
     host: domain.BuiltIn, agent: Listed, agents: Vec<Listed>, marker: Option<str>,
@@ -458,16 +458,16 @@ pub fn forwarder_file(
     }
 }
 
-struct CodexRole {
-    name: str,
-    description: str,
-    model: str,
-    model_reasoning_effort: str,
-    developer_instructions: str,
+pub struct CodexRole {
+    pub name: str,
+    pub description: str,
+    pub model: str,
+    pub model_reasoning_effort: str,
+    pub developer_instructions: str,
 }
 
 /// Codex's agent role as `toml::to_string` writes its five string keys.
-fn CodexRole.to_toml(role: CodexRole) -> str {
+pub fn CodexRole.to_toml(role: CodexRole) -> str {
     std.text.join([
         "name = ${toml_string(role.name)}\n"
         "description = ${toml_string(role.description)}\n"
@@ -478,10 +478,10 @@ fn CodexRole.to_toml(role: CodexRole) -> str {
 }
 
 @derive(Copy, std.Eq)
-enum TomlStringKind { Basic, Literal, MlBasic, MlLiteral }
+pub enum TomlStringKind { Basic, Literal, MlBasic, MlLiteral }
 
 /// `value` as Rust's `toml` crate formats a string value (`TomlStringBuilder::as_default`).
-fn toml_string(value: str) -> str {
+pub fn toml_string(value: str) -> str {
     let subset = true
     let max_single: u64 = 0
     let seq_single: u64 = 0
@@ -541,20 +541,20 @@ fn toml_string(value: str) -> str {
     }
 }
 
-fn is_toml_subset_byte(b: u8) -> bool {
+pub fn is_toml_subset_byte(b: u8) -> bool {
     (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
         b == '-' || b == '_' || b == '.' || b == '/' || b == ' ' || b == ':'
 }
 
-const UPPER_HEX: str = "0123456789ABCDEF"
+pub const UPPER_HEX: str = "0123456789ABCDEF"
 
-fn hex_escape(b: u8) -> str {
+pub fn hex_escape(b: u8) -> str {
     let hi = (b / 16).to_u64()
     let lo = (b % 16).to_u64()
     "\\u00${UPPER_HEX[hi..hi + 1]}${UPPER_HEX[lo..lo + 1]}"
 }
 
-fn escape_toml_basic(value: str, multiline: bool) -> str {
+pub fn escape_toml_basic(value: str, multiline: bool) -> str {
     let max_quotes: u64 = if multiline { 2 } else { 0 }
     let out = std.bytes.Bytes.new()
     let seq_quotes: u64 = 0

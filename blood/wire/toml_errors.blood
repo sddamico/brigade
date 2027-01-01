@@ -5,7 +5,7 @@ namespace wire
 /// The sentence for a mistake in `text`, over several lines.
 pub fn Misfit.in_toml(misfit: Misfit, text: str) -> Unreadable { misfit.in_unmarked_toml(unmarked(text)) }
 
-fn Misfit.in_unmarked_toml(misfit: Misfit, text: str) -> Unreadable {
+pub fn Misfit.in_unmarked_toml(misfit: Misfit, text: str) -> Unreadable {
     let at = misfit.at.start
     let line: u64 = 1
     let line_start: u64 = 0
@@ -30,20 +30,20 @@ fn Misfit.in_unmarked_toml(misfit: Misfit, text: str) -> Unreadable {
 
 /// How many characters there are from `start` to `end`, or bytes when it's no ASCII character that is at
 /// `end`, as the Rust crate counts them.
-fn columns(text: str, start: u64, end: u64) -> u64 {
+pub fn columns(text: str, start: u64, end: u64) -> u64 {
     if end < text.len() && text.byte(end) >= 0x80 { return end - start }
     let count: u64 = 0
     for i in start..end { if i >= text.len() || text.byte(i) & 0xC0 != 0x80 { count += 1 } }
     count
 }
 
-const QUOTE_IT: str = "string values must be quoted, expected literal string"
-const END_OF_LINE: str = "unexpected key or value, expected newline, `#`"
-const EMPTY_KEY: str = "unquoted keys cannot be empty, expected letters, numbers, `-`, `_`"
+pub const QUOTE_IT: str = "string values must be quoted, expected literal string"
+pub const END_OF_LINE: str = "unexpected key or value, expected newline, `#`"
+pub const EMPTY_KEY: str = "unquoted keys cannot be empty, expected letters, numbers, `-`, `_`"
 
 /// The package's `error` in the words of the Rust `toml` crate, and where that points, since that's
 /// what brigade has always said about a roster. The rarer mistakes keep the package's own words.
-fn syntax_error(text: str, error: toml.Error) -> Misfit {
+pub fn syntax_error(text: str, error: toml.Error) -> Misfit {
     let at = error.offset
     let around = Around.at(text, at)
     let in_list = around.is_in('[')
@@ -99,18 +99,18 @@ fn syntax_error(text: str, error: toml.Error) -> Misfit {
     }
 }
 
-fn says(problem: str, at: u64) -> Misfit { Misfit { problem: problem.clone(), at: Span.point(at) } }
+pub fn says(problem: str, at: u64) -> Misfit { Misfit { problem: problem.clone(), at: Span.point(at) } }
 
 /// What a place in the text is inside of.
-struct Around {
+pub struct Around {
     /// The brackets that are open there, outermost first.
-    open: Vec<u8>,
+    pub open: Vec<u8>,
     /// The quotes of the string that is open there, empty for none, and where they are.
-    quotes: str,
-    quoted_from: u64,
+    pub quotes: str,
+    pub quoted_from: u64,
 }
 
-fn Around.at(text: str, at: u64) -> Around {
+pub fn Around.at(text: str, at: u64) -> Around {
     let around = Around { open: [], quotes: "", quoted_from: 0 }
     let i: u64 = 0
     let line_is_blank = true
@@ -149,13 +149,13 @@ fn Around.at(text: str, at: u64) -> Around {
 }
 
 /// Whether `bracket` is the innermost that's open.
-fn Around.is_in(around: Around, bracket: u8) -> bool {
+pub fn Around.is_in(around: Around, bracket: u8) -> bool {
     let open = around.open.len()
     open > 0 && around.open[open - 1] == bracket
 }
 
 /// A header that doesn't end where its `]` should be.
-fn bad_header(text: str, at: u64) -> Misfit {
+pub fn bad_header(text: str, at: u64) -> Misfit {
     if is_bare(text, at) && !is_space(text.byte(at - 1)) { return Misfit { problem: INVALID_KEY, at: character(text, at) } }
     let start = line_start(text, at)
     while start < at && is_space(text.byte(start)) { start += 1 }
@@ -165,9 +165,9 @@ fn bad_header(text: str, at: u64) -> Misfit {
     says(if of_list { "unclosed array table, expected `]]`" } else { "unclosed table, expected `]`" }, end)
 }
 
-const INVALID_KEY: str = "invalid unquoted key, expected letters, numbers, `-`, `_`"
+pub const INVALID_KEY: str = "invalid unquoted key, expected letters, numbers, `-`, `_`"
 
-fn bad_string(text: str, at: u64, around: Around) -> Misfit {
+pub fn bad_string(text: str, at: u64, around: Around) -> Misfit {
     if at == text.len() && !around.open.is_empty() { return says("unclosed array, expected `]`", at) }
     let is_key = around.open.is_empty() && text[line_start(text, around.quoted_from)..around.quoted_from].trim().is_empty()
     if is_key { return says("key with no value, expected `=`", at) }
@@ -183,7 +183,7 @@ fn bad_string(text: str, at: u64, around: Around) -> Misfit {
 }
 
 /// A key that isn't followed by its `=`.
-fn bad_key(text: str, at: u64, in_table: bool) -> Misfit {
+pub fn bad_key(text: str, at: u64, in_table: bool) -> Misfit {
     // What's left of a word that a key can't have in it.
     let end = at
     if is_bare(text, at) && !is_space(text.byte(at - 1)) {
@@ -197,7 +197,7 @@ fn bad_key(text: str, at: u64, in_table: bool) -> Misfit {
     )
 }
 
-fn bad_key_start(text: str, at: u64, around: Around, in_table: bool) -> Misfit {
+pub fn bad_key_start(text: str, at: u64, around: Around, in_table: bool) -> Misfit {
     let first = if at < text.len() { text.byte(at) } else { '\n' }
     let in_header = text[line_start(text, at)..at].trim().starts_with("[") && around.open.is_empty()
     match first {
@@ -219,7 +219,7 @@ fn bad_key_start(text: str, at: u64, around: Around, in_table: bool) -> Misfit {
     }
 }
 
-fn bad_value(text: str, at: u64, in_list: bool) -> Misfit {
+pub fn bad_value(text: str, at: u64, in_list: bool) -> Misfit {
     if is_line_end(text, at) || text.byte(at) == '#' { return says(QUOTE_IT, at) }
     match text.byte(at) {
         ',' => says(if in_list { "extra comma in array, expected value" } else { END_OF_LINE }, at)
@@ -238,7 +238,7 @@ fn bad_value(text: str, at: u64, in_list: bool) -> Misfit {
 }
 
 /// The unquoted value from `start`, which nothing can read past `at`.
-fn bad_scalar(text: str, start: u64, at: u64) -> Misfit {
+pub fn bad_scalar(text: str, start: u64, at: u64) -> Misfit {
     let whole = Span { start, end: scalar_end(text, start) }
     let scalar = text[whole.start..whole.end]
     let first = if scalar.is_empty() { ' ' } else { scalar.byte(0) }
@@ -267,7 +267,7 @@ fn bad_scalar(text: str, start: u64, at: u64) -> Misfit {
 }
 
 /// Where the unquoted value that `at` is in or after starts, or `at` when what's before it isn't one.
-fn scalar_start(text: str, at: u64) -> u64 {
+pub fn scalar_start(text: str, at: u64) -> u64 {
     let start = at
     let floor = line_start(text, at)
     while start > floor && !is_among(text.byte(start - 1), "=,[]{}\"'") { start -= 1 }
@@ -276,7 +276,7 @@ fn scalar_start(text: str, at: u64) -> u64 {
 }
 
 /// Where the unquoted value from `start` ends: at what can't be in one, less the space before it.
-fn scalar_end(text: str, start: u64) -> u64 {
+pub fn scalar_end(text: str, start: u64) -> u64 {
     let end = start
     while !is_line_end(text, end) && !is_among(text.byte(end), ",[]{}#") {
         // A quote in a word is part of it.
@@ -288,7 +288,7 @@ fn scalar_end(text: str, start: u64) -> u64 {
 }
 
 /// The key that starts at `at`.
-fn key_at(text: str, at: u64) -> Span {
+pub fn key_at(text: str, at: u64) -> Span {
     let end = at
     if at < text.len() && (text.byte(at) == '"' || text.byte(at) == '\'') {
         end += 1
@@ -300,42 +300,42 @@ fn key_at(text: str, at: u64) -> Span {
 }
 
 /// Whether what's at `at` goes on with a bare word, rather than ending it.
-fn is_bare(text: str, at: u64) -> bool {
+pub fn is_bare(text: str, at: u64) -> bool {
     at < text.len() && !is_space(text.byte(at)) && !is_among(text.byte(at), ".=,[]{}\"'#")
 }
 
 /// Whether `what` is at `at`, which may be inside a character.
-fn is_at(text: str, at: u64, what: str) -> bool {
+pub fn is_at(text: str, at: u64, what: str) -> bool {
     if text.len() - at < what.len() { return false }
     for i in 0..what.len() { if text.byte(at + i) != what.byte(i) { return false } }
     true
 }
 
-fn is_among(b: u8, marks: str) -> bool {
+pub fn is_among(b: u8, marks: str) -> bool {
     for i in 0..marks.len() { if marks.byte(i) == b { return true } }
     false
 }
 
 /// Where the character at `at` ends.
-fn after(text: str, at: u64) -> u64 {
+pub fn after(text: str, at: u64) -> u64 {
     let end = at + 1
     while end < text.len() && !text.is_char_boundary(end) { end += 1 }
     end
 }
 
 /// The whole character at `at`.
-fn character(text: str, at: u64) -> Span { Span { start: at, end: after(text, at) } }
+pub fn character(text: str, at: u64) -> Span { Span { start: at, end: after(text, at) } }
 
-fn is_line_end(text: str, at: u64) -> bool { at >= text.len() || text.byte(at) == '\n' || text.byte(at) == '\r' }
+pub fn is_line_end(text: str, at: u64) -> bool { at >= text.len() || text.byte(at) == '\n' || text.byte(at) == '\r' }
 
-fn line_start(text: str, at: u64) -> u64 {
+pub fn line_start(text: str, at: u64) -> u64 {
     let start = std.num.min(at, text.len())
     while start > 0 && text.byte(start - 1) != '\n' { start -= 1 }
     start
 }
 
 /// The next character on the line that isn't a space.
-fn next_shown(text: str, at: u64) -> Option<u8> {
+pub fn next_shown(text: str, at: u64) -> Option<u8> {
     let next = at
     while next < text.len() && (text.byte(next) == ' ' || text.byte(next) == '\t') { next += 1 }
     if next < text.len() { .Some(text.byte(next)) } else { .None }

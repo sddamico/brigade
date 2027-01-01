@@ -7,17 +7,17 @@
 // signal goes out, and every process and process group in it is signalled.
 namespace backend
 
-const SECOND: u64 = 1_000_000_000
+pub const SECOND: u64 = 1_000_000_000
 
 /// `ps` gives a process's age in whole seconds.
-const START_SLACK: u64 = 2 * SECOND
+pub const START_SLACK: u64 = 2 * SECOND
 
-const SIGTERM: i32 = 15
+pub const SIGTERM: i32 = 15
 
 pub struct Tree {
-    pids: std.BTreeSet<i32>,
-    groups: std.BTreeSet<i32>,
-    starts: std.BTreeMap<i32, Start>,
+    pub pids: std.BTreeSet<i32>,
+    pub groups: std.BTreeSet<i32>,
+    pub starts: std.BTreeMap<i32, Start>,
 }
 
 pub fn Tree.empty() -> Tree {
@@ -30,7 +30,7 @@ pub fn Tree.of(root: i32) -> Tree needs { Native, std.sys.Clock, std.sys.Process
 }
 
 /// What there is to stop when the processes can't be listed: `root` and its process group.
-fn Tree.group(root: i32) -> Tree {
+pub fn Tree.group(root: i32) -> Tree {
     let tree = Tree.empty()
     let _ = tree.pids.insert(root)
     let _ = tree.groups.insert(root)
@@ -46,7 +46,7 @@ pub fn Tree.relisted(
 }
 
 /// `relisted`, of the processes `table` lists.
-fn Tree.relisted_in(tree: Tree, table: Vec<Row>, root: i32) -> Tree {
+pub fn Tree.relisted_in(tree: Tree, table: Vec<Row>, root: i32) -> Tree {
     let children = std.BTreeMap.new<i32, Vec<i32>>()
     let row_of = std.BTreeMap.new<i32, Row>()
     for row in table {
@@ -75,7 +75,7 @@ fn Tree.relisted_in(tree: Tree, table: Vec<Row>, root: i32) -> Tree {
 
 /// Everything below the process `own` in `table`, but not `own`, and no signal to its group either, since
 /// one would stop it too.
-fn Tree.below(own: i32, table: Vec<Row>) -> Tree fails { port.Unlisted } {
+pub fn Tree.below(own: i32, table: Vec<Row>) -> Tree fails { port.Unlisted } {
     let .Some(mine) = table.find({ row => row.pid == own }) else {
         fail port.Unlisted { why: "the list of processes left out this one" }
     }
@@ -89,14 +89,14 @@ fn Tree.below(own: i32, table: Vec<Row>) -> Tree fails { port.Unlisted } {
 
 /// What the harness `pid`, this process's child, has running. Where this process is given what loses its
 /// parent, that's all there is below it.
-fn Tree.of_harness(pid: i32) -> Tree needs { Native, std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
+pub fn Tree.of_harness(pid: i32) -> Tree needs { Native, std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     if !has_minder() { return Tree.of(pid)? }
     let tree = Tree.below(std.sys.Process.pid().to_i32(), process_table()?)?
     let _ = tree.groups.insert(pid)
     tree
 }
 
-fn Tree.merge(mut tree: Tree, other: Tree) {
+pub fn Tree.merge(mut tree: Tree, other: Tree) {
     for pid in other.pids.to_vec_cloned() { let _ = tree.pids.insert(pid) }
     for group in other.groups.to_vec_cloned() { let _ = tree.groups.insert(group) }
     for known in other.starts.entries_cloned() { tree.starts.insert(known.0, known.1.clone()) }
@@ -122,7 +122,7 @@ pub fn kill_left(
 }
 
 /// `kill_left`, of the processes `table` lists.
-fn kill_listed(
+pub fn kill_listed(
     table: Vec<Row>, saved: Vec<(i32, str)>, harness: i32, recorded: Option<std.time.Timestamp>,
 ) -> u64 needs { Calendar, std.sys.Clock, std.sys.ProcSys } {
     let since_recorded: Option<u64> = if saved.any({ each => each.0 == harness }) {
@@ -149,14 +149,14 @@ fn kill_listed(
 }
 
 /// How often `kill_started` lists what's left, since a process can start another after it was listed.
-const KILL_ROUNDS: u64 = 5
+pub const KILL_ROUNDS: u64 = 5
 
 /// How long the processes killed in one of those rounds get to be gone.
-const KILL_WAIT: u64 = SECOND / 5
+pub const KILL_WAIT: u64 = SECOND / 5
 
 /// SIGKILLs everything below this process, once `adopt_orphans` has it given whatever loses its parent,
 /// and gives what it killed. What this user may not kill is left running after `KILL_ROUNDS`.
-fn kill_started() -> std.BTreeSet<i32> needs {
+pub fn kill_started() -> std.BTreeSet<i32> needs {
     Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process
 } fails { port.Unlisted } {
     let killed = std.BTreeSet.new<i32>()
@@ -174,10 +174,10 @@ fn kill_started() -> std.BTreeSet<i32> needs {
     killed
 }
 
-const KILL_POLL: std.time.Duration = std.time.Duration { ns: 5_000_000 }
+pub const KILL_POLL: std.time.Duration = std.time.Duration { ns: 5_000_000 }
 
 /// Reaps every child of this process that has ended, and tells whether that was all of them.
-fn childless() -> bool needs { std.sys.ProcSys } {
+pub fn childless() -> bool needs { std.sys.ProcSys } {
     let status = std.sys.SpawnStatus { value: 0 }
     loop {
         match try std.sys.ProcSys.wait(-1, mut status, WNOHANG) {
@@ -189,7 +189,7 @@ fn childless() -> bool needs { std.sys.ProcSys } {
 }
 
 /// Sends `signal` to all of it. A process that is already gone just can't be sent one.
-fn Tree.signal(tree: Tree, signal: i32) needs { std.sys.ProcSys } {
+pub fn Tree.signal(tree: Tree, signal: i32) needs { std.sys.ProcSys } {
     for group in tree.groups.to_vec_cloned() { let _ = std.sys.ProcSys.kill(-group, signal) }
     for pid in tree.pids.to_vec_cloned() { let _ = std.sys.ProcSys.kill(pid, signal) }
 }
@@ -238,7 +238,7 @@ pub fn stop(
     Stopped { on_sigterm, unlisted }
 }
 
-const WNOHANG: i32 = 1
+pub const WNOHANG: i32 = 1
 
 /// How the child `pid` ended, once it has. It's reaped then, so this is asked only until it says.
 pub fn reaped(pid: i32) -> Result<Option<std.sys.Exit>, std.os.Errno> needs { std.sys.ProcSys } {
@@ -249,7 +249,7 @@ pub fn reaped(pid: i32) -> Result<Option<std.sys.Exit>, std.os.Errno> needs { st
 }
 
 /// `reaped`, for a process with no other child to wait for: it also reaps those it was given.
-fn reaped_with_orphans(pid: i32) -> Result<Option<std.sys.Exit>, std.os.Errno> needs { std.sys.ProcSys } {
+pub fn reaped_with_orphans(pid: i32) -> Result<Option<std.sys.Exit>, std.os.Errno> needs { std.sys.ProcSys } {
     let status = std.sys.SpawnStatus { value: 0 }
     try {
         loop {
@@ -273,7 +273,7 @@ pub fn wait_for(pid: i32) -> std.sys.Exit needs { std.sys.ProcSys } fails { std.
 }
 
 /// Leaves `child` running with nothing of it held here, for its pid to be all there is to follow it by.
-fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
+pub fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
     match std.sys.IoChild.detach(move child) {
         .Ok(_) => {}
         .Err(e) => {
@@ -285,10 +285,10 @@ fn let_go(move child: std.sys.IoChild) needs { std.sys.Process } {
 }
 
 /// How often `run_until` looks whether its program has exited, and `stop` whether its harness has.
-const EXIT_POLL: std.time.Duration = std.time.Duration { ns: 100_000_000 }
+pub const EXIT_POLL: std.time.Duration = std.time.Duration { ns: 100_000_000 }
 
 /// How often `run_until` lists its program's processes, to know the ones that are left when it exits.
-const RELIST: u64 = 500_000_000
+pub const RELIST: u64 = 500_000_000
 
 /// How a program `run_until` ran came to its end.
 @derive(std.Eq)
@@ -385,16 +385,16 @@ pub fn run_until<T>(
     .Exited { success, stdout: printed.lines.clone(), stderr: std.text.from_utf8_lossy(stderr.view_of()) }
 }
 
-fn time_left(deadline: u64) -> u64 needs { std.sys.Clock } { deadline.saturating_sub(std.sys.Clock.now()) }
+pub fn time_left(deadline: u64) -> u64 needs { std.sys.Clock } { deadline.saturating_sub(std.sys.Clock.now()) }
 
 /// What a program has printed: the whole lines already looked at, and what came after them.
-struct Printed {
-    lines: str,
-    rest: std.bytes.Bytes,
+pub struct Printed {
+    pub lines: str,
+    pub rest: std.bytes.Bytes,
 }
 
 /// What `answer` makes of the first new line it makes something of.
-fn Printed.answered<T>(mut printed: Printed, answer: str -> Option<T>) -> Option<T> {
+pub fn Printed.answered<T>(mut printed: Printed, answer: str -> Option<T>) -> Option<T> {
     let read = printed.rest.view_of().to_vec()
     let from: u64 = 0
     let found: Option<T> = .None
@@ -412,7 +412,7 @@ fn Printed.answered<T>(mut printed: Printed, answer: str -> Option<T>) -> Option
 }
 
 /// Whether the child `pid` has exited, leaving it unreaped.
-fn has_exited(pid: i32) -> bool needs { std.sys.ProcSys } {
+pub fn has_exited(pid: i32) -> bool needs { std.sys.ProcSys } {
     (try std.sys.peek_child_exit(pid)).ok() is .Some(.Some(_))
 }
 
@@ -425,23 +425,23 @@ pub fn is_alive(pid: i32) -> bool needs { std.sys.ProcSys } {
 
 /// Traps `signals` until it's released. Set it before starting a thread, which would otherwise still
 /// end the process on one.
-fn trap(signals: Vec<std.sys.Signal>) -> port.SignalTrap needs { std.sys.Signals } fails { std.sys.IoError } {
+pub fn trap(signals: Vec<std.sys.Signal>) -> port.SignalTrap needs { std.sys.Signals } fails { std.sys.IoError } {
     port.SignalTrap.of(std.sys.Signals.open(signals)?)
 }
 
 /// The latest signal trapped so far.
-fn trapped(mut trap: port.SignalTrap) -> Option<std.sys.Signal> needs { std.sys.Signals } {
+pub fn trapped(mut trap: port.SignalTrap) -> Option<std.sys.Signal> needs { std.sys.Signals } {
     while (try std.sys.Signals.try_recv(trap.watcher)).ok() is .Some(.Some(signal)) { trap.last = .Some(signal) }
     trap.last
 }
 
-fn release_trap(move trap: port.SignalTrap) needs { std.sys.Signals } {
+pub fn release_trap(move trap: port.SignalTrap) needs { std.sys.Signals } {
     let _ = (try std.sys.Signals.close(port.SignalTrap.into_watcher(move trap))).is_ok()
 }
 
-const LINEAGE_DEPTH: u64 = 3
+pub const LINEAGE_DEPTH: u64 = 3
 
-fn lineage_of_self() -> port.Lineage needs {
+pub fn lineage_of_self() -> port.Lineage needs {
     Native, std.sys.Fs, std.sys.ProcSys, std.sys.Process
 } fails { port.Unlisted } {
     let links: Vec<(i32, i32)> = []
@@ -463,38 +463,38 @@ fn lineage_of_self() -> port.Lineage needs {
 }
 
 /// Looks from this process up, so a link is looked at only while the ones below it hold.
-fn is_broken(lineage: port.Lineage) -> bool needs { Native, std.sys.Fs, std.sys.ProcSys } fails { port.Unlisted } {
+pub fn is_broken(lineage: port.Lineage) -> bool needs { Native, std.sys.Fs, std.sys.ProcSys } fails { port.Unlisted } {
     for link in lineage.links { if parent_of(link.0)? != .Some(link.1) { return true } }
     false
 }
 
 /// The parent of the process `pid`, or None when there's no such process. The system is asked for this
 /// one alone: a waiter looks every 2 seconds for as long as its run lasts, and `ps` reads every process.
-fn parent_of(pid: i32) -> Option<i32> needs { Native, std.sys.Fs, std.sys.ProcSys } fails { port.Unlisted } {
+pub fn parent_of(pid: i32) -> Option<i32> needs { Native, std.sys.Fs, std.sys.ProcSys } fails { port.Unlisted } {
     let parent = if std.os.target() is .MacOs { parent_in_kernel(pid) } else { parent_in_proc(pid) }
     if parent is .None && is_alive(pid) { fail port.Unlisted { why: "can't look up the parent of process $pid" } }
     parent
 }
 
-fn parent_in_proc(pid: i32) -> Option<i32> needs { std.sys.Fs } {
+pub fn parent_in_proc(pid: i32) -> Option<i32> needs { std.sys.Fs } {
     parent_in_stat(std.text.from_utf8_lossy((try std.sys.Fs.read("/proc/$pid/stat")).ok()?))
 }
 
 /// The parent in the text of a process's `stat` file: `<pid> (<name>) <state> <parent> …`. A name can have
 /// anything in it, parentheses and spaces too.
-fn parent_in_stat(stat: str) -> Option<i32> {
+pub fn parent_in_stat(stat: str) -> Option<i32> {
     let after_name = (try std.text.rsplit_once(stat, ")")).ok()?.after
     (try std.num.parse_i32(after_name.trim().split(" ").get_cloned(1)?)).ok()
 }
 
 /// macOS's `struct proc_bsdshortinfo`, which it gives of any user's process, and where in it the parent is.
-const PROC_PIDT_SHORTBSDINFO: i32 = 13
+pub const PROC_PIDT_SHORTBSDINFO: i32 = 13
 /// Has it look among the processes that exited and whose parent hasn't noticed too.
-const WITH_ZOMBIES: u64 = 1
-const SHORTBSDINFO_SIZE: u64 = 64
-const SHORTBSDINFO_PARENT: u64 = 4
+pub const WITH_ZOMBIES: u64 = 1
+pub const SHORTBSDINFO_SIZE: u64 = 64
+pub const SHORTBSDINFO_PARENT: u64 = 4
 
-fn parent_in_kernel(pid: i32) -> Option<i32> needs { Native } {
+pub fn parent_in_kernel(pid: i32) -> Option<i32> needs { Native } {
     let info = Vec.filled<u8>(SHORTBSDINFO_SIZE, 0)
     let read = Native.proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, WITH_ZOMBIES, mut info, SHORTBSDINFO_SIZE.to_i32())
     if read != SHORTBSDINFO_SIZE.to_i32() { return .None }
@@ -503,7 +503,7 @@ fn parent_in_kernel(pid: i32) -> Option<i32> needs { Native } {
 
 /// When a process started, which tells it apart from a later one that reused its pid.
 @derive(std.Eq)
-enum Start {
+pub enum Start {
     /// As `ps` words it.
     Worded(str),
     /// In epoch seconds, as macOS's kernel has it.
@@ -511,7 +511,7 @@ enum Start {
 }
 
 /// As `ps` words it, which is how a run's tree.json has it, whichever brigade saved it.
-fn Start.in_words(start: Start) -> str needs { Calendar } {
+pub fn Start.in_words(start: Start) -> str needs { Calendar } {
     match start {
         .Worded(words) => words.clone()
         .At(epoch) => one_spaced(in_words_of(c"", broken_down(epoch, false)))
@@ -519,50 +519,50 @@ fn Start.in_words(start: Start) -> str needs { Calendar } {
 }
 
 /// `text` with one space between its words, since `ps` pads some.
-fn one_spaced(text: str) -> str { std.text.join(std.text.split_whitespace(text), " ") }
+pub fn one_spaced(text: str) -> str { std.text.join(std.text.split_whitespace(text), " ") }
 
-struct Row {
-    pid: i32,
-    ppid: i32,
-    pgid: i32,
+pub struct Row {
+    pub pid: i32,
+    pub ppid: i32,
+    pub pgid: i32,
     /// The least it can have been running for once the processes were listed, in nanoseconds. `ps` tells
     /// it to the second. None when `ps` prints something else.
-    age: Option<u64>,
-    start: Start,
+    pub age: Option<u64>,
+    pub start: Start,
 }
 
-fn Row.is_in(row: Row, saved: Vec<(i32, str)>) -> bool needs { Calendar } {
+pub fn Row.is_in(row: Row, saved: Vec<(i32, str)>) -> bool needs { Calendar } {
     saved.any { each => each.0 == row.pid && each.1 == row.start.in_words() }
 }
 
 /// Whether it can have been running for `since` nanoseconds. Nothing is known to have without it.
-fn Row.started_by_then(row: Row, since: Option<u64>) -> bool {
+pub fn Row.started_by_then(row: Row, since: Option<u64>) -> bool {
     if since is .Some(least) { if row.age is .Some(age) { return age.saturating_add(START_SLACK) >= least } }
     false
 }
 
-fn process_table() -> Vec<Row> needs { Native, std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
+pub fn process_table() -> Vec<Row> needs { Native, std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     if std.os.target() is .MacOs { listed_by_kernel(PROCESSES)? } else { listed_by(std.sys.command("ps"))? }
 }
 
 /// `sysctl`'s name for every process: CTL_KERN, KERN_PROC and KERN_PROC_ALL.
-const EVERY_PROCESS: [i32; 4] = [1, 14, 0, 0]
+pub const EVERY_PROCESS: [i32; 4] = [1, 14, 0, 0]
 
 /// macOS's `struct kinfo_proc`, which it gives of any user's process and its own `ps` reads too, and where
 /// in it each thing is.
-const KINFO_SIZE: u64 = 648
-const KINFO_START_SECS: u64 = 0
-const KINFO_START_MICROS: u64 = 8
-const KINFO_PID: u64 = 40
-const KINFO_PARENT: u64 = 560
-const KINFO_GROUP: u64 = 564
+pub const KINFO_SIZE: u64 = 648
+pub const KINFO_START_SECS: u64 = 0
+pub const KINFO_START_MICROS: u64 = 8
+pub const KINFO_PID: u64 = 40
+pub const KINFO_PARENT: u64 = 560
+pub const KINFO_GROUP: u64 = 564
 
 /// How many processes there's room for at first, and more than any Mac may have.
-const PROCESSES: u64 = 1_024
-const MOST_PROCESSES: u64 = 128 * PROCESSES
+pub const PROCESSES: u64 = 1_024
+pub const MOST_PROCESSES: u64 = 128 * PROCESSES
 
 /// Every process, asked for with room for `at_first` of them, and for more while that's too few.
-fn listed_by_kernel(at_first: u64) -> Vec<Row> needs { Native, std.sys.Clock } fails { port.Unlisted } {
+pub fn listed_by_kernel(at_first: u64) -> Vec<Row> needs { Native, std.sys.Clock } fails { port.Unlisted } {
     let room = at_first
     loop {
         let found = Vec.filled<u8>(room * KINFO_SIZE, 0)
@@ -579,7 +579,7 @@ fn listed_by_kernel(at_first: u64) -> Vec<Row> needs { Native, std.sys.Clock } f
     }
 }
 
-fn rows_in_kinfo(found: [u8], now: std.time.Timestamp) -> Vec<Row> {
+pub fn rows_in_kinfo(found: [u8], now: std.time.Timestamp) -> Vec<Row> {
     let table: Vec<Row> = []
     for i in 0..found.len() / KINFO_SIZE {
         let info = found[i * KINFO_SIZE..(i + 1) * KINFO_SIZE]
@@ -601,7 +601,7 @@ fn rows_in_kinfo(found: [u8], now: std.time.Timestamp) -> Vec<Row> {
     table
 }
 
-fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
+pub fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Process } fails { port.Unlisted } {
     let command = ps.clone()
     for arg in ["-A", "-o", "pid=,ppid=,pgid=,etime=,lstart="] { command.args.push(arg.clone()) }
     let started = std.sys.Clock.now()
@@ -629,7 +629,7 @@ fn listed_by(ps: std.sys.Command) -> Vec<Row> needs { std.sys.Clock, std.sys.Pro
     others.map { row => Row { age: row.age.map { move age => age + since_read }, ..row.clone() } }
 }
 
-fn row_in(line: str) -> Option<Row> {
+pub fn row_in(line: str) -> Option<Row> {
     let fields = std.text.split_whitespace(line)
     if fields.len() < 4 { return .None }
     let pid = whole(fields[0])?
@@ -645,11 +645,11 @@ fn row_in(line: str) -> Option<Row> {
 }
 
 /// Longer than any machine has been up.
-const LONGEST_UPTIME_DAYS: u64 = 36_500
+pub const LONGEST_UPTIME_DAYS: u64 = 36_500
 
 /// `ps`'s elapsed time, `[[dd-]hh:]mm:ss`, in nanoseconds. A process that started while `ps` was looking
 /// is zero seconds old, but some versions on Linux go below zero there and print a million years.
-fn elapsed(etime: str) -> Option<u64> {
+pub fn elapsed(etime: str) -> Option<u64> {
     let days: u64 = 0
     let clock = etime.clone()
     if (try std.text.split_once(etime, "-")).ok() is .Some(halves) {

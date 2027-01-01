@@ -6,20 +6,20 @@
 // `BRIGADE_WRITE_DOCUMENTS=1 scripts/blood-suite cli_suite/documents_tests.blood`
 namespace cli_suite
 
-const WRITE_VAR: str = "BRIGADE_WRITE_DOCUMENTS"
+pub const WRITE_VAR: str = "BRIGADE_WRITE_DOCUMENTS"
 
-struct Document {
-    box: sandbox.Sandbox,
+pub struct Document {
+    pub box: sandbox.Sandbox,
     /// The file it's compared with.
-    name: str,
-    began: u64,
-    text: str,
+    pub name: str,
+    pub began: u64,
+    pub text: str,
     /// Every run seen so far, as pruning deletes their directories.
-    runs: Vec<str>,
+    pub runs: Vec<str>,
 }
 
 /// Has a test write a document in a sandbox with `roster`, and compares it with the one called `name`.
-fn check_document(
+pub fn check_document(
     name: str, roster: Vec<str>, write: (sandbox.Sandbox, mut Document) -> () fails E,
 ) needs { sandbox.Machine } fails { std.Malformed, std.os.Errno, std.sys.IoError, E } {
     sandbox.in_sandbox({ box =>
@@ -32,23 +32,23 @@ fn check_document(
 
 /// What a user would type to have `args` run with `env`, whose lease nobody has to renew while other commands
 /// print. Local times are in UTC, for `Varying` to read.
-fn Document.command(d: Document, env: Vec<(str, str)>, args: Vec<str>) -> sandbox.Call needs { std.sys.Env } {
+pub fn Document.command(d: Document, env: Vec<(str, str)>, args: Vec<str>) -> sandbox.Call needs { std.sys.Env } {
     d.box.brigade(args).with("TZ", "UTC0").with("BRIGADE_LEASE_SECS", "3600").with_all(env)
 }
 
 /// Writes down what brigade prints for `args`.
-fn Document.brigade(mut d: Document, args: Vec<str>) needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn Document.brigade(mut d: Document, args: Vec<str>) needs { sandbox.Machine } fails { std.sys.IoError } {
     d.brigade_with([], args)?
 }
 
-fn Document.brigade_with(
+pub fn Document.brigade_with(
     mut d: Document, env: Vec<(str, str)>, args: Vec<str>,
 ) needs { sandbox.Machine } fails { std.sys.IoError } {
     let output = d.command(env, args).output()?
     d.printed(env, args, output)?
 }
 
-fn Document.printed(
+pub fn Document.printed(
     mut d: Document, env: Vec<(str, str)>, args: Vec<str>, output: std.sys.Output,
 ) needs { std.sys.Fs } fails { std.sys.IoError } {
     d.text.push("$$ ")
@@ -67,7 +67,7 @@ fn Document.printed(
 }
 
 /// Starts a detached run and gives its id.
-fn Document.detached(
+pub fn Document.detached(
     mut d: Document, env: Vec<(str, str)>, args: Vec<str>,
 ) -> str needs { sandbox.Machine } fails { std.sys.IoError } {
     let all = joined(["run", "--detach", "--json"], args)
@@ -77,23 +77,23 @@ fn Document.detached(
 }
 
 /// Writes down what `run` came to, as text.
-fn Document.wait(mut d: Document, run: str) needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn Document.wait(mut d: Document, run: str) needs { sandbox.Machine } fails { std.sys.IoError } {
     d.brigade(["wait", run.clone()])?
 }
 
-fn Document.wait_json(mut d: Document, run: str) needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn Document.wait_json(mut d: Document, run: str) needs { sandbox.Machine } fails { std.sys.IoError } {
     d.brigade(["wait", run.clone(), "--json"])?
 }
 
 /// Writes down where `run` stands now, both ways.
-fn Document.stands(mut d: Document, run: str) needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn Document.stands(mut d: Document, run: str) needs { sandbox.Machine } fails { std.sys.IoError } {
     d.brigade(["wait", run.clone(), "--timeout", "0"])?
     d.brigade(["wait", run.clone(), "--timeout", "0", "--json"])?
 }
 
 /// Runs an agent and writes down its end as text and `--json`. `brigade run` can say that a run waits for a
 /// limit, when its worker is slow to end it.
-fn Document.run_and_wait(
+pub fn Document.run_and_wait(
     mut d: Document, env: Vec<(str, str)>, args: Vec<str>,
 ) needs { sandbox.Machine } fails { std.sys.IoError } {
     let run = d.detached(env, args)?
@@ -102,7 +102,7 @@ fn Document.run_and_wait(
 }
 
 /// Starts a run that goes on until the test releases `cli`.
-fn Document.held(mut d: Document, cli: str, args: Vec<str>) -> str needs { sandbox.Machine } fails { std.sys.IoError } {
+pub fn Document.held(mut d: Document, cli: str, args: Vec<str>) -> str needs { sandbox.Machine } fails { std.sys.IoError } {
     d.forget_pid(cli)?
     let run = d.detached([("FAKE_HOLD", "1")], args)?
     let _ = d.box.harness_pid(cli)
@@ -110,18 +110,18 @@ fn Document.held(mut d: Document, cli: str, args: Vec<str>) -> str needs { sandb
 }
 
 /// Has `Sandbox.harness_pid` wait for the next run of `cli`.
-fn Document.forget_pid(d: Document, cli: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Document.forget_pid(d: Document, cli: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let file = "${d.box.root}/calls/$cli/pid"
     if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
 }
 
 /// The run the last command started.
-fn Document.last_run(d: Document) -> str {
+pub fn Document.last_run(d: Document) -> str {
     let .Some(run) = d.runs.get_cloned(d.runs.len().saturating_sub(1)) else { return sandbox.fail_with("no run yet") }
     run
 }
 
-fn Document.note_runs(mut d: Document) needs { std.sys.Fs } fails { std.sys.IoError } {
+pub fn Document.note_runs(mut d: Document) needs { std.sys.Fs } fails { std.sys.IoError } {
     let dir = "${d.box.state()}/runs"
     if !std.sys.Fs.exists(dir)? || !(std.sys.Fs.stat(dir)?.kind is .Dir) { return }
     for entry in std.sys.Fs.list(dir)? {
@@ -130,20 +130,20 @@ fn Document.note_runs(mut d: Document) needs { std.sys.Fs } fails { std.sys.IoEr
 }
 
 /// Does `check` with a session of `brigade mcp` that a document can have.
-fn serve<R>(
+pub fn serve<R>(
     box: sandbox.Sandbox, env: Vec<(str, str)>, check: (mut sandbox.Mcp) -> R fails E,
 ) -> R needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError, E } {
     sandbox.in_session(box.brigade([]).with("TZ", "UTC0").with_all(env), { mut mcp => check(mut mcp)? })?
 }
 
 /// Sends the server a line and writes it down.
-fn Document.send(mut d: Document, mut mcp: sandbox.Mcp, line: str) fails { std.sys.IoError } {
+pub fn Document.send(mut d: Document, mut mcp: sandbox.Mcp, line: str) fails { std.sys.IoError } {
     d.text.push("> $line\n")
     mcp.send_line(line)?
 }
 
 /// Writes down the next message the server sends.
-fn Document.receive(
+pub fn Document.receive(
     mut d: Document, mut mcp: sandbox.Mcp,
 ) -> wire.Node needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let line = mcp.line()?
@@ -154,14 +154,14 @@ fn Document.receive(
 }
 
 /// Sends a request, whose `params` are JSON.
-fn Document.ask(mut d: Document, mut mcp: sandbox.Mcp, method: str, params: str) fails { std.sys.IoError } {
+pub fn Document.ask(mut d: Document, mut mcp: sandbox.Mcp, method: str, params: str) fails { std.sys.IoError } {
     let id = mcp.next_id
     mcp.next_id += 1
     let message = sandbox.json("{\"jsonrpc\": \"2.0\", \"id\": $id, \"method\": \"$method\", \"params\": $params}")
     d.send(mut mcp, message.in_key_order().compact())?
 }
 
-fn Document.request(
+pub fn Document.request(
     mut d: Document, mut mcp: sandbox.Mcp, method: str, params: str,
 ) -> wire.Node needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     d.ask(mut mcp, method, params)?
@@ -169,7 +169,7 @@ fn Document.request(
 }
 
 /// Calls a tool and gives what it gave back.
-fn Document.call(
+pub fn Document.call(
     mut d: Document, mut mcp: sandbox.Mcp, tool: str, arguments: str,
 ) -> wire.Node needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
     let reply = d.request(mut mcp, "tools/call", "{\"name\": \"$tool\", \"arguments\": $arguments}")?
@@ -177,7 +177,7 @@ fn Document.call(
 }
 
 /// Makes a run request that's refused, both as a command and as a tool call.
-fn Document.refused(
+pub fn Document.refused(
     mut d: Document, mut mcp: sandbox.Mcp, env: Vec<(str, str)>, arguments: str,
 ) needs { sandbox.Machine } fails { std.sys.IoError } {
     let asked = sandbox.json(arguments)
@@ -187,7 +187,7 @@ fn Document.refused(
 }
 
 /// Compares the document with the one checked in, or writes that one.
-fn Document.check(mut d: Document) needs { sandbox.Machine } fails { std.Malformed, std.sys.IoError } {
+pub fn Document.check(mut d: Document) needs { sandbox.Machine } fails { std.Malformed, std.sys.IoError } {
     d.note_runs()?
     let varying = Varying {
         root: d.box.root.clone()
@@ -213,18 +213,18 @@ fn Document.check(mut d: Document) needs { sandbox.Machine } fails { std.Malform
 }
 
 /// The last part of `path`.
-fn name_in(path: str) -> str {
+pub fn name_in(path: str) -> str {
     let parts = path.split("/")
     parts[parts.len() - 1].clone()
 }
 
-fn shell_word(word: str) -> str {
+pub fn shell_word(word: str) -> str {
     for space in [" ", "\n", "\t"] { if word.contains(space) { return "'$word'" } }
     if word.is_empty() { "''" } else { word.clone() }
 }
 
 /// The `brigade run` command that asks for what the `run` tool's arguments do.
-fn run_command(arguments: wire.Node) -> Vec<str> {
+pub fn run_command(arguments: wire.Node) -> Vec<str> {
     let command = ["run"].to_vec()
     for name in arguments.in_key_order().keys() {
         if name == "agent" || name == "task" { continue }
@@ -237,7 +237,7 @@ fn run_command(arguments: wire.Node) -> Vec<str> {
 }
 
 /// The first line that differs, with the lines before it.
-fn first_difference(expected: str, actual: str) -> str {
+pub fn first_difference(expected: str, actual: str) -> str {
     let wanted = expected.split("\n")
     let printed = actual.split("\n")
     let at: u64 = 0
@@ -251,7 +251,7 @@ fn first_difference(expected: str, actual: str) -> str {
 }
 
 /// The commits in the sandbox's repo, if it has one.
-fn commits(box: sandbox.Sandbox) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+pub fn commits(box: sandbox.Sandbox) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
     let found: Vec<str> = []
     if !std.sys.Fs.exists("${box.work}/.git")? { return found }
     for object in box.git(["cat-file", "--batch-all-objects", "--batch-check"])?.lines() {
@@ -263,7 +263,7 @@ fn commits(box: sandbox.Sandbox) -> Vec<str> needs { std.sys.Env, std.sys.Fs, st
 /// A line of JSON with a member or element to a line, and each string that has lines of its own, or has an
 /// object, as a tool's result does, set out below its name.
 /// Nothing is parsed, so the order and the spelling of everything stay.
-fn laid_out(line: str) -> str {
+pub fn laid_out(line: str) -> str {
     let out = ""
     let depth: u64 = 0
     let at: u64 = 0
@@ -296,12 +296,12 @@ fn laid_out(line: str) -> str {
     out
 }
 
-fn push_new_line(mut out: str, depth: u64) {
+pub fn push_new_line(mut out: str, depth: u64) {
     out.push("\n")
     out.push("  ".repeat(depth))
 }
 
-fn push_string(mut out: str, token: str, depth: u64) {
+pub fn push_string(mut out: str, token: str, depth: u64) {
     if !token.contains("\\n") && !token.contains("{\\\"") {
         out.push(token)
         return
@@ -320,7 +320,7 @@ fn push_string(mut out: str, token: str, depth: u64) {
 }
 
 /// Where the JSON string that starts at `start` ends, quotes included.
-fn string_end(text: str, start: u64) -> u64 {
+pub fn string_end(text: str, start: u64) -> u64 {
     let at = start + 1
     while at < text.len() {
         let byte = text.byte(at)
@@ -331,14 +331,14 @@ fn string_end(text: str, start: u64) -> u64 {
 }
 
 /// Waits until `count` runs' ends are logged, which their workers do after recording the outcomes.
-fn await_ends_logged(box: sandbox.Sandbox, count: u64) needs { std.sys.Clock, std.sys.Fs } {
+pub fn await_ends_logged(box: sandbox.Sandbox, count: u64) needs { std.sys.Clock, std.sys.Fs } {
     assert sandbox.eventually({ =>
         ((try std.sys.Fs.read_text("${box.state()}/events.jsonl")).ok() ?? "").count("run_finished") == count
     })
 }
 
 /// Has a finished run read as one started `days` ago, less a moment.
-fn Document.done_days_ago(
+pub fn Document.done_days_ago(
     mut d: Document, env: Vec<(str, str)>, args: Vec<str>, days: u64,
 ) needs { sandbox.Machine } fails { std.Malformed, std.sys.IoError } {
     d.brigade_with(env, args)?

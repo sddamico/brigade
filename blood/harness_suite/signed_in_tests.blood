@@ -3,7 +3,7 @@ namespace harness_suite
 
 /// `program` with this machine's own home, and so its logins, on the built-in roster and a state directory of
 /// its own.
-fn signed_in(box: sandbox.Sandbox, program: str, args: Vec<str>) -> sandbox.Call needs { std.sys.Env } {
+pub fn signed_in(box: sandbox.Sandbox, program: str, args: Vec<str>) -> sandbox.Call needs { std.sys.Env } {
     box.program(program, args).with_only({ _ => false }).with_all(std.sys.Env.vars())
         .with("XDG_CONFIG_HOME", "${box.root}/config")
         .with("XDG_STATE_HOME", "${box.root}/state")

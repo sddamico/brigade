@@ -3,11 +3,11 @@
 // back, so a change to a byte of what's stored fails here.
 namespace stored
 
-const FIXTURES: str = "../tests/fixtures/stored"
+pub const FIXTURES: str = "../tests/fixtures/stored"
 
 /// Checks that `rewrite`, which reads a file's text and gives what brigade writes for what it read,
 /// gives back every file of `format` as it is.
-fn is_kept(format: str, rewrite: str -> str fails E) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, E } {
+pub fn is_kept(format: str, rewrite: str -> str fails E) needs { std.sys.Fs, std.test.Asserts } fails { std.sys.IoError, std.Malformed, E } {
     let dir = "$FIXTURES/$format"
     let files = std.sys.Fs.list(dir)?
     assert !files.is_empty()
