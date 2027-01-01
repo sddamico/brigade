@@ -21,7 +21,7 @@ pub shareable service Runs {
     fn start(new: NewRun, task: Task, mut warnings: Vec<Warning>) -> Standing fails { StartError };
     /// Holds the run until it ends, `secs` run out or `stopped` says so, and gives its state.
     fn wait(
-        id: domain.RunId, secs: Option<u64>, stopped: || -> bool, mut warnings: Vec<Warning>,
+        id: domain.RunId, secs: Option<u64>, stopped: () -> bool, mut warnings: Vec<Warning>,
     ) -> domain.RunState fails { OpenError };
     /// Keeps the run alive though nobody waits on it, and reaps it if its worker died, which can take
     /// longer than another run's lease lasts. Whether it has to be kept on.

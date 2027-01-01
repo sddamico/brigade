@@ -80,7 +80,7 @@ test "a run that has looked before sees what changed since" {
             let run = dir.run()?
             for _ in 0..2 {
                 let looked = look(settings, mut seen, mut run, .None, dir, .None)?
-                assert looked == domain.Look.Held([domain.Held.Full { max_runs: 1 }])
+                assert looked == .Held([.Full { max_runs: 1 }])
             }
 
             overwrite(going, "result.json", "{")?

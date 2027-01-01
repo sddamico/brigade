@@ -41,7 +41,7 @@ fn RunOption.flag(o: RunOption) -> str { "--${o.name().replace("_", "-")}" }
 /// The option as `reader` passes it.
 pub fn RunOption.named_for(o: RunOption, reader: Reader) -> str {
     match reader {
-        .Session { .. } => "`${o.name()}`"
+        .Session => "`${o.name()}`"
         .CommandLine => o.flag()
     }
 }
@@ -49,7 +49,7 @@ pub fn RunOption.named_for(o: RunOption, reader: Reader) -> str {
 /// The option given `value`, likewise.
 pub fn RunOption.given_for(o: RunOption, value: str, reader: Reader) -> str {
     match reader {
-        .Session { .. } => "`\"${o.name()}\": \"$value\"`"
+        .Session => "`\"${o.name()}\": \"$value\"`"
         .CommandLine => "${o.flag()} $value"
     }
 }

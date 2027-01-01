@@ -83,7 +83,7 @@ fn write_cause(cause: domain.RunError) -> Option<wire.Node> {
     let name = match cause {
         .Said(_) => { return .None }
         .State(_) => { return .None }
-        .AdvisedState { .. } => { return .None }
+        .AdvisedState => { return .None }
         .NeverStarted => { return .Some(wire.Node.text("never_started")) }
         .File { error } => {
             held.put("error", wire.Node.text(error))

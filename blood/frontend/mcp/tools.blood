@@ -60,7 +60,7 @@ fn call_tool(request: Request) -> wire.Node needs { ToolServices } fails { Failu
     let given = request.params.get("arguments") ?? wire.Node.of(.Null)
     match given.value {
         .Null => { given = wire.Node.table([]) }
-        .Table { .. } => {}
+        .Table => {}
         _ => fail Failure.invalid("`$name` takes its arguments as an object")
     }
     match try use_tool(tool, given, session_reader(), request) {

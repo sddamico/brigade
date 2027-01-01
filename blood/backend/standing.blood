@@ -8,7 +8,7 @@ fn standing_of(
     settings: Settings, mut seen: Seen, dir: RunDir,
 ) -> port.Standing needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.StandingError } {
     let state = dir.state()
-    let run = dir.run() catch { e => fail port.StandingError.Run(e) }
+    let run = dir.run() catch { e => fail .Run(e) }
     let settled = settle(settings, mut seen, dir, run, state)?
     // A worker records what became of the worktree before the outcome.
     let worktree: Option<domain.WorktreeReport> = .None
@@ -103,11 +103,11 @@ fn settle(
     if moved_on == .Waiting {
         return match hold {
             .Ok(held) => Settled { run: run.clone(), state: .Waiting, hold: held }
-            .Err(unreadable) => fail port.StandingError.Account(unreadable)
+            .Err(unreadable) => fail .Account(unreadable)
         }
     }
     // A worker names the route it takes in the record before it takes the slot.
-    let taken = dir.run() catch { e => fail port.StandingError.Run(e) }
+    let taken = dir.run() catch { e => fail .Run(e) }
     Settled { run: taken, state: moved_on, hold: .None }
 }
 

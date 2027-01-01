@@ -36,7 +36,7 @@ fn limits_stored_reset(
     let .Some(limit) = box.account(account)?.limit else { return .None }
     match limit.reset {
         .At(at) => .Some(at)
-        .Backoff { .. } => .None
+        .Backoff => .None
     }
 }
 

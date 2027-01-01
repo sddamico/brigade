@@ -6,7 +6,7 @@ namespace backend
 /// any moment. `held` is a lock it keeps as its stdin for as long as it lives;
 /// its stdout is dropped, and its stderr replaces what `log` holds. Gives its pid.
 fn start_worker(
-    program: || -> Result<str, std.sys.IoError>, argv: Vec<str>, move held: FileLock, log: str,
+    program: () -> Result<str, std.sys.IoError>, argv: Vec<str>, move held: FileLock, log: str,
 ) -> i32 needs { Environment, std.sys.Fs, std.sys.ProcSys } fails { FileFault } {
     let FileLock { fd: lock_fd } = move held
     defer std.sys.Fs.close_quiet(move lock_fd)

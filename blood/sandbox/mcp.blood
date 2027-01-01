@@ -34,7 +34,7 @@ pub struct Told {
 }
 
 /// Does `check` with a session of the server `call` starts.
-pub fn in_session<R>(move call: Call, check: |mut Mcp| -> R fails E) -> R needs { std.sys.Process } fails { std.sys.IoError, E } {
+pub fn in_session<R>(move call: Call, check: (mut Mcp) -> R fails E) -> R needs { std.sys.Process } fails { std.sys.IoError, E } {
     call.args.push("mcp")
     call.stdin = .Pipe
     let mcp = Mcp { server: call.start()?, unread: [], next_id: 1, meta: .None }

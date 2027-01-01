@@ -87,12 +87,12 @@ pub fn open_run(
 /// The run as it stands, which names the fallback's route once it has switched.
 pub fn RunDir.run(dir: RunDir) -> domain.Run needs { std.sys.Fs } fails { port.OpenError } {
     let text = text_in(dir.file("run.json")) catch {
-        e => fail port.OpenError.Unreadable { run: dir.name(), error: e.error }
+        e => fail .Unreadable { run: dir.name(), error: e.error }
     }
-    let .Some(text) = text else { fail port.OpenError.NoSuchRun { run: dir.name() } }
+    let .Some(text) = text else { fail .NoSuchRun { run: dir.name() } }
     stored.read_run(text) catch {
-        stored.OtherVersion {} => fail port.OpenError.OtherVersion { run: dir.name() }
-        wire.Unreadable { why } => fail port.OpenError.Unreadable { run: dir.name(), error: why }
+        stored.OtherVersion {} => fail .OtherVersion { run: dir.name() }
+        wire.Unreadable { why } => fail .Unreadable { run: dir.name(), error: why }
     }
 }
 
@@ -158,9 +158,9 @@ fn RunDir.write_run(dir: RunDir, run: domain.Run) needs { std.sys.Fs } fails { F
 }
 
 fn RunDir.task(dir: RunDir) -> str needs { std.sys.Fs } fails { domain.RunError } {
-    let task = text_in(dir.file("task.txt")) catch { e => fail domain.RunError.UnreadableTask { error: e.error } }
+    let task = text_in(dir.file("task.txt")) catch { e => fail .UnreadableTask { error: e.error } }
     let .Some(task) = task else {
-        fail domain.RunError.UnreadableTask { error: port.in_words(std.sys.io_of(std.os.ENOENT, "")) }
+        fail .UnreadableTask { error: port.in_words(std.sys.io_of(std.os.ENOENT, "")) }
     }
     task
 }
@@ -362,7 +362,7 @@ pub fn RunDir.keep_alive(
 /// Waits for the run to finish, keeping it alive meanwhile. Returns one that's still going once
 /// `timeout_secs` pass, or as soon as `interrupted` says so.
 pub fn RunDir.wait(
-    dir: RunDir, timeout_secs: Option<u64>, interrupted: || -> bool, mut warnings: Vec<port.Warning>,
+    dir: RunDir, timeout_secs: Option<u64>, interrupted: () -> bool, mut warnings: Vec<port.Warning>,
 ) -> domain.RunState needs { Machine } {
     let started = std.sys.Clock.now()
     loop {
@@ -409,14 +409,14 @@ pub fn RunDir.cancel(
     dir: RunDir, reason: domain.CancelReason, grace_secs: u64, mut warnings: Vec<port.Warning>,
 ) -> port.CancelOutcome needs { Machine } fails { port.CancelError } {
     if dir.state() is .Finished(outcome) { return .AlreadyFinished(outcome) }
-    dir.request_cancel(reason) catch { FileFault { why } => fail port.CancelError.Request(why) }
+    dir.request_cancel(reason) catch { FileFault { why } => fail .Request(why) }
     let started = std.sys.Clock.now()
     loop {
         match dir.state() {
             .Finished(outcome) => return .Stopped(outcome)
             .Lost => {
                 let outcome = dir.reap_lost(mut warnings) catch {
-                    FileFault { why } => fail port.CancelError.Reap(why)
+                    FileFault { why } => fail .Reap(why)
                 }
                 return .Stopped(outcome)
             }
@@ -513,13 +513,13 @@ fn start_with(
     settings: Settings,
     new: port.NewRun,
     task: port.Task,
-    spawn: |domain.Run, RunDir, move FileLock| -> Result<i32, FileFault>,
+    spawn: (domain.Run, RunDir, move FileLock) -> Result<i32, FileFault>,
     mut warnings: Vec<port.Warning>,
 ) -> Started needs { Machine } fails { port.StartError } {
     // Before the prune, which can delete the record that says.
     let from = started_in(settings, new.cwd)
     let _ = prune_runs(settings, port.KEEP_RUNS_SECS, .Some(new.cwd.clone()), mut warnings)
-    let allocated = allocate_run(settings, new.agent) catch { FileFault { why } => fail port.StartError.RunDir(why) }
+    let allocated = allocate_run(settings, new.agent) catch { FileFault { why } => fail .RunDir(why) }
     let dir = allocated.1.clone()
     let run = place_run(settings, new, allocated.0, from) catch {
         e => {
@@ -548,13 +548,13 @@ fn place_run(
     let worktree: Option<domain.Worktree> = .None
     if new.worktree {
         let made = create_worktree(settings, new.cwd, id) catch {
-            CreateError.CantBranch(cant) => fail port.StartError.CantBranch(cant)
-            CreateError.Git(why) => fail port.StartError.Worktree(why)
+            CreateError.CantBranch(cant) => fail .CantBranch(cant)
+            CreateError.Git(why) => fail .Worktree(why)
         }
         worktree = .Some(made.0.clone())
         cwd = made.1.clone()
     } else {
-        worktree = existing_worktree(settings, new.cwd) catch { GitError { why } => fail port.StartError.Worktree(why) }
+        worktree = existing_worktree(settings, new.cwd) catch { GitError { why } => fail .Worktree(why) }
     }
     domain.Run {
         id: id.clone()
@@ -594,24 +594,24 @@ fn give_worker(
     dir: RunDir,
     run: domain.Run,
     task: port.Task,
-    spawn: |domain.Run, RunDir, move FileLock| -> Result<i32, FileFault>,
+    spawn: (domain.Run, RunDir, move FileLock) -> Result<i32, FileFault>,
     mut warnings: Vec<port.Warning>,
 ) -> i32 needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.StartError } {
     // Held before the request makes this a run, so no one finds it without a worker.
-    let held = dir.hold_worker_lock() catch { FileFault { why } => fail port.StartError.RunDir(why) }
+    let held = dir.hold_worker_lock() catch { FileFault { why } => fail .RunDir(why) }
     if (try dir.write_request(run, task)).err() is .Some(fault) {
         FileLock.release(move held)
-        fail port.StartError.RunDir(fault.why)
+        fail .RunDir(fault.why)
     }
     let worker = match spawn(run, dir, move held) {
         .Ok(pid) => pid
-        .Err(fault) => fail port.StartError.Worker(fault.why)
+        .Err(fault) => fail .Worker(fault.why)
     }
     dir.write_pid(worker) catch {
         FileFault { why } => {
             // A worker nobody can find would run unwatched until its lease lapses.
             kill_child(worker) catch { e => warnings.push(.WorkerLeft(port.numbered(e))) }
-            fail port.StartError.Worker(why)
+            fail .Worker(why)
         }
     }
     worker
@@ -824,7 +824,7 @@ fn reap_every_lost_run(
 fn RunDir.is_unreadable(dir: RunDir) -> bool needs { std.sys.Clock, std.sys.Fs } {
     match try dir.run() {
         .Ok(_) => false
-        .Err(.OtherVersion { .. } | .Unreadable { .. }) => true
-        .Err(.NoSuchRun { .. }) => dir.age() > port.KEEP_RUNS_SECS
+        .Err(.OtherVersion | .Unreadable) => true
+        .Err(.NoSuchRun) => dir.age() > port.KEEP_RUNS_SECS
     }
 }

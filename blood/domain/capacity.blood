@@ -19,7 +19,7 @@ pub enum RouteState {
 priv fn route_state(availability: Availability) -> RouteState {
     match availability {
         .Free => .Free
-        .Full { .. } => .Full
+        .Full => .Full
         .Limited(limit) => .Limited(limit.clone())
     }
 }
@@ -42,10 +42,10 @@ priv fn listed_route(
 ) -> (str, RouteState) {
     let model = route.listed_model(env)
     let _ = route.resolve(env) catch {
-        UnsetVar { name, gap, .. } => return (model, RouteState.UnsetVar { name: name.clone(), gap })
+        UnsetVar { name, gap, .. } => return (model, .UnsetVar { name: name.clone(), gap })
     }
     let meant = route.limit_model(env) catch {
-        UnsetVar { name, gap, .. } => return (model, RouteState.UnsetVar { name: name.clone(), gap })
+        UnsetVar { name, gap, .. } => return (model, .UnsetVar { name: name.clone(), gap })
     }
     (model, route_state(state.availability(meant, .None, { => running }, max_runs, now, alive)))
 }
@@ -78,7 +78,7 @@ priv fn account_availability(limit: Option<LimitInEffect>, agents: Vec<AgentCapa
     let is_every_model_limited = true
     for agent in agents {
         match agent.state {
-            .UnsetVar { .. } => {}
+            .UnsetVar => {}
             .Free => return .Free
             .Full => {
                 is_every_one_unset = false
@@ -342,7 +342,7 @@ priv fn starts_now(own: Vec<RouteState>, fallback: Vec<RouteState>) -> bool {
     planned.append_cloned(fallback)
     let look = look_over(own.len(), planned.len(), { route, _ =>
         let state = planned[route]
-        if state == .Free { Option.None } else { Option.Some(state.clone()) }
+        if state == .Free { .None } else { .Some(state.clone()) }
     })
     look is .Free(_)
 }

@@ -147,8 +147,8 @@ pub fn NoAgent.name(n: NoAgent) -> str {
 /// `named` leaves that file's name out.
 priv fn NoAgent.is_not(n: NoAgent, named: Option<Origin>) -> str {
     match n {
-        .Unknown { .. } => "isn't in the roster"
-        .NotOffered { .. } => "isn't offered by any account"
+        .Unknown => "isn't in the roster"
+        .NotOffered => "isn't offered by any account"
         .TurnedOff { by, .. } => "is turned off by ${turned_off_by(by, named)}"
     }
 }
@@ -157,7 +157,7 @@ priv fn NoAgent.is_not(n: NoAgent, named: Option<Origin>) -> str {
 /// offered that would turn it back on.
 priv fn NoAgent.remedy(n: NoAgent) -> str {
     match n {
-        .TurnedOff { .. } => ""
+        .TurnedOff => ""
         .Unknown { known, .. } => "; try one of: ${std.text.join(shown(known), ", ")}"
         .NotOffered { name, harnesses } => {
             let harness = if harnesses.len() == 1 {

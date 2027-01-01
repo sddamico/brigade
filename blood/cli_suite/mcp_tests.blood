@@ -267,7 +267,7 @@ test "a cancel that can't reach the run says why and leaves it going" {
 
 test "an mcp run without a cwd starts in the one root its host offers" {
     provide { sandbox.OnMachine } {
-        for offer in [sandbox.RootsOffer.Initialize, sandbox.RootsOffer.Meta] {
+        for offer in [sandbox.RootsOffer.Initialize, .Meta] {
             sandbox.in_sandbox({ box =>
                 std.sys.Fs.make_dir_all("${box.root}/plugin")?
                 sandbox.in_session(box.brigade([]).in_dir("${box.root}/plugin"), { mut mcp =>

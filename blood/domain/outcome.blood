@@ -16,7 +16,7 @@ pub enum Outcome {
 
 pub fn Outcome.status(o: Outcome) -> RunStatus {
     match o {
-        .Done { .. } => .Done
+        .Done => .Done
         .Failed(_) => .Failed
         .Limited(_) => .Limited
         .Cancelled(_) => .Cancelled

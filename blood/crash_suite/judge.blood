@@ -3,7 +3,7 @@ namespace crash_suite
 
 /// Does `check` in a sandbox with a repo, and an agent to fall back to. Whatever it leaves going is killed.
 fn in_crash_box<R>(
-    check: |sandbox.Sandbox| -> R from {} fails E,
+    check: sandbox.Sandbox -> R from {} fails E,
 ) -> R needs { sandbox.Machine } fails { std.os.Errno, std.sys.IoError, E } {
     sandbox.in_sandbox({ box =>
         box.user_roster("${sandbox.ONE_SLOT_CODEX}\n[fallbacks]\nsol = \"opus\"\n")?

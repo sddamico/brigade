@@ -52,12 +52,12 @@ fn end_turn(move turn: Option<FileLock>) needs { std.sys.Fs } {
 /// branch from, which has `cwd` in it. The run runs in the same directory of the worktree, which
 /// starts from HEAD, so it has no directory that's empty or untracked there.
 pub fn branchable(cwd: str) -> str needs { Environment, std.sys.Process } fails { port.CantBranch } {
-    let found = toplevel(cwd) catch { e => fail port.CantBranch.Git(e.why) }
-    let .Some(root) = found else { fail port.CantBranch.NotInARepo { cwd: cwd.clone() } }
-    let has_head = object_at(root, "HEAD") catch { e => fail port.CantBranch.Git(e.why) }
-    if has_head is .None { fail port.CantBranch.NoCommit { repo: root } }
-    let in_head = object_at(cwd, "HEAD:./") catch { e => fail port.CantBranch.Git(e.why) }
-    if in_head is .None { fail port.CantBranch.NotInHead { cwd: cwd.clone() } }
+    let found = toplevel(cwd) catch { e => fail .Git(e.why) }
+    let .Some(root) = found else { fail .NotInARepo { cwd: cwd.clone() } }
+    let has_head = object_at(root, "HEAD") catch { e => fail .Git(e.why) }
+    if has_head is .None { fail .NoCommit { repo: root } }
+    let in_head = object_at(cwd, "HEAD:./") catch { e => fail .Git(e.why) }
+    if in_head is .None { fail .NotInHead { cwd: cwd.clone() } }
     root
 }
 
@@ -67,19 +67,19 @@ pub fn branchable(cwd: str) -> str needs { Environment, std.sys.Process } fails 
 pub fn create_worktree(
     settings: Settings, cwd: str, run_id: domain.RunId,
 ) -> (domain.Worktree, str) needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { CreateError } {
-    let root = branchable(cwd) catch { cant => fail CreateError.CantBranch(cant) }
-    let prefix = git_in(cwd, ["rev-parse", "--show-prefix"]) catch { e => fail CreateError.Git(e.why) }
-    let status = git_in(root, ["status", "--porcelain"]) catch { e => fail CreateError.Git(e.why) }
+    let root = branchable(cwd) catch { cant => fail .CantBranch(cant) }
+    let prefix = git_in(cwd, ["rev-parse", "--show-prefix"]) catch { e => fail .Git(e.why) }
+    let status = git_in(root, ["status", "--porcelain"]) catch { e => fail .Git(e.why) }
     let left_out_uncommitted = !domain.trimmed(status).is_empty()
-    let repo = main_checkout(root) catch { e => fail CreateError.Git(e.why) }
+    let repo = main_checkout(root) catch { e => fail .Git(e.why) }
     let name = (try std.path.file_name(repo)).ok() ?? "repo"
     let path = std.path.join(std.path.join(settings.worktrees_dir(), name), "$run_id")
     let branch = branch_of(run_id)
-    let branch_obj = object_at(root, branch_ref(branch)) catch { e => fail CreateError.Git(e.why) }
+    let branch_obj = object_at(root, branch_ref(branch)) catch { e => fail .Git(e.why) }
     let branch_existed = branch_obj.is_some()
     // Read before the worktree is there to leave behind if git fails.
-    let base = head_of(root) catch { e => fail CreateError.Git(e.why) }
-    let checkout_branch = current_branch(root) catch { e => fail CreateError.Git(e.why) }
+    let base = head_of(root) catch { e => fail .Git(e.why) }
+    let checkout_branch = current_branch(root) catch { e => fail .Git(e.why) }
     let turn = turn_at(repo)
     defer end_turn(move turn)
     // Set before the branch is there, so a prune can tell a worktree whose run was killed as it
@@ -99,7 +99,7 @@ pub fn create_worktree(
                 let _ = (try git_in(root, ["config", "--remove-section", "branch.$branch"])).is_ok()
             }
         }
-        fail CreateError.Git(error.why)
+        fail .Git(error.why)
     }
     // git's prefix ends in a slash (`sub/`), or is empty at the repo root. Joined as it is, either
     // leaves a trailing slash in the paths brigade prints; collecting the components drops it.
@@ -322,7 +322,7 @@ pub fn finish_worktree(
             (state, .None)
         }
         .Err(.Git(error)) => match finish {
-            .Commit { .. } => (.Uncommitted { error }, .None)
+            .Commit => (.Uncommitted { error }, .None)
             .Tidy => (tidy_worktree(worktree), .None)
         }
     }
@@ -400,19 +400,19 @@ priv fn file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
 priv fn reclaim_branch(
     worktree: domain.Worktree, began: Option<u64>,
 ) -> Option<domain.AgentBranch> needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { Unreclaimed } {
-    let is_own = is_worktree(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
-    if !is_own { fail Unreclaimed.Git("its .git no longer leads to the run's repo") }
-    let current = current_branch(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
+    let is_own = is_worktree(worktree.path) catch { e => fail .Git(e.why) }
+    if !is_own { fail .Git("its .git no longer leads to the run's repo") }
+    let current = current_branch(worktree.path) catch { e => fail .Git(e.why) }
     if current == .Some(worktree.branch.clone()) { return .None }
     let turn = turn_at(worktree.repo)
     defer end_turn(move turn)
     let run = branch_ref(worktree.branch)
-    let gone = (object_at(worktree.path, run) catch { e => fail Unreclaimed.Git(e.why) }).is_none()
+    let gone = (object_at(worktree.path, run) catch { e => fail .Git(e.why) }).is_none()
     let is_ancestor = if gone {
         true
     } else {
         (ask(worktree.path, ["merge-base", "--is-ancestor", run.clone(), "HEAD"]) catch {
-            e => fail Unreclaimed.Git(e.why)
+            e => fail .Git(e.why)
         }).is_some()
     }
     let diverged: Vec<str> = if is_ancestor {
@@ -420,20 +420,20 @@ priv fn reclaim_branch(
         // out here at HEAD all the same.
         if (try git_in(worktree.path, ["branch", "--force", worktree.branch.clone(), "HEAD"])).is_err() {
             let _ = git_in(worktree.path, ["checkout", "--quiet", "-B", worktree.branch.clone()]) catch {
-                e => fail Unreclaimed.Git(e.why)
+                e => fail .Git(e.why)
             }
         }
         []
     } else {
         let rev_list = git_in(worktree.path, ["rev-list", "--reverse", "HEAD", "^$run"]) catch {
-            e => fail Unreclaimed.Git(e.why)
+            e => fail .Git(e.why)
         }
         rev_list.lines().map { sha => domain.short_sha(sha) }
     }
     // A detached HEAD's commits are on no branch, so leaving it would lose them.
     if current is .None && !diverged.is_empty() {
-        let at = head_of(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
-        fail Unreclaimed.OffBranch(domain.OffBranch {
+        let at = head_of(worktree.path) catch { e => fail .Git(e.why) }
+        fail .OffBranch(domain.OffBranch {
             commit: domain.short_sha(at)
             on_branch: .None
             reason: .DetachedCommits
@@ -443,14 +443,14 @@ priv fn reclaim_branch(
     if checked is .Err(error) {
         // git refuses to check a branch out over changes it would overwrite.
         if (try has_changes(worktree.path)).ok() == .Some(true) {
-            let at = head_of(worktree.path) catch { e => fail Unreclaimed.Git(e.why) }
-            fail Unreclaimed.OffBranch(domain.OffBranch {
+            let at = head_of(worktree.path) catch { e => fail .Git(e.why) }
+            fail .OffBranch(domain.OffBranch {
                 commit: domain.short_sha(at)
                 on_branch: current.clone()
                 reason: .UncommittedInTheWay
             })
         }
-        fail Unreclaimed.Git(error.why)
+        fail .Git(error.why)
     }
     match current {
         .Some(name) if worktree.started_on != .Some(name.clone()) || !diverged.is_empty() => {

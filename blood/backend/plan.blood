@@ -6,12 +6,12 @@ namespace backend
 fn plan_run(
     settings: Settings, roster: domain.Roster, request: port.RunRequest,
 ) -> port.NewRun needs { Environment, std.sys.Fs, std.sys.Process } fails { port.PlanError } {
-    if settings.in_codex_sandbox { fail port.PlanError.InCodexSandbox }
-    if settings.depth >= port.MAX_DEPTH { fail port.PlanError.TooDeep { depth: settings.depth } }
+    if settings.in_codex_sandbox { fail .InCodexSandbox }
+    if settings.depth >= port.MAX_DEPTH { fail .TooDeep { depth: settings.depth } }
     let options = request.options
-    let plan = roster.plan(settings.env, options) catch { refusal => fail port.PlanError.Refused(refusal) }
+    let plan = roster.plan(settings.env, options) catch { refusal => fail .Refused(refusal) }
     let cwd = directory(request.cwd)?
-    if options.worktree { let _ = branchable(cwd) catch { cant => fail port.PlanError.Worktree(cant) } }
+    if options.worktree { let _ = branchable(cwd) catch { cant => fail .Worktree(cant) } }
     let routes: Vec<domain.RunRoute> = []
     for planned in plan.routes {
         // Only its model's variables are expanded, so a credential its env or args take from one is never
@@ -40,9 +40,9 @@ fn unresolved(e: std.sys.IoError) -> str {
 fn directory(path: str) -> str needs { std.sys.Fs } fails { port.PlanError } {
     // What isn't there is refused here: `resolve` takes a path whose end isn't.
     let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
-        e => fail port.PlanError.BadCwd { cwd: path.clone(), why: port.in_words(e) }
+        e => fail .BadCwd { cwd: path.clone(), why: port.in_words(e) }
     }
-    let real = std.sys.Fs.resolve(path) catch { e => fail port.PlanError.BadCwd { cwd: path.clone(), why: unresolved(e) } }
-    if found.kind != .Dir { fail port.PlanError.BadCwd { cwd: real, why: "it isn't a directory" } }
+    let real = std.sys.Fs.resolve(path) catch { e => fail .BadCwd { cwd: path.clone(), why: unresolved(e) } }
+    if found.kind != .Dir { fail .BadCwd { cwd: real, why: "it isn't a directory" } }
     real
 }

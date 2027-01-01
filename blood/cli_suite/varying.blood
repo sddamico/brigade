@@ -175,7 +175,7 @@ fn Varying.moment(v: Varying, at: u64) -> Option<str> {
 
 /// `text` with each word, a run of letters and digits, that `change` gives something for replaced by it.
 /// `change` is told where the word starts and ends.
-fn by_word(text: str, change: |u64, u64| -> Option<str>) -> str {
+fn by_word(text: str, change: (u64, u64) -> Option<str>) -> str {
     let out = ""
     let at: u64 = 0
     while at < text.len() {

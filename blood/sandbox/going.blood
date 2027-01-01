@@ -8,14 +8,14 @@ pub const SOON_SECS: u64 = 60
 const NS: u64 = 1_000_000_000
 
 /// Whether `is_so` holds before long.
-pub fn eventually(is_so: || -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
+pub fn eventually(is_so: () -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
     std.test.wait_until(std.time.seconds(SOON_SECS.to_i64()), LOOK_AGAIN, is_so)?
 }
 
 const LOOK_AGAIN: std.time.Duration = std.time.Duration { ns: 50_000_000 }
 
 /// Whether `is_so` holds now and for the next third of a second, which gives what shouldn't happen time to.
-pub fn stays(is_so: || -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
+pub fn stays(is_so: () -> bool fails E) -> bool needs { std.sys.Clock } fails { E } {
     for _ in 0..6 {
         if !is_so()? { return false }
         std.sys.Clock.sleep(LOOK_AGAIN)
@@ -33,7 +33,7 @@ pub linear struct Going {
 
 /// Starts the call and does `check` while it's going. What's left of it at the end is killed.
 pub fn Call.while_going<R>(
-    call: Call, check: |mut Going| -> R fails E,
+    call: Call, check: (mut Going) -> R fails E,
 ) -> R needs { std.sys.Process } fails { std.sys.IoError, E } {
     let going = call.start()?
     defer Going.stop(move going)

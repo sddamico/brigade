@@ -11,7 +11,7 @@ pub fn Sandbox.account(s: Sandbox, account: str) -> domain.AccountState needs { 
 
 /// Changes an account's stored state the way brigade writes it, in one step.
 pub fn Sandbox.edit_account(
-    s: Sandbox, account: str, edit: |mut domain.AccountState| -> (),
+    s: Sandbox, account: str, edit: (mut domain.AccountState) -> (),
 ) needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = s.account_file(account)
     let state = if std.sys.Fs.exists(path)? { s.account(account)? } else { domain.AccountState.new() }

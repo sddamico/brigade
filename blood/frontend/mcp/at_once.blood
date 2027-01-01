@@ -14,7 +14,7 @@ fn takes_another<T: std.Portable>(queue: std.sync.Channel<T>, free: std.sync.Ato
 
 /// What each task does, until the queue is closed and empty.
 fn work_through<T: std.Portable>(
-    queue: std.sync.Channel<T>, free: std.sync.Atomic<i64>, work: |T| -> () from {},
+    queue: std.sync.Channel<T>, free: std.sync.Atomic<i64>, work: T -> () from {},
 ) {
     while (try queue.recv()).ok() is .Some(thing) {
         work(thing)

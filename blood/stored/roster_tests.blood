@@ -355,7 +355,7 @@ test "a turned-off account's definition isn't checked" {
     let account = "[[account]]\nname = \"My Work\"\nagents = [\"opus\"]\n"
     is_invalid(account, .Account("My Work"), "needs a name that ${domain.NAME_RULE}")
     let roster = with_user("${account}enabled = false\n")?
-    assert no_account(roster, "My Work") is .TurnedOff { .. }
+    assert no_account(roster, "My Work") is .TurnedOff
 }
 
 test "an entry that only turns agents off keeps the rest of the account" {
@@ -394,8 +394,8 @@ test "turning off an agent the account doesn't offer loads with a warning and tu
     }
     assert roster.warnings().map({ warning => "$warning" }) == warned
     // The rest of the list still holds, and what it turned off is only what the account offered.
-    assert no_agent(roster, "carbon") is .TurnedOff { .. }
-    assert no_agent(roster, "argon") is .Unknown { .. }
+    assert no_agent(roster, "carbon") is .TurnedOff
+    assert no_agent(roster, "argon") is .Unknown
     assert accounts_offering(roster, "sol")? == ["codex"]
 
     // Whether or not the account is on.

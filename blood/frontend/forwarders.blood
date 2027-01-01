@@ -66,7 +66,7 @@ enum ToolList {
 fn Format.extension(f: Format) -> str {
     match f {
         .Markdown(_) => "md"
-        .Toml { .. } => "toml"
+        .Toml => "toml"
     }
 }
 
@@ -252,7 +252,7 @@ fn forwarder_description(agent: Listed, host: domain.Host) -> str {
 fn worktree_hint(host: domain.Host) -> str {
     match host {
         .BuiltIn(built_in) => host_facts(built_in).worktree_hint
-        .Custom { .. } => r#" For its own worktree, write "use your own worktree" in the prompt."#
+        .Custom => r#" For its own worktree, write "use your own worktree" in the prompt."#
     }
 }
 
@@ -302,7 +302,7 @@ pub fn forward_description(host: domain.Host, agents: Vec<Listed>) -> str {
                     ], ""))
                 }
             }
-            .Custom { .. } => {
+            .Custom => {
                 description.push(
                     " Also for ${domain.listing(names(family), "or")} when this session runs on another model.",
                 )
@@ -353,7 +353,7 @@ pub fn forwarder_body(agent: Option<Listed>, host: domain.Host, agents: Vec<List
     }
     let sandbox = match host {
         .BuiltIn(built_in) => domain.fill(host_facts(built_in).sandbox, [("name", name.clone()), ("shell_tool", tool.clone())])
-        .Custom { .. } => ""
+        .Custom => ""
     }
     let fallback_example = ""
     for other in agents {

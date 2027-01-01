@@ -40,7 +40,7 @@ priv fn limits_logged(settings: Settings) -> Vec<str> needs { std.sys.Fs } fails
     let told: Vec<str> = []
     for event in logged(settings)? {
         match event.kind {
-            .RunFinished { .. } => {}
+            .RunFinished => {}
             .LimitHit { account, scope, .. } => told.push("$account${on(scope)} hit")
             .LimitLifted { account, scope } => told.push("$account${on(scope)} lifted")
         }

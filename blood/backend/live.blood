@@ -20,12 +20,12 @@ pub layer RunsOnDisk(settings: Settings): port.Runs needs { Machine } {
         standing_at_start(settings, started.run, started.dir)
     }
     fn wait(
-        id: domain.RunId, secs: Option<u64>, stopped: || -> bool, mut warnings: Vec<port.Warning>,
+        id: domain.RunId, secs: Option<u64>, stopped: () -> bool, mut warnings: Vec<port.Warning>,
     ) -> domain.RunState fails { port.OpenError } {
         open_run(settings, id)?.1.wait(secs, stopped, mut warnings)
     }
     fn keep(id: domain.RunId, mut warnings: Vec<port.Warning>) -> bool fails { port.KeepError } {
-        let opened = open_run(settings, id) catch { e => fail port.KeepError.Run(e) }
+        let opened = open_run(settings, id) catch { e => fail .Run(e) }
         keep_run(opened.1, mut warnings)?
     }
     fn has_worker_here(id: domain.RunId) -> bool {
@@ -35,11 +35,11 @@ pub layer RunsOnDisk(settings: Settings): port.Runs needs { Machine } {
     fn cancel(
         id: domain.RunId, reason: domain.CancelReason, mut warnings: Vec<port.Warning>,
     ) -> port.CancelOutcome fails { port.CancelError } {
-        let opened = open_run(settings, id) catch { e => fail port.CancelError.Run(e) }
+        let opened = open_run(settings, id) catch { e => fail .Run(e) }
         opened.1.cancel(reason, port.CANCEL_GRACE_SECS, mut warnings)?
     }
     fn standing(id: domain.RunId) -> port.Standing fails { port.StandingError } {
-        let opened = open_run(settings, id) catch { e => fail port.StandingError.Run(e) }
+        let opened = open_run(settings, id) catch { e => fail .Run(e) }
         let standing: Result<port.Standing, port.StandingError> = seen.with_mutex({ mut seen =>
             try standing_of(settings, mut seen, opened.1)
         })
@@ -56,15 +56,15 @@ pub layer WorkerOfRun(settings: Settings): port.Worker needs {
     Machine, port.Wording, std.sys.Signals
 } {
     fn mind(id: domain.RunId) fails { port.MindError } {
-        let (_, dir) = open_run(settings, id) catch { e => fail port.MindError.Run(e) }
+        let (_, dir) = open_run(settings, id) catch { e => fail .Run(e) }
         provide { WorkerLog.InFile(dir.file("worker.log")) } {
-            mind_run(id, dir) catch { e => fail port.MindError.Worker(port.in_words(e)) }
+            mind_run(id, dir) catch { e => fail .Worker(port.in_words(e)) }
         }
     }
     fn execute(id: domain.RunId, minder: Option<i32>) fails { port.ExecuteError } {
-        let (run, dir) = open_run(settings, id) catch { e => fail port.ExecuteError.Run(e) }
+        let (run, dir) = open_run(settings, id) catch { e => fail .Run(e) }
         if dir.state() is .Finished(_) { return }
-        execute_run(settings, run, dir, minder) catch { e => fail port.ExecuteError.Signals(port.in_words(e)) }
+        execute_run(settings, run, dir, minder) catch { e => fail .Signals(port.in_words(e)) }
     }
 }
 
@@ -81,7 +81,7 @@ pub layer AccountsOnDisk(settings: Settings): port.Accounts needs { Machine, std
     fn agents(roster: domain.Roster) -> Vec<domain.ListedAgent> fails { domain.UnreadableState } {
         listed_agents(settings, roster)?
     }
-    fn refresh(roster: domain.Roster, stopped: || -> bool) -> Option<Vec<port.RefreshFailure>> {
+    fn refresh(roster: domain.Roster, stopped: () -> bool) -> Option<Vec<port.RefreshFailure>> {
         refresh_accounts(settings, roster, stopped)
     }
     fn clear(roster: domain.Roster, account: str) -> port.Cleared fails { port.ClearError } {

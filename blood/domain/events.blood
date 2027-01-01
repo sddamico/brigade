@@ -43,9 +43,9 @@ pub fn EventName.parse(name: str) -> Option<EventName> {
 
 pub fn EventKind.name(k: EventKind) -> EventName {
     match k {
-        .RunFinished { .. } => .RunFinished
-        .LimitHit { .. } => .LimitHit
-        .LimitLifted { .. } => .LimitLifted
+        .RunFinished => .RunFinished
+        .LimitHit => .LimitHit
+        .LimitLifted => .LimitLifted
     }
 }
 
@@ -120,7 +120,7 @@ pub fn limit_changes(
     let latest: std.BTreeMap<LimitKey, EventKind> = std.BTreeMap.new()
     for event in logged {
         match event.kind {
-            .RunFinished { .. } => {}
+            .RunFinished => {}
             .LimitHit { account, scope, .. } => {
                 latest.insert(LimitKey { account: account.clone(), scope: scope.clone() }, event.kind.clone())
             }
@@ -143,7 +143,7 @@ pub fn limit_changes(
         if !is_logged { kinds.push(move hit) }
     }
     for (key, kind) in latest.entries_cloned() {
-        if kind is .LimitHit { .. } && !current.contains(key) && watched(key.account) {
+        if kind is .LimitHit && !current.contains(key) && watched(key.account) {
             kinds.push(.LimitLifted { account: key.account.clone(), scope: key.scope.clone() })
         }
     }

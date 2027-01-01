@@ -145,7 +145,7 @@ fn notify(method: str, params: wire.Node) needs { Client } {
 /// Reads stdin to its end, answering each request with what `handle` makes of it: a result, or None for
 /// one answered by notifications alone. Returns once every request has ended.
 pub fn serve_requests(
-    handle: |Request| -> Result<Option<wire.Node>, Failure> from {},
+    handle: Request -> Result<Option<wire.Node>, Failure> from {},
 ) needs { Client, std.sys.Stdio, std.tasks.Tasks } {
     let unread = std.bytes.Bytes.new()
     let queue = std.sync.Channel.unbounded<Request>()
@@ -183,7 +183,7 @@ fn next_request(mut unread: std.bytes.Bytes) -> Option<Request> needs { Client, 
     .None
 }
 
-fn answer(request: Request, handle: |Request| -> Result<Option<wire.Node>, Failure> from {}) needs { Client } {
+fn answer(request: Request, handle: Request -> Result<Option<wire.Node>, Failure> from {}) needs { Client } {
     let reply = handle(request)
     if Client.is_cancelled(request) { return }
     let answer = wire.Record.new()

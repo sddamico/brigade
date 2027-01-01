@@ -7,8 +7,8 @@ namespace backend
 fn open_cli(
     settings: Settings, roster: domain.Roster, request: domain.InteractiveRequest, args: Vec<str>,
 ) needs { Environment, std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { port.CantOpen } {
-    let routes = roster.interactive_routes(settings.env, request) catch { e => fail port.CantOpen.Refused(e) }
-    let on = first_unlimited(settings, routes) catch { e => fail port.CantOpen.Unreadable(e) }
+    let routes = roster.interactive_routes(settings.env, request) catch { e => fail .Refused(e) }
+    let on = first_unlimited(settings, routes) catch { e => fail .Unreadable(e) }
     let program = on.route.harness.program()
     let env = Environment.variables().with(on.resolved.env).assignments()
     let argv: Vec<str> = [program.clone()]

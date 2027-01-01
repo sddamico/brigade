@@ -218,7 +218,7 @@ test "a sigterm or a closed terminal cancels a foreground run" {
             sandbox.in_sandbox({ box =>
                 let ended = foreground_run_sent(box, signal)?
                 assert ended.stderr.contains("was cancelled $reason")
-                assert ended.status == std.sys.Exit.Code { code }
+                assert ended.status == .Code { code }
             })?
         }
     }

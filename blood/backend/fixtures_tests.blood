@@ -32,7 +32,7 @@ fn has_ended(_run: domain.RunId) -> bool { false }
 
 /// Changes the state of `account`.
 fn change_account(
-    settings: Settings, account: str, change: |mut domain.AccountState| -> (),
+    settings: Settings, account: str, change: (mut domain.AccountState) -> (),
 ) needs { std.sys.Fs } fails { port.ChangeError } {
     Update.saved(update_account(settings, account_named(account), change))?
 }

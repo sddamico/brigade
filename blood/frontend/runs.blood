@@ -159,7 +159,7 @@ fn wait_in_foreground(
 
 /// Waits on the run, saying what went wrong on the way.
 fn hold_run(
-    run: domain.RunId, secs: Option<u64>, stopped: || -> bool,
+    run: domain.RunId, secs: Option<u64>, stopped: () -> bool,
 ) -> domain.RunState needs { port.Runs, std.sys.Stdio } fails { Failed } {
     let warnings: Vec<port.Warning> = []
     let held = try port.Runs.wait(run, secs, stopped, mut warnings)
@@ -242,7 +242,7 @@ fn print_run(standing: port.Standing, waited: u64) needs { port.Clock, std.sys.S
 
 fn exit_status(state: domain.RunState) -> u8 {
     match state {
-        .Finished(.Done { .. }) => 0
+        .Finished(.Done) => 0
         .Finished(.Limited(_)) => EXIT_LIMITED
         .Finished(.Failed(_) | .Cancelled(_)) | .Lost => 1
         .Running | .Waiting => EXIT_STILL_RUNNING

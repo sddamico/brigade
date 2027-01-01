@@ -2,7 +2,7 @@
 namespace frontend
 
 /// A session in an MCP host.
-const CODEX: Reader = Reader.Session { host: "Codex" }
+const CODEX: Reader = .Session { host: "Codex" }
 
 fn account_named(name: str) -> domain.AccountName { domain.AccountName.parse(name) catch { _ => assert false } }
 

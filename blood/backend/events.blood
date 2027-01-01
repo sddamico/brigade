@@ -46,7 +46,7 @@ fn log_text(store: EventStore) -> str needs { std.sys.Fs } fails { port.LogError
     match try std.sys.Fs.read(path) {
         .Ok(bytes) => std.text.from_utf8_lossy(bytes)
         .Err(e) => {
-            if e.kind != .NotFound { fail port.LogError.Unreadable(domain.FileError { path, error: port.in_words(e) }) }
+            if e.kind != .NotFound { fail .Unreadable(domain.FileError { path, error: port.in_words(e) }) }
             ""
         }
     }
@@ -85,9 +85,9 @@ fn parse_log(text: str) -> LogFile {
 
 /// Does `change` while no other process reads or changes the log.
 fn with_log_locked<T>(
-    store: EventStore, change: || -> T fails E,
+    store: EventStore, change: () -> T fails E,
 ) -> T needs { std.sys.Fs } fails { port.LogError, E } {
-    let held = lock(store.lock()) catch { fault => fail port.LogError.Unwritten(fault.why) }
+    let held = lock(store.lock()) catch { fault => fail .Unwritten(fault.why) }
     defer FileLock.release(move held)
     change()?
 }
@@ -133,10 +133,10 @@ fn append_events(
     if file.cut_short { lines = "\n$lines" }
     let path = store.log()
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Append, 0o600) catch {
-        e => fail port.LogError.Unwritten(failed("can't open $path", e))
+        e => fail .Unwritten(failed("can't open $path", e))
     }
     defer std.sys.Fs.close_quiet(move fd)
-    std.sys.Fs.write_all(fd, lines) catch { e => fail port.LogError.Unwritten(failed("can't write $path", e)) }
+    std.sys.Fs.write_all(fd, lines) catch { e => fail .Unwritten(failed("can't write $path", e)) }
 }
 
 /// Appends a `run_finished` for each of `runs` that the log doesn't have yet.

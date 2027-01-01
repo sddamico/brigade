@@ -111,22 +111,22 @@ priv struct NamedFallback { agent: Agent, named_by: NamedBy }
 
 /// The plan of the run `request` asks for.
 pub fn Roster.plan(r: Roster, env: Env, request: Request) -> Plan fails { Refusal } {
-    if says_nothing(request.model) { fail Refusal.Blank(.Model) }
-    if says_nothing(request.resume) { fail Refusal.Blank(.Resume) }
+    if says_nothing(request.model) { fail .Blank(.Model) }
+    if says_nothing(request.resume) { fail .Blank(.Resume) }
     let resumes = request.resume is .Some(_)
-    if request.worktree && request.access != .Write { fail Refusal.WorktreeNeedsWrite }
-    if request.worktree && resumes { fail Refusal.WorktreeWithResume }
+    if request.worktree && request.access != .Write { fail .WorktreeNeedsWrite }
+    if request.worktree && resumes { fail .WorktreeWithResume }
     // A resumed session lives in its own harness, where no other agent can pick it up.
-    if resumes && request.fallback is .Agent(_) { fail Refusal.FallbackWithResume }
-    let agent = r.find_agent(request.agent) catch { no_agent => fail Refusal.NoAgent(no_agent) }
+    if resumes && request.fallback is .Agent(_) { fail .FallbackWithResume }
+    let agent = r.find_agent(request.agent) catch { no_agent => fail .NoAgent(no_agent) }
     let own = own_routes(r, agent, request)?
-    let routes = plan_own(own, env) catch { unset => fail Refusal.UnsetVar(unset) }
+    let routes = plan_own(own, env) catch { unset => fail .UnsetVar(unset) }
     let harness = own.first.harness
     if resumes && !harness.can_resume() {
-        fail Refusal.CantResume { agent: agent.name.clone(), harness: harness.clone() }
+        fail .CantResume { agent: agent.name.clone(), harness: harness.clone() }
     }
     if asked_fallback(r, agent, request)? is .Some(fallback) {
-        let more = plan_fallback(agent, fallback, env) catch { unset => fail Refusal.UnsetVar(unset) }
+        let more = plan_fallback(agent, fallback, env) catch { unset => fail .UnsetVar(unset) }
         routes.append_cloned(more)
     }
     Plan { agent, routes }
@@ -252,7 +252,7 @@ priv fn asked_fallback(roster: Roster, agent: Agent, request: Request) -> Option
     match request.fallback {
         .Agent(name) => {
             let fallback = roster.check_fallback(agent.name.text, name) catch {
-                error => fail Refusal.Fallback { agent: agent.name.clone(), error }
+                error => fail .Fallback { agent: agent.name.clone(), error }
             }
             let named_by: NamedBy = if agent.fallback == .Some(fallback.name.clone()) { .Roster } else { .Call }
             .Some(NamedFallback { agent: fallback, named_by })
@@ -267,9 +267,9 @@ priv fn asked_fallback(roster: Roster, agent: Agent, request: Request) -> Option
 priv fn own_routes(roster: Roster, agent: Agent, request: Request) -> Routes<Route> fails { Refusal } {
     let routes = agent.routes.clone()
     if request.account is .Some(typed) {
-        let account = roster.find_account(typed) catch { no_account => fail Refusal.NoAccount(no_account) }
+        let account = roster.find_account(typed) catch { no_account => fail .NoAccount(no_account) }
         let .Some(on_account) = routes.filter({ route => route.account == account.name }) else {
-            fail Refusal.AccountDoesntOffer {
+            fail .AccountDoesntOffer {
                 account: account.name.clone()
                 agent: agent.name.clone()
                 offered_by: accounts_of(routes)
@@ -279,7 +279,7 @@ priv fn own_routes(roster: Roster, agent: Agent, request: Request) -> Routes<Rou
         routes = on_account.clone()
     }
     if request.resume is .Some(_) && !routes.rest.is_empty() {
-        fail Refusal.ResumeNeedsAccount { agent: agent.name.clone(), accounts: accounts_of(routes) }
+        fail .ResumeNeedsAccount { agent: agent.name.clone(), accounts: accounts_of(routes) }
     }
     // A chosen model belongs to one route's harness.
     if request.model is .Some(_) { routes.rest.clear() }
@@ -292,7 +292,7 @@ priv fn own_routes(roster: Roster, agent: Agent, request: Request) -> Routes<Rou
                 takes: route.efforts.clone()
             }
         }
-        fail Refusal.EffortNotTaken { agent: agent.name.clone(), routes: efforts }
+        fail .EffortNotTaken { agent: agent.name.clone(), routes: efforts }
     }
     taking.clone()
 }

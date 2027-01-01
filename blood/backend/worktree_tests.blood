@@ -49,7 +49,7 @@ test "work left in an unfinished rebase is committed on the run's branch" {
 
             let report = finish_worktree(worktree, .Commit { message: "the run's" }, .None)
 
-            assert report.worktree is .Committed { .. }
+            assert report.worktree is .Committed
             assert git(dir, ["branch", "--show-current"]) == WT_BRANCH
             assert git(dir, ["rev-parse", "HEAD~1"]) == agents
             assert git(dir, ["show", "HEAD:left"]) == "uncommitted"
@@ -354,7 +354,7 @@ test "paths work through symlinks, quoted git names and sibling directories" {
             // An untracked file with non-ASCII and quotes is detected and committed.
             std.sys.write_text(std.path.join(run_cwd, "untracked café \"u\""), "hello")?
             let report = finish_worktree(worktree, .Commit { message: "add quoted file" }, .None)
-            assert report.worktree is .Committed { .. }
+            assert report.worktree is .Committed
             assert git(worktree.path, ["show", "HEAD:sub café \"q\"/untracked café \"u\""]) == "hello"
         })?
     }

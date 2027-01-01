@@ -209,11 +209,11 @@ fn follow_up_view(follow_up: domain.FollowUp) -> wire.Node {
 fn worktree_view(report: domain.WorktreeReport) -> wire.Node {
     let record = wire.Record.new()
     let state = match report.worktree {
-        .Committed { .. } => "committed"
+        .Committed => "committed"
         .Unchanged => "unchanged"
-        .Uncommitted { .. } => "uncommitted"
+        .Uncommitted => "uncommitted"
         .Removed => "removed"
-        .Kept { .. } => "kept"
+        .Kept => "kept"
         .OffBranch(_) => "off_branch"
     }
     record.put("state", wire.Node.text(state))

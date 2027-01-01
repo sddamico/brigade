@@ -65,7 +65,7 @@ pub fn lock_dir_within(
 const TRY_AGAIN: std.time.Duration = std.time.Duration { ns: 10_000_000 }
 
 /// Does `change` while holding the lock on the file `path`.
-pub fn locked<R>(path: str, change: || -> R fails E) -> R needs { std.sys.Fs } fails { FileFault, E } {
+pub fn locked<R>(path: str, change: () -> R fails E) -> R needs { std.sys.Fs } fails { FileFault, E } {
     let held = lock(path)?
     defer FileLock.release(move held)
     change()?

@@ -68,7 +68,7 @@ fn Worker.execute(mut w: Worker, run: domain.Run) needs { Machine, std.sys.Signa
         .Err(error) => .Failed(error)
     }
     let finish: Finish = match outcome {
-        .Done { .. } => {
+        .Done => {
             let on = going.route()
             .Commit { message: commit_message(task, going.id, on.agent, on.account) }
         }
@@ -102,7 +102,7 @@ fn Worker.attempts(
         }
         hit = .None
         let ran = w.run_harness(run, task)
-        if !(ran.outcome is .Done { .. }) {
+        if !(ran.outcome is .Done) {
             if ran.session is .Some(id) {
                 run.harness_session = .Some(domain.HarnessSession { route: run.current, id })
                 w.save(run)
@@ -167,7 +167,7 @@ fn Worker.attempt(
         fault: w.dir.file("cant-start")
     }
     for log in [logs.stdout.clone(), logs.stderr.clone()] {
-        std.sys.Fs.write(log, []) catch { e => fail domain.RunError.Logs { error: port.in_words(e) } }
+        std.sys.Fs.write(log, []) catch { e => fail .Logs { error: port.in_words(e) } }
     }
     let started = now()
     let child = harness.start() catch { e => fail not_started(e, invocation) }
@@ -185,7 +185,7 @@ fn Worker.attempt(
     let ended: domain.HarnessEnd = .Code(0)
     match watched {
         .Exited(exit) => ended = harness_end(exit)
-        .Lost(error) => fail domain.RunError.LostTrack { program: invocation.program.clone(), error }
+        .Lost(error) => fail .LostTrack { program: invocation.program.clone(), error }
         .Asked(asked) => {
             w.stop_harness(pid, asked)
             reason = .Some(asked)
@@ -218,7 +218,7 @@ fn Worker.attempt(
 fn invocation_of(
     run: domain.Run, task: str, env: domain.Env, run_dir: str,
 ) -> Invocation fails { domain.RunError } {
-    let resolved = run.resolve(env) catch { e => fail domain.RunError.UnsetVar(e) }
+    let resolved = run.resolve(env) catch { e => fail .UnsetVar(e) }
     let invocation = build(Request {
         harness: run.route().harness
         resolved
@@ -232,7 +232,7 @@ fn invocation_of(
     for arg in invocation.args {
         if arg.len() >= MAX_ARG_BYTES {
             let program = invocation.program.clone()
-            fail domain.RunError.TaskTooLong { program, bytes: arg.len(), max: MAX_ARG_BYTES }
+            fail .TaskTooLong { program, bytes: arg.len(), max: MAX_ARG_BYTES }
         }
     }
     invocation
@@ -398,7 +398,7 @@ fn ended_on_account(
     let usage = stored_usage(reported, now())
     record_on_account(settings, run.route().account, { mut state =>
         if usage is .Some(used) { state.record_usage(used, model, started) }
-        if outcome is .Done { .. } { state.record_success(model, started) }
+        if outcome is .Done { state.record_success(model, started) }
     })
     outcome.clone()
 }
@@ -460,7 +460,7 @@ fn stored_usage(reported: Option<RunUsage>, at: u64) -> Option<domain.Usage> {
 /// the change reaching the file: a failure goes to the worker's log, and the caller still gets what
 /// `change` made of the attempt, worked out against no earlier state when the account's can't be read.
 fn record_on_account<T>(
-    settings: Settings, account: domain.AccountName, change: |mut domain.AccountState| -> T,
+    settings: Settings, account: domain.AccountName, change: (mut domain.AccountState) -> T,
 ) -> T needs { std.sys.Fs, WorkerLog } {
     match update_account(settings, account, change) {
         .Saved(recorded) => recorded

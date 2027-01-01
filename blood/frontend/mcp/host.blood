@@ -39,7 +39,7 @@ pub layer Host.AsHeard: Host {
         let capabilities = request.params.at(can) ?? wire.Node.of(.Null)
         known.with_mutex({ mut known =>
             if name is .Some(_) { known.name = name.clone() }
-            if capabilities.value is .Table { .. } {
+            if capabilities.value is .Table {
                 known.offers_roots = capabilities.table_at(["roots"]) is .Some(_)
             }
         })

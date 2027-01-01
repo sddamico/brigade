@@ -585,7 +585,7 @@ priv fn Reset.hit_again(r: Reset, now: u64) -> Reset {
 priv fn Reset.is_over(r: Reset, now: u64) -> bool {
     match r {
         .At(at) => now >= at
-        .Backoff { .. } => false
+        .Backoff => false
     }
 }
 
@@ -607,7 +607,7 @@ priv fn Reset.lifts(r: Reset) -> Lifts {
 /// Whether the limit has no reset time and the quota behind it, the fullest in `reading` of those
 /// `on` picks out, has reset since a run last hit the limit.
 priv fn Limit.outlasts_its_quota(l: Limit, reading: QuotaReading, on: Covers -> bool, now: u64) -> bool {
-    l.reset is .Backoff { .. } && reading.fullest_has_reset(on, l.last_hit, now)
+    l.reset is .Backoff && reading.fullest_has_reset(on, l.last_hit, now)
 }
 
 /// The limit with `run` as its probe, if it's a backoff that has run out.

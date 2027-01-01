@@ -96,11 +96,11 @@ test "a call with several things wrong is refused for the first of them" {
 
             assert refusal_of(sandboxed, wrong) == .Some(.InCodexSandbox)
             sandboxed.in_codex_sandbox = false
-            assert refusal_of(sandboxed, wrong) is .Some(.TooDeep { .. })
+            assert refusal_of(sandboxed, wrong) is .Some(.TooDeep)
             sandboxed.depth = 0
             assert refusal_of(sandboxed, wrong) is .Some(.Refused(.NoAgent(_)))
             wrong.options.agent = "neon"
-            assert refusal_of(sandboxed, wrong) is .Some(.BadCwd { .. })
+            assert refusal_of(sandboxed, wrong) is .Some(.BadCwd)
             wrong.cwd = settings.home.clone()
             assert refusal_of(sandboxed, wrong) is .Some(.Worktree(_))
         })?

@@ -78,7 +78,7 @@ pub fn can_lock(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// Does `check` while holding the lock on the directory `dir`, as whoever reaps the run it's of does.
-pub fn while_dir_locked<R>(dir: str, check: || -> R fails E) -> R needs { std.sys.Fs } fails { std.sys.IoError, E } {
+pub fn while_dir_locked<R>(dir: str, check: () -> R fails E) -> R needs { std.sys.Fs } fails { std.sys.IoError, E } {
     let fd = std.sys.Fs.open(dir, .Read)?
     defer std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.lock(fd, .Exclusive)?

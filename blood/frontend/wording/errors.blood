@@ -7,7 +7,7 @@ impl Kinded for domain.UnreadableState {
 
     fn message(x: domain.UnreadableState, reader: Reader) -> str {
         let clear = match reader {
-            .Session { .. } => "The `clear_limits` tool with `\"account\": \"${x.account}\"`"
+            .Session => "The `clear_limits` tool with `\"account\": \"${x.account}\"`"
             .CommandLine => "`brigade capacity --clear ${x.account}`"
         }
         "$x. $clear replaces it, forgetting the account's limits"
@@ -77,8 +77,8 @@ impl Kinded for port.ClearError {
 impl Kinded for domain.NoAccount {
     fn kind(x: domain.NoAccount) -> str {
         match x {
-            .Unknown { .. } => "no_such_account"
-            .TurnedOff { .. } => "account_turned_off"
+            .Unknown => "no_such_account"
+            .TurnedOff => "account_turned_off"
         }
     }
 
@@ -100,8 +100,8 @@ impl Kinded for port.LoadError {
 impl Kinded for domain.RosterWarning {
     fn kind(x: domain.RosterWarning) -> str {
         match x {
-            .TurnsOffWhatItDoesntOffer { .. } => "turns_off_what_it_doesnt_offer"
-            .ChangesNothing { .. } => "changes_nothing"
+            .TurnsOffWhatItDoesntOffer => "turns_off_what_it_doesnt_offer"
+            .ChangesNothing => "changes_nothing"
         }
     }
 
@@ -133,7 +133,7 @@ impl Kinded for domain.InvalidRunId {
     /// Points at where the reader's ids come from.
     fn message(x: domain.InvalidRunId, reader: Reader) -> str {
         let given_by = match reader {
-            .Session { .. } => "as `run` or `runs` gave it"
+            .Session => "as `run` or `runs` gave it"
             .CommandLine => "as `brigade run --detach` or `brigade runs` prints it"
         }
         "$x, $given_by"
@@ -143,9 +143,9 @@ impl Kinded for domain.InvalidRunId {
 impl Kinded for port.OpenError {
     fn kind(x: port.OpenError) -> str {
         match x {
-            .NoSuchRun { .. } => "no_such_run"
-            .OtherVersion { .. } => "run_from_another_version"
-            .Unreadable { .. } => "run_unreadable"
+            .NoSuchRun => "no_such_run"
+            .OtherVersion => "run_from_another_version"
+            .Unreadable => "run_unreadable"
         }
     }
 
@@ -154,7 +154,7 @@ impl Kinded for port.OpenError {
             // An id that names no run is usually one that finished and was pruned.
             .NoSuchRun { run } => {
                 let lister = match reader {
-                    .Session { .. } => "the `runs` tool"
+                    .Session => "the `runs` tool"
                     .CommandLine => "`brigade runs`"
                 }
                 "there's no run `$run`; $lister lists them, and finished runs are deleted after ${port.KEEP_RUNS_DAYS} days"
@@ -225,7 +225,7 @@ pub fn failure(error: domain.RunError, reader: Reader) -> str {
         .State(unreadable) => unreadable.message(reader)
         .AdvisedState { unreadable, .. } => unreadable.message(reader)
         .UnsetVar(unset) => unset.message(reader)
-        .TaskTooLong { .. } => "$error; put the long part in a file and point the task at it"
+        .TaskTooLong => "$error; put the long part in a file and point the task at it"
         _ => "$error"
     }
 }
@@ -240,8 +240,8 @@ impl Kinded for port.CantOpen {
         match x {
             .Refused(refusal) => refusal.kind()
             .Unreadable(unreadable) => unreadable.kind()
-            .NotOnPath { .. } => "not_on_path"
-            .Start { .. } => "cant_start"
+            .NotOnPath => "not_on_path"
+            .Start => "cant_start"
         }
     }
 

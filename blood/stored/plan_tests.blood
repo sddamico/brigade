@@ -478,14 +478,14 @@ fn Wrong.gets(wrong: Wrong, refusal: domain.Refusal) -> bool {
         .FallbackForSession => refusal is .FallbackWithResume
         .Agent => refusal is .NoAgent(_)
         .Account => refusal is .NoAccount(_)
-        .AccountWithoutAgent => refusal is .AccountDoesntOffer { .. }
-        .SessionOnEither => refusal is .ResumeNeedsAccount { .. }
-        .Effort => refusal is .EffortNotTaken { .. }
+        .AccountWithoutAgent => refusal is .AccountDoesntOffer
+        .SessionOnEither => refusal is .ResumeNeedsAccount
+        .Effort => refusal is .EffortNotTaken
         .FirstVariable => refusal is .UnsetVar(unset) && unset.role is .First
-        .LaterVariable => refusal is .UnsetVar(unset) && unset.role is .Later { .. }
-        .CantResume => refusal is .CantResume { .. }
-        .Fallback => refusal is .Fallback { .. }
-        .FallbacksVariable => refusal is .UnsetVar(unset) && unset.role is .Fallback { .. }
+        .LaterVariable => refusal is .UnsetVar(unset) && unset.role is .Later
+        .CantResume => refusal is .CantResume
+        .Fallback => refusal is .Fallback
+        .FallbacksVariable => refusal is .UnsetVar(unset) && unset.role is .Fallback
     }
 }
 

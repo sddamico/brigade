@@ -19,7 +19,7 @@ struct Home {
 /// Does `check` in a home whose harnesses play `script`. `check` is given the model requests that have taken a
 /// step too.
 fn at_home(
-    script: Vec<Step>, check: |Home, Mutex<Vec<wire.Node>>| -> Result<(), std.sys.IoError> from {},
+    script: Vec<Step>, check: (Home, Mutex<Vec<wire.Node>>) -> Result<(), std.sys.IoError> from {},
 ) needs { Machine } fails { std.os.Errno, std.sys.IoError } {
     let env = std.sys.Env.snapshot()
     let clis = domain.BUILT_INS.to_vec().map { harness => (harness.name(), installed(harness.name())) }

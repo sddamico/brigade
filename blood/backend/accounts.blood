@@ -19,7 +19,7 @@ pub fn Update.saved<T>(move update: Update<T>) -> T fails { port.ChangeError } {
     match move update {
         .Saved(value) => value
         .NotRun(error) => fail error
-        .Unsaved { error, .. } => fail port.ChangeError.File(error.why)
+        .Unsaved { error, .. } => fail .File(error.why)
     }
 }
 
@@ -56,7 +56,7 @@ fn save_account(
 /// on it, and saves it if `change` changed it. Whatever must not interleave with another process's
 /// change to the account, such as taking one of its slots, goes in `change`.
 pub fn update_account<T>(
-    settings: Settings, account: domain.AccountName, change: |mut domain.AccountState| -> T,
+    settings: Settings, account: domain.AccountName, change: (mut domain.AccountState) -> T,
 ) -> Update<T> needs { std.sys.Fs } {
     let held = lock(settings.lock_file(account)) catch { e => return .NotRun(.File(e.why)) }
     defer FileLock.release(move held)
@@ -69,7 +69,7 @@ fn changed<T>(
     settings: Settings,
     account: domain.AccountName,
     state: domain.AccountState,
-    change: |mut domain.AccountState| -> T,
+    change: (mut domain.AccountState) -> T,
 ) -> Update<T> needs { std.sys.Fs } {
     let now = state.clone()
     let value = change(mut now)
@@ -85,7 +85,7 @@ fn changed<T>(
 pub fn clear_account(
     settings: Settings, account: domain.AccountName, at: u64, alive: domain.RunId -> bool,
 ) -> port.Cleared needs { std.sys.Fs } fails { port.ChangeError } {
-    let held = lock(settings.lock_file(account)) catch { e => fail port.ChangeError.File(e.why) }
+    let held = lock(settings.lock_file(account)) catch { e => fail .File(e.why) }
     defer FileLock.release(move held)
     match try load_account(settings, account) {
         .Ok(state) => {
@@ -93,7 +93,7 @@ pub fn clear_account(
             .Forgot(Update.saved(move update)?)
         }
         .Err(unreadable) => {
-            save_account(settings, account, domain.AccountState.new()) catch { e => fail port.ChangeError.File(e.why) }
+            save_account(settings, account, domain.AccountState.new()) catch { e => fail .File(e.why) }
             .Replaced(unreadable)
         }
     }

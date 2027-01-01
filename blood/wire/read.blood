@@ -52,8 +52,8 @@ pub fn read_f64(node: Node) -> f64 fails { Misfit } {
 fn whole(node: Node, wanted: str, most: u64) -> u64 fails { Misfit } {
     match node.value {
         .Whole { n } if n <= most => n
-        .Whole { .. } => fail node.out_of_range(wanted)
-        .Below { .. } => fail node.out_of_range(wanted)
+        .Whole => fail node.out_of_range(wanted)
+        .Below => fail node.out_of_range(wanted)
         _ => fail node.wrong_type(wanted)
     }
 }
@@ -225,8 +225,8 @@ fn Node.found(node: Node) -> str {
         .Below { n } => "integer `$n`"
         .Real { x } => "floating point `${std.json.encode(x)}`"
         .Text { text } => "string ${quoted(text)}"
-        .List { .. } => "sequence"
-        .Table { .. } => "map"
+        .List => "sequence"
+        .Table => "map"
     }
 }
 

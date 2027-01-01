@@ -205,7 +205,7 @@ pub struct Stopped {
 /// SIGTERM to everything the harness `root` started, as `listed` has it, then SIGKILL to whatever is
 /// left after `grace` nanoseconds. `root` is this process's child, which is reaped.
 pub fn stop(
-    root: i32, grace: u64, listed: || -> Result<Tree, port.Unlisted>,
+    root: i32, grace: u64, listed: () -> Result<Tree, port.Unlisted>,
 ) -> Stopped needs { std.sys.Clock, std.sys.ProcSys } {
     let unlisted: Option<port.Unlisted> = .None
     let tree = match listed() {
@@ -308,7 +308,7 @@ pub enum Ended<T> {
 /// exits, and any session of its own when the processes can't be listed. The program gets `input` on its stdin,
 /// which stays open while it runs. It fails when the program can't start.
 pub fn run_until<T>(
-    command: std.sys.Command, input: Option<str>, answer: str -> Option<T>, timeout: u64, stopped: || -> bool,
+    command: std.sys.Command, input: Option<str>, answer: str -> Option<T>, timeout: u64, stopped: () -> bool,
 ) -> Ended<T> needs { Native, std.sys.Clock, std.sys.ProcSys, std.sys.Process } fails { std.sys.IoError } {
     let started = std.sys.Clock.now()
     let deadline = started.saturating_add(timeout)

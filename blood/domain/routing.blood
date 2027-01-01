@@ -46,7 +46,7 @@ pub trait Holds {
 }
 
 impl Holds for Held {
-    fn is_full(x: Held) -> bool { x is .Full { .. } }
+    fn is_full(x: Held) -> bool { x is .Full }
 }
 
 /// How a look at a run's routes came out.
@@ -100,7 +100,7 @@ pub fn Holding.of(looked: Vec<Held>) -> Holding {
 /// could run on.
 pub fn Holding.waits(h: Holding, wait: bool) -> bool {
     match h {
-        .Slot { .. } => true
+        .Slot => true
         .Limits(_) => wait
         .TurnedOff(_) => false
     }

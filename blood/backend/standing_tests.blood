@@ -101,7 +101,7 @@ test "a waiting run stands with the route holding it" {
             let (id, run) = waiting_run_on(settings, [neon_on("limited"), neon_on("full")])?
 
             let standing = looked_at(settings, run)?
-            assert stands(standing) == (domain.RunState.Waiting, .Some(domain.Held.Full { max_runs: 1 }))
+            assert stands(standing) == (.Waiting, .Some(.Full { max_runs: 1 }))
             let .Some(hold) = standing.hold else { assert false }
             assert hold.route.account == account_named("full")
             let listed = listed_runs(settings, .Some(.Waiting))?.map { each => (each.run.id.clone(), each.route.account.clone()) }
@@ -117,11 +117,11 @@ test "a run that takes its slot meanwhile doesn't hold itself" {
             with_state({ settings =>
                 let read = waiting_run_on(settings, [neon_on("only")])?.1
                 Meanwhile.worker_does(read, .TakeSlot { route: 0 }, 1)
-                assert stands(looked_at(settings, read)?) == (domain.RunState.Running, .None)
+                assert stands(looked_at(settings, read)?) == (.Running, .None)
                 let just_started = waiting_run_on(settings, [neon_on("other")])?.1
                 Meanwhile.worker_does(just_started, .TakeSlot { route: 0 }, 1)
                 let standing = standing_at_start(settings, just_started.run()?, just_started)
-                assert stands(standing) == (domain.RunState.Running, .None)
+                assert stands(standing) == (.Running, .None)
             })?
         }
     }

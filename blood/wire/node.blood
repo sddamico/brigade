@@ -37,7 +37,7 @@ fn Marks.all(at: Span) -> Marks { Marks { wrong: at, inside: at, refused: at, un
 
 /// The marks of a value read from a copy that has lost its places.
 fn Marks.at(marks: Marks, at: Span) -> Marks {
-    let unnamed: Unnamed = if marks.unnamed is .InJson { .. } { .InJson { at: at.start } } else { .InToml }
+    let unnamed: Unnamed = if marks.unnamed is .InJson { .InJson { at: at.start } } else { .InToml }
     Marks { wrong: at, inside: at, refused: at, unnamed }
 }
 

@@ -62,7 +62,7 @@ fn refused_text(agent: domain.ListedAgent, refused: domain.UnsetRoute) -> str {
             let option = RunOption.Account.given_for("$first_account", .CommandLine)
             ("its route", ": $option runs without it")
         }
-        .Fallback { .. } => {
+        .Fallback => {
             let option = RunOption.NoFallback.named_for(.CommandLine)
             ("${refused.agent}", ": $option runs without it")
         }

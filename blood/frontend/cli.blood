@@ -70,7 +70,7 @@ fn dispatch(command: Command) -> u8 needs { CommandServices } fails { Failed } {
         .InstallAgents => install_agents()?
         .Execute { run, minder } => execute_run(run, minder)?
         .Mind(run) => mind_run(run)?
-        .Launch { .. } => return EXIT_NOT_LAUNCHED
+        .Launch => return EXIT_NOT_LAUNCHED
     }
     0
 }

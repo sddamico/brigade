@@ -143,7 +143,7 @@ fn run_state(box: sandbox.Sandbox, run: str) -> str needs { std.sys.Env, std.sys
 
 /// The keys of a JSON table, in order.
 fn sorted_keys(table: wire.Node) -> Vec<str> {
-    assert table.value is .Table { .. }
+    assert table.value is .Table
     let names = table.keys()
     names.sort()
     names

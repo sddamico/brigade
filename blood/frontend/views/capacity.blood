@@ -15,7 +15,7 @@ pub fn route_state(state: domain.RouteState) -> str {
         .Free => "free"
         .Full => "full"
         .Limited(limit) => limit_state(limit)
-        .UnsetVar { .. } => "unset_var"
+        .UnsetVar => "unset_var"
     }
 }
 
@@ -58,7 +58,7 @@ pub fn account_state(state: domain.AccountAvailability) -> str {
         .EveryModelLimited => "every_model_limited"
         .EveryAgentUnsetVar => "every_agent_unset_var"
         .NoAgents => "no_agents"
-        .TurnedOff { .. } => "turned_off"
+        .TurnedOff => "turned_off"
     }
 }
 

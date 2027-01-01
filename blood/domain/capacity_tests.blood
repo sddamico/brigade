@@ -78,7 +78,7 @@ test "an account turned off is listed only while runs are on it" {
     let turned_off: AccountAvailability = .TurnedOff { origin: .BuiltIn }
     // After the roster's own, and never one the roster doesn't know.
     assert listed == [
-        (account_named("lab"), 0, 3, AccountAvailability.NoAgents),
+        (account_named("lab"), 0, 3, .NoAgents),
         (account_named("retired"), 2, 0, turned_off.clone()),
         (account_named("moved"), 0, 1, turned_off.clone())
     ]
@@ -132,7 +132,7 @@ test "a route shows the quotas on its model and when they were read" {
     assert current == [(["weekly", "small"], read), (["weekly"], read), (["weekly"], read)]
     // A quota that has reset says nothing about now.
     let reset = quotas_shown(roster, [small.clone(), quota("weekly", 0.5, .Some(2_000), .All)])
-    assert reset == [(["small"], read), ([], Option.None), ([], Option.None)]
+    assert reset == [(["small"], read), ([], .None), ([], .None)]
 }
 
 priv fn limit_on(scope: Scope, lifts: Lifts) -> LimitInEffect {
@@ -180,10 +180,10 @@ test "an agent is free by its fallback unless a run of it is refused" {
     let roster = Roster.build(RosterFile { fallbacks, ..file_of(accounts) }, .None)?
     let set = Env.from_pairs([("MODEL", "example-model-70b")])
     // A run starts on writer.
-    assert starts_with(roster, set, ["lab"]) == (true, Option.None)
-    assert starts_with(roster, set, ["lab", "shop"]) == (false, Option.None)
+    assert starts_with(roster, set, ["lab"]) == (true, .None)
+    assert starts_with(roster, set, ["lab", "shop"]) == (false, .None)
     // A run plans writer's route too, however free reader's own is.
-    assert starts_with(roster, no_vars(), []) == (false, Option.Some("MODEL"))
+    assert starts_with(roster, no_vars(), []) == (false, .Some("MODEL"))
 }
 
 /// How the roster's first agent is described while its account serves `serving`.
@@ -205,11 +205,11 @@ test "a served model describes an agent only when it's the one listed and known"
     let roster = Roster.build(file, .None)?
     // An entry with no description leaves the agent's.
     assert described_by(roster, ["example-model-30b"]) ==
-        (Option.Some("example-model-30b"), "A test agent", Option.Some("private work"))
+        (.Some("example-model-30b"), "A test agent", .Some("private work"))
     // With two models listed, the list doesn't say which one runs.
     let undescribed: Vec<Vec<str>> = [[], ["example-model-70b"], ["example-model-30b", "example-model-70b"]]
     for serving in undescribed {
-        assert described_by(roster, serving) == (Option.None, "A test agent", Option.None)
+        assert described_by(roster, serving) == (.None, "A test agent", .None)
     }
 }
 

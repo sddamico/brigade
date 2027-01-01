@@ -49,7 +49,7 @@ priv fn custom_reply(harness: domain.CustomHarness, output: Output) -> (Result<R
     let pointers: Option<domain.Pointers> = .None
     let events: Vec<wire.Node> = []
     match harness.output {
-        .Text { .. } => {
+        .Text => {
             if output.succeeded { return (.Ok(Reply { message: domain.trimmed_end(output.stdout) }), .None) }
             return (.Err(custom_no_result(stderr, signs, "`$program` failed")), .None)
         }
@@ -138,7 +138,7 @@ priv fn json_pointer(node: wire.Node, pointer: str) -> Option<view wire.Node> {
 /// The value one step into `node`.
 priv fn pointed(node: wire.Node, token: str) -> Option<view wire.Node> {
     match node.value {
-        .Table { .. } => node.get(token)
+        .Table => node.get(token)
         .List { items } => {
             let index = pointer_index(token)?
             if index < items.len() { .Some(items[index]) } else { .None }
@@ -162,8 +162,8 @@ priv fn custom_text(node: wire.Node) -> Option<str> {
         .Whole { n } => .Some("$n")
         .Below { n } => .Some("$n")
         .Real { x } => .Some(std.json.encode(x))
-        .List { .. } | .Table { .. } => .Some(node.in_key_order().compact())
-        .Null | .Flag { .. } => .None
+        .List | .Table => .Some(node.in_key_order().compact())
+        .Null | .Flag => .None
     }
 }
 

@@ -49,7 +49,7 @@ fn waiting_for(
 ) -> Option<port.Hold> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.UnreadableState } {
     let .Some(holding) = holding_now(settings, mut seen, run)? else { return .None }
     let is_held = match holding {
-        .Slot { .. } | .TurnedOff(_) => true
+        .Slot | .TurnedOff(_) => true
         .Limits(_) => run.wait
     }
     if is_held { .Some(hold_of(run, holding)) } else { .None }
@@ -92,7 +92,7 @@ fn take_slot(
     mut run: domain.Run,
     hit: Option<domain.Cause>,
     dir: RunDir,
-    stopped: || -> Option<domain.CancelReason>,
+    stopped: () -> Option<domain.CancelReason>,
 ) -> Slot needs { Machine, WorkerLog } {
     let started = std.sys.Clock.now()
     let seen = Seen.nothing()
@@ -126,7 +126,7 @@ fn given_up(run: domain.Run, hit: Option<domain.Cause>, held: Vec<domain.Held>) 
     let holding = domain.Holding.of(held)
     if holding.waits(run.wait) { return .None }
     match holding {
-        .Slot { .. } => .None
+        .Slot => .None
         .Limits(limits) => {
             // It ends on the route it's on when that one is limited.
             let ends_on = limits[0].clone()
@@ -256,7 +256,7 @@ fn look(
 fn waited_on(last: Vec<domain.Held>, route: u64) -> domain.WaitedOn {
     if route >= last.len() { return .Slot }
     match last[route] {
-        .Full { .. } | .TurnedOff(_) => .Slot
+        .Full | .TurnedOff(_) => .Slot
         .Limited(limit) => match limit.lifts {
             .Probe(run) => .Probe(run.clone())
             .Until(_) | .RetryAt(_) => .LimitReset
@@ -267,7 +267,7 @@ fn waited_on(last: Vec<domain.Held>, route: u64) -> domain.WaitedOn {
 /// Why a run left a route held this way.
 fn why_left(held: domain.Held) -> domain.Why {
     match held {
-        .Full { .. } => .Full
+        .Full => .Full
         .Limited(limit) => .Limited(limit.cause.clone())
         .TurnedOff(turn_off) => .TurnedOff { by: turn_off.by, origin: turn_off.origin.clone() }
     }
@@ -307,7 +307,7 @@ fn availability(
 /// the route that ran out, and `taking` moves it to the route and takes the slot, still in that update,
 /// so a run counting the account's runs next sees this one on it.
 fn claim(
-    settings: Settings, mut ended: EndedRuns, run: domain.Run, route: u64, taking: || -> Result<(), FileFault>,
+    settings: Settings, mut ended: EndedRuns, run: domain.Run, route: u64, taking: () -> Result<(), FileFault>,
 ) -> Option<domain.Held> needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys } fails { domain.RunError } {
     let at = now()
     let claimed: Update<Result<Option<domain.Held>, FileFault>> = update_account(
@@ -325,11 +325,11 @@ fn claim(
     // A probe nobody can see would let every waiting run try the limit too, so the claim only counts
     // once it's in the file.
     let saved = Update.saved(move claimed) catch {
-        port.ChangeError.Unreadable(unreadable) => fail domain.RunError.State(unreadable)
-        port.ChangeError.File(error) => fail domain.RunError.File { error }
+        port.ChangeError.Unreadable(unreadable) => fail .State(unreadable)
+        port.ChangeError.File(error) => fail .File { error }
     }
     match saved {
         .Ok(held) => held
-        .Err(fault) => fail domain.RunError.File { error: fault.why }
+        .Err(fault) => fail .File { error: fault.why }
     }
 }

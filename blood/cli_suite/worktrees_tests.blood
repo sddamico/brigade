@@ -573,7 +573,7 @@ test "work committed on a detached head is reported where it is and not on the r
                 if fail_env is .Some(pair) { env.push(pair.clone()) }
                 let wt = detach_worktree(box, ["sol", "--write", "--worktree", "go"], env)?
                 let ran = box.brigade(["wait", wt.id.clone()]).output()?
-                assert ran.status == std.sys.Exit.Code { code }
+                assert ran.status == .Code { code }
                 assert box.git_in(wt.path, ["branch", "--show-current"])?.trim() == ""
                 let head = box.git_in(wt.path, ["rev-parse", "--short=7", "HEAD"])?.trim()
                 let reply = "${ran.stdout}${ran.stderr}"

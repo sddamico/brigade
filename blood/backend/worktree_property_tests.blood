@@ -257,7 +257,7 @@ priv fn check_prop_true(
             assert !missing
             assert on == worktree.branch
         }
-        .Uncommitted { .. } => assert false
+        .Uncommitted => assert false
         .Removed => {}
     }
 }

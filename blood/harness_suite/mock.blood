@@ -35,7 +35,7 @@ fn Mock.url(mock: Mock) -> str { "http://127.0.0.1:${mock.port}" }
 /// Does `check` while a mock plays `script`. `check` is given the model requests that have taken a step, in
 /// order, to look at. Nothing done beside a task can fail through it, so `check` gives how it failed.
 fn while_playing(
-    script: Vec<Step>, check: |Mock, Mutex<Vec<wire.Node>>| -> Result<(), std.sys.IoError> from {},
+    script: Vec<Step>, check: (Mock, Mutex<Vec<wire.Node>>) -> Result<(), std.sys.IoError> from {},
 ) needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(.localhost(0), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
@@ -193,7 +193,7 @@ fn messages(step: Step, request: wire.Node) -> Reply needs { std.sys.Clock } {
         }
         .Refuse { why } => return Reply.json("400",
             "{\"type\": \"error\", \"error\": {\"type\": \"invalid_request_error\", \"message\": ${quoted(why)}}}")
-        .Codex { .. } => return sandbox.fail_with("a Codex step in a Claude Code script")
+        .Codex => return sandbox.fail_with("a Codex step in a Claude Code script")
     }
     Reply.events([
         """
@@ -230,7 +230,7 @@ fn responses(step: Step, request: wire.Node) -> Reply needs { std.sys.Clock } {
         """)
         .Refuse { why } => return Reply.json("400",
             "{\"error\": {\"type\": \"invalid_request_error\", \"message\": ${quoted(why)}}}")
-        .Call { .. } => return sandbox.fail_with("Codex takes its tool calls as Step.Codex")
+        .Call => return sandbox.fail_with("Codex takes its tool calls as Step.Codex")
     }
     Reply.events([
         "{\"type\": \"response.created\", \"response\": {\"id\": \"resp_mock\"}}"
@@ -257,7 +257,7 @@ fn generate_content(step: Step) -> Reply {
         """)
         .Refuse { why } => return Reply.json("400",
             "{\"error\": {\"code\": 400, \"status\": \"INVALID_ARGUMENT\", \"message\": ${quoted(why)}}}")
-        .Codex { .. } => return sandbox.fail_with("a Codex step in an agy script")
+        .Codex => return sandbox.fail_with("a Codex step in an agy script")
     }
     Reply.events(["""
     {"candidates": [{"content": {"role": "model", "parts": [$part]}, "finishReason": "STOP", "index": 0}],

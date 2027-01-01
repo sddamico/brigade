@@ -105,7 +105,7 @@ fn renew(run: domain.RunId) -> bool needs { port.Runs, std.sys.Stdio } {
             false
         }
         .Err(.Log(error)) => {
-            warn([port.Warning.OutcomeUnlogged(error)])
+            warn([.OutcomeUnlogged(error)])
             false
         }
         // Its directory is gone, or was never one of this version's.

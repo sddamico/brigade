@@ -5,10 +5,10 @@ impl Kinded for port.PlanError {
     fn kind(x: port.PlanError) -> str {
         match x {
             .InCodexSandbox => "in_codex_sandbox"
-            .TooDeep { .. } => "too_deep"
+            .TooDeep => "too_deep"
             .Refused(refusal) => refusal.kind()
             .Worktree(cant) => cant.kind()
-            .BadCwd { .. } => "bad_cwd"
+            .BadCwd => "bad_cwd"
         }
     }
 
@@ -36,20 +36,20 @@ impl Kinded for EmptyTask {
 impl Kinded for domain.Refusal {
     fn kind(x: domain.Refusal) -> str {
         match x {
-            .NoAgent(.Unknown { .. }) => "no_such_agent"
-            .NoAgent(.NotOffered { .. }) => "not_offered"
-            .NoAgent(.TurnedOff { .. }) => "turned_off"
+            .NoAgent(.Unknown) => "no_such_agent"
+            .NoAgent(.NotOffered) => "not_offered"
+            .NoAgent(.TurnedOff) => "turned_off"
             .NoAccount(no_account) => no_account.kind()
             .AccountDoesntOffer { turned_off: .None, .. } => "account_doesnt_offer"
             .AccountDoesntOffer { turned_off: .Some(_), .. } => "turned_off_on_account"
-            .ResumeNeedsAccount { .. } => "resume_needs_account"
-            .EffortNotTaken { .. } => "effort_not_taken"
-            .CantResume { .. } => "cant_resume"
-            .CantOpen { .. } => "cant_open"
+            .ResumeNeedsAccount => "resume_needs_account"
+            .EffortNotTaken => "effort_not_taken"
+            .CantResume => "cant_resume"
+            .CantOpen => "cant_open"
             .Fallback { error: .ItSelf, .. } => "fallback_to_itself"
-            .Fallback { error: .NoAgent(.Unknown { .. }), .. } => "no_such_fallback"
-            .Fallback { error: .NoAgent(.NotOffered { .. }), .. } => "fallback_not_offered"
-            .Fallback { error: .NoAgent(.TurnedOff { .. }), .. } => "fallback_turned_off"
+            .Fallback { error: .NoAgent(.Unknown), .. } => "no_such_fallback"
+            .Fallback { error: .NoAgent(.NotOffered), .. } => "fallback_not_offered"
+            .Fallback { error: .NoAgent(.TurnedOff), .. } => "fallback_turned_off"
             .UnsetVar(unset) => unset.var.kind()
             .Blank(.Model) => "blank_model"
             .Blank(.Resume) => "blank_resume"
@@ -127,9 +127,9 @@ fn and_list(accounts: Vec<domain.AccountName>) -> str { domain.listing(accounts.
 impl Kinded for port.CantBranch {
     fn kind(x: port.CantBranch) -> str {
         match x {
-            .NotInARepo { .. } => "worktree_needs_a_repo"
-            .NoCommit { .. } => "worktree_needs_a_commit"
-            .NotInHead { .. } => "worktree_needs_a_committed_dir"
+            .NotInARepo => "worktree_needs_a_repo"
+            .NoCommit => "worktree_needs_a_commit"
+            .NotInHead => "worktree_needs_a_committed_dir"
             .Git(_) => "worktree_git_failed"
         }
     }

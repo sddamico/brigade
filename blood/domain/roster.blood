@@ -202,8 +202,8 @@ pub struct Roster {
 /// Whether `fallback` can take over runs of `agent`, as the roster's `[fallbacks]` or a call may
 /// ask, each in its own words: the fallback's agent when it can.
 pub fn Roster.check_fallback(r: Roster, agent: str, fallback: str) -> Agent fails { FallbackError } {
-    if agent == fallback { fail FallbackError.ItSelf }
-    r.find_agent(fallback) catch { no_agent => fail FallbackError.NoAgent(no_agent) }
+    if agent == fallback { fail .ItSelf }
+    r.find_agent(fallback) catch { no_agent => fail .NoAgent(no_agent) }
 }
 
 /// The agent called `name`, as it was typed or a roster file has it, or why the roster has none by
@@ -212,11 +212,11 @@ pub fn Roster.find_agent(r: Roster, name: str) -> Agent fails { NoAgent } {
     for agent in r.agents { if agent.name.text == name { return agent.clone() } }
     let by: Vec<TurnOff> = []
     for switched in r.turned_off { if switched.agents.contains(name) { by.push(switched.turn_off.clone()) } }
-    if !by.is_empty() { fail NoAgent.TurnedOff { name: name.clone(), by } }
+    if !by.is_empty() { fail .TurnedOff { name: name.clone(), by } }
     for (unoffered, harnesses) in r.unoffered.entries_cloned() {
-        if unoffered.text == name { fail NoAgent.NotOffered { name: name.clone(), harnesses: harnesses.clone() } }
+        if unoffered.text == name { fail .NotOffered { name: name.clone(), harnesses: harnesses.clone() } }
     }
-    fail NoAgent.Unknown { name: name.clone(), known: r.names() }
+    fail .Unknown { name: name.clone(), known: r.names() }
 }
 
 /// What in the roster files loaded but does nothing.
@@ -237,10 +237,10 @@ pub fn Roster.find_account(r: Roster, name: str) -> Account fails { NoAccount } 
     for account in r.accounts { if account.name.text == name { return account.clone() } }
     for turn_off in turned_off_accounts(r) {
         if turn_off.account == name {
-            fail NoAccount.TurnedOff { name: name.clone(), origin: turn_off.origin.clone() }
+            fail .TurnedOff { name: name.clone(), origin: turn_off.origin.clone() }
         }
     }
-    fail NoAccount.Unknown { name: name.clone(), known: r.accounts.map { account => account.name.clone() } }
+    fail .Unknown { name: name.clone(), known: r.accounts.map { account => account.name.clone() } }
 }
 
 /// The accounts the roster files turned off with `enabled = false`.
