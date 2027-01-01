@@ -50,7 +50,7 @@
 
 **Worker**: the process that runs a run's harness CLI, in a session of its own, with the harness in a process group so cancelling reaches everything the harness started. When a signal kills the harness, the worker stops what it left running; what a harness that exits by itself left running stays.
 
-**Minder**: the parent of a run's worker, which the Blood port has on Linux. It sleeps while the worker lives. When the worker dies before the run is over, it stops everything the worker left running, in sessions of their own too, before the run reads as lost; when the minder dies, the worker is told to stop and its run is cancelled.
+**Minder**: the parent of a run's worker, which there is on Linux alone. It sleeps while the worker lives. When the worker dies before the run is over, it stops everything the worker left running, in sessions of their own too, before the run reads as lost; when the minder dies, the worker is told to stop and its run is cancelled.
 
 **Lease**: a run's claim to stay alive, renewed by whoever waits on it. A worker whose lease lapses (90 seconds by default, `BRIGADE_LEASE_SECS`) cancels its run.
 
@@ -94,8 +94,8 @@
 
 **Depth**: how many brigade runs deep a worker is. The host's own session is depth 0 and a run it starts is depth 1; a worker at depth 2 can't start a run.
 
-**Domain**: `crates/domain` (`brigade-domain`), the rules and the types they are about: names, limits and backoff, availability, route choice, which routes a run may take, how a roster resolves, and which events a change calls for. It takes values and returns decisions, with no `std`, no dependencies, no unsafe code, and no stored or printed format.
+**Domain**: `blood/domain`, the rules and the types they are about: names, limits and backoff, availability, route choice, which routes a run may take, how a roster resolves, and which events a change calls for. It takes values and returns decisions, with no dependencies, no access to the machine, and no stored or printed format.
 
-**Backend**: `crates/backend` (`brigade-backend`), the use cases and everything that touches the machine: state files and their formats, locks, the clock, processes, git, and the harness CLIs. It depends on the domain, reads no command line, and prints nothing.
+**Backend**: `blood/backend`, the use cases and everything that touches the machine: state files and their formats, locks, the clock, processes, git, and the harness CLIs. It depends on the domain, reads no command line, and prints nothing.
 
-**Frontend**: the root package `brigade`, which holds the command line, the MCP server, and the plugin's forwarders and text. It depends on the backend and the domain, and asks the backend for anything on the machine: it opens no file and starts no process.
+**Frontend**: `blood/frontend`, which holds the command line, the MCP server, and the plugin's forwarders and text. It depends on the domain and on the services in `blood/port`, which it asks for anything on the machine: it opens no file and starts no process.

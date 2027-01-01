@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Tries a brigade binary on this machine, with fakes for the harnesses' CLIs: scripts/smoke <brigade>
+
+It's for an Intel Mac, where Blood has no compiler, so scripts/blood-suite can't run. That suite judges the
+same binary under Rosetta; this tries what depends on the machine and its system: processes, signals, locks,
+local times, git worktrees and the MCP server's tasks. Needs git, sh and python3.
+"""
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+BRIGADE = str(Path(sys.argv[1]).resolve()) if len(sys.argv) == 2 else sys.exit(__doc__)
+# How long anything that should happen gets.
+SOON = 60
+
+
+class Sandbox:
+    def __init__(self, root):
+        # As brigade gives a path: macOS's temporary directories are behind a link.
+        self.root = Path(root).resolve()
+        self.work = self.root / "work"
+        self.work.mkdir()
+        (self.root / "bin").mkdir()
+        for name in ("claude", "codex", "agy"):
+            (self.root / "bin" / name).symlink_to(REPO / "tests/fixtures/fake-cli.sh")
+        self.env = {
+            # The zone of the fake harnesses' reset times.
+            "TZ": "America/New_York",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "t",
+            "GIT_AUTHOR_EMAIL": "t@example.com",
+            "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.com",
+            "PATH": f"{self.root}/bin:{os.environ['PATH']}",
+            "HOME": str(self.root),
+            "XDG_CONFIG_HOME": f"{self.root}/config",
+            "XDG_STATE_HOME": f"{self.root}/state",
+            "FAKE_LOG": f"{self.root}/calls",
+            "FAKE_FIXTURES": str(REPO / "tests/fixtures"),
+        }
+
+    def start(self, *args, **env):
+        pipes = dict.fromkeys(("stdin", "stdout", "stderr"), subprocess.PIPE)
+        return subprocess.Popen([BRIGADE, *args], cwd=self.work, env={**self.env, **env}, text=True, **pipes)
+
+    def ends(self, *args, code=0, task="", **env):
+        """What brigade prints, and what it says on stderr, once it has ended with `code`."""
+        going = self.start(*args, **env)
+        try:
+            out, err = going.communicate(task, timeout=SOON)
+        except subprocess.TimeoutExpired:
+            going.kill()
+            raise AssertionError(f"{args} didn't end in {SOON} seconds") from None
+        assert going.returncode == code, f"{args} ended with {going.returncode}: {out}{err}"
+        return out, err
+
+    def json(self, *args, **env):
+        return json.loads(self.ends(args[0], "--json", *args[1:], **env)[0])
+
+    def git(self, *args):
+        ran = subprocess.run(["git", *args], cwd=self.work, env=self.env, text=True, capture_output=True, check=True)
+        return ran.stdout.strip()
+
+    def noted_pid(self, harness, file):
+        path = self.root / "calls" / harness / file
+        return int(eventually(lambda: path.exists() and path.read_text().strip(), f"{harness} noting its {file}"))
+
+    def state_of(self, run):
+        return next(row["state"] for row in self.json("runs") if row["id"] == run)
+
+
+def eventually(look, what):
+    end = time.monotonic() + SOON
+    while time.monotonic() < end:
+        if seen := look():
+            return seen
+        time.sleep(0.05)
+    raise AssertionError(f"no {what} in {SOON} seconds")
+
+
+def is_gone(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def each_harness_replies_and_resumes(box):
+    for agent, harness in (("opus", "claude"), ("sol", "codex"), ("neon", "agy")):
+        said = box.json("run", agent, "hello")
+        assert said["status"] == "done" and said["message"].strip() == f"{harness} reply", said
+        again, _ = box.ends("run", agent, "--resume", said["session"], "more")
+        assert f"{harness} reply" in again and "[brigade]" in again, again
+
+
+def a_task_comes_from_stdin(box):
+    task = "a task of several lines\n" * 5000
+    box.ends("run", "opus", task=task)
+    assert (box.root / "calls/claude/stdin").read_text().endswith(task.strip())
+
+
+def a_limit_is_remembered_and_cleared(box):
+    resets = int(time.time()) + 7200
+    limited = "".join(box.ends("run", "opus", "x", code=4, FAKE_LIMIT="claude", FAKE_RESETS_AT=str(resets)))
+    shown = time.strftime("%H:%M", time.gmtime(resets + zone_offset(resets)))
+    assert shown in limited, f"{shown} isn't in {limited}"
+    box.ends("run", "opus", "x", code=4)
+    assert (box.root / "calls/claude/calls").read_text() == "call\n", "a limited run called the harness"
+    assert "codex reply" in box.ends("run", "opus", "--fallback", "sol", "x")[0]
+    box.ends("capacity", "--clear", "claude")
+    assert "claude reply" in box.ends("run", "opus", "x")[0]
+
+
+def zone_offset(at):
+    """New York's seconds from UTC at `at`, as this machine's zone files have it."""
+    ask = ["date", "-r", str(at), "+%z"] if sys.platform == "darwin" else ["date", "-d", f"@{at}", "+%z"]
+    zone = subprocess.run(ask, env={**os.environ, "TZ": "America/New_York"}, text=True, capture_output=True, check=True)
+    hours = int(zone.stdout.strip()) // 100
+    return hours * 3600
+
+
+def usage_is_read(box):
+    accounts = box.json("capacity", "--refresh")
+    assert not accounts.get("refresh_failures"), accounts
+    assert "% used" in box.ends("capacity")[0]
+
+
+def a_worktree_run_commits_on_its_branch(box):
+    box.git("init", "-qb", "main")
+    box.git("commit", "-q", "--allow-empty", "-m", "first")
+    run = box.json("run", "opus", "--write", "--worktree", "x", FAKE_WRITE="new.txt")["run"]["id"]
+    assert box.git("show", f"brigade/{run}:new.txt") == "changed"
+    assert box.git("status", "--porcelain") == "" and not (box.work / "new.txt").exists()
+
+
+def cancelling_stops_all_a_harness_started(box):
+    run = box.ends("run", "opus", "--detach", "x", FAKE_SLEEP="300", FAKE_DETACHED_CHILD="1")[0].split()[3]
+    started = [box.noted_pid("claude", file) for file in ("pid", "sleep", "detached-child")]
+    # Its worker lists the harness's processes every 2 seconds on macOS, and so has to have seen the last.
+    time.sleep(3)
+    box.ends("cancel", run)
+    for pid in started:
+        eventually(lambda pid=pid: is_gone(pid), f"end of process {pid}")
+    assert box.state_of(run) == "cancelled"
+
+
+def interrupting_brigade_stops_its_run(box):
+    for sent in (signal.SIGINT, signal.SIGTERM):
+        note = box.root / "calls/claude/sleep"
+        note.unlink(missing_ok=True)
+        going = box.start("run", "opus", "x", FAKE_SLEEP="300")
+        harness = box.noted_pid("claude", "sleep")
+        going.send_signal(sent)
+        going.communicate(timeout=SOON)
+        assert going.returncode != 0
+        eventually(lambda harness=harness: is_gone(harness), f"end of process {harness}")
+
+
+def killing_a_runs_worker_stops_its_harness(box):
+    run = box.ends("run", "opus", "--detach", "x", FAKE_SLEEP="300")[0].split()[3]
+    harness = box.noted_pid("claude", "sleep")
+    os.kill(int((box.root / "state/brigade/runs" / run / "pid").read_text().split()[0]), signal.SIGKILL)
+    box.start("wait", run).communicate(timeout=SOON)
+    eventually(lambda: is_gone(harness), f"end of process {harness}")
+    # On Linux that's the minder, whose worker outlives it for long enough to say the run was cancelled.
+    state = box.state_of(run)
+    assert state in ("failed", "cancelled"), state
+
+
+def many_runs_at_once_all_end(box):
+    with ThreadPoolExecutor(12) as pool:
+        said = list(pool.map(lambda i: box.json("run", ("opus", "sol", "neon")[i % 3], str(i)), range(60)))
+    assert len({run["run"]["id"] for run in said}) == 60
+    assert all(run["status"] == "done" for run in said), said
+
+
+def runs_wait_for_a_slot(box):
+    (box.root / "config/brigade").mkdir(parents=True)
+    (box.root / "config/brigade/roster.toml").write_text(
+        '[[account]]\nname = "claude"\nharness = "claude"\nagents = ["opus"]\nmax_runs = 1\n'
+    )
+    with ThreadPoolExecutor(4) as pool:
+        said = list(pool.map(lambda i: box.json("run", "opus", str(i), FAKE_SLEEP="0.3"), range(4)))
+    assert all(run["status"] == "done" for run in said), said
+
+
+def the_mcp_server_answers(box):
+    server = box.start("mcp")
+    asked = 0
+
+    def ask(method, params):
+        nonlocal asked
+        asked += 1
+        server.stdin.write(json.dumps({"jsonrpc": "2.0", "id": asked, "method": method, "params": params}) + "\n")
+        server.stdin.flush()
+        for line in server.stdout:
+            answer = json.loads(line)
+            if answer.get("id") == asked:
+                return answer["result"]
+        raise AssertionError(f"the server ended before it answered {method}")
+
+    def call(tool, **arguments):
+        result = ask("tools/call", {"name": tool, "arguments": arguments})
+        assert not result.get("isError"), result
+        return json.loads(result["content"][0]["text"])
+
+    # It never answers a request it hangs on, and then reading its stdout never ends.
+    signal.alarm(SOON)
+    ask("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}})
+    run = call("run", agent="opus", task="x", cwd=str(box.work))["run"]["id"]
+    said = call("wait", run=run)
+    assert said["status"] == "done" and said["message"].strip() == "claude reply", said
+    assert call("agents")["agents"]
+    signal.alarm(0)
+    server.stdin.close()
+    assert server.wait(SOON) == 0
+
+
+def main():
+    print(subprocess.run([BRIGADE, "--version"], text=True, capture_output=True, check=True).stdout.strip())
+    failed = []
+    for check in (
+        each_harness_replies_and_resumes,
+        a_task_comes_from_stdin,
+        a_limit_is_remembered_and_cleared,
+        usage_is_read,
+        a_worktree_run_commits_on_its_branch,
+        cancelling_stops_all_a_harness_started,
+        interrupting_brigade_stops_its_run,
+        killing_a_runs_worker_stops_its_harness,
+        many_runs_at_once_all_end,
+        runs_wait_for_a_slot,
+        the_mcp_server_answers,
+    ):
+        name = check.__name__.replace("_", " ")
+        started = time.monotonic()
+        with tempfile.TemporaryDirectory(prefix="brigade") as root:
+            try:
+                check(Sandbox(root))
+            except Exception as error:  # Every check gets its turn, whatever became of the one before.
+                failed.append(name)
+                print(f"FAILED {name}: {type(error).__name__}: {error}")
+            else:
+                print(f"ok {name} ({time.monotonic() - started:.1f} s)")
+    if failed:
+        sys.exit(f"{len(failed)} failed")
+
+
+if __name__ == "__main__":
+    main()

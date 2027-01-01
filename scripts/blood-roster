@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints roster.toml as the Blood port has it. Blood can't read a file as it
+# Prints roster.toml as blood/stored/built_in_roster.blood has it. Blood can't read a file as it
 # builds, so the built-in roster is a literal, which scripts/generate writes and
 # scripts/check-blood compares.
 set -euo pipefail

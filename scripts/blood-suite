@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs a suite in blood/ against the binary BRIGADE_BINARY names, or the port as it stands:
+# Runs a suite in blood/ against the binary BRIGADE_BINARY names, or the checkout as it stands:
 #   cli      brigade's commands and MCP server, with fakes for the harnesses' CLIs
 #   crash    brigade killed before each thing it does to the world. Linux only. `--tag slow` is every step
 #   harness  brigade with the real Claude Code, Codex and agy, which have to be on PATH, and a mock model

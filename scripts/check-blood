@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Checks, lints and tests the Blood port in blood/, and the layers its
+# Checks, lints and tests brigade, in blood/, and the layers its
 # compiler doesn't hold: a package's `caps` stop it from giving itself access
 # to the machine, but a function can still ask its caller for it with `needs`.
 set -euo pipefail
@@ -57,9 +57,6 @@ allow plugin std.sys.Env std.sys.Fs std.sys.Stdio
 # A map that came back empty would pass everything above.
 [ -n "$(needs frontend)" ] || { echo "found nothing that the frontends ask for" >&2; failed=1; }
 
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
-grep -qF "VERSION: str = \"$version\"" port/settings.blood ||
-  { echo "port/settings.blood's VERSION isn't Cargo.toml's $version" >&2; failed=1; }
 ../scripts/blood-roster | cmp - stored/built_in_roster.blood ||
   { echo "stored/built_in_roster.blood isn't roster.toml: run scripts/generate" >&2; failed=1; }
 exit "$failed"

@@ -44,7 +44,7 @@ pub fn Sandbox.worker(s: Sandbox, run: str) -> i32 needs { std.sys.Clock, std.sy
     worker
 }
 
-/// The parent the Blood port gives a run's worker on Linux, which is then the process the run has the pid of.
+/// The parent brigade gives a run's worker on Linux, which is then the process the run has the pid of.
 pub fn Sandbox.minder(s: Sandbox, run: str) -> Option<i32> needs {
     std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process
 } fails { std.sys.IoError } {

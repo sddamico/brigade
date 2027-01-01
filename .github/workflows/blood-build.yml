@@ -11,6 +11,7 @@ on:
       - tests/**
       - scripts/blood-suite
       - scripts/build-blood
+      - scripts/smoke
       - .github/actions/blood/**
       - .github/workflows/blood-build.yml
 permissions:
@@ -51,7 +52,7 @@ jobs:
           - { target: aarch64-apple-macosx15.0, os: macos-latest }
           # Under Rosetta, since the suite needs Blood's compiler.
           - { target: x86_64-apple-macosx15.0, os: macos-latest }
-          - { target: x86_64-apple-macosx15.0, os: macos-26-intel, suite: rust }
+          - { target: x86_64-apple-macosx15.0, os: macos-26-intel }
     name: run ${{ matrix.target }} on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -64,13 +65,11 @@ jobs:
       - run: |
           chmod +x out/brigade
           echo "BRIGADE_BINARY=$PWD/out/brigade" >> "$GITHUB_ENV"
-      - if: matrix.suite != 'rust'
+      - if: matrix.os != 'macos-26-intel'
         uses: ./.github/actions/blood
-      - if: matrix.suite != 'rust'
+      - if: matrix.os != 'macos-26-intel'
         run: scripts/blood-suite cli
         timeout-minutes: 20
-      - if: matrix.suite == 'rust'
-        timeout-minutes: 20
-        run: |
-          rustup toolchain install --no-self-update
-          cargo test --locked --test cli
+      - if: matrix.os == 'macos-26-intel'
+        run: scripts/smoke "$BRIGADE_BINARY"
+        timeout-minutes: 10

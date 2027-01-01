@@ -212,7 +212,7 @@ scripts/blood-suite harness     # brigade against the real CLIs
 scripts/generate                # rewrite plugin/ after changing roster.toml, the forwarders or a skill's template
 ```
 
-brigade is written in [Blood](https://github.com/anomalyco/blood), in `blood/`; `mise install` gets the compiler. `src/` and `crates/` are the Rust it was rewritten from, which releases up to 0.23.1 were built from. The two compared on an x86_64 Linux desktop, with 460 past runs on disk. Times and the commands' memory are medians:
+brigade is written in [Blood](https://github.com/anomalyco/blood), in `blood/`; `mise install` gets the compiler. Releases up to 0.23.1 were built from Rust. The two compared on an x86_64 Linux desktop, with 460 past runs on disk. Times and the commands' memory are medians:
 
 | | Rust 0.23.1 | Blood |
 |---|---|---|

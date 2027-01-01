@@ -1,6 +1,0 @@
-# The domain depends on nothing: every crate but itself is refused.
-[graph]
-all-features = true
-
-[bans]
-allow = [{ crate = "brigade-domain" }]

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the Blood port of brigade for one release target:
+# Builds brigade for one release target:
 # scripts/build-blood <target> <output>. Linux targets are static and need
 # musl's libc (musl-dev, or BLOOD_MUSL_SYSROOT); macOS targets build on a Mac.
 set -euo pipefail
@@ -9,7 +9,7 @@ output=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 cd "$(dirname "$0")/../blood"
 
 case "$target" in
-  # Blood would otherwise build for newer CPUs than the Rust binaries need.
+  # Blood would otherwise build for CPUs newer than many in use.
   x86_64-unknown-linux-musl) export BLOOD_CPU=x86-64 ;;
   aarch64-unknown-linux-musl)
     export BLOOD_CPU=generic

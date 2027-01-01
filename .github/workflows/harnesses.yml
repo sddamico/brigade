@@ -10,11 +10,6 @@ permissions:
   contents: read
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        binary: [rust, blood]
-    name: test (${{ matrix.binary }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -36,13 +31,5 @@ jobs:
           claude --version
           codex --version
           agy --version
-      - if: matrix.binary == 'blood'
-        uses: ./.github/actions/blood
-        with:
-          build: true
-      - if: matrix.binary == 'blood'
-        run: scripts/blood-suite harness
-      - if: matrix.binary == 'rust'
-        run: |
-          rustup toolchain install --no-self-update
-          cargo test --locked --test harnesses -- --ignored --skip signed_in
+      - uses: ./.github/actions/blood
+      - run: scripts/blood-suite harness

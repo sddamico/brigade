@@ -1,4 +1,5 @@
-// Reading brigade's command line into a typed Command, matching clap's rules for the Rust CLI.
+// Reading brigade's command line into a typed Command, by the rules of Rust's clap, which brigade's first
+// versions read it with.
 namespace frontend
 
 /// What a command line asks for.

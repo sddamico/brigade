@@ -1,6 +1,6 @@
-# Runs the CLI tests against a release's binaries as its archives hold them,
-# each on the platform it's for. scripts/release-binaries starts this on the
-# draft, and publishes it only once this passes.
+# Tests a release's binaries as its archives hold them, each on the platform
+# it's for. scripts/release-binaries starts this on the draft, and publishes it
+# only once this passes.
 name: Check release
 run-name: Check ${{ inputs.tag }}'s binaries
 on:
@@ -57,7 +57,7 @@ jobs:
           - { target: x86_64-unknown-linux-musl, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-26.04-arm }
           # Blood has no compiler that runs on an Intel Mac, and its suite needs one.
-          - { target: x86_64-apple-darwin, os: macos-26-intel, suite: rust }
+          - { target: x86_64-apple-darwin, os: macos-26-intel }
           - { target: aarch64-apple-darwin, os: macos-latest }
     name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
@@ -76,13 +76,11 @@ jobs:
           tar -xzf "brigade-$TAG-$TARGET.tar.gz"
           test "$(./brigade --version)" = "brigade ${TAG#v}"
           echo "BRIGADE_BINARY=$PWD/brigade" >> "$GITHUB_ENV"
-      - if: matrix.suite != 'rust'
+      - if: matrix.os != 'macos-26-intel'
         uses: ./.github/actions/blood
-      - if: matrix.suite != 'rust'
+      - if: matrix.os != 'macos-26-intel'
         timeout-minutes: 20
         run: scripts/blood-suite cli
-      - if: matrix.suite == 'rust'
-        timeout-minutes: 20
-        run: |
-          rustup toolchain install --no-self-update
-          cargo test --locked --test cli
+      - if: matrix.os == 'macos-26-intel'
+        timeout-minutes: 10
+        run: scripts/smoke "$BRIGADE_BINARY"

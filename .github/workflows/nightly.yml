@@ -15,26 +15,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { rules: everything quick, cases: 100000, tests: --test properties --test reset_times -- --skip worktrees }
-          - { rules: worktrees, cases: 4000, tests: --test properties worktrees }
-          - { rules: route choice, cases: 20000, tests: --lib route_choice }
-    name: properties (${{ matrix.rules }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      PROPTEST_CASES: ${{ matrix.cases }}
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup toolchain install --no-self-update
-      - run: cargo test --locked --release ${{ matrix.tests }}
-  blood-properties:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
           - { rules: quick, seeds: 8000 }
           - { rules: worktrees, seeds: 3000 }
-    name: blood-properties (${{ matrix.rules }})
+    name: properties (${{ matrix.rules }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -43,44 +26,21 @@ jobs:
       # Other seeds each night. A failure prints the token that replays it.
       - run: scripts/blood-properties ${{ matrix.rules }} "$((GITHUB_RUN_NUMBER * ${{ matrix.seeds }})):${{ matrix.seeds }}"
   crashes:
-    strategy:
-      fail-fast: false
-      matrix:
-        binary: [rust, blood]
-    name: crashes (${{ matrix.binary }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - if: matrix.binary == 'rust'
-        run: |
-          rustup toolchain install --no-self-update
-          cargo build --locked --example crash_shim
-          cargo test --locked --test crash -- --ignored
-      - if: matrix.binary == 'blood'
-        uses: ./.github/actions/blood
-        with:
-          build: true
-      - if: matrix.binary == 'blood'
-        run: scripts/blood-suite crash --tag slow
+      - uses: ./.github/actions/blood
+      - run: scripts/blood-suite crash --tag slow
   repeats:
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        binary: [rust, blood]
-    name: repeats (${{ matrix.binary }}, ${{ matrix.os }})
+    name: repeats (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
-      - if: matrix.binary == 'rust'
-        run: |
-          rustup toolchain install --no-self-update
-          scripts/repeat-tests 10
-      - if: matrix.binary == 'blood'
-        uses: ./.github/actions/blood
-        with:
-          build: true
-      - if: matrix.binary == 'blood'
-        run: scripts/repeat-blood-tests 10
+      - uses: ./.github/actions/blood
+      - run: scripts/repeat-blood-tests 10

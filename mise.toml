@@ -1,11 +1,3 @@
-# cargo-deny is for the layer checks (scripts/check-layers). Blood compiles what
-# brigade releases, from blood/, whose workspace.blood pins the same version.
+# The version that blood/workspace.blood pins.
 [tools]
-"aqua:EmbarkStudios/cargo-deny" = "0.22.2"
 "github:anomalyco/blood" = "0.0.30"
-
-# mise's shims set RUSTUP_TOOLCHAIN to whichever rust mise resolves, which would
-# override rust-toolchain.toml with a global rust that lacks its target. This
-# makes mise take rust from rust-toolchain.toml.
-[settings]
-idiomatic_version_file_enable_tools = ["rust"]

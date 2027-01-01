@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the port's tests that start processes and race them, over and over, to find the ones that only fail now
+# Runs brigade's tests that start processes and race them, over and over, to find the ones that only fail now
 # and then: its CLI suite and backend/'s own. Two of each go at once, since a busy machine is where such a test
 # fails. Every round runs whatever fails, and the tests that did are listed at the end.
 # Usage: scripts/repeat-blood-tests <rounds>

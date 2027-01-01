@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the Blood port's properties on the seeds START:COUNT. `worktrees` is the ones that make real git
+# Runs brigade's properties on the seeds START:COUNT. `worktrees` is the ones that make real git
 # worktrees, which take a hundred times as long as the rest, `quick`.
 set -euo pipefail
 cd "$(dirname "$0")/../blood"
